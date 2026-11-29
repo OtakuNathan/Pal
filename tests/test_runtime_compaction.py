@@ -941,11 +941,11 @@ class RuntimeCompactionIntegrationTests(unittest.TestCase):
         _attach_hot_cache(llm, service)
         core.context.port_registry["llm:llm"] = llm
         statuses: list[tuple[str, dict[str, object]]] = []
-        claimed_epochs: list[str] = []
+        claimed_notices: list[tuple[str, str]] = []
 
-        def claim_once(epoch: str) -> bool:
-            claimed_epochs.append(epoch)
-            return len(claimed_epochs) == 1
+        def claim_once(epoch: str, notice_id: str) -> bool:
+            claimed_notices.append((epoch, notice_id))
+            return len(claimed_notices) == 1
 
         async def capture_status(
             _route,
@@ -967,8 +967,9 @@ class RuntimeCompactionIntegrationTests(unittest.TestCase):
             ),
             args={
                 "cache_epoch": "epoch-a",
+                "notice_id": "notice-a",
                 "interaction_origin": "button",
-                "interaction_id": "cache_warm_epoch-a",
+                "interaction_id": "cache_warm_notice-a",
                 "interaction_kind": "cache_warm_deadline",
             },
         )
@@ -985,7 +986,7 @@ class RuntimeCompactionIntegrationTests(unittest.TestCase):
             if kind == "generate"
             and "compaction" in str(request.metadata.get("purpose") or "")
         ]
-        self.assertEqual(claimed_epochs, ["epoch-a", "epoch-a"])
+        self.assertEqual(claimed_notices, [("epoch-a", "notice-a"), ("epoch-a", "notice-a")])
         self.assertEqual(len(compaction_requests), 1)
         progress = next(payload for kind, payload in statuses if kind == "interactive_update")
         pending_spec = progress["spec"]
