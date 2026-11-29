@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 from pal.core.turn_executor import TurnExecutor
 from pal.core.turns import EffectResult, LLMRequestEffect, MemoryCompactEffect, TurnContinuation
+from pal.llm.contracts import LLMGenerationResult
 from pal.llm.output_recovery import has_committed_tool_calls
 from pal.shared import LLMFinishReason, RuntimeStatus, BunshinInvocationPack
 from pal.bunshin.runner_components.completion import Completion
@@ -136,6 +137,24 @@ class LlmRounds:
             outcome = _bunshin_generation_result(self.status.blocked_summary)
         return EffectResult(status=RuntimeStatus.OK, payload=outcome)
 
+    def _block_nonretryable_provider_failure(self, outcome: LLMGenerationResult, finish_reason: str,
+                                             metadata: dict[str, Any], diagnostic: str) -> bool:
+        from pal.llm.chatgpt import ChatGPTError
+        subscription_failure = metadata.get("chatgpt_failure")
+        if subscription_failure:
+            failure = ChatGPTError.from_dict(subscription_failure)
+            if not failure.retryable:
+                self.status.diagnostics.append(diagnostic)
+                self.status.block(failure.user_message)
+                return True
+        if (finish_reason == LLMFinishReason.ERROR and metadata.get("failure_kind") == "item_conflict"
+                and not self.completion.completion_evidence_present()):
+            self.status.diagnostics.append(diagnostic)
+            self.status.classify_blocker("provider_item_conflict")
+            self.status.block(str(outcome.text or "Provider rejected the replayed input (409 item_conflict)."))
+            return True
+        return False
+
     async def postprocess_bunshin_llm_round(
         self,
         state: BunshinAgentLoopState,
@@ -166,22 +185,14 @@ class LlmRounds:
         if not consumed:
             state.llm_round_count = max(0, state.llm_round_count - 1)
         if provider_failed:
-            from pal.llm.chatgpt import ChatGPTError
             metadata = dict(outcome.response.message.metadata)
             provider_error = diagnostic_text(
                 str(getattr(outcome, "text", "") or "LLM generation failed")
                 + "\nProvider metadata: " + json.dumps(thaw_json(metadata), ensure_ascii=False, default=str),
                 limit=None,
             )
-            subscription_failure = metadata.get("chatgpt_failure")
-            if subscription_failure:
-                failure = ChatGPTError.from_dict(subscription_failure)
-                if not failure.retryable:
-                    # Quota and authorization require user action, not another
-                    # worker retry of this same logical session.
-                    self.status.diagnostics.append(provider_error)
-                    self.status.block(failure.user_message)
-                    return result
+            if self._block_nonretryable_provider_failure(outcome, finish_reason, metadata, provider_error):
+                return result
             # Provider exhaustion produced no assistant/tool turn.  Keep the
             # durable checkpoint at the same logical round so a later process
             # attempt retries the exact request instead of projecting phantom

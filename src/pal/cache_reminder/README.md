@@ -37,7 +37,13 @@ The optional `keep-alive` policy reuses the same timer scope. It admits at most
 one cancellable asynchronous LLM heartbeat per idle deadline, and hands the
 terminal compact to the existing context-change lease. LLM owns frozen wire
 requests, renewal evidence, and economic decisions; the plugin never interprets
-provider payloads. `/cache_policy` opens a control-panel menu and shows both
+provider payloads. Switching policy cancels the previous timer generation and
+withdraws its card, then re-evaluates the same live anchor without resetting
+the cache lifetime. Each notice has a separate identity even for the same
+anchor, so a late delivery or button from an old policy cannot affect the new
+notice. Fallback notices explicitly say why keep-alive stopped instead of
+appearing to be a normal reminder from the previous policy. `/cache_policy`
+opens a control-panel menu and shows both
 policies' behavior and the selected mode. Buttons use the generic command
 dispatch path and update the same panel. `/cache_policy [reminder|keep-alive]`
 also changes the persisted policy; the default remains `reminder`.

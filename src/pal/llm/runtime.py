@@ -348,11 +348,24 @@ class LLMRuntime:
             result = invoker.invoke_operation(endpoint, thaw_json(compact_encoded.payload),
                 operation="compact", extra_body=thaw_json(compact_encoded.extra_body), timeout_seconds=timeout_seconds, stream_control=control)
             output = result.get("output")
-            prefix = []
-            for item in encoded.payload.get("input", ()):
-                if item.get("role") not in {"system", "developer"}:
-                    break
-                prefix.append(thaw_json(item))
+            # The native result may echo several old preambles. Those items
+            # belong to its returned window, not to the next compiler's
+            # independently generated logical preamble.
+            def logical_preamble(value: LLMRequestIR) -> list[dict[str, Any]]:
+                messages: list[LLMMessageIR] = []
+                for message in value.messages:
+                    if message.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER}:
+                        break
+                    messages.append(message)
+                if not messages:
+                    return []
+                preamble = invoker.encode_request(endpoint, replace(value, messages=tuple(messages)))
+                return thaw_json(preamble.payload["input"])
+
+            from pal.llm.compaction import compact_covered_preamble
+            source_prefix = logical_preamble(prepared.request)
+            next_prefix = logical_preamble(pending.request) if next_request is not None else source_prefix
+            prefix = compact_covered_preamble(source_prefix, next_prefix)
             from pal.llm.effort_updates import EFFORT_PIN
             window = {"version": 1, "origin": native_origin(endpoint), "covered_prefix": prefix,
                       "adapter": adapter.identity}
@@ -2397,6 +2410,13 @@ def _classify_retry_error(exc: Exception) -> str:
         return "server" if subscription.retryable else "subscription_request"
     if any(isinstance(item, sqlite3.DatabaseError) for item in _exception_chain(exc)):
         return "local_state"
+    # A rejected replay item cannot be repaired by resubmitting the same
+    # history. Preserve its specificity across a Manager proxy error wrapper.
+    from openai import APIError
+    if any((isinstance(item, APIError) and item.code == "item_conflict") or (
+        "item_conflict" in str(item).lower() and "invalid_request_error" in str(item).lower()
+    ) for item in _exception_chain(exc)):
+        return "item_conflict"
     if isinstance(exc, LLMEndpointSpecStaleError):
         return "endpoint_spec_stale"
     if isinstance(exc, LLMProviderStartedError):
@@ -2471,6 +2491,8 @@ def _public_failure_text(exc: Exception | None) -> str:
         return subscription.user_message
     if exc is None:
         return "LLM invocation failed; no error detail was provided."
+    if _classify_retry_error(exc) == "item_conflict":
+        return "Provider rejected the replayed input (409 item_conflict). Repeating the unchanged request cannot resolve it."
     return "LLM invocation failed."
 
 

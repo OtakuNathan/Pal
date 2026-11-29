@@ -37,14 +37,13 @@ using its independent explicit cache-control policy. ChatGPT OAuth can use the
 same selector when configured but remains implicit by default, preserving its
 Responses WebSocket continuation path.
 
-The UTC context date is the last stable developer block, pinned in existing L1
-prompt context metadata for the current history incarnation and left generation.
-Successful compact installs allow a fresh date on the next request; a failed
-or cancelled compact leaves the old pin intact. An idle new turn may refresh a
-cross-day pin if the matching endpoint's existing local lifetime estimate has
-elapsed. Missing evidence and DeepSeek's early reminder alone do not authorize
-that refresh. Otherwise a changed UTC date is appended once as an L1 fact.
-There is no midnight timer or date-driven compact.
+Current dates are not injected into prompts. Existing dated L1 preambles
+remain byte-for-byte unchanged until a successful compact retires their
+generation; neither an elapsed cache lifetime nor a new turn authorizes
+rewriting them. No new date pins or chronological date-update records are
+created. Native compaction preserves the provider's returned window, including
+any retained historical dates, and covers the logical successor preamble
+without prepending another copy solely because the fixed date was retired.
 
 All Responses-compatible routes use top-level `instructions` for exceptional
 request-scoped reminders. On verified GPT-6.2 Astra/Sol routes this field is
@@ -64,6 +63,19 @@ Native compaction sends the actual compact schema (model/input and selected cach
 controls), not ordinary generation tools or temporary suffix instructions. Its
 read/write usage is separate from generation; cache reuse across operations is
 not guaranteed. The new generation replans its anchors from the new window.
+
+For Responses keep-alive specifically, leave all original `instructions`,
+reasoning controls, cache markers and input items unchanged. Append a single
+unmarked user PING after the frozen wire input and cap output at 16 tokens.
+A full read with zero writes is necessary but not sufficient if the provider
+reports reasoning removal: stop the renewal chain and fall back to a labeled
+manual reminder. PING requests and outputs never enter L1. Native compaction
+and later ordinary generation continue to use their existing schemas.
+The isolated paid `scripts/verify_compact_keepalive_replay.py` probe compares
+output-budget-only, top-level instructions and the actual codec heartbeat
+before and after a native compact with encrypted reasoning replay. It uses a
+synthetic ~2.5k-token prefix, an explicit configured endpoint, and at most 12
+requests. It checks immediate reuse, not renewal beyond the original TTL.
 See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 and [OpenRouter prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching).
 

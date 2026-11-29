@@ -694,7 +694,6 @@ class MemoryService:
 
     def prepare_l1_prompt_context(self, turn_id: str, stable: list[LLMMessageIR],
         candidates: list[dict[str, Any]], *, boundary: str,
-        date_pin: dict[str, Any] | None = None, today: str = "",
         checklist: dict[str, Any] | None = None,
         settled_turns: Sequence[L1TurnIR] = ()) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR]:
         from pal.memory.prompt_context import prepare_context
@@ -703,7 +702,7 @@ class MemoryService:
         if active is None:
             raise L1TurnProtocolError(f"L1 turn is not active: {turn_id}")
         frozen, additions, state = prepare_context(active, stable, candidates, boundary=boundary,
-            date_pin=date_pin, today=today, checklist=checklist,
+            checklist=checklist,
             settled_history=tuple(m for turn in settled_turns
                                   for m in projected_messages(turn, settled=True)))
         updated = self.append_l1_prompt_contexts(turn_id, additions, state, expected_revision=active.revision)

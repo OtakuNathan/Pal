@@ -24,6 +24,15 @@ Owns:
 Projection sessions are process-local derived state. Recovery restores L1,
 including native replay envelopes, then rebuilds the projection.
 
+Responses diagnostics record provider-reported `input_transformations` at
+attempt settlement, including native compact and keepalive as separate
+operations. The `llm_input_transformations` service-log event contains item
+IDs, actions, types and reasons, never reasoning content. A null field means
+the provider did not report the diagnostic; an empty array is distinct.
+Output reasoning IDs and the local first-difference comparison allow removed
+items to be traced to their originating responses, even after L1 compacts.
+These observations never alter replay or prompt-cache planning.
+
 Does not own:
 - durable conversation state (endpoint configuration and protected OAuth sessions are LLM-owned)
 - durable token, cache, or cost history
@@ -156,7 +165,11 @@ Cache keep-alive retains one process-local resident wire request after a
 successful explicit-cache generation. The bound codec constructs an isolated
 bounded-output request without changing effort or marker positions. Provider
 usage renews the matching reminder epoch only on a complete read with no
-writes; keepalive attempts never advance response lineage, change history, or
+writes and no reported reasoning removals. Responses heartbeats preserve the
+original top-level `instructions` verbatim, even on suffix-capable models, and
+append one unmarked user PING after the original input. A provider may treat
+`instructions` changes as a distinct reasoning context even if prompt-cache
+tokens are shared. Keepalive attempts never advance response lineage, change history, or
 contribute to the normal cache ratio. The scheduler remains plugin-owned.
 
 ## Endpoint identity cutover

@@ -428,6 +428,16 @@ manager acknowledgements preserve the pending event and accepted-part ledger.
 Manager startup reads prompt logging from the Core snapshot; subsequent changes
 arrive through the declared observer. Wakeups use Core's public interface.
 
+The worker's Manager-proxied LLM transport carries an explicit operation
+(`generate`, `input_tokens`, or `compact`). Admission binds it to the same
+authorized endpoint, validates auxiliary-operation schemas independently, and
+rejects absent or unsupported operations before provider submission. Token
+counting never becomes generation; native compaction has its own usage
+receipt and is not counted as a successful logical generation. Full-replay
+official Responses generation stays stateless at the Manager boundary.
+The stream RPC is versioned so an older Manager cannot silently turn a new
+worker's auxiliary request into generation. Upgrade both generations together.
+
 
 ## General background tasks and managed Git
 

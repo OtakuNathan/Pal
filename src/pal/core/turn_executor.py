@@ -60,11 +60,9 @@ from pal.llm.ir import (
 )
 from pal.memory.compact import memory_candidates_from_compact_result, compact_normalization_diagnostics
 from pal.memory.contracts import L1MessageKind, MemoryPackRequest
-from pal.memory.prompt_context import prompt_date_pin, select_prompt_date_pin
+from pal.memory.prompt_context import legacy_dated_preamble
 from pal.memory.effort_pin import plan_effort_pin, pinned_think_levels
 from pal.llm.effort_updates import EFFORT_PIN, EFFORT_UPDATE
-from pal.llm.cache_reminder import prefix_refresh_likely_cold
-from pal.shared.prompt_dates import today_for_timezone
 from pal.shared import (
     GuardAction,
     LLMPreflightStatus,
@@ -104,7 +102,8 @@ def _artifact_unavailable_summary(refs: list[ArtifactRefPartIR]) -> str:
     return "\n".join(lines)
 
 class TurnExecutor:
-    borrowed_prompt_date: str | None = None
+    borrows_history = False
+    borrowed_stable_prompt: tuple[LLMMessageIR, ...] = ()
     include_live_execution_context = True
 
     def __init__(
@@ -1321,27 +1320,6 @@ class TurnExecutor:
                         "memory_pack": exception_summary(exc),
                     }
         metadata["typed_l1_projection"] = True
-        today = today_for_timezone("UTC")
-        date_pin = None
-        if (memory_service is not None and active_turn is not None
-                and logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"):
-            previous = prompt_date_pin(memory_service)
-            cold = False
-            if (previous and previous["date"] != today and self.borrowed_prompt_date is None
-                    and not active_turn.metadata.get("prompt_context_state", {}).get("initialized")):
-                llm = self.llm.optional
-                if llm is not None:
-                    try:
-                        snapshot = llm.prompt_cache_reminder_snapshot()
-                        route = metadata["llm_capabilities"]
-                        cold = prefix_refresh_likely_cold(snapshot,
-                            endpoint_id=str(route.get("endpoint_id") or ""),
-                            model_id=str(route.get("model_id") or ""))
-                    except Exception:
-                        LOGGER.debug("Date refresh cache estimate unavailable", exc_info=True)
-            date_pin = select_prompt_date_pin(memory_service, active_turn, today,
-                cold=cold, borrowed_date=self.borrowed_prompt_date)
-            metadata["prompt_utc_date"] = date_pin["date"]
         if continuation.finalization_only:
             metadata["finalization_directive"] = (
                 continuation.finalization_reason
@@ -1365,6 +1343,11 @@ class TurnExecutor:
             for message in prompt.messages
             if message.role in {MessageRole.SYSTEM, MessageRole.DEVELOPER}
         ]
+        if self.borrowed_stable_prompt:
+            stable_messages = list(self.borrowed_stable_prompt)
+        elif (memory_service is not None and active_turn is not None
+                and logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"):
+            stable_messages = list(legacy_dated_preamble(memory_service)) or stable_messages
         contextual_messages = [
             replace(message, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC)
             for message in prompt.messages
@@ -1396,8 +1379,6 @@ class TurnExecutor:
                 continuation.turn_id, stable_messages, candidates,
                 boundary=json.dumps([(metadata["memory_pack"].metadata if metadata.get("memory_pack") is not None else {}).get("continuity_id", ""),
                                      continuation.preferred_llm_endpoint_id, continuation.preferred_llm_model_id]),
-                date_pin=date_pin if "current_date" in prompt.metadata.get("developer_sections", ()) else None,
-                today=today,
                 checklist=thaw_json(prompt.metadata.get("history_states", {}).get("checklist_state")),
                 settled_turns=selected_turns)
             stable_messages = list(frozen)
@@ -1778,7 +1759,7 @@ class TurnExecutor:
         # Admission is the sole point at which a new resident turn can
         # select an effort or append a configuration update to its input.
         if (assembly_context.core_mode != "bunshin"
-                and self.borrowed_prompt_date is None
+                and not self.borrows_history
                 and continuation.turn_settings_snapshot.get("think_levels")
                 and memory_service.active_l1_turn(str(continuation.turn_id)) is None):
             facts = self._resolve_llm_capabilities(continuation)

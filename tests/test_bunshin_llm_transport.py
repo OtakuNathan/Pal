@@ -136,6 +136,7 @@ def _params(endpoint, *, request_id: str = "request-1") -> dict:
         "endpoint_id": endpoint.endpoint_id,
         "endpoint_spec_fingerprint": endpoint_spec_fingerprint(endpoint),
         "wire_shape": endpoint.wire_shape,
+        "operation": "generate",
         "timeout_seconds": 30,
         "stream": True,
         "payload": {"model": endpoint.model_id, "max_tokens": 64},
@@ -144,6 +145,102 @@ def _params(endpoint, *, request_id: str = "request-1") -> dict:
 
 
 class BunshinLLMTransportTests(unittest.TestCase):
+    def test_proxy_routes_native_count_and_compact_without_generation(self) -> None:
+        class NativeCapture:
+            def __init__(self):
+                self.requests = []
+
+            def frames(self, _endpoint, request):
+                self.requests.append(request)
+                if request.operation == "input_tokens":
+                    yield JSONFrame(0, {"object": "response.input_tokens", "input_tokens": 40})
+                elif request.operation == "compact":
+                    yield JSONFrame(0, {"id": "cmp_fixture", "output": [
+                        {"type": "compaction", "encrypted_content": "opaque"}],
+                        "usage": {"input_tokens": 40, "output_tokens": 10}})
+                else:
+                    raise AssertionError("auxiliary request became a generation")
+
+        async def scenario(root):
+            database, manager = _manager(root)
+            endpoint = LLMEndpointRepository().upsert(
+                endpoint_id="openai-gpt-6.2-astra", provider="openai", model_id="gpt-6.2-astra",
+                wire_shape="openai_response", transport="http", base_url="https://api.openai.com/v1",
+                auth_kind="api_key_ref", credential_ref="fixture", context_window=1_000_000,
+                max_output_tokens=4096, thinking_levels_blob=["low"], default_thinking_level="low",
+                enabled=True, capabilities_blob={})
+            manager.runs["run-1"] = BunshinRunState(
+                "bunshin", "run-1", BunshinInvocationPack(invocation_id="bunshin",
+                    metadata={"preferred_endpoint_id": endpoint.endpoint_id}))
+            capture = NativeCapture()
+            manager.llm_proxy.transport = capture
+            server, _ = await start_manager_server(root, manager._handle_client)
+            proxy = ManagerProxyTransport(root, "run-1", request_timeout_seconds=5)
+            invoker = ShapeEndpointInvoker(transport=proxy)
+            try:
+                body = {"model": endpoint.model_id, "input": [{"role": "user", "content": "task"}]}
+                counted = await asyncio.to_thread(invoker.invoke_operation, endpoint, body,
+                                                  operation="input_tokens")
+                compacted = await asyncio.to_thread(invoker.invoke_operation, endpoint, body,
+                                                    operation="compact")
+                self.assertEqual(counted["input_tokens"], 40)
+                self.assertEqual(compacted["output"][0]["type"], "compaction")
+                self.assertEqual([r.operation for r in capture.requests], ["input_tokens", "compact"])
+                self.assertTrue(all(not r.stream for r in capture.requests))
+                self.assertTrue(all("store" not in r.payload for r in capture.requests))
+                self.assertEqual(manager.llm_proxy.health()["llm_usage_unreported_count"], 0)
+                self.assertTrue(manager.llm_proxy.requests[capture.requests[1].request_id].usage_received)
+                usage = manager.llm_proxy.usage.snapshot()
+                self.assertEqual(usage["successful_request_count"], 0)
+                self.assertEqual(usage["input_tokens"], 40)
+                # A legacy or mislabelled auxiliary request is rejected before
+                # the provider, never reinterpreted as generate.
+                params = {**_params(endpoint), "payload": body, "stream": False}
+                missing = dict(params)
+                missing.pop("operation")
+                for invalid in (missing, params, {**params, "operation": "unknown"},
+                                {**params, "operation": "input_tokens", "stream": True},
+                                {**params, "operation": "compact", "extra_body": {"input": []}}):
+                    with self.assertRaises(RuntimeError):
+                        await anext(manager.llm_transport_stream_frames(invalid))
+                self.assertEqual(len(capture.requests), 2)
+                # Version mismatch must fail before the provider, not fall
+                # through to the legacy generate-only RPC.
+                with self.assertRaisesRegex(RuntimeError, "not streamable"):
+                    await asyncio.to_thread(lambda: list(proxy._client.stream_sync(
+                        "llm_transport_stream", {**params, "operation": "input_tokens"})))
+                self.assertEqual(len(capture.requests), 2)
+                from pal.bunshin.llm_admission import authorize_role_request
+                _, generation = authorize_role_request(
+                    {"preferred_endpoint_id": endpoint.endpoint_id},
+                    {**params, "payload": {**body, "max_output_tokens": 64, "store": True},
+                     "extra_body": {"store": True}})
+                self.assertFalse(generation.payload["store"])
+                self.assertNotIn("store", generation.extra_body)
+                from dataclasses import replace
+                from pal.llm.endpoint_spec import LLMEndpointSpec
+                from pal.bunshin.llm_admission import _validate_auxiliary_operation
+                gemini = replace(LLMEndpointSpec.from_value(endpoint),
+                    endpoint_id="google-gemini-4-hydrogen", provider="google",
+                    model_id="gemini-4-hydrogen", wire_shape="gemini_interactions",
+                    base_url="https://generativelanguage.googleapis.com/v1beta")
+                nested = {"model": "models/gemini-4-hydrogen", "contents": []}
+                _validate_auxiliary_operation(gemini, "input_tokens", {"generateContentRequest": nested}, {})
+                with self.assertRaises(RuntimeError):
+                    _validate_auxiliary_operation(gemini, "input_tokens", {
+                        "generateContentRequest": {**nested, "model": "models/another"}}, {})
+                with self.assertRaises(RuntimeError):
+                    _validate_auxiliary_operation(gemini, "compact", body, {})
+            finally:
+                proxy.close()
+                server.close()
+                await server.wait_closed()
+                await cleanup_manager_endpoint(root)
+                database.close()
+
+        with tempfile.TemporaryDirectory() as directory:
+            asyncio.run(scenario(Path(directory)))
+
     def test_retried_role_cannot_settle_the_previous_attempts_request(self) -> None:
         async def scenario(root: Path) -> None:
             database, manager = _manager(root)
