@@ -16,6 +16,7 @@ from uuid import uuid4
 from pal.control import interactions as control_interactions
 from pal.core import control_presentation as core_interactions
 from pal.control.contracts import ControlAction, ControlDelivery, ControlRoute
+from pal.control.presentation import markdown_status_block, markdown_status_field
 from pal.core.memory_maintenance import MemoryMaintenanceMixin, SLEEP_REPLY
 from pal.core.control_runtime import CoreControlRuntime
 from pal.core.compaction_coordinator import (
@@ -1375,21 +1376,21 @@ class PalCore(MemoryMaintenanceMixin):
             activity = "queued (waiting to start a turn)"
         else:
             activity = "idle"
-        lines = [
+        blocks = [markdown_status_block(
             "🤖 Pal status",
-            f"State: {activity}",
-            f"Active turns: {active_turns}",
-            f"Queued messages: {queued_messages}",
-        ]
+            markdown_status_field("State", activity),
+            markdown_status_field("Active turns", active_turns),
+            markdown_status_field("Queued messages", queued_messages),
+        )]
         for owner, status in tuple(self.context.control_action_registry.status_providers.items()):
             try:
                 text = status().strip()
             except Exception as exc:
-                text = f"{owner} status unavailable: {exception_reason(exc)}"
+                text = markdown_status_field(f"{owner} status unavailable", exception_reason(exc))
             if text:
-                lines.extend(("", text))
+                blocks.append(text)
         await self._deliver_control_delivery_async(
-            control_interactions.terminal_delivery_for_action(action, "\n".join(lines))
+            control_interactions.terminal_delivery_for_action(action, "\n\n".join(blocks))
         )
 
 

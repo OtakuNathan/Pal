@@ -3962,6 +3962,41 @@ class PalV2TelegramEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.endpoint._typing_tasks, {})
         self.assertEqual(self.endpoint._typing_owners, {})
 
+    async def test_typing_stops_after_turn_leaves_snapshot_even_if_stop_is_lost(self) -> None:
+        started, release_send = asyncio.Event(), asyncio.Event()
+
+        async def send_action(**_kwargs) -> None:
+            started.set()
+            await release_send.wait()
+
+        action = AsyncMock(side_effect=send_action)
+        self.fake_bot.send_chat_action = action
+        handle = self.endpoint.build_response_handle(reply_target={"chat_id": "42"})
+        self.endpoint.on_runtime_state({"turns": [{"turn_id": "a"}]})
+        with patch.object(_telegram_module, "_TYPING_REFRESH_SECONDS", 0, create=True):
+            self.endpoint.send_status(handle, "typing_start", {"typing_owner": "turn:a"})
+            await asyncio.wait_for(started.wait(), 1)
+            task = self.endpoint._typing_tasks["42:"]
+            self.endpoint.on_runtime_state({"turns": []})
+            release_send.set()
+            await asyncio.wait_for(asyncio.shield(task), 1)
+
+        action.assert_awaited_once()
+        self.assertEqual(self.endpoint.inspect_backlog()["typing_sessions"], 0)
+        self.assertEqual(self.endpoint._typing_owners, {})
+
+    async def test_late_typing_start_cannot_revive_a_finished_turn(self) -> None:
+        handle = self.endpoint.build_response_handle(reply_target={"chat_id": "42"})
+        self.endpoint.on_runtime_state({"turns": []})
+        self.endpoint.send_status(handle, "typing_start", {"typing_owner": "turn:finished"})
+        self.assertEqual(self.endpoint._typing_tasks, {})
+
+        self.endpoint.send_status(handle, "typing_start", {"typing_owner": "control:status"})
+        await asyncio.sleep(0)
+        self.assertEqual(self.endpoint._typing_owners, {"42:": {"control:status"}})
+        self.endpoint.send_status(handle, "working_stop", {"typing_owner": "control:status"})
+        self.assertEqual(self.endpoint._typing_tasks, {})
+
     async def test_transient_typing_failure_does_not_end_active_turn(self) -> None:
         from unittest.mock import AsyncMock
         self.fake_bot.send_chat_action = AsyncMock(side_effect=RuntimeError("temporary transport failure"))

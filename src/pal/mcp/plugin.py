@@ -25,6 +25,7 @@ from typing import Any, Callable
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
 from pal.execution.contracts import CapabilityCall
 from pal.mcp.artifact_inputs import resolve_artifact_input
+from pal.foundation.diagnostics import diagnostic_reason
 from pal.foundation.service_logging import current_service_log_sink_description
 from pal.foundation.sidecar import python_subprocess_env
 from pal.mcp.compiler import McpCompiledProjection, McpCompiler
@@ -158,7 +159,7 @@ class McpManagerPluginProvider:
     def list_servers(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
         result = _add_names(self._request_or_error("list_servers"), key="server_id")
-        return _introspection_from_rpc("MCP servers", result)
+        return _server_overview_from_rpc("MCP servers", result, collection="items")
 
     @capability_action(
         namespace=INTROSPECTION_NAMESPACE,
@@ -221,7 +222,7 @@ class McpManagerPluginProvider:
             result = self.client.rescan_sync()
             self._refresh_projection()
             self._refresh_module_capabilities()
-            return _introspection_from_rpc("MCP rescan", result)
+            return _server_overview_from_rpc("MCP rescan", result, collection="servers")
         except Exception as exc:
             return _error_result("mcp rescan failed", exc)
 
@@ -494,6 +495,41 @@ def _introspection_from_rpc(title: str, payload: dict[str, Any]) -> Introspectio
         structured=payload,
         llm_text=render_diagnostic_record_for_llm(title, payload),
     )
+
+
+def _server_overview_from_rpc(title: str, payload: dict[str, Any], *, collection: str) -> IntrospectionResult:
+    servers = payload.get(collection)
+    if not isinstance(servers, list):
+        # An RPC error is not an empty inventory. Preserve its recovery evidence.
+        return _introspection_from_rpc(title, payload)
+
+    overview = {key: payload[key] for key in (
+        "ok", "status", "server_count", "attached_count", "tool_count", "prompt_count", "next_step",
+    ) if key in payload and payload[key] != ""}
+    if errors := payload.get("errors"):
+        overview["errors"] = [diagnostic_reason(error, limit=200) for error in errors]
+    elif reason := payload.get("last_error"):
+        overview["last_error"] = diagnostic_reason(reason, limit=200)
+
+    rows = []
+    for server in servers:
+        row = {"name": server.get("name") or server["server_id"]}
+        row.update({key: server[key] for key in (
+            "enabled", "attached", "quarantined", "tool_count", "prompt_count",
+        ) if key in server})
+        failure = server.get("failure_details") or {}
+        if reason := failure.get("error") or failure.get("cleanup_error") or server.get("last_error"):
+            row["last_error"] = diagnostic_reason(reason, limit=200)
+        if failure.get("cleanup_error"):
+            row["cleanup_unconfirmed"] = True
+        if reason := failure.get("quarantine_persistence_error"):
+            row["quarantine_persistence_error"] = diagnostic_reason(reason, limit=200)
+            row["recovery"] = "Quarantine could not be persisted; restore storage before restarting the manager."
+        rows.append(row)
+    overview[collection] = rows
+    if rows:
+        overview["details_tool"] = "read_mcp_server"
+    return _introspection_from_rpc(title, overview)
 
 
 def _add_names(payload: dict[str, Any], *, key: str) -> dict[str, Any]:

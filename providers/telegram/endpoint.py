@@ -38,6 +38,7 @@ from .interaction_presentation import SEPARATE_DETAILS_KINDS, decision_text, clo
 logger = logging.getLogger(__name__)
 
 _TELEGRAM_MAX_MESSAGE_UTF16 = 4096
+_TYPING_REFRESH_SECONDS = 4.0
 
 
 @dataclass(frozen=True)
@@ -353,6 +354,7 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
     _ingestor: ArtifactIngestor | None = None
     _typing_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     _typing_owners: dict[str, set[str]] = field(default_factory=dict)
+    _active_typing_turn_owners: frozenset[str] | None = field(default=None, init=False)
     _send_chains: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     _pending_reply_deliveries: dict[str, tuple[QueuedReply, asyncio.Task[None]]] = field(
         default_factory=dict,
@@ -769,6 +771,19 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
             },
         )
 
+    def on_runtime_state(self, state: dict[str, object]) -> None:
+        turns = state.get("turns")
+        if isinstance(turns, (list, tuple)):
+            # Store only the latest observation. The transport loop owns tasks and I/O.
+            self._active_typing_turn_owners = frozenset(
+                f"turn:{turn_id}" for turn in turns
+                if isinstance(turn, dict) and (turn_id := turn.get("turn_id"))
+            )
+
+    def _typing_owner_is_current(self, owner: str) -> bool:
+        active = self._active_typing_turn_owners
+        return active is None or not owner.startswith("turn:") or owner in active
+
     def send_status(self, response_handle: ResponseHandle, kind: str, payload: dict[str, Any]) -> None:
         loop = asyncio.get_running_loop()
         if kind == "control_catalog":
@@ -790,6 +805,8 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
         if kind == "typing_start":
             key = self._typing_key(response_handle)
             owner = str(payload.get("typing_owner") or payload.get("turn_id") or "legacy")
+            if not self._typing_owner_is_current(owner):
+                return
             self._typing_owners.setdefault(key, set()).add(owner)
             if key in self._typing_tasks and not self._typing_tasks[key].done():
                 return
@@ -1449,7 +1466,12 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
         chat_id = _safe_int(response_handle.reply_target.get("chat_id"))
         if chat_id is None:
             return
-        while True:
+        key = self._typing_key(response_handle)
+        while owners := self._typing_owners.get(key):
+            # A queued stop can be lost; never renew an inactive turn's typing.
+            owners.difference_update({owner for owner in owners if not self._typing_owner_is_current(owner)})
+            if not owners:
+                return
             try:
                 kwargs = {"chat_id": chat_id, "action": "typing"}
                 thread_id = _safe_int(response_handle.reply_target.get("thread_id"))
@@ -1462,7 +1484,7 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
             except Exception as exc:
                 # A transport failure is not a turn-end event.
                 self._record_status_result("typing", exc)
-            await asyncio.sleep(4.0)
+            await asyncio.sleep(_TYPING_REFRESH_SECONDS)
 
     def _typing_key(self, response_handle: ResponseHandle) -> str:
         chat_id = str(_safe_int(response_handle.reply_target.get("chat_id")) or "")

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from collections import Counter
+
 from pal.execution.tool_facade import ToolGuidance
 from pal.execution.tool_semantics import INDIRECT_LOCAL_READ
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pal.control.presentation import markdown_status_block, markdown_status_field
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION, ModuleHandle
 from pal.llm.models import LLMEndpointModel
 from pal.llm.contracts import LLM_RUNTIME
@@ -453,6 +456,11 @@ def render_llm_status(payload: dict[str, Any]) -> str:
     request_hit_rate = max(0.0, float(usage.get("request_cache_hit_rate") or 0.0))
     cache_write_ratio = max(0.0, float(usage.get("cache_write_ratio") or 0.0))
     cache_policy = dict(usage.get("prompt_cache_policy") or {})
+    breakpoint_counts = Counter(cache_policy.get("breakpoints") or ())
+    breakpoint_summary = ", ".join(
+        label if count == 1 else f"{label} ×{count}"
+        for label, count in breakpoint_counts.items()
+    ) or "-"
     reporting_rate = max(0.0, float(usage.get("usage_reporting_rate") or 0.0))
     reasoning_reporting_rate = max(
         0.0,
@@ -485,25 +493,23 @@ def render_llm_status(payload: dict[str, Any]) -> str:
         and latest_reported
         and latest_provider_responses == 1
     ):
-        context_line = (
-            "Last request context: "
+        context_summary = (
             f"{latest_context:,} / {context_window:,} tokens "
             f"({latest_context / context_window:.1%})"
         )
-        context_detail = f"Input: {latest_input:,} · Output: {latest_output:,}"
+        context_input, context_output = f"{latest_input:,}", f"{latest_output:,}"
     elif context_window > 0 and latest_provider_responses > 1:
-        context_line = (
-            "Last request context: unavailable / "
-            f"{context_window:,} tokens "
+        context_summary = (
+            f"unavailable / {context_window:,} tokens "
             f"({latest_provider_responses} provider responses were combined)"
         )
-        context_detail = "Input: combined · Output: combined"
-    elif context_window > 0:
-        context_line = f"Last request context: unavailable / {context_window:,} tokens"
-        context_detail = "Input: unavailable · Output: unavailable"
+        context_input = context_output = "combined"
     else:
-        context_line = "Last request context: unavailable (context window not configured)"
-        context_detail = "Input: unavailable · Output: unavailable"
+        context_summary = (
+            f"unavailable / {context_window:,} tokens" if context_window > 0
+            else "unavailable (context window not configured)"
+        )
+        context_input = context_output = "unavailable"
     reasoning_tokens = max(0, int(usage.get("reasoning_tokens") or 0))
     successful_requests = max(
         0,
@@ -518,85 +524,90 @@ def render_llm_status(payload: dict[str, Any]) -> str:
         )
     else:
         reasoning_summary = f"{reasoning_tokens:,} reasoning"
-    lines = [
-        "🤖 LLM status",
-        f"Active: {endpoint_id} ({model_id})",
-        f"Statistics scope: resident process since {usage.get('started_at') or '-'}",
-        "",
-        "🧠 Context",
-        context_line,
-        context_detail,
-        "",
-        "📡 Requests",
-        (
-            "Logical requests: "
-            f"{int(usage.get('successful_request_count') or 0)} successful, "
-            f"{int(usage.get('failed_request_count') or 0)} failed"
+    cost = f"${float(usage.get('cost') or 0.0):.6f}"
+    cost_row = (
+        markdown_status_field("Provider-reported cost", cost)
+        if usage.get("cost_complete") else markdown_status_field(
+            "Known cost subtotal",
+            f"{cost}; {int(usage.get('cost_unknown_attempt_count') or 0)} attempts with unknown cost",
+        )
+    )
+    blocks = [
+        markdown_status_block(
+            "🤖 LLM status",
+            markdown_status_field("Active", f"{endpoint_id} ({model_id})"),
+            markdown_status_field("Statistics scope", f"resident process since {usage.get('started_at') or '-'}"),
         ),
-        (
-            "Provider attempts: "
-            f"{int(usage.get('provider_request_count') or 0)} total, "
-            f"{int(usage.get('provider_response_count') or 0)} completed, "
-            f"{int(usage.get('failed_attempt_count') or 0)} failed"
+        markdown_status_block(
+            "🧠 Context",
+            markdown_status_field("Last request context", context_summary),
+            f"{markdown_status_field('Input', context_input)} · {markdown_status_field('Output', context_output)}",
         ),
-        "",
-        "💾 Prompt cache",
-        (
-            "Input tokens: "
-            f"{int(usage.get('input_tokens') or 0):,} total; "
-            f"{int(usage.get('uncached_input_tokens') or 0):,} uncached, "
-            f"{int(usage.get('cached_input_tokens') or 0):,} cache reads, "
-            f"{int(usage.get('cache_write_input_tokens') or 0):,} cache writes"
+        markdown_status_block(
+            "📡 Requests",
+            markdown_status_field(
+                "Logical requests",
+                f"{successful_requests} successful, {int(usage.get('failed_request_count') or 0)} failed",
+            ),
+            markdown_status_field(
+                "Provider attempts",
+                f"{int(usage.get('provider_request_count') or 0)} total, "
+                f"{int(usage.get('provider_response_count') or 0)} completed, "
+                f"{int(usage.get('failed_attempt_count') or 0)} failed",
+            ),
         ),
-        f"Prompt cache token ratio: {token_cache_ratio:.1%}",
-        f"Prompt cache request hit rate: {request_hit_rate:.1%}",
-        f"Prompt cache write ratio: {cache_write_ratio:.1%}",
-        f"Policy: {cache_policy.get('dialect') or 'none'}",
-        f"Decision: {cache_policy.get('decision') or 'not_planned'}",
-        f"Breakpoints: {','.join(cache_policy.get('breakpoints') or []) or '-'}",
-        "",
-        "🗣️ Output",
-        (
-            "Output tokens: "
-            f"{int(usage.get('output_tokens') or 0):,} total; "
-            f"{reasoning_summary}"
+        markdown_status_block(
+            "💾 Prompt cache",
+            markdown_status_field("Prompt cache token ratio", f"{token_cache_ratio:.1%}"),
+            markdown_status_field("Prompt cache request hit rate", f"{request_hit_rate:.1%}"),
+            markdown_status_field("Prompt cache write ratio", f"{cache_write_ratio:.1%}"),
+            markdown_status_field(
+                "Input tokens",
+                f"{int(usage.get('input_tokens') or 0):,} total; "
+                f"{int(usage.get('uncached_input_tokens') or 0):,} uncached, "
+                f"{int(usage.get('cached_input_tokens') or 0):,} cache reads, "
+                f"{int(usage.get('cache_write_input_tokens') or 0):,} cache writes",
+            ),
         ),
-        "",
-        "💰 Billing",
-        (
-            f"Provider-reported cost: ${float(usage.get('cost') or 0.0):.6f}"
-            if usage.get("cost_complete") else
-            f"Known cost subtotal: ${float(usage.get('cost') or 0.0):.6f}; "
-            f"{int(usage.get('cost_unknown_attempt_count') or 0)} attempts with unknown cost"
+        markdown_status_block(
+            "Cache policy",
+            markdown_status_field("Policy", cache_policy.get("dialect") or "none"),
+            markdown_status_field("Decision", cache_policy.get("decision") or "not_planned"),
+            markdown_status_field("Breakpoints", breakpoint_summary),
         ),
-        f"Cache partition unknown for {int(usage.get('cache_partition_unknown_attempt_count') or 0)} attempts",
-        f"Usage reporting coverage: {reporting_rate:.1%}",
+        markdown_status_block(
+            "🗣️ Output",
+            markdown_status_field("Output tokens", f"{int(usage.get('output_tokens') or 0):,} total; {reasoning_summary}"),
+        ),
+        markdown_status_block(
+            "💰 Billing",
+            cost_row,
+            markdown_status_field("Cache partition unknown", f"{int(usage.get('cache_partition_unknown_attempt_count') or 0)} attempts"),
+            markdown_status_field("Usage reporting coverage", f"{reporting_rate:.1%}"),
+        ),
     ]
     keepalive = usage.get("keepalive") or {}
     if keepalive.get("provider_request_count"):
-        lines.extend(["", "Cache keep-alive (separate from normal cache ratio)",
-            f"{int(keepalive.get('provider_request_count') or 0)} attempts; "
-            f"{int(keepalive.get('cached_input_tokens') or 0):,} cache reads; "
-            f"known cost ${float(keepalive.get('cost') or 0.):.6f}; "
-            f"estimated total ${float(keepalive.get('estimated_cost') or 0.):.6f}"])
+        blocks.append(markdown_status_block(
+            "Cache keep-alive (separate from normal cache ratio)",
+            markdown_status_field("Attempts", int(keepalive.get("provider_request_count") or 0)),
+            markdown_status_field("Cache reads", f"{int(keepalive.get('cached_input_tokens') or 0):,}"),
+            markdown_status_field("Known cost", f"${float(keepalive.get('cost') or 0.0):.6f}"),
+            markdown_status_field("Estimated total", f"${float(keepalive.get('estimated_cost') or 0.0):.6f}"),
+        ))
     if endpoint_rows:
-        lines.append("")
-        lines.append("🔌 By endpoint")
+        rows = []
         for item in endpoint_rows:
-            endpoint_cache_rate = max(
-                0.0,
-                float(item.get("cache_hit_rate") or 0.0),
-            )
-            lines.append(
-                "  "
-                f"{item.get('endpoint_id') or 'unknown'} "
-                f"({item.get('model_id') or '-'}): "
+            endpoint_cache_rate = max(0.0, float(item.get("cache_hit_rate") or 0.0))
+            rows.append(markdown_status_field(
+                f"{item.get('endpoint_id') or 'unknown'} ({item.get('model_id') or '-'})",
                 f"{int(item.get('successful_request_count') or 0)} successful, "
                 f"{int(item.get('failed_request_count') or 0)} failed; "
                 f"{int(item.get('input_tokens') or 0):,} input, "
-                f"{endpoint_cache_rate:.1%} cache hit"
-            )
-    return "\n".join(lines)
+                f"{endpoint_cache_rate:.1%} cache hit",
+            ))
+        blocks.append(markdown_status_block("🔌 By endpoint", *rows))
+    return "\n\n".join(blocks)
 
 
 def register_with_core(context: MainContext, runtime: LLMRuntime) -> ModuleHandle:

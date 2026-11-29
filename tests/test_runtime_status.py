@@ -5,6 +5,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from telegramify_markdown import convert
+
 from pal.control import ControlAction, ControlRoute
 from pal.core.runtime import PalCore
 
@@ -26,7 +28,8 @@ class RuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
         self.core._deliver_control_delivery_async.assert_awaited_once()
         delivery = self.core._deliver_control_delivery_async.await_args.args[0]
         self.assertEqual(delivery.route, self.route)
-        return delivery.text
+        text, _ = convert(delivery.text)
+        return text
 
     async def test_status_tracks_active_turn_and_queue_without_consuming_messages(self) -> None:
         self.assertIn("State: idle", await self.status())

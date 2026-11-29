@@ -19,6 +19,15 @@ def markdown_literal(text: str) -> str:
     return text.translate(_MARKDOWN_LITERAL_ESCAPE)
 
 
+def markdown_status_field(label: str, value: str | int) -> str:
+    return f"**{markdown_literal(label)}**: {markdown_literal(str(value))}"
+
+
+def markdown_status_block(title: str, *rows: str) -> str:
+    quoted_rows = "\n".join(f"> {line}" for row in rows for line in row.split("\n"))
+    return f"**{markdown_literal(title)}**\n\n{quoted_rows}"
+
+
 def interaction_projection(spec: InteractionMessageSpec) -> tuple[dict, dict]:
     actions: dict = {}
     prefix = "r" + hashlib.sha256(spec.revision.encode()).hexdigest()[:12] if spec.revision else ""

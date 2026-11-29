@@ -26,7 +26,7 @@ from pal.mcp.normalize import normalize_tool_payload
 from pal.mcp.plugin import McpManagerPluginProvider
 from pal.plugins.host import PluginHost
 from pal.plugins.models import PluginBundleModel
-from pal.shared import RuntimeStatus
+from pal.shared import IntrospectionCall, RuntimeStatus
 from pal.skill import SkillRepository, SkillSearchTool, SkillService, register_with_core as register_skill_with_core
 
 
@@ -486,6 +486,98 @@ class McpPluginSidecarTests(unittest.TestCase):
         self.assertEqual(provider.last_error, "")
         self.assertEqual(refreshed, [True])
         manager_client.rescan_sync.assert_called_once_with()
+
+    def test_server_inventory_omits_stderr_but_one_server_read_preserves_it(self) -> None:
+        provider = McpManagerPluginProvider(runtime_root=self.root, core_context=object())
+        failure = {
+            "error": "MCP request timed out: tools/call",
+            "stderr_tail": ["sidecar startup log", "old tool call arguments"],
+            "stderr_path": "/tmp/mcp-example-stderr.log",
+        }
+        retired = {
+            "server_id": "retired", "enabled": False, "attached": False,
+            "quarantined": True, "tool_count": 0, "prompt_count": 0,
+            "last_error": "MCP server is quarantined; inspect failure_details",
+            "failure_details": failure,
+        }
+        healthy = {
+            "server_id": "healthy", "enabled": True, "attached": True,
+            "quarantined": False, "tool_count": 1, "prompt_count": 0,
+        }
+        request = Mock(side_effect=[{"items": [retired, healthy]}, retired])
+        with patch.object(provider, "_request_or_error", request):
+            result = provider.list_servers(IntrospectionCall(name="list_mcp_servers"))
+            detail = provider.read_server(IntrospectionCall(name="read_mcp_server", args={"name": "retired"}))
+
+        self.assertEqual(result.status, RuntimeStatus.OK)
+        self.assertEqual(result.structured["details_tool"], "read_mcp_server")
+        retired_row, healthy_row = result.structured["items"]
+        self.assertEqual(retired_row, {
+            "name": "retired", "enabled": False, "attached": False, "quarantined": True,
+            "tool_count": 0, "prompt_count": 0, "last_error": failure["error"],
+        })
+        self.assertTrue(healthy_row["attached"])
+        for omitted in ("failure_details", "stderr_tail", "old tool call arguments", failure["stderr_path"]):
+            self.assertNotIn(omitted, result.llm_text)
+        self.assertEqual(detail.structured["failure_details"], failure)
+        self.assertIn("old tool call arguments", detail.llm_text)
+
+    def test_rescan_overview_keeps_failure_status_and_cleanup_warning(self) -> None:
+        provider = McpManagerPluginProvider(runtime_root=self.root, core_context=object())
+        failed_scan = {
+            "ok": False, "status": "error", "attached_count": 0, "server_count": 1,
+            "errors": ["broken: cleanup remains unconfirmed"], "socket_path": "/tmp/manager.sock",
+            "servers": [{"server_id": "broken", "enabled": True, "attached": False,
+                         "quarantined": True, "failure_details": {
+                             "error": "invalid response " + "abc " * 100 + "omitted middle " + "def " * 100,
+                             "cleanup_error": "shutdown timed out",
+                             "stderr_tail": ["verbose stderr marker"],
+                         }}],
+            "next_step": "Use read_mcp_server before retrying.",
+        }
+        with patch.multiple(provider, _ensure_manager_started=Mock(), _refresh_projection=Mock(),
+                            _refresh_module_capabilities=Mock(), client=Mock()):
+            provider.client.rescan_sync.return_value = failed_scan
+            result = provider.rescan(IntrospectionCall(name="rescan_mcp_servers"))
+
+        self.assertEqual(result.status, RuntimeStatus.ERROR)
+        self.assertEqual(result.structured["errors"], failed_scan["errors"])
+        self.assertTrue(result.structured["servers"][0]["cleanup_unconfirmed"])
+        self.assertLessEqual(len(result.structured["servers"][0]["last_error"]), 200)
+        self.assertIn("invalid response", result.llm_text)
+        self.assertIn("Use read_mcp_server before retrying.", result.llm_text)
+        for omitted in ("verbose stderr marker", "failure_details", "omitted middle", "/tmp/manager.sock"):
+            self.assertNotIn(omitted, result.llm_text)
+
+    def test_server_overviews_keep_quarantine_persistence_warning(self) -> None:
+        provider = McpManagerPluginProvider(runtime_root=self.root, core_context=object())
+        server = {
+            "server_id": "broken", "enabled": True, "attached": False, "quarantined": True,
+            "failure_details": {
+                "error": "invalid response",
+                "quarantine_persistence_error": "OSError: quarantine disk unavailable " + "detail " * 100,
+                "stderr_tail": ["verbose stderr marker"],
+            },
+        }
+        with patch.object(provider, "_request_or_error", return_value={"items": [server]}):
+            inventory = provider.list_servers(IntrospectionCall(name="list_mcp_servers"))
+        with patch.multiple(provider, _ensure_manager_started=Mock(), _refresh_projection=Mock(),
+                            _refresh_module_capabilities=Mock(), client=Mock()):
+            provider.client.rescan_sync.return_value = {"ok": False, "servers": [server]}
+            scan = provider.rescan(IntrospectionCall(name="rescan_mcp_servers"))
+
+        self.assertEqual(inventory.status, RuntimeStatus.OK)
+        self.assertEqual(scan.status, RuntimeStatus.ERROR)
+        for result, collection in ((inventory, "items"), (scan, "servers")):
+            with self.subTest(collection=collection):
+                row = result.structured[collection][0]
+                self.assertEqual(row["last_error"], "invalid response")
+                self.assertIn("quarantine disk unavailable", row["quarantine_persistence_error"])
+                self.assertLessEqual(len(row["quarantine_persistence_error"]), 200)
+                self.assertIn("restore storage before restarting the manager", row["recovery"])
+                self.assertIn("restore storage before restarting the manager", result.llm_text)
+                self.assertNotIn("verbose stderr marker", result.llm_text)
+                self.assertNotIn("failure_details", result.llm_text)
 
     def test_plugin_attach_projects_capabilities_and_skills_through_sidecar(self) -> None:
         self._write_config_and_server()

@@ -8,11 +8,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock
 
+from telegramify_markdown import convert
+
 from pal.control import ControlEvent, ControlPlane
 from pal.core.runtime import PalCore
 from pal.llm.capabilities import (
     LLMIntrospectionProvider,
     register_with_core as register_llm_with_core,
+    render_llm_status,
 )
 from pal.llm.contracts import generation_result_from_values, request_ir_from_prompt
 from pal.llm.ir import WireShape
@@ -279,22 +282,20 @@ class LLMUsageLedgerTests(unittest.TestCase):
 
         provider = LLMIntrospectionProvider(runtime=runtime)
         status = provider.handle_status_control_action(None)
-        self.assertIn("🤖 LLM status", status["message"])
-        self.assertIn("🧠 Context", status["message"])
-        self.assertIn(
-            "Last request context: 1,300 / 32,000 tokens (4.1%)",
-            status["message"],
-        )
-        self.assertIn("Input: 1,000 · Output: 300", status["message"])
-        self.assertIn("📡 Requests", status["message"])
-        self.assertIn("💾 Prompt cache", status["message"])
-        self.assertIn("Prompt cache token ratio: 80.0%", status["message"])
-        self.assertIn("Prompt cache request hit rate: 100.0%", status["message"])
-        self.assertIn("🗣️ Output", status["message"])
-        self.assertIn("Output tokens: 300 total; 200 reasoning", status["message"])
-        self.assertIn("💰 Billing", status["message"])
-        self.assertIn("🔌 By endpoint", status["message"])
-        self.assertIn("1 successful", status["message"])
+        message, _ = convert(status["message"])
+        self.assertIn("🤖 LLM status", message)
+        self.assertIn("🧠 Context", message)
+        self.assertIn("Last request context: 1,300 / 32,000 tokens (4.1%)", message)
+        self.assertIn("Input: 1,000 · Output: 300", message)
+        self.assertIn("📡 Requests", message)
+        self.assertIn("💾 Prompt cache", message)
+        self.assertIn("Prompt cache token ratio: 80.0%", message)
+        self.assertIn("Prompt cache request hit rate: 100.0%", message)
+        self.assertIn("🗣️ Output", message)
+        self.assertIn("Output tokens: 300 total; 200 reasoning", message)
+        self.assertIn("💰 Billing", message)
+        self.assertIn("🔌 By endpoint", message)
+        self.assertIn("1 successful", message)
         self.assertEqual(status["usage"]["cached_input_tokens"], 800)
 
         introspection = provider.usage(IntrospectionCall(name="inspect_llm_usage"))
@@ -332,6 +333,22 @@ class LLMUsageLedgerTests(unittest.TestCase):
         self.assertEqual(snapshot["failed_attempt_count"], 1)
         self.assertEqual(snapshot["by_endpoint"][0]["failed_request_count"], 1)
 
+    def test_status_groups_repeated_cache_breakpoint_labels(self) -> None:
+        for labels, expected in (
+            ([], "Breakpoints: -"),
+            (["stable", "tail_current"], "Breakpoints: stable, tail_current"),
+            (
+                ["stable", "tail_previous", "anchor_fixed", "tail_previous", "tail_current"],
+                "Breakpoints: stable, tail_previous ×2, anchor_fixed, tail_current",
+            ),
+        ):
+            with self.subTest(labels=labels):
+                policy = {"breakpoints": list(labels)}
+                status = render_llm_status({"usage": {"prompt_cache_policy": policy}})
+                message, _ = convert(status)
+                self.assertIn(expected, message.splitlines())
+                self.assertEqual(policy["breakpoints"], labels)
+
     def test_status_does_not_borrow_latest_context_from_another_endpoint(self) -> None:
         runtime = LLMRuntime(
             endpoint_resolver=EndpointResolver(
@@ -357,11 +374,9 @@ class LLMUsageLedgerTests(unittest.TestCase):
 
         status = LLMIntrospectionProvider(runtime=runtime).handle_status_control_action(None)
 
-        self.assertIn(
-            "Last request context: unavailable / 32,000 tokens",
-            status["message"],
-        )
-        self.assertNotIn("Last request context: 1,300", status["message"])
+        message, _ = convert(status["message"])
+        self.assertIn("Last request context: unavailable / 32,000 tokens", message)
+        self.assertNotIn("Last request context: 1,300", message)
 
     def test_status_marks_missing_reasoning_breakdown_unavailable(self) -> None:
         runtime = LLMRuntime(
@@ -386,10 +401,8 @@ class LLMUsageLedgerTests(unittest.TestCase):
 
         status = LLMIntrospectionProvider(runtime=runtime).handle_status_control_action(None)
 
-        self.assertIn(
-            "Output tokens: 300 total; reasoning unavailable",
-            status["message"],
-        )
+        message, _ = convert(status["message"])
+        self.assertIn("Output tokens: 300 total; reasoning unavailable", message)
 
     def test_status_command_reports_runtime_activity_and_llm_usage(self) -> None:
         runtime = LLMRuntime(
@@ -418,7 +431,19 @@ class LLMUsageLedgerTests(unittest.TestCase):
         core._deliver_control_delivery_async = AsyncMock()
         asyncio.run(core.handle_control_action_async(action))
         core._deliver_control_delivery_async.assert_awaited_once()
-        message = core._deliver_control_delivery_async.await_args.args[0].text
+        message, entities = convert(core._deliver_control_delivery_async.await_args.args[0].text)
+        utf16 = message.encode("utf-16-le")
+
+        def entity_text(entity):
+            return utf16[2 * entity.offset:2 * (entity.offset + entity.length)].decode("utf-16-le")
+
+        bold = {entity_text(entity) for entity in entities if entity.type == "bold"}
+        blocks = [entity_text(entity) for entity in entities if entity.type == "blockquote"]
+        self.assertTrue({"State", "Input", "Output", "Breakpoints", "💾 Prompt cache"} <= bold)
+        self.assertTrue(any("State: idle\nActive turns: 0\nQueued messages: 0" in block for block in blocks))
+        self.assertTrue(any(block.startswith("Prompt cache token ratio: 0.0%") for block in blocks))
+        self.assertTrue(any("Breakpoints: -" in block and "Prompt cache token ratio:" not in block for block in blocks))
+        self.assertFalse(any("State: idle" in block and "Breakpoints:" in block for block in blocks))
         self.assertIn("State: idle", message)
         self.assertIn("Active turns: 0", message)
         self.assertIn("Queued messages: 0", message)
