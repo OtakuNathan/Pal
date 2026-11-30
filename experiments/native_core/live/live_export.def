@@ -1,0 +1,68 @@
+// Portal exports the owner-loop transport. Every call is synchronous and
+// bounded; none waits for a Python owner effect or calls Python on FF.
+BEGIN_CLASS(pal_live, LiveSession)
+    DECL_CONSTRUCTOR(unsigned, unsigned, bool, bool)
+    BEGIN_MEMBER_CALLABLE_GROUP(wake_fd)
+        DECL_MEMBER_FUNCTION(int)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(post_user)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(offer_background)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(interrupt)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(barrier)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(set_serving)
+        DECL_MEMBER_FUNCTION(std::string, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(schedule_timer)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(cancel_timer)
+        DECL_MEMBER_FUNCTION(bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(ack_timer)
+        DECL_MEMBER_FUNCTION(bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(notify_sources)
+        DECL_MEMBER_FUNCTION(bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(post_owner_event)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(complete_owner_work)
+        DECL_MEMBER_FUNCTION(bool, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(claim_control)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release_control)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(withdraw_control_claim)
+        DECL_MEMBER_FUNCTION(bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release_reset)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(snapshot_json)
+        DECL_MEMBER_FUNCTION(std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(drain_json)
+        DECL_MEMBER_FUNCTION(std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(complete)
+        DECL_MEMBER_FUNCTION(bool, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(request_stop)
+        DECL_MEMBER_FUNCTION(void)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(join_json)
+        DECL_MEMBER_FUNCTION(std::string)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

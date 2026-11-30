@@ -127,15 +127,13 @@ BuildMailboxEffect = Callable[[str], MailboxReplyEffect | None]
 BuildRetryNote = Callable[[LLMGenerationResult | None, list[ToolObservation], int], str]
 
 
-@dataclass
-class TurnContinuation:
-    turn_id: str
-    program: TurnProgram
-    correlation_id: str
+@dataclass(kw_only=True)
+class TurnEffectState:
+    """Python business-effect state shared by scheduled and externally driven turns."""
+
     opening_event: EventEnvelope | None = None
     delivery_binding: TurnDeliveryBinding | None = None
     control_scope_key: str = ""
-    started: bool = False
     waiting_effect_id: str | None = None
     finalization_only: bool = False
     finalization_attempted: bool = False
@@ -163,6 +161,24 @@ class TurnContinuation:
     channel_stream_active: bool = False
     channel_stream_terminal_text: str = ""
     channel_stream_terminal_finish_reason: str = ""
+    channel_preview_text: str = ""
+
+
+@dataclass
+class TurnContinuation(TurnEffectState):
+    turn_id: str
+    program: TurnProgram
+    correlation_id: str
+    started: bool = False
+
+
+@dataclass
+class ExternalTurnContext(TurnEffectState):
+    """Effect state for an external scheduler; no Python program or task owner."""
+
+    turn_id: str
+    correlation_id: str
+
 
 def channel_turn_program(
     opening_event: EventEnvelope,
@@ -340,6 +356,27 @@ def agent_turn_program(
             commit_payload=build_commit_payload(final_reply, observations, reply_texts),
             reply_texts=tuple(reply_texts),
         )
+
+
+def background_observation_program(event: EventEnvelope, *, core_mode: str,
+                                   max_output_tokens: int) -> TurnProgram:
+    """Python host adapter for an internal observation (not a fresh user input)."""
+    def commit(final_reply, observations, replies):
+        return L1CommitPayload(turn_id=event.event_id, tool_observations=list(observations), transcript=[
+            L1TranscriptMessage(role="user", content=event.payload.text, kind=L1MessageKind.RUNTIME_CONTEXT_ARTIFACT),
+            *[L1TranscriptMessage(role="assistant", content=text, kind=L1MessageKind.ASSISTANT_REPLY)
+              for text in (replies or [final_reply]) if text],
+        ])
+
+    return (yield from agent_turn_program(
+        turn_id=event.event_id,
+        build_assembly_context=lambda frame: PromptAssemblyContext(event=event, core_mode=core_mode,
+            metadata={"retry_note": frame.retry_note} if frame.retry_note else {}),
+        render_final_text=lambda outcome: str(outcome.text or "") if outcome else "",
+        build_commit_payload=commit, max_output_tokens=max_output_tokens,
+        emit_mid_text=lambda text: MailboxReplyEffect(text=text, terminal=False, stream_companion=True),
+        emit_final_text=lambda text: MailboxReplyEffect(text=text),
+    ))
 
 
 def _finish_compaction_failure_turn(

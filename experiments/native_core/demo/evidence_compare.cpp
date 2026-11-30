@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <tuple>
 
 namespace pal::native_v1::demo {
 namespace {
@@ -64,9 +65,6 @@ void check_header(EvidenceComparison& comparison, std::string_view side,
 
 std::string describe_record_difference(EvidenceRecord const& native, EvidenceRecord const& reference) {
     std::string text = "record " + describe_id(native.id) + " differs";
-    if (!(native.id == reference.id)) {
-        text += ": reference record is " + describe_id(reference.id);
-    }
     if (!(native.causes == reference.causes)) {
         text += ": causes differ (native " + std::to_string(native.causes.size()) + ", reference " +
             std::to_string(reference.causes.size()) + ")";
@@ -117,28 +115,52 @@ EvidenceComparison compare_evidence(EvidenceReader& native, EvidenceReader& refe
         tallies.emplace(lane, LaneTally{lane, 0, 0});
     }
 
-    while (true) {
-        std::optional<EvidenceRecord> const native_record = native.next();
-        std::optional<EvidenceRecord> const reference_record = reference.next();
-        if (!native_record && !reference_record) {
-            break;
+    // Reader order is already canonical. Consume an unmatched ID once, rather
+    // than shifting the other stream and comparing unrelated observations.
+    auto key = [](EvidenceId const& id) { return std::tuple{id.incarnation, id.lane, id.ordinal}; };
+    std::map<EvidenceLane, std::uint64_t> lane_differences;
+    std::uint64_t suppressed = 0;
+    auto note = [&](EvidenceLane lane, auto describe) {
+        comparison.matched = false;
+        // Leave room for provider/closure diagnostics even if every resident
+        // record differs. Suppression never affects the verdict or lane counts.
+        if (++lane_differences[lane] <= 2) {
+            add_difference(comparison, describe());
+        } else {
+            ++suppressed;
         }
-        if (!native_record) {
-            add_difference(comparison, "native stream ended before the reference stream at " +
-                    describe_id(reference_record->id));
-            break;
+    };
+    auto left = native.next();
+    auto right = reference.next();
+    while (left || right) {
+        if (left && (!right || key(left->id) < key(right->id))) {
+            ++tallies[left->id.lane].native_records;
+            note(left->id.lane, [&] {
+                return std::string{right ? "missing reference record " :
+                    "reference stream ended before the native stream at "} + describe_id(left->id);
+            });
+            left = native.next();
+        } else if (right && (!left || key(right->id) < key(left->id))) {
+            ++tallies[right->id.lane].reference_records;
+            note(right->id.lane, [&] {
+                return std::string{left ? "missing native record " :
+                    "native stream ended before the reference stream at "} + describe_id(right->id);
+            });
+            right = reference.next();
+        } else {
+            ++tallies[left->id.lane].native_records;
+            ++tallies[right->id.lane].reference_records;
+            ++comparison.compared_records;
+            if (!(*left == *right)) {
+                note(left->id.lane, [&] { return describe_record_difference(*left, *right); });
+            }
+            left = native.next();
+            right = reference.next();
         }
-        if (!reference_record) {
-            add_difference(comparison, "reference stream ended before the native stream at " +
-                    describe_id(native_record->id));
-            break;
-        }
-        ++tallies[native_record->id.lane].native_records;
-        ++tallies[reference_record->id.lane].reference_records;
-        ++comparison.compared_records;
-        if (!(*native_record == *reference_record)) {
-            add_difference(comparison, describe_record_difference(*native_record, *reference_record));
-        }
+    }
+    if (suppressed) {
+        add_difference(comparison, std::to_string(suppressed) +
+            " further record differences omitted (two details per lane)");
     }
 
     for (EvidenceLane const lane : kLanes) {

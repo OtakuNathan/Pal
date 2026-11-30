@@ -1,0 +1,59 @@
+#pragma once
+
+#include <memory>
+#include <string>
+
+namespace pal::native_v1::live {
+
+// Owner-loop transport, not a second scheduler. All methods are called by the
+// one business owner; the FF reducer and its EffectPort/Observer callbacks run
+// on the native loop. The read-only wake descriptor remains owned by this
+// session. Drain the mailbox on readiness; do not read or close it separately.
+// Every effect has an independent attempt identity, also for a close retry
+// using the same resident ticket. A stale/duplicate completion returns false.
+class LiveSession final {
+public:
+    LiveSession(unsigned queued_users, unsigned queued_events);
+    LiveSession(unsigned queued_users, unsigned queued_events, bool owner_work);
+    LiveSession(unsigned queued_users, unsigned queued_events, bool owner_work, bool persistence_required);
+    ~LiveSession();
+    LiveSession(LiveSession const&) = delete;
+    LiveSession& operator=(LiveSession const&) = delete;
+
+    int wake_fd() const;
+    std::string post_user(std::string const& message_id, std::string const& text,
+                          std::string const& binding);
+    std::string offer_background(std::string const& turn, std::string const& reference);
+    std::string interrupt(std::string const& turn, std::string const& kind,
+                          std::string const& generation);
+    std::string barrier(std::string const& name, bool enabled);
+    std::string set_serving(bool enabled);
+    // Decimal uint64 identities/delays preserve the full integer domain.
+    // A queued timer reserves its only terminal notice until the owner
+    // consumes or withdraws that exposed callback (ack_timer).
+    std::string schedule_timer(std::string const& reference, std::string const& delay_ms);
+    bool cancel_timer(std::string const& reference);
+    bool ack_timer(std::string const& reference);
+    bool notify_sources();
+    std::string post_owner_event(std::string const& reference, std::string const& kind);
+    bool complete_owner_work(std::string const& attempt, std::string const& terminal_json);
+    std::string claim_control(std::string const& reference, std::string const& kind,
+                              std::string const& origin_attempt);
+    std::string release_control(std::string const& reference, std::string const& kind);
+    bool withdraw_control_claim(std::string const& reference);
+    std::string release_reset(std::string const& reference, bool committed);
+    std::string snapshot_json() const;
+    std::string drain_json();
+    bool complete(std::string const& attempt, std::string const& terminal_json);
+
+    // Nonblocking stop; keep draining and settling effects, including close,
+    // until the stopped notice. join_json is then safe on the owner loop.
+    void request_stop();
+    std::string join_json();
+
+private:
+    class State;
+    std::unique_ptr<State> state_;
+};
+
+} // namespace pal::native_v1::live

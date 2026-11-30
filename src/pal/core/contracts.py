@@ -37,6 +37,15 @@ class ControlScopeState:
     pending_requests: dict[str, PendingControlRequest] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class CoreSnapshot:
+    queued_events: int
+    active_turns: int
+    mode: str
+    detached_modules: list[str]
+    scheduler: dict = field(default_factory=dict)
+
+
 @dataclass
 class CoreRuntimeState(AgentTurnRuntimeState):
     scheduler: CoreScheduler = field(default_factory=CoreScheduler)

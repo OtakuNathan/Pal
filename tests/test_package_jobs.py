@@ -20,16 +20,15 @@ from pal.shared.tool_protocol import new_tool_call
 
 
 def test_completion_program_returns_committable_turn_outcome():
-    from pal.core.turns import EffectResult, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect
+    from pal.core.turns import EffectResult, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, background_observation_program
     from pal.foundation import EventEnvelope
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory import L1MessageKind
-    from pal.packages.notifications import completion_program
     from pal.shared import RuntimeStatus
 
     event = EventEnvelope(event_kind='packages.job.completed', source_kind='packages',
                           payload=LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR('Job completed'),)))
-    program = completion_program(event, core_mode='normal', max_output_tokens=1024)
+    program = background_observation_program(event, core_mode='normal', max_output_tokens=1024)
     assert isinstance(next(program), LLMPreflightEffect)
     assert isinstance(program.send(EffectResult(status=RuntimeStatus.OK)), LLMRequestEffect)
     reply = program.send(EffectResult(status=RuntimeStatus.OK))
@@ -256,4 +255,88 @@ def test_completion_cancelled_before_start_clears_owner_state_without_opening_l1
             source.close()
             core.close()
             core.context.execution_runtime.shutdown()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("admit", [False, True])
+def test_completion_source_uses_observation_receipt_and_keeps_join_on_stop(admit):
+    from pal.control.runtime_contracts import BackgroundObservationOutcome, BackgroundObservationRun
+    from pal.memory.service import MemoryService
+    from pal.shared import EndpointConfig, ResponseHandle, TurnDeliveryBinding
+
+    async def run():
+        core = build_core()
+        register_with_core(core.context)
+        core.context.port_registry["memory:memory"] = MemoryService()
+        binding = TurnDeliveryBinding(EndpointConfig("tg", "telegram", "tg"), ResponseHandle("tg", {}), "scope")
+        core.state.active_turns["opening"] = make_continuation(turn_id="opening", delivery_binding=binding)
+        source = PackageCompletionSource(core.context)
+        completion = asyncio.get_running_loop().create_future()
+        offered = asyncio.Event()
+        decide = asyncio.Event()
+        cancel_requests = []
+
+        async def offer(observation, *, owner):
+            assert observation.event.event_id == "package:job:completed"
+            assert observation.event.payload.semantic_kind == "runtime_context_artifact"
+            assert observation.delivery_binding is binding
+            assert observation.correlation_id == "opening"
+            assert not hasattr(observation, "program")
+            offered.set()
+            await decide.wait()
+            return (BackgroundObservationRun(completion, lambda: cancel_requests.append("stop"))
+                    if admit else None)
+
+        core.control_runtime.offer_background_observation = offer
+        try:
+            source.notifier("opening")({"job_id": "job", "status": "ready"})
+            core.state.active_turns.clear()
+            event, = source.drain(core.context)
+            handling = asyncio.create_task(source.handle(event, core.context))
+            await offered.wait()
+            if admit:
+                # A native admission receipt can arrive after owner withdrawal.
+                # The source must send stop without cancelling the joined receipt.
+                source.close()
+            decide.set()
+            await handling
+            if admit:
+                assert cancel_requests == ["stop"]
+                assert source.tasks == {completion} and not completion.done()
+                completion.set_result(BackgroundObservationOutcome("interrupted"))
+                await asyncio.sleep(0)
+                assert not source.tasks and not source.started
+            else:
+                assert not source.tasks and not source.started and not source.claimed
+                retry, = source.drain(core.context)
+                assert retry.payload == "job"
+        finally:
+            source.close()
+            core.close()
+            core.context.execution_runtime.shutdown()
+
+    asyncio.run(run())
+
+
+def test_background_observation_port_rejects_chat_input():
+    from pal.control.runtime_contracts import BackgroundObservation
+    from pal.foundation import EventEnvelope
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.shared import EndpointConfig, EventKind, ResponseHandle, TurnDeliveryBinding
+
+    async def run():
+        core = build_core()
+        event = EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind="channel",
+            payload=LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR("hello"),)))
+        binding = TurnDeliveryBinding(EndpointConfig("tg", "telegram", "tg"), ResponseHandle("tg", {}), "scope")
+        try:
+            with pytest.raises(ValueError, match="internal typed observation"):
+                await core.control_runtime.offer_background_observation(
+                    BackgroundObservation(event, binding, "opening"), owner=None)
+            assert core.state.scheduler.state.owner is None
+            assert not core.state.turn_tasks
+        finally:
+            core.close()
+            core.context.execution_runtime.shutdown()
+
     asyncio.run(run())

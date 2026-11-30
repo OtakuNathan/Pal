@@ -1,0 +1,442 @@
+"""Async owner-loop transport for the native resident, not a Python scheduler.
+
+The Portal extension owns FF, the Jacquard reducer and all turn admission. Its
+wake descriptor delivers owned effect attempts and lifecycle receipts. Only the
+Python service owner runs coroutines; no native worker enters the interpreter.
+"""
+from __future__ import annotations
+
+import asyncio
+from contextvars import ContextVar
+from dataclasses import dataclass
+import json
+from typing import Any, Callable, Mapping, Protocol, TYPE_CHECKING
+
+from pal.control.runtime_contracts import (
+    BackgroundObservation, BackgroundObservationOutcome, BackgroundObservationRun,
+)
+from pal.foundation.diagnostics import exception_report
+from pal.foundation import EventEnvelope
+from pal.core.native_event_owner import NativeEventOwner, OwnerEventBatch
+from pal.core.native_control_admission import NativeControlAdmission, NativeControlTransport
+from pal.core.native_timers import NativeTimerScheduler, NativeTimerTransport
+from pal.core.native_backend import load_native_extension
+from pal.shared.timers import TimerScopePort
+
+if TYPE_CHECKING:
+    from pal.core.module_registry import ModuleHandle, ModuleRegistry
+
+
+_OWNER_WORK_CONTEXT: ContextVar[tuple[object, str] | None] = ContextVar("native_owner_work", default=None)
+
+
+@dataclass(frozen=True)
+class NativeLease:
+    turn: str
+    kind: str
+    generation: str
+
+    @classmethod
+    def decode(cls, value: Mapping[str, Any]) -> NativeLease:
+        return cls(value["turn"], value["kind"], value["generation"])
+
+
+class NativeBusinessOwner(Protocol):
+    async def execute_effect(self, operation: str, args: list[Any]) -> Mapping[str, Any]: ...
+    def abandon_generation(self, lease: NativeLease) -> None: ...
+    def latch_stop(self, lease: NativeLease) -> None: ...
+    def register_background(self, observation: BackgroundObservation) -> int: ...
+    def discard_background(self, reference: int) -> bool: ...
+
+
+class NativeInputFull(RuntimeError):
+    """Owner-local input registry has no space; no reference was transferred."""
+
+
+class NativeTransport(NativeTimerTransport, NativeControlTransport, Protocol):
+    def wake_fd(self) -> int: ...
+    def post_user(self, message_id: str, text: str, binding: str) -> str: ...
+    def offer_background(self, turn: str, reference: str) -> str: ...
+    def interrupt(self, turn: str, kind: str, generation: str) -> str: ...
+    def barrier(self, name: str, enabled: bool) -> str: ...
+    def set_serving(self, enabled: bool) -> str: ...
+    def snapshot_json(self) -> str: ...
+    def drain_json(self) -> str: ...
+    def complete(self, attempt: str, terminal_json: str) -> bool: ...
+    def notify_sources(self) -> bool: ...
+    def post_owner_event(self, reference: str, kind: str) -> str: ...
+    def complete_owner_work(self, attempt: str, terminal_json: str) -> bool: ...
+    def request_stop(self) -> None: ...
+    def join_json(self) -> str: ...
+
+
+@dataclass
+class _Effect:
+    attempt: str
+    operation: str
+    args: list[Any]
+    owner: NativeLease
+    task: asyncio.Task[Mapping[str, Any]] | None = None
+    started: bool = False
+    cancel_requested: bool = False
+
+
+@dataclass
+class _Offer:
+    reference: int
+    admission: asyncio.Future[BackgroundObservationRun | None]
+    completion: asyncio.Future[BackgroundObservationOutcome]
+    release_module: Callable[[], None]
+    owner: NativeLease | None = None
+    stop_requested: bool = False
+
+
+def _fault(kind: str, extent: str, diagnostic: str) -> dict[str, str]:
+    return {"status": "fault", "kind": kind, "extent": extent, "diagnostic": diagnostic}
+
+
+class NativeResidentBridge:
+    """One owner-loop adapter borrowing the real Python effect owner until join."""
+
+    def __init__(self, owner: NativeBusinessOwner, *, queued_users: int = 64,
+                 queued_events: int = 128, module_registry: ModuleRegistry | None = None,
+                 on_changed: Callable[[], None] | None = None,
+                 record_diagnostic: Callable[[str, dict[str, str]], None] | None = None,
+                 event_owner: NativeEventOwner | None = None,
+                 transient: bool = False,
+                 transport: NativeTransport | None = None) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.owner = owner
+        self.module_registry = module_registry
+        self.on_changed = on_changed
+        self._view_listeners: set[Callable[[], None]] = set()
+        if transport is None:
+            transport = load_native_extension().LiveSession(queued_users, queued_events, event_owner is not None, not transient)
+        self.transport = transport
+        self.event_owner = event_owner
+        self.timers = NativeTimerScheduler(transport, self.loop, record_diagnostic, native_dispatch=event_owner is not None)
+        self._owner_task: asyncio.Task[Mapping[str, Any]] | None = None
+        self._owner_attempt: str = "0"
+        self.controls = NativeControlAdmission(transport, self.loop, self._current_owner_attempt)
+        self._effects: dict[str, _Effect] = {}
+        self._offers: dict[str, _Offer] = {}
+        self._pending_stops: set[NativeLease] = set()
+        self._closing = False
+        self._stopped: asyncio.Future[None] = self.loop.create_future()
+        self._close_task: asyncio.Task[dict[str, Any]] | None = None
+        self._fd = self.transport.wake_fd()
+        self.loop.add_reader(self._fd, self._on_ready)
+
+    def snapshot(self) -> dict[str, Any]:
+        value = json.loads(self.transport.snapshot_json())
+        if not isinstance(value, dict):
+            raise ValueError("native snapshot is not an object")
+        return value
+
+    def subscribe_view(self, listener: Callable[[], None]) -> Callable[[], None]:
+        self._view_listeners.add(listener)
+        return lambda: self._view_listeners.discard(listener)
+
+    def post_user(self, message_id: str, text: str, binding: str) -> str:
+        return self.transport.post_user(message_id, text, binding)
+
+    def notify_sources(self) -> bool:
+        return self.transport.notify_sources()
+
+    def post_event(self, event: EventEnvelope) -> str:
+        if self.event_owner is None:
+            raise RuntimeError("native owner work is not enabled")
+        reference = self.event_owner.register_event(event)
+        try:
+            result = self.transport.post_owner_event(reference.reference, reference.kind)
+        except BaseException:
+            self.event_owner.discard(reference.reference)
+            raise
+        if result != "queued":
+            self.event_owner.discard(reference.reference)
+        return result
+
+    def barrier(self, name: str, enabled: bool) -> str:
+        return self.transport.barrier(name, enabled)
+
+    def set_serving(self, enabled: bool) -> str:
+        return self.transport.set_serving(enabled)
+
+    def open_timer_scope(self) -> TimerScopePort:
+        return self.timers.open_scope()
+
+    def interrupt(self, owner: NativeLease) -> str:
+        return self.transport.interrupt(owner.turn, owner.kind, owner.generation)
+
+    def _request_stop(self, offer: _Offer) -> None:
+        offer.stop_requested = True
+        if offer.owner is None or offer.completion.done():
+            return
+        if self.interrupt(offer.owner) == "full":
+            # Completion/view wakeups are the retry trigger, not a polling loop.
+            self._pending_stops.add(offer.owner)
+
+    def _retry_stops(self) -> None:
+        for owner in tuple(self._pending_stops):
+            if self.interrupt(owner) != "full":
+                self._pending_stops.discard(owner)
+
+    async def offer_background_observation(self, observation: BackgroundObservation, *,
+                                           owner: ModuleHandle | None = None) -> BackgroundObservationRun | None:
+        if self._closing:
+            return None
+        release_module: Callable[[], None] = lambda: None
+        if owner is not None:
+            if self.module_registry is None or not self.module_registry.is_current(owner):
+                return None
+            ownership = owner.background_work.acquire()
+            if ownership is None:
+                return None
+            release_module = ownership.close
+        try:
+            reference = self.owner.register_background(observation)
+        except NativeInputFull:
+            release_module()
+            return None
+        except BaseException:
+            release_module()
+            raise
+        key = str(reference)
+        offer = _Offer(reference, self.loop.create_future(), self.loop.create_future(), release_module)
+        if key in self._offers:
+            release_module()
+            raise RuntimeError("business owner reused a live observation identity")
+        self._offers[key] = offer
+        try:
+            result = self.transport.offer_background(observation.event.event_id, key)
+        except BaseException:
+            self._release_offer(key)
+            raise
+        if result != "queued":
+            self._release_offer(key)
+            return None
+        try:
+            return await asyncio.shield(offer.admission)
+        except asyncio.CancelledError:
+            # The transfer is already native-owned. Keep the reference and module
+            # generation until refusal or actual joined teardown, even with no
+            # remaining caller awaiting the admission receipt.
+            self._request_stop(offer)
+            raise
+
+    def _release_offer(self, key: str) -> None:
+        offer = self._offers.pop(key)
+        if offer.owner is not None:
+            self._pending_stops.discard(offer.owner)
+        try:
+            self.owner.discard_background(offer.reference)
+        except Exception as error:
+            self.loop.call_exception_handler({"message": "native input reference cleanup failed", "exception": error})
+        finally:
+            try:
+                offer.release_module()
+            except Exception as error:
+                self.loop.call_exception_handler({"message": "native module lease cleanup failed", "exception": error})
+
+    def _background_receipt(self, notice: Mapping[str, Any]) -> None:
+        key = notice["reference"]
+        offer = self._offers[key]
+        status = notice["status"]
+        if status == "refused":
+            self._release_offer(key)
+            offer.admission.set_result(None)
+        elif status == "admitted":
+            if offer.owner is not None:
+                raise RuntimeError("duplicate native background admission")
+            offer.owner = NativeLease.decode(notice["owner"])
+            offer.admission.set_result(BackgroundObservationRun(offer.completion, lambda: self._request_stop(offer)))
+            if offer.stop_requested:
+                self._request_stop(offer)
+        elif status == "ended":
+            if offer.owner != NativeLease.decode(notice["owner"]):
+                raise RuntimeError("native background teardown does not match admission")
+            close = notice["close"]
+            result = notice["exit"]
+            outcome = BackgroundObservationOutcome(
+                "failed" if result == "aborted" or (close is not None and close["memory"] != "closed") else result,
+                json.dumps(close) if close is not None and close["memory"] != "closed" else None,
+            )
+            self._release_offer(key)
+            if not offer.completion.done():
+                offer.completion.set_result(outcome)
+        else:
+            raise RuntimeError(f"unknown native background receipt {status!r}")
+
+    def _start_effect(self, notice: Mapping[str, Any]) -> None:
+        effect = _Effect(notice["attempt"], notice["operation"], notice["args"], NativeLease.decode(notice["owner"]))
+        if self._effects:
+            raise RuntimeError("resident submitted an effect before the preceding terminal")
+        self._effects[effect.attempt] = effect
+
+        async def run() -> Mapping[str, Any]:
+            effect.started = True
+            return await self.owner.execute_effect(effect.operation, effect.args)
+
+        effect.task = self.loop.create_task(run(), name=f"native.{effect.operation}:{effect.attempt}")
+        effect.task.add_done_callback(lambda task: self._effect_done(effect, task))
+
+    def _cancel_generation(self, notice: Mapping[str, Any]) -> None:
+        owner = NativeLease.decode(notice["owner"])
+        for effect in self._effects.values():
+            if effect.owner == owner and str(effect.args[2]) == notice["sequence"]:
+                effect.cancel_requested = True
+                assert effect.task is not None
+                effect.task.cancel()
+                return
+        # A draft terminal may already have crossed; abandon only this lease.
+        try:
+            self.owner.abandon_generation(owner)
+        except Exception as error:
+            self.loop.call_exception_handler({"message": "native generation abandonment failed", "exception": error})
+
+    def _effect_done(self, effect: _Effect, task: asyncio.Task[Mapping[str, Any]]) -> None:
+        try:
+            if task.cancelled():
+                terminal: Mapping[str, Any] = _fault("cancelled", "uncertain" if effect.started else "not_applied",
+                    "owner coroutine cancelled before its terminal")
+            else:
+                try:
+                    terminal = task.result()
+                except Exception as error:
+                    terminal = _fault("transport", "uncertain", exception_report(error))
+            if effect.cancel_requested:
+                try:
+                    self.owner.abandon_generation(effect.owner)
+                except Exception as error:
+                    terminal = _fault("transport", "uncertain", exception_report(error))
+            try:
+                encoded = json.dumps(terminal, ensure_ascii=True, allow_nan=False)
+            except (TypeError, ValueError) as error:
+                encoded = json.dumps(_fault("schema", "uncertain", exception_report(error)))
+            # Remove the owner task before returning the terminal to FF, which
+            # may then issue the next effect immediately.
+            del self._effects[effect.attempt]
+            if not self.transport.complete(effect.attempt, encoded):
+                raise RuntimeError("native resident rejected its unique effect terminal")
+        except Exception as error:
+            self.loop.call_exception_handler({"message": "native effect terminal failed", "exception": error})
+            raise
+
+    @staticmethod
+    def _batch(batch: OwnerEventBatch) -> dict[str, Any]:
+        return {"events": [{"reference": event.reference, "kind": event.kind} for event in batch.events],
+                "more": batch.more, "unscanned_users_possible": batch.unscanned_users_possible}
+
+    def _start_owner_work(self, notice: Mapping[str, Any]) -> None:
+        owner = self.event_owner
+        if owner is None or self._owner_task is not None:
+            raise RuntimeError("unexpected overlapping native owner work")
+        operation, attempt = notice["operation"], notice["attempt"]
+        self._owner_attempt = attempt
+
+        async def run() -> Mapping[str, Any]:
+            token = _OWNER_WORK_CONTEXT.set((self, attempt))
+            try:
+                if operation == "scan_sources":
+                    return {"status": "ok", **self._batch(owner.scan(notice["capacity"]))}
+                if operation == "dispatch_event":
+                    result = await owner.dispatch(notice["reference"], notice["capacity"])
+                    return {"status": "ok", "disposition": result.disposition, "derived": self._batch(result.derived)}
+                if operation == "timer_callback":
+                    await self.timers.run_native_callback(notice["reference"])
+                    return {"status": "ok"}
+                raise ValueError(f"unknown native owner operation {operation!r}")
+            finally:
+                _OWNER_WORK_CONTEXT.reset(token)
+
+        self._owner_task = self.loop.create_task(run(), name=f"native.owner.{operation}:{attempt}")
+        self._owner_task.add_done_callback(lambda task: self._owner_done(attempt, task))
+
+    def _owner_done(self, attempt: str, task: asyncio.Task[Mapping[str, Any]]) -> None:
+        if self._owner_task is not task:
+            raise RuntimeError("native owner task identity mismatch")
+        try:
+            terminal = task.result()
+            encoded = json.dumps(terminal, ensure_ascii=True, allow_nan=False)
+        except (Exception, asyncio.CancelledError) as error:
+            encoded = json.dumps(_fault("transport", "uncertain", exception_report(error)))
+        self._owner_task = None
+        self._owner_attempt = "0"
+        if not self.transport.complete_owner_work(attempt, encoded):
+            raise RuntimeError("native resident rejected its unique owner work terminal")
+
+    def _current_owner_attempt(self) -> str:
+        context = _OWNER_WORK_CONTEXT.get()
+        return context[1] if context is not None and context[0] is self and context[1] == self._owner_attempt else "0"
+
+    def _on_ready(self) -> None:
+        notices = json.loads(self.transport.drain_json())
+        for notice in notices:
+            kind = notice["type"]
+            if kind == "effect":
+                self._start_effect(notice)
+            elif kind == "cancel":
+                self._cancel_generation(notice)
+            elif kind == "stop_latched":
+                self.owner.latch_stop(NativeLease.decode(notice["owner"]))
+            elif kind == "background":
+                self._background_receipt(notice)
+            elif kind == "timer":
+                self.timers.receive(notice["reference"], notice["status"])
+            elif kind == "owner_work":
+                self._start_owner_work(notice)
+            elif kind == "discard_owner_event":
+                if self.event_owner is None:
+                    raise RuntimeError("unexpected native event discard")
+                self.event_owner.discard(notice["reference"])
+            elif kind == "discard_timer_callback":
+                self.timers.discard_native_callback(notice["reference"])
+            elif kind in {"control_claim", "control_release"}:
+                self.controls.receive(notice)
+            elif kind == "changed":
+                self._retry_stops()
+                for listener in tuple(self._view_listeners):
+                    try:
+                        listener()
+                    except Exception as error:
+                        self.loop.call_exception_handler({"message": "native view listener failed", "exception": error})
+                if self.on_changed is not None:
+                    try:
+                        self.on_changed()
+                    except Exception as error:
+                        self.loop.call_exception_handler({"message": "native view observer failed", "exception": error})
+            elif kind == "stopped":
+                if (self._effects or self._offers or self.timers.pending_receipts or self._owner_task is not None
+                        or self.controls.pending):
+                    raise RuntimeError("native stop delivered before owner receipts settled")
+                self._stopped.set_result(None)
+            else:
+                raise RuntimeError(f"unknown native owner notification {kind!r}")
+
+    async def close(self) -> dict[str, Any]:
+        if self.timers.is_callback_task() or self._current_owner_attempt() != "0":
+            raise RuntimeError("owner callback cannot await its own resident join")
+        if self._close_task is None:
+            self.request_stop()
+            self._close_task = self.loop.create_task(self._join(), name="native.resident.join")
+        return await asyncio.shield(self._close_task)
+
+    def request_stop(self) -> None:
+        if not self._closing:
+            self._closing = True
+            self.timers.close()
+            self.transport.request_stop()
+
+    async def _join(self) -> dict[str, Any]:
+        await self._stopped
+        try:
+            await self.timers.join()
+            await self.controls.join()
+            value = json.loads(self.transport.join_json())
+            if not isinstance(value, dict):
+                raise ValueError("native join receipt is not an object")
+            return value
+        finally:
+            self.loop.remove_reader(self._fd)
+            if self.event_owner is not None:
+                self.event_owner.release_unadmitted()

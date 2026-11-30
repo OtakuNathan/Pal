@@ -80,6 +80,13 @@ work uses `delivery_binding_for_turn()` and `start_background_turn(owner=..., ki
 Core owns admission and all turn initialization/teardown, while the module owns
 its observations and completion bookkeeping.
 
+For internal observation turns use `offer_background_observation()` instead of
+constructing a `TurnContinuation` or a generator in the module. The request holds
+the typed event, its original delivery binding, and the initiating correlation ID.
+The resident may refuse without consuming the observation. An admitted run returns
+separate stop and joined-completion operations; requesting stop does not cancel
+the receipt or release the source's bookkeeping before resident teardown.
+
 Slash handlers, configuration RPCs and module notification callbacks share the
 runtime lifecycle fence with tools. Unload waits for admitted calls to finish;
 queued calls recheck their captured registration and cannot enter a replacement.

@@ -1,29 +1,26 @@
 """Narrow production composition for the native edge session (pal_native_edge.py).
 
-Only production owners are composed here: MemoryService owns RAM L1, the encrypted
-ResidentJournalStore/ResidentCheckpointStore own persistence, MemoryRuntimeStatePort
-owns the memory snapshot pair, and ChannelRuntime owns the local outbox. Fixture bodies
-replace only external effects (model frames, tool bodies, remote transport).
-
-Surfaces that need the resolved production host (prompt compilation with a resolved
-endpoint binding, projection prepare/accept, wire codec dispatch) raise PortUnavailable
-so the session reports one diagnosed fault instead of inventing a request. They are the
-composition points listed in edge/README.md; nothing here fabricates an API.
+MemoryService owns RAM L1, NativeRoundHost composes the production prompt,
+LLM, Execution and history effects, and ChannelRuntime owns the local outbox.
+Fixture bodies replace external model frames, tool responses and remote
+transport; C++ still owns the round and turn scheduling decisions.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 from typing import Any
 
 from pal.channel.runtime import ChannelRuntime
-from pal.memory.persistence.checkpoint import ResidentCheckpointStore
-from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
-from pal.memory.persistence.contracts import RUNTIME_SNAPSHOT_SCHEMA_VERSION
+from pal.control.runtime_contracts import BackgroundObservation
+from pal.core.runtime_state import interrupt_active_resident_turns
+from pal.llm.ir import LLMMessageIR
+from pal.shared import EventKind, TurnDeliveryBinding
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.memory.runtime_state import MemoryRuntimeStatePort
 from pal.memory.service import MemoryService
+
+from pal_native_round_host import NativeRoundHost
 
 
 class PortUnavailable(RuntimeError):
@@ -60,80 +57,69 @@ class ProductionPorts:
         self.memory = MemoryService()
         self.state = MemoryRuntimeStatePort(service=self.memory)
         self.journal = ResidentJournalStore(config.recovery_root)
-        self.checkpoint_store = ResidentCheckpointStore(config.recovery_root)
         self.outbox = ChannelRuntime()
         self.diagnostics: list[dict[str, Any]] = []
         # Settled remote outcomes, kept apart from local outbox acceptance.
         self.deliveries: list[tuple[str, dict[str, Any]]] = []
-        self._sequence = 0
         # Stable identity of this isolated run's runtime spec, never a live host spec.
         self._spec_hash = hashlib.sha256(
             f"{config.script}:{config.wire}:{config.corpus_sha256}".encode()
         ).hexdigest()
-        # Published at Accept, checked at use; a registration is never authority.
-        self._published: dict[str, str] = {}
-        self._bindings: dict[str, str] = {}
+        self._bindings: dict[str, TurnDeliveryBinding] = {}
+        self._background_inputs: dict[int, BackgroundObservation] = {}
         self._draft: dict[str, Any] | None = None
         self._active_turn: str | None = None
-        self._tools: tuple[Any, ...] = ()
+        self._tool_rows: tuple[Any, ...] = ()
+        self._host: NativeRoundHost | None = None
         self._texts: dict[str, str] = {}
         # One id space for every session-scoped reference (draft, batch, text), so a
         # handle can never alias another kind, or one generation alias another.
         self._handle_seq = 0
-        # Offline endpoint identity: no live host endpoint is selected in a run.
-        self._endpoint_id = "offline:fixture"
-        self._model_id = "offline-model"
+
+    def configure_tools(self, rows: Any) -> None:
+        if self._host is not None:
+            raise PortUnavailable("fixture schemas are already bound")
+        self._tool_rows = tuple(rows)
+        self._round_host()
+
+    def _round_host(self) -> NativeRoundHost:
+        if self._host is None:
+            self._host = NativeRoundHost(self.config, self.memory, self.journal,
+                self._spec_hash, self.diagnostics, self._tool_rows)
+        return self._host
+
+    def shutdown(self) -> None:
+        self._background_inputs.clear()
+        if self._host is not None:
+            try:
+                self._abandon_draft()
+            finally:
+                self._host.shutdown()
 
     # --------------------------------------------------------------- lifecycle
 
-    def restore(self) -> None:
-        """Restore encrypted state into memory before any work is accepted."""
-        snapshot = self.checkpoint_store.read()
-        from_checkpoint = snapshot is not None
+    def restore(self) -> bool:
+        """Restore encrypted state before admitting work; report an actual restore."""
+        # The checkpoint is the journal's base, not an alternative to its tail.
+        # Reading it directly would lose every accepted round saved as a delta.
+        snapshot = self.journal.read()
         if snapshot is None:
-            snapshot = self.journal.read()
-        if snapshot is None:
-            return
-        modules = snapshot.get("modules")
-        module = modules.get("memory") if isinstance(modules, dict) else None
-        memory_state = module.get("payload") if isinstance(module, dict) else None
-        if not isinstance(memory_state, dict):
-            raise PortUnavailable("restored snapshot has no memory module payload")
-        prepared = self.state.prepare_restore_state(memory_state)
-        self.state.install_prepared_state(prepared)
-        self._sequence = int(snapshot.get("sequence") or 0)
-        if from_checkpoint:
-            self.checkpoint_store.consume()
+            if self.config.resume:
+                raise PortUnavailable("restart cut has no recoverable resident snapshot")
+            return False
+        if self.config.resume:
+            if snapshot.get("runtime_spec_hash") != self._spec_hash:
+                raise PortUnavailable("restart snapshot does not belong to this fixture")
+            snapshot = interrupt_active_resident_turns(snapshot)
+        host = self._round_host()
+        host.restore(snapshot)
+        if self.config.resume and host.checkpoint("restore") != "saved":
+            raise RuntimeError("restored resident point could not be saved")
+        return True
 
     def checkpoint(self, reason: str) -> str:
-        """Observed save: a confirmed journal write, or a clean-shutdown point."""
-        self._sequence += 1
-        snapshot = {
-            "schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION,
-            # The isolated session is the sole resident writer of this private root,
-            # so it uses the production resident snapshot identity unchanged.
-            "logical_coroutine_id": RESIDENT_LOGICAL_COROUTINE_ID,
-            "workflow_id": RESIDENT_LOGICAL_COROUTINE_ID,
-            "stage_key": f"resident_{reason}",
-            "sequence": self._sequence,
-            "producer_fencing_token": 1,
-            "runtime_spec_hash": self._spec_hash,
-            "modules": {
-                "memory": {
-                    "payload": dict(self.state.snapshot_state()),
-                    "schema_version": self.state.schema_version,
-                    "state_order": self.state.state_order,
-                }
-            },
-        }
-        saved = bool(self.journal.save(snapshot))
-        if reason in ("close_turn", "clean_shutdown"):
-            try:
-                self.checkpoint_store.publish(snapshot)
-            except Exception as error:  # noqa: BLE001 - degraded save is reported
-                self.diagnostics.append({"reason": reason, "error": str(error)})
-                return "saved" if saved else "degraded"
-        return "saved" if saved else "degraded"
+        """Use the production resident history writer; no second snapshot owner."""
+        return self._round_host().checkpoint(reason)
 
     def history_snapshot(self) -> Any:
         """Canonical accepted production L1 turns, in order."""
@@ -142,13 +128,39 @@ class ProductionPorts:
     # ------------------------------------------------------------------ memory
 
     def begin_turn(self, turn: str, message_id: str, text: str, binding: str) -> None:
-        self._memory_turn(turn, message_id, text)
-        self._bindings[turn] = binding
+        opening = self._envelope(turn, binding)
+        self._round_host().open(turn, message_id, text, opening)
+        self._bindings[turn] = opening
         self._active_turn = turn
 
-    def _memory_turn(self, turn: str, message_id: str, text: str) -> None:
-        message = _user_message(message_id, text)
-        self.memory.begin_l1_turn(turn, user_message=message)
+    def register_background(self, observation: BackgroundObservation) -> int:
+        """Prepare a local business observation without opening L1 or reserving a turn."""
+        event = observation.event
+        if (not event.event_id or event.event_kind == EventKind.USER_MESSAGE
+                or not isinstance(event.payload, LLMMessageIR) or not observation.correlation_id
+                or not isinstance(observation.delivery_binding, TurnDeliveryBinding)):
+            raise ValueError("background input requires an internal typed observation and opening binding")
+        if len(self._background_inputs) >= self.config.capacity:
+            raise PortUnavailable("background input registry is full")
+        reference = int(self._next_handle())
+        if reference >= 1 << 64:
+            raise PortUnavailable("background input reference exhausted")
+        self._background_inputs[reference] = observation
+        return reference
+
+    def discard_background(self, reference: int) -> bool:
+        """Release on refusal or terminal receipt; an opened reference is already consumed."""
+        return self._background_inputs.pop(reference, None) is not None
+
+    def begin_background_turn(self, turn: str, reference: int) -> bool:
+        opening = self._background_inputs.get(reference)
+        if opening is None or opening.event.event_id != turn:
+            return False
+        self._round_host().open_event(turn, opening.event, opening.delivery_binding, opening.correlation_id)
+        del self._background_inputs[reference]
+        self._bindings[turn] = opening.delivery_binding
+        self._active_turn = turn
+        return True
 
     def append_interjections(self, turn: str, prefix: Any) -> int:
         committed = 0
@@ -164,6 +176,7 @@ class ProductionPorts:
     def close_turn(self, turn: str, exit_kind: str, reason: str) -> str:
         from pal.memory.turn_ir import L1TurnState
 
+        self._abandon_draft()
         active = self.memory.active_l1_turn(turn)
         if active is None:
             return "closed"
@@ -182,17 +195,22 @@ class ProductionPorts:
 
     # ---------------------------------------------------------------- outbox
 
-    def queue_reply(self, turn: str, text: str, kind: str) -> str:
-        """Local outbox acceptance only: this receipt is not remote delivery."""
-        from pal.shared.agent_io import ChannelMessage
-
+    def reply_payload(self, turn: str, text: str) -> tuple[str, str]:
+        """Resolve the opening binding and terminal text, not the text handle."""
         body = self._texts.get(str(text))
         if body is None:
             raise PortUnavailable("reply text handle is not live")
         binding = self._bindings.get(turn)
         if not binding:
             raise PortUnavailable("turn has no opening delivery binding")
-        return str(self.outbox.queue_reply(self._envelope(turn, binding), ChannelMessage(text=body)))
+        return str(binding.endpoint.binding_key), body
+
+    def queue_reply(self, turn: str, text: str, kind: str) -> str:
+        """Local outbox acceptance only: this receipt is not remote delivery."""
+        from pal.shared.agent_io import ChannelMessage
+
+        _binding, body = self.reply_payload(turn, text)
+        return self.outbox.queue_reply(self._bindings[turn], ChannelMessage(text=body))
 
     def _envelope(self, turn: str, binding: str) -> Any:
         """The opening delivery binding of this turn, as the channel runtime expects it."""
@@ -220,7 +238,7 @@ class ProductionPorts:
         if not binding:
             raise PortUnavailable("turn has no opening delivery binding")
         update_id = self.outbox.queue_stream_update(
-            self._envelope(turn, binding),
+            binding,
             ChannelStreamUpdate(kind=ChannelStreamUpdateKind.TEXT_DELTA, text=body),
         )
         # A presentation update has no reply slot; only its local acceptance is kept.
@@ -233,116 +251,31 @@ class ProductionPorts:
 
     # ------------------------------------------------- prompt IR, codec, publish
 
-    def _compile_round(self, turn: str, tools: Any, model_id: str | None = None):
-        """Canonical request from the production L1 store and the production codec."""
-        from pal.llm.ir import GenerationPolicyIR, LLMRequestIR, WireShape
-        from pal.llm.shapes import codec_for_shape
-        from pal.llm.shapes.base import ShapeContext
-
-        wire = WireShape(self.config.wire)
-        messages: list[Any] = []
-        for l1_turn in self.memory.l1_store.turns.turns:
-            messages.extend(l1_turn.messages)
-        # Existing Prompt IR projection over the published immutable history.
-        messages = list(self.memory.project_continuity(messages))
-        request = LLMRequestIR(
-            messages=tuple(messages),
-            tools=tuple(tools),
-            policy=GenerationPolicyIR(max_output_tokens=512),
-        )
-        context = ShapeContext(
-            wire_shape=wire,
-            endpoint_id=self._endpoint_id,
-            model_id=model_id or self._model_id,
-            provider_id="offline",
-        )
-        encoded = codec_for_shape(wire).encode(request, context)
-        return request, encoded, context
-
     def preflight(self) -> str:
-        """Production compile/preflight advice for the active round, no model request."""
-        turn = self._active_turn
-        if turn is None:
-            raise PortUnavailable("no active turn to advise on")
-        self._compile_round(turn, self._tools)
-        # A live compaction run is the one case where this slice must compact first.
-        active_run = getattr(self.memory.history_root, "active_run", None)
-        return "needs_compaction" if active_run is not None else "prepared"
+        """Production prompt compiler and endpoint preflight, without scheduling."""
+        return self._round_host().preflight()
 
     def generate(self, turn: str, round_number: int, frames: Any) -> dict[str, Any]:
-        """Encode the real request, then decode the offline model frames into a draft."""
-        from pal.llm.shapes import codec_for_shape
-        from pal.llm.serde import message_to_payload
-        from pal.llm.shapes.base import _JSONFrame
-        from pal.shared.tool_protocol import ToolDefinitionIR
-
-        frame_rows = list(getattr(frames, "frames", frames) or ())
-        tool_rows = list(getattr(frames, "tools", ()) or ())
-        model_id = str(getattr(frames, "model_id", "") or "")
-        tools = tuple(
-            ToolDefinitionIR(
-                name=str(row["name"]),
-                description=str(row.get("description", "")),
-                input_schema=dict(row.get("input_schema") or {}),
-            )
-            for row in tool_rows
-        )
-        self._tools = tools
-        request, encoded, context = self._compile_round(turn, tools, model_id)
-        # The edge is this run's offline transport: it feeds the codec the same
-        # transport-to-codec frame type the HTTP/SDK transports produce.
-        offline_frames = [
-            _JSONFrame(int(row.get("frame", index)) if row.get("frame") is not None else index,
-                       row.get("payload"))
-            for index, row in enumerate(frame_rows, start=1)
-        ]
-        updates = list(codec_for_shape(context.wire_shape).decode(offline_frames, context))
-        if not updates:
-            raise PortUnavailable("the offline model stream produced no response")
-        response = updates[-1].response
+        """Stage a real production generation; only Accept grants L1 authority."""
+        if self._draft is not None:
+            raise PortUnavailable("a generation draft is already staged")
+        frame_rows = tuple(frames or ())
+        prepared, evidence = self._round_host().generate(turn, round_number, frame_rows)
         handle = self._next_handle()
-        self._draft = {"handle": handle, "message": response.message, "turn": turn}
-        return {
-            "handle": handle,
-            "body": ["json", dict(encoded.payload)],
-            "prefix": [
-                {
-                    "message_id": message.message_id,
-                    "role": str(getattr(message.role, "value", message.role)),
-                    "cache_breakpoint": message.message_id
-                    in encoded.applied_cache_breakpoint_message_ids,
-                }
-                for message in request.messages
-            ],
-            "tools": [dict(row) for row in tool_rows],
-            # Comparable JSON in production field order: the shared serializer owns the
-            # replay envelope shape, so the writer never receives a live IR object.
-            "replay": [
-                message_to_payload(message)["replay"]
-                for message in request.messages
-                if message.replay is not None
-            ],
-            "route": {
-                "wire": str(context.wire_shape),
-                "endpoint": context.endpoint_id,
-                "model": context.model_id,
-                "cache_breakpoints": list(encoded.applied_cache_breakpoint_message_ids),
-            },
-        }
+        self._draft = {"handle": handle, "prepared": prepared, "turn": turn}
+        return {"handle": handle, **evidence}
 
     def accept(self, draft: str, turn: str, round_number: int) -> dict[str, Any]:
         """Publish the canonical assistant contribution as one adopted draft."""
         staged = self._draft
-        if staged is None or staged["handle"] != str(draft):
+        if staged is None or staged["handle"] != str(draft) or staged["turn"] != turn:
             raise PortUnavailable("no staged draft to publish")
-        message = staged["message"]
-        # Canonical L1 publication happens once; the draft is never re-adopted.
-        self.memory.upsert_l1_assistant(turn, message)
-        self._draft = None
+        # The production owner closes the projection with the same canonical contribution.
+        try:
+            message = self._round_host().accept(staged["prepared"])
+        finally:
+            self._draft = None
         calls = [call.call_id for call in message.tool_calls]
-        for call in message.tool_calls:
-            # Publication is the only thing that grants execution authority.
-            self._published[call.call_id] = call.name
         text = _message_text(message)
         if calls:
             handle = self._next_handle()
@@ -363,26 +296,34 @@ class ProductionPorts:
         self._texts[handle] = text
         return handle
 
+    def _abandon_draft(self) -> None:
+        if self._draft is not None:
+            self._round_host().abandon(self._draft["prepared"])
+            self._draft = None
+
     def abandon(self, draft: str) -> None:
         if self._draft is not None and self._draft["handle"] == str(draft):
-            self._draft = None
+            self._abandon_draft()
 
     def capability(self, turn: str, call_id: str) -> str:
         """Current application capability at use; empty means not published."""
-        return self._published.get(call_id, "")
+        call = self._round_host().next_tool_call(turn, call_id)
+        return call.name if call is not None else ""
+
+    def tool_arguments(self, turn: str, call_id: str) -> dict[str, Any]:
+        call = self._round_host().next_tool_call(turn, call_id)
+        if call is None:
+            raise ValueError("tool call is no longer published")
+        return dict(call.args)
 
     def record_result(self, turn: str, call_id: str, name: str, value: Any, ok: bool) -> None:
-        from pal.shared.tool_protocol import ToolResultIR
-
-        content = value if isinstance(value, str) else json.dumps(
-            value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-        )
-        self.memory.append_l1_tool_result(
-            turn, ToolResultIR(call_id=call_id, name=name, content=content, ok=ok)
-        )
+        response = {"outcome": "return", "value": value} if ok else value
+        observed = self._round_host().invoke(turn, call_id, name, response)
+        if observed != ok:
+            raise RuntimeError("production Execution result disagreed with the bound fixture outcome")
 
     def seal_round(self, turn: str, round_number: int) -> dict[str, Any]:
-        return {"point": self.checkpoint("round")}
+        return {"point": self._round_host().seal_round(turn, round_number)}
 
     def cancel_generation(self, generation: int) -> None:
-        self._draft = None
+        self._abandon_draft()

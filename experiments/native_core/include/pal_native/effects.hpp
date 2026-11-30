@@ -19,6 +19,10 @@ struct Ticket { Lease owner; std::uint64_t sequence; };
 // Normalized conversational input only. binding names the edge-owned delivery
 // binding; neither a later interjection nor a provider can redirect the reply.
 struct UserInput { std::string message_id, text, binding; };
+// A prepared internal runtime observation and its opening delivery authority
+// are kept by the business owner, not turned into a synthetic user message.
+// The reference names that immutable record for a single resident session.
+struct BackgroundInput { std::string turn_id; std::uint64_t reference; };
 struct CallId { std::string value; };
 // Session- and ticket-checked references to edge-owned records, not serialized
 // prompts, Python object addresses, provider keys, or transferable authority.
@@ -27,17 +31,31 @@ struct BatchRef { std::uint64_t value; };
 struct TextRef { std::uint64_t value; }; // terminal answer text only
 struct MidTextRef { std::uint64_t value; }; // continuing text from an accepted batch
 
-enum class Persistence { saved, degraded };
+enum class Persistence { saved, degraded, not_required };
 struct Point { Persistence persistence; };
 struct Prepared {};
-struct NeedsCompaction {}; // the slice does not start a substitute compact
+struct NeedsCompaction {
+    std::uint64_t target_input_budget = 0;
+    std::uint64_t reserved_output_tokens = 0;
+};
+struct TerminalFailure { TextRef explanation; };
 struct Merged { std::size_t acknowledged_prefix; }; // ordered, only after append
 struct Open { UserInput opening; using Result = Point; };
-struct Preflight { using Result = std::variant<Prepared, NeedsCompaction>; };
+struct OpenBackground { BackgroundInput opening; using Result = Point; };
+struct Preflight { using Result = std::variant<Prepared, NeedsCompaction, TerminalFailure>; };
 struct Interject { std::vector<UserInput> prefix; using Result = Merged; };
 // Return only after transport/stream teardown, codec validation and response
 // hooks. A draft is private: not L1 truth, not permission to execute a call.
-struct Generate { using Result = DraftRef; };
+struct Generate { using Result = std::variant<DraftRef, NeedsCompaction, TerminalFailure>; };
+// Only a closed/unpublished round may compact. The resident decides the
+// logical-turn limit; the Memory owner performs the atomic installation.
+struct CompactionInstalled {};
+struct CompactionRefused { TextRef explanation; };
+struct Compact {
+    NeedsCompaction budget;
+    bool limit_reached;
+    using Result = std::variant<CompactionInstalled, CompactionRefused>;
+};
 struct Batch { BatchRef handle; std::vector<CallId> ordered_calls; std::variant<std::monostate, MidTextRef> mid_text; };
 struct Answer { TextRef final_text; };
 struct Accept { DraftRef draft; using Result = std::variant<Batch, Answer>; };
@@ -58,17 +76,19 @@ struct UpdatePresented {};
 struct PresentUpdate { MidTextRef text; using Result = UpdatePresented; };
 // Reply is terminal only. A matching success binds the local acceptance ID.
 struct OutboxAccepted { std::string reply_id; };
-struct Reply { TextRef text; using Result = OutboxAccepted; };
+struct StreamAccepted { std::string update_id; };
+struct Reply { TextRef text; using Result = std::variant<OutboxAccepted, StreamAccepted>; };
 enum class ExitKind { completed, interrupted, aborted };
 enum class FaultKind { schema, stale, unavailable, revoked, cancelled, outbox_rejected, closure_pending, transport, unsupported };
 // Extent qualifies ONLY the following operation-specific boundary. not_applied
 // rules out crossing it, applied confirms it, uncertain proves neither. It is
 // not a retry decision, a blanket rollback guarantee or proof of later stages.
-// Open: opening L1 turn begun (not its durable point).
+// Open/OpenBackground: opening L1 turn begun (not its durable point).
 // Preflight: preflight advice computed (not a model request).
 // Interject: at least one input of the named prefix committed to L1; dequeue
 // only the count certified by Merged or reconciled by matching message identity.
 // Generate: provider request submitted (not draft completion or acceptance).
+// Compact: atomic L1 replacement installed (not provider attempt completion).
 // Accept: staged assistant contribution published as canonical L1 (not tool issue).
 // Invoke: named call issued for execution (not confirmed success/result append).
 // SealRound: completed round sealed in memory (not durable save or tool issue).
@@ -112,8 +132,8 @@ template<class Op> struct Request {
 };
 using Effect = std::variant<Request<Open>, Request<Preflight>, Request<Interject>,
     Request<Generate>, Request<Accept>, Request<Invoke>, Request<SealRound>,
-    Request<Reply>, Request<CloseTurn>, Request<PresentUpdate>>;
-enum class Enqueue { queued, full, closed, invalid };
+    Request<Reply>, Request<CloseTurn>, Request<PresentUpdate>, Request<OpenBackground>, Request<Compact>>;
+enum class Enqueue { queued, full, closed, invalid, duplicate };
 
 // Borrowed by exactly one Resident. submit transfers one owned call on queued;
 // otherwise no work or callback, and no claim about a provider or outbox. Never
@@ -121,10 +141,17 @@ enum class Enqueue { queued, full, closed, invalid };
 // a stale or duplicate receipt cannot publish, free or retry another operation.
 class EffectPort {
 public:
+    // Fixture ports may deliberately lack real compaction. A production
+    // owner declares this capability rather than synthesizing a compact.
+    virtual bool supports_compaction() const noexcept { return false; }
+    virtual bool requires_persistence() const noexcept { return true; }
     virtual Enqueue submit(Effect) noexcept = 0;
     // Idempotent request to abandon this unaccepted generation, not evidence of
     // cancellation or permission to issue another request before it settles.
     virtual void cancel_generation(Ticket const&) noexcept = 0;
+    // An accepted batch keeps its authority, while optional recovery work
+    // in its business owner can observe the exact matching stop boundary.
+    virtual void stop_latched(Lease const&) noexcept {}
     virtual ~EffectPort() = default;
 };
 

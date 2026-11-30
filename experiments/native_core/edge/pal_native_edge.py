@@ -1,7 +1,7 @@
 """Fixed-schema Python owner for the native effect port (pal_native/python_edge.hpp).
 
 This module is the Python side of python_boundary_edge's single in-process session.
-The pinned Portal binding drives it through the five textual entry points recorded in
+The pinned Portal binding drives it through the entry points recorded in
 ``ENTRY_POINTS`` below; every effect is one coarse call, never a per-field crossing and
 never a probed Python method. ``SCHEMA`` is pinned and validated once in ``open_session``
 before any service, fixture cursor or evidence writer is attached.
@@ -17,9 +17,10 @@ external effects (model frames, tool bodies, remote transport).
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 SCRIPTS = (
@@ -63,6 +64,7 @@ SITES = (
 # the native contract uses, and the terminal kind the operation returns.
 SCHEMA: dict[str, tuple[tuple[str, ...], str]] = {
     "open": (("turn", "generation", "sequence", "message_id", "text", "binding"), "point"),
+    "open_background": (("turn", "generation", "sequence", "reference"), "point"),
     "preflight": (("turn", "generation", "sequence"), "advice"),
     "interject": (("turn", "generation", "sequence", "prefix"), "merged"),
     "generate": (("turn", "generation", "sequence", "round"), "draft"),
@@ -108,6 +110,7 @@ EXTENT_BY_MEMORY = {"closed": "applied", "pending": "not_applied", "unconfirmed"
 # the failing call can never be reported as not_applied.
 EXTENT_BEFORE_BOUNDARY = {
     "open": "not_applied",       # opening L1 turn not begun
+    "open_background": "uncertain", # an internal observation may have opened L1
     "preflight": "not_applied",  # no advice computed
     "interject": "not_applied",  # nothing committed to L1 yet
     "generate": "uncertain",     # a provider request may have been submitted
@@ -126,15 +129,6 @@ class SessionStop(Exception):
 def _encode(value: Any) -> str:
     """Comparable JSON: production field order, no NaN, Unicode preserved."""
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-
-
-def _offline_model_id(frames: Sequence[Mapping[str, Any]]) -> str:
-    """The offline endpoint's model identity, as the fixture frames declare it."""
-    for frame in frames:
-        payload = frame.get("payload")
-        if isinstance(payload, Mapping) and payload.get("model"):
-            return str(payload["model"])
-    return ""
 
 
 def _fault_terminal(fault: SessionFault) -> dict[str, Any]:
@@ -159,18 +153,23 @@ class Ports(Protocol):
     Python type, retries an alternate signature or opens a second writer.
     """
 
-    def restore(self) -> None: ...
+    def restore(self) -> bool: ...  # True only after installing a recovered point.
+    def configure_tools(self, rows: Sequence[Mapping[str, Any]]) -> None: ...
+    def shutdown(self) -> None: ...
     def checkpoint(self, reason: str) -> str: ...
     def history_snapshot(self) -> Any: ...
     def begin_turn(self, turn: str, message_id: str, text: str, binding: str) -> None: ...
+    def begin_background_turn(self, turn: str, reference: int) -> bool: ...
     def append_interjections(self, turn: str, prefix: Sequence[Mapping[str, Any]]) -> int: ...
     def preflight(self) -> str: ...
     def generate(self, turn: str, round_number: int, frames: Sequence[Mapping[str, Any]]) -> dict[str, Any]: ...
     def accept(self, draft: str, turn: str, round_number: int) -> dict[str, Any]: ...
     def abandon(self, draft: str) -> None: ...
     def capability(self, turn: str, call_id: str) -> str: ...
+    def tool_arguments(self, turn: str, call_id: str) -> dict[str, Any]: ...
     def record_result(self, turn: str, call_id: str, name: str, value: Any, ok: bool) -> None: ...
     def seal_round(self, turn: str, round_number: int) -> Dict[str, Any]: ...
+    def reply_payload(self, turn: str, text: str) -> tuple[str, str]: ...
     def queue_reply(self, turn: str, text: str, kind: str) -> str: ...
     def dispatch_delivery(self, reply_id: str, response: Mapping[str, Any]) -> None: ...
     def close_turn(self, turn: str, exit_kind: str, reason: str) -> str: ...
@@ -237,15 +236,6 @@ def _validate_schema() -> None:
             raise SessionFault("schema", "not_applied", f"operation {operation!r} has no schema")
         if not kind:
             raise SessionFault("schema", "not_applied", f"operation {operation!r} has no terminal")
-
-
-@dataclass(frozen=True)
-class RoundFrames:
-    """One offline model send: the fixture frame group and ordered tool schemas."""
-
-    frames: tuple = ()
-    tools: tuple = ()
-    model_id: str = ""
 
 
 @dataclass
@@ -356,9 +346,10 @@ class Session:
         return self.fixtures.records("schedule")
 
     def _reach(self, gate: str) -> None:
-        """Reach a scheduled occurrence, apply its stimulus, then hold for release."""
+        """Arm every matching failure; only a rendezvous row blocks the owner."""
         occurrence = self._gate_seen.get(gate, 0) + 1
         self._gate_seen[gate] = occurrence
+        hold = False
         for row in self._schedule_rows():
             if row.get("incarnation") != self.incarnation or row.get("boundary") != gate:
                 continue
@@ -375,13 +366,21 @@ class Session:
                 self._armed.append(
                     _ArmedFault(site=str(row["site"]), fault=str(fault), visit=int(row["visit"]))
                 )
-            if self.config.script == "restart":
-                # The evidence cut must be recoverable before the driver sees the gate.
-                self.writer.seal_restart_cut()
-                self._causes.pop("restart_cut", None)
-            if not self.gates.arrive(gate):
-                raise SessionStop(f"session stopped before releasing gate {gate!r}")
+            else:
+                hold = True
+        if not hold:
             return
+        restart_cut = self.config.script == "restart"
+        if restart_cut:
+            if not self._evidence_ok:
+                raise SessionFault("transport", "applied", self._evidence_error)
+            # Seal the observed prefix and give up its writer before advertising the
+            # cut. Abort closes only capture; it does not save/close the resident.
+            self.writer.seal_restart_cut()
+            self.writer.abort()
+            self._closed = True
+        if not self.gates.arrive(gate) or restart_cut:
+            raise SessionStop(f"session stopped at gate {gate!r}")
 
     def _inject(self, site: str) -> str | None:
         """One fault may be armed at the named actual stage of this operation."""
@@ -522,7 +521,8 @@ class Session:
             raise SessionFault("stale", "not_applied", "generation must be positive")
         if not isinstance(turn, str) or not turn:
             raise SessionFault("stale", "not_applied", "turn identity is required")
-        if generation in self._cancelled:
+        # Abandonment fences generation work, not its mandatory memory close.
+        if generation in self._cancelled and operation != "close_turn":
             raise SessionFault("cancelled", "not_applied", "generation was abandoned")
         handler = getattr(self, f"_op_{operation}")
         return handler(values)
@@ -540,6 +540,8 @@ class Session:
 
     def checkpoint_json(self, reason: str) -> str:
         """Observed clean-shutdown point; never a fabricated saved event."""
+        if self._closed:
+            return "not_attempted"
         try:
             return self.ports.checkpoint(reason)
         except Exception:  # noqa: BLE001 - an unobserved save is unconfirmed
@@ -576,9 +578,12 @@ class Session:
 
     def shutdown(self) -> None:
         self._closed = True
-        close = getattr(self.fixtures, "close", None)
-        if close is not None:
-            close()
+        try:
+            self.ports.shutdown()
+        finally:
+            close = getattr(self.fixtures, "close", None)
+            if close is not None:
+                close()
 
     # ----------------------------------------------------------------- handles
 
@@ -625,16 +630,29 @@ class Session:
         point = self.ports.checkpoint("admission")
         return {"status": "ok", "point": point}
 
+    def _op_open_background(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        turn = str(values["turn"])
+        generation = int(values["generation"])
+        reference = values["reference"]
+        if type(reference) is not int or not 0 < reference < (1 << 64):
+            raise SessionFault("schema", "not_applied", "invalid background input reference")
+        if not self.ports.begin_background_turn(turn, reference):
+            raise SessionFault("stale", "not_applied", "background input is unbound or consumed")
+        self._progress = "crossed"
+        self._history(turn, generation, "admission")
+        point = self.ports.checkpoint("admission")
+        return {"status": "ok", "point": point}
+
     def _op_preflight(self, values: Mapping[str, Any]) -> dict[str, Any]:
         advice = self.ports.preflight()
         if advice not in ("prepared", "needs_compaction"):
             raise SessionFault("schema", "applied", f"unexpected preflight advice {advice!r}")
         self._progress = "crossed"
-        return {"status": "ok", "advice": advice}
+        return {"status": "ok", "advice": advice, **(
+            {"target_input_budget": 0, "reserved_output_tokens": 0} if advice == "needs_compaction" else {})}
 
     def _op_interject(self, values: Mapping[str, Any]) -> dict[str, Any]:
         turn = str(values["turn"])
-        generation = int(values["generation"])
         prefix = values["prefix"]
         if not isinstance(prefix, list) or not prefix:
             raise SessionFault("schema", "not_applied", "interjection prefix is empty")
@@ -644,7 +662,9 @@ class Session:
         if committed:
             # At least one input of the named prefix is committed to L1.
             self._progress = "crossed"
-        self._history(turn, generation, "interjection")
+        # The acknowledged fold is a resident safe-point observation. The next
+        # established history boundary captures the updated L1; v1 has no
+        # separate interjection history boundary.
         return {"status": "ok", "acknowledged_prefix": committed}
 
     def _op_generate(self, values: Mapping[str, Any]) -> dict[str, Any]:
@@ -656,11 +676,7 @@ class Session:
         draft = self.ports.generate(
             turn,
             round_number,
-            RoundFrames(
-                frames=tuple(frames),
-                tools=tuple(self._tool_schema_rows),
-                model_id=_offline_model_id(frames),
-            ),
+            tuple(frames),
         )
         # Generate's boundary is "provider request submitted".
         self._progress = "crossed"
@@ -732,19 +748,20 @@ class Session:
             raise SessionFault("revoked", "not_applied", f"capability for {name!r} is not published")
         if not name:
             raise SessionFault("revoked", "not_applied", "call is not published for execution")
-        response = self._tool_response(call_id)
+        arguments = self.ports.tool_arguments(turn, call_id)
         # Invoke's boundary is "named call issued for execution".
         self._progress = "crossed"
         issued = self._emit(
             "tool",
             lambda: self.writer.tool(
-                self._subject(turn, generation, round_number), "issue", call_id, str(name), None,
+                self._subject(turn, generation, round_number), "issue", call_id, str(name), arguments,
                 self._causes_for("provider"),
             ),
         )
         loss = self._inject("tool_after_issue")
         if loss == "transport":
             raise SessionFault("transport", "uncertain", "tool confirmation was lost after issue")
+        response = self._tool_response(call_id)
         outcome = response.get("outcome")
         ok = outcome == "return"
         value = response.get("value") if ok else response
@@ -763,7 +780,6 @@ class Session:
         turn = str(values["turn"])
         generation = int(values["generation"])
         round_number = int(values["round"])
-        self._reach("accepted_round_saved")
         sealed = self.ports.seal_round(turn, round_number)
         # SealRound's boundary is "completed round sealed in memory".
         self._progress = "crossed"
@@ -771,6 +787,9 @@ class Session:
         if point not in ("saved", "degraded"):
             raise SessionFault("schema", "not_applied", f"unexpected round point {point!r}")
         self._history(turn, generation, "round")
+        if self.config.script == "restart" and point != "saved":
+            raise SessionFault("transport", "applied", "restart round checkpoint was not saved")
+        self._reach("accepted_round_saved")
         # The round seal retires the batch and draft references of this generation;
         # a text reference is consumed by the reply that follows this seal.
         for value in list(self._batches):
@@ -816,10 +835,20 @@ class Session:
             raise SessionFault(
                 "stale", "not_applied", f"{text.kind} text cannot be sent as a terminal reply"
             )
+        opening_binding, body = self.ports.reply_payload(turn, text.value)
+        self._reach("delivery_pending")
         rejection = self._inject("outbox_before_accept")
-        if rejection == "outbox_rejected":
-            # Rejection has no acceptance receipt and no delivery event.
-            raise SessionFault("outbox_rejected", "not_applied", "local outbox rejected the reply")
+        if rejection in ("outbox_rejected", "revoked"):
+            # This is the local decision, before creating a receipt or a delivery slot.
+            self._emit(
+                "outbox",
+                lambda: self.writer.outbox(
+                    self._subject(turn, generation, round_number),
+                    "rejected", None, {"binding": opening_binding, "reason": rejection}, body,
+                    self._causes_for("provider", "tool"),
+                ),
+            )
+            raise SessionFault(rejection, "not_applied", "local outbox rejected the reply")
         reply_id = self.ports.queue_reply(turn, text.value, kind)
         # Reply's boundary is "local outbox accepted this message".
         self._progress = "crossed"
@@ -833,12 +862,11 @@ class Session:
                 self._subject(turn, generation, round_number),
                 "accepted",
                 reply_id,
-                {"turn": turn, "kind": "terminal"},
-                text.value,
+                {"binding": opening_binding},
+                body,
                 self._causes_for("provider", "tool"),
             ),
         )
-        self._reach("delivery_pending")
         response = self._transport_response(fixture_reply_id)
         if self._inject("remote_delivery") == "remote_delivery":
             stage = "failed"
@@ -946,6 +974,9 @@ class Session:
         diagnostic: Mapping[str, Any] | None,
     ) -> None:
         """Closure lane: extent is carried by memory, fault by the returned receipt."""
+        if memory == "closed":
+            # Capture the observed settled L1 even if the independent save failed.
+            self._history(turn, generation, "close")
         self._closure(
             turn,
             generation,
@@ -958,7 +989,7 @@ class Session:
         )
 
 
-def open_session(config_json: str, gates: GatePort) -> Session:
+def open_session(config_json: str, gates: GatePort | Callable[[str], bool]) -> Session:
     """Open this run's verified fixture view, evidence writer and restored services.
 
     The pinned Portal binding supplies ``gates``: the native edge's fixture rendezvous.
@@ -991,16 +1022,23 @@ def open_session(config_json: str, gates: GatePort) -> Session:
         resume=config.resume,
     )
     ports = production_ports.ProductionPorts(config)
-    session = Session(config=config, fixtures=fixtures, writer=writer, ports=ports, gates=gates)
+    # Portal exports the one-method gate as a typed callable. Keep the existing
+    # GatePort shape for the session and for direct Python consumers.
+    gate_port = SimpleNamespace(arrive=gates) if callable(gates) else gates
+    session = Session(config=config, fixtures=fixtures, writer=writer, ports=ports,
+                      gates=gate_port, incarnation=2 if config.resume else 1)
     session._frame_cursor = fixtures.records("provider_frames")
     session._tool_cursor = fixtures.records("tool_responses")
     session._tool_schema_rows = tuple(fixtures.records("tool_schemas"))
     try:
-        ports.restore()
+        ports.configure_tools(session._tool_schema_rows)
+        restored = ports.restore()
     except Exception:
         # A failed restore keeps the original recovery point and the writer aborted.
         writer.abort()
         fixtures.close()
+        ports.shutdown()
         raise
-    session._history(None, None, "restore")
+    if restored:
+        session._history(None, None, "restore")
     return session

@@ -162,6 +162,30 @@ void an_unpaired_record_is_a_difference() {
         "the difference names the unpaired record");
 }
 
+void early_lane_mismatches_do_not_hide_later_lanes() {
+    auto native_records = sample_native();
+    auto reference_records = native_records;
+    auto extra = reference_records.begin() + 1;
+    for (std::uint64_t ordinal = 2; ordinal <= 24; ++ordinal) {
+        extra = reference_records.insert(extra,
+            record(1, EvidenceLane::resident, ordinal, "extra")) + 1;
+    }
+    native_records.push_back(record(1, EvidenceLane::closure, 1, "closed"));
+    reference_records.push_back(record(1, EvidenceLane::closure, 1, "unconfirmed"));
+    FakeReader native{header(EvidenceOrigin::native), native_records};
+    FakeReader reference{header(EvidenceOrigin::reference), reference_records};
+    auto const result = compare_evidence(native, reference, fixture());
+    demo_test::require(!result.matched && result.compared_records == 4,
+        "unpaired IDs do not shift equal later IDs or count as compared pairs");
+    demo_test::require(result.lanes.front().native_records == 1 &&
+        result.lanes.front().reference_records == 24, "counts include the entire lane");
+    demo_test::require(result.differences.size() == 4, "bounded details and suppression count");
+    demo_test::require_contains(result.differences.at(0), "missing native record incarnation 1 resident #2",
+        "the first absent record is named");
+    demo_test::require_contains(result.differences.at(2), "closure #1 differs",
+        "a later lane still reports its byte mismatch");
+}
+
 void reader_failures_propagate() {
     FakeReader native{header(EvidenceOrigin::native), sample_native(), true};
     FakeReader reference{header(EvidenceOrigin::reference), sample_native()};
@@ -184,6 +208,7 @@ int main() {
     identity_mismatches_are_differences_not_matches();
     different_fixture_selection_is_a_difference();
     an_unpaired_record_is_a_difference();
+    early_lane_mismatches_do_not_hide_later_lanes();
     reader_failures_propagate();
     return demo_test::finish();
 }

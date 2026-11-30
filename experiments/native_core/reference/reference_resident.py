@@ -20,7 +20,7 @@ from pal.core.capabilities import register_with_core as register_core_capabiliti
 from pal.core.main_context import MainContext
 from pal.core.runtime import PalCore
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.runtime_state import RuntimeSnapshotCoordinator, runtime_spec_hash
+from pal.core.runtime_state import RuntimeSnapshotCoordinator, interrupt_active_resident_turns, runtime_spec_hash
 from pal.core.scheduling import (
     CoreTurnPhase,
     ResidentTurnKind,
@@ -33,7 +33,6 @@ from pal.failure import FailureRuntime, register_with_core as register_failure
 from pal.foundation import EventEnvelope, PalV2Database
 from pal.llm import EndpointResolver, LLMRuntime, register_with_core as register_llm
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.models import LLMEndpointModel
 from pal.llm.repository import PalRuntimeSettingModel, RuntimeSettingRepository
 from pal.memory import MemoryService, register_with_core as register_memory
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
@@ -42,7 +41,8 @@ from pal.memory.persistence.owner import ResidentHistory, ResidentHistoryPromptP
 from pal.shared import EventKind, SourceKind
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
-from reference_arguments import ReferenceArguments, ReferenceInputError
+from reference_arguments import ReferenceArguments
+from reference_dependency import load_dependency
 from reference_endpoints import (
     EndpointError,
     OfflineDeliveryEndpoint,
@@ -54,7 +54,8 @@ from reference_fixture import FixtureCorrelationError, FixtureStreams
 from reference_restart import RestartMarkerError, publish_restart_ready
 from reference_schedule import GateStep, ScheduleError
 
-WIRE_PROVIDERS = {"openai_completion": "openai", "anthropic_messages": "anthropic"}
+_fixture_contract = load_dependency("pal_native_fixture_contract")
+_provider_observation = load_dependency("pal_native_provider_observation").provider_observation
 _ROUND_POINT_REASONS = frozenset({"round", "turn"})
 _EXIT_KINDS = {"success": "completed", "interrupted": "interrupted", "failed": "aborted"}
 
@@ -67,40 +68,13 @@ class _Terminated(BaseException):
     """The supervised restart cut was reached; unwind without a final manifest."""
 
 
-def _endpoint_model(wire: str) -> LLMEndpointModel:
-    provider = WIRE_PROVIDERS.get(wire)
-    if provider is None:
-        raise ReferenceInputError(f"unknown wire shape: {wire!r}")
-    return LLMEndpointModel(
-        endpoint_id="reference-offline",
-        provider=provider,
-        model_id="reference-offline-model",
-        display_name="Reference offline endpoint",
-        wire_shape=wire,
-        base_url="https://offline.invalid/v1",
-        auth_kind="api_key_ref",
-        credential_ref="reference-offline",
-        context_window=200_000,
-        max_output_tokens=8_192,
-        thinking_levels_blob=["off"],
-        default_thinking_level="off",
-        supports_tools=True,
-        supports_streaming=True,
-        supports_vision=False,
-        input_modalities_blob=["text"],
-        output_modalities_blob=["text"],
-        priority=0,
-        enabled=True,
-        capabilities_blob={},
-    )
-
-
 @dataclass
 class _TurnState:
     turn_id: str
     round: int = 0
     status: str = ""
     effects: int = 0
+    pending_effects: dict[str, int] = field(default_factory=dict)
     lease: TurnLease | None = None
     gate_rows: tuple[GateStep, ...] = field(default_factory=tuple)
     failure_kind: str = "unsupported"
@@ -181,7 +155,7 @@ class ReferenceSession:
         self._database.initialize([PalRuntimeSettingModel])
         settings = RuntimeSettingRepository()
         self._model_transport = ScriptedModelTransport(self._streams, self)
-        endpoint = _endpoint_model(arguments.wire)
+        endpoint = _fixture_contract.endpoint_model(arguments.wire)
         self._llm = LLMRuntime(
             EndpointResolver(endpoints=(endpoint,)),
             settings,
@@ -250,9 +224,7 @@ class ReferenceSession:
         history.protect(snapshot)
         # Existing restore normalizes an in-flight resident turn to interrupted;
         # it never resumes that continuation.
-        from pal.runtime_app import _interrupt_active_resident_turns
-
-        prepared = _interrupt_active_resident_turns(snapshot)
+        prepared = interrupt_active_resident_turns(snapshot)
         asyncio.run(
             RuntimeSnapshotCoordinator(self._context.module_registry).restore(prepared)
         )
@@ -589,13 +561,14 @@ class ReferenceSession:
 
     def _perform_restart_cut(self) -> None:
         self._evidence.seal_restart_cut()
+        # Close only the sealed evidence writer before the driver can crash us.
+        self._evidence.abort()
         try:
             publish_restart_ready(self._arguments.evidence_dir, self._arguments.sha256)
         except RestartMarkerError as error:
             raise ReferenceRunError(str(error)) from error
         self._restart_cut_done = True
         self._await_termination()
-        self._evidence.abort()
         raise _Terminated()
 
     def _await_termination(self) -> None:
@@ -718,21 +691,13 @@ class ReferenceSession:
             self._admission_recorded = True
         self._apply_stimuli(self._streams.reach("model_stream_open", self.incarnation))
         self._resident_effect("effect_submitted", "generate")
-        payload = request.payload
-        request_ir = getattr(self._llm, "last_request", None)
-        endpoint = getattr(self._llm, "active_endpoint_id", None)
+        fields = _provider_observation(
+            getattr(self._llm, "last_request", None), request,
+            getattr(self._llm, "active_endpoint_id", None),
+        )
         self._evidence.provider(
             (self._turn.turn_id, None, self._turn.round or None),
-            jsonable(payload),
-            _provider_prefix(payload),
-            jsonable(getattr(request_ir, "tools", ()) or ()),
-            _replay_observation(request_ir, request, endpoint),
-            {
-                "request_id": str(getattr(request, "request_id", "")),
-                "operation": str(getattr(request, "operation", "generate")),
-                "stream": bool(getattr(request, "stream", False)),
-                "wire_shape": str(getattr(getattr(request, "wire_shape", None), "value", "")),
-            },
+            fields["body"], fields["prefix"], fields["tools"], fields["replay"], fields["route"],
         )
 
     def on_model_frames_consumed(self) -> None:
@@ -744,7 +709,14 @@ class ReferenceSession:
         self._resident_effect("effect_completed", "present_update")
 
     def _resident_effect(self, mark: str, effect_kind: str) -> None:
-        self._turn.effects += 1
+        if mark == "effect_submitted":
+            self._turn.effects += 1
+            sequence = self._turn.effects
+            self._turn.pending_effects[effect_kind] = sequence
+            status = "queued"
+        else:
+            sequence = self._turn.pending_effects.pop(effect_kind)
+            status = "ok"
         self._evidence.resident(
             [
                 self._turn.turn_id,
@@ -752,8 +724,8 @@ class ReferenceSession:
                 self._turn.round or None,
                 mark,
                 effect_kind,
-                self._turn.effects,
-                None,
+                sequence,
+                status,
             ]
         )
 
@@ -969,42 +941,6 @@ class ReferenceSession:
             ) from self._fatal
 
 
-def _provider_prefix(payload: Any) -> list[Any]:
-    """Provider-visible stable prefix items of the actual encoded request."""
-    if not isinstance(payload, dict):
-        return []
-    messages = payload.get("messages")
-    if isinstance(messages, (list, tuple)):
-        prefix: list[Any] = []
-        for item in messages:
-            role = item.get("role") if isinstance(item, Mapping) else None
-            if role not in {"system", "developer"}:
-                break
-            prefix.append(jsonable(item))
-        if prefix:
-            return prefix
-    system = payload.get("system")
-    if isinstance(system, str):
-        return [{"type": "text", "text": system}]
-    if isinstance(system, (list, tuple)):
-        return [jsonable(item) for item in system]
-    return []
-
-
-def _replay_observation(request_ir: Any, request: Any, endpoint: Any) -> dict[str, Any]:
-    """The replay inputs the actual request carried, in canonical request order."""
-    messages = tuple(getattr(request_ir, "messages", ()) or ())
-    envelopes = [
-        jsonable(message.replay)
-        for message in messages
-        if getattr(message, "replay", None) is not None
-    ]
-    return {
-        "wire_shape": str(getattr(getattr(request, "wire_shape", None), "value", "")),
-        "endpoint_id": str(endpoint or ""),
-        "replayed_messages": len(envelopes),
-        "envelopes": envelopes,
-    }
 
 
 def _normalize_json(value: Any) -> Any:

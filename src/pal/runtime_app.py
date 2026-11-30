@@ -14,6 +14,7 @@ from pathlib import Path
 from pal.bootstrap import StubRuntimeHandle, compose_runtime
 from pal.channel import ChannelEndpointRepository
 from pal.core.debug_dump import write_runtime_debug_dump
+from pal.core.native_host import NativeCoreHost
 from pal.memory.persistence.checkpoint import (
     RESIDENT_LOGICAL_COROUTINE_ID,
     ResidentCheckpointError,
@@ -22,6 +23,7 @@ from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.persistence.owner import ResidentHistory, ResidentHistoryPromptProvider
 from pal.core.runtime_state import (
     RuntimeSnapshotCoordinator,
+    interrupt_active_resident_turns as _interrupt_active_resident_turns,
     runtime_spec_hash,
 )
 from pal.foundation.log_paths import pal_debug_log_path
@@ -49,7 +51,7 @@ def _ensure_plugin_layout(runtime_root: Path, wizard: WizardService, registratio
     wizard.provision_builtin_plugins(registration)
 
 
-def open_runtime(runtime_root: Path) -> StubRuntimeHandle:
+def open_runtime(runtime_root: Path, *, native_core: bool = False) -> StubRuntimeHandle:
     wizard = WizardService()
     db_path = runtime_root / DEFAULT_DB_FILENAME
     if db_path.exists():
@@ -74,6 +76,7 @@ def open_runtime(runtime_root: Path) -> StubRuntimeHandle:
         wizard=wizard,
         registration=registration,
         database=database,
+        native_core=native_core,
     )
 
 
@@ -109,10 +112,13 @@ class PalRuntimeApp:
         stop_event = asyncio.Event()
         loop = asyncio.get_running_loop()
         debug_signal = getattr(signal, "SIGUSR1", None)
+        startup_settled = False
 
         def request_stop() -> None:
             stop_event.set()
-            if self._shutdown_task is None:
+            # Restore and channel startup own the runtime until they settle.
+            # Do not launch a checkpoint concurrently with a restoring owner.
+            if startup_settled and self._shutdown_task is None:
                 self._shutdown_task = asyncio.create_task(
                     self._checkpoint_for_shutdown_async(),
                     name="pal.shutdown_checkpoint",
@@ -128,22 +134,43 @@ class PalRuntimeApp:
                 loop.add_signal_handler(debug_signal, self._schedule_debug_dump)
             except (NotImplementedError, RuntimeError, ValueError):
                 debug_signal = None
-        await self._restore_checkpoint_async()
-        await self.handle.channel_runtime.start_async()
-        self.handle.core.bind_async_wakeup_sources()
-        publish_catalog = getattr(self.handle.core, "publish_control_catalog_async", None)
-        if callable(publish_catalog):
-            await publish_catalog()
         try:
+            await self._restore_checkpoint_async()
+            if stop_event.is_set():
+                return
+            await self.handle.channel_runtime.start_async()
+            if stop_event.is_set():
+                return
+            native = isinstance(self.handle.core, NativeCoreHost)
+            if not native:
+                self.handle.core.bind_async_wakeup_sources()
+            publish_catalog = getattr(self.handle.core, "publish_control_catalog_async", None)
+            if callable(publish_catalog):
+                await publish_catalog()
             configuration_service = self.handle.configuration_service
             if configuration_service is not None:
                 await configuration_service.start_async()
-            while not stop_event.is_set():
+            if stop_event.is_set():
+                return
+            if native:
+                # The native owner starts reducing immediately when bound;
+                # hold its startup gate until every service is ready.
+                self.handle.core.bind_async_wakeup_sources()
+            startup_settled = True
+            if isinstance(self.handle.core, NativeCoreHost):
+                unsubscribe = self.handle.core.bridge.subscribe_view(self._mark_loop_tick)
                 self._mark_loop_tick()
-                processed = await self.handle.core.run_until_idle_async(max_iterations=128)
-                self.last_processed_count = len(processed)
-                if not processed:
-                    await self._wait_for_runtime_wakeup(stop_event)
+                try:
+                    await stop_event.wait()
+                finally:
+                    unsubscribe()
+            else:
+                while not stop_event.is_set():
+                    self._mark_loop_tick()
+                    processed = await self.handle.core.run_until_idle_async(max_iterations=128)
+                    self.last_processed_count = len(processed)
+                    if not processed:
+                        await self._wait_for_runtime_wakeup(stop_event)
         finally:
             for sig in (signal.SIGINT, signal.SIGTERM):
                 with contextlib.suppress(RuntimeError, ValueError):
@@ -198,6 +225,9 @@ class PalRuntimeApp:
 
     async def _checkpoint_for_shutdown_async(self) -> None:
         core = self.handle.core
+        if isinstance(core, NativeCoreHost):
+            await self._checkpoint_native_shutdown_async(core)
+            return
         core.state.scheduler.set_barrier("quiescing:shutdown", True)
         try:
             from pal.core.btw import cancel_btw
@@ -231,6 +261,28 @@ class PalRuntimeApp:
                     "error": self.last_checkpoint_error,
                 }
             )
+
+    async def _checkpoint_native_shutdown_async(self, core: NativeCoreHost) -> None:
+        core.begin_shutdown()
+        try:
+            await core.control_runtime.cancel_context_change(reason="process_shutdown")
+            await core.wait_effects_drained()
+            # Resident turns are joined before service owners quiesce. A
+            # maintenance owner must finish its own work and relinquish its
+            # exact native hold before the joined resident can checkpoint.
+            await self.handle.quiesce_async()
+            report = await core.close_async()
+            if not report["clean"]:
+                core.state.diagnostics.append({"kind": "native.resident.drain_incomplete", "report": report})
+            await core.context.execution_runtime.prepare_shutdown_async()
+            await self._publish_checkpoint_async()
+            self.last_checkpoint_status = "l1_saved"
+            self.last_checkpoint_error = ""
+        except Exception as exc:
+            self.last_checkpoint_status = "save_failed"
+            self.last_checkpoint_error = f"{type(exc).__name__}: {exc}"
+            logging.getLogger(__name__).exception("Native resident checkpoint save failed")
+            core.state.diagnostics.append({"kind": "resident.checkpoint.save_failed", "error": self.last_checkpoint_error})
 
     async def _publish_checkpoint_async(self) -> None:
         if self.history.tasks:
@@ -338,32 +390,5 @@ class PalRuntimeApp:
         return Path(self.handle.registration.runtime.runtime_root)
 
 
-def build_runtime_app(runtime_root: Path) -> PalRuntimeApp:
-    return PalRuntimeApp(handle=open_runtime(runtime_root))
-
-
-def _interrupt_active_resident_turns(snapshot: dict[str, object]) -> dict[str, object]:
-    """Resident checkpoints restore context, never an in-flight continuation."""
-
-    prepared = deepcopy(snapshot)
-    modules = prepared.get("modules")
-    if not isinstance(modules, dict):
-        return prepared
-    memory = modules.get("memory")
-    if not isinstance(memory, dict):
-        return prepared
-    payload = memory.get("payload")
-    if not isinstance(payload, dict):
-        return prepared
-    turns = payload.get("l1_turns")
-    if not isinstance(turns, list):
-        return prepared
-    for raw_turn in turns:
-        if not isinstance(raw_turn, dict) or raw_turn.get("state") != "active":
-            continue
-        raw_turn["state"] = "interrupted"
-        metadata = raw_turn.get("metadata")
-        normalized_metadata = dict(metadata) if isinstance(metadata, dict) else {}
-        normalized_metadata["interrupt_reason"] = "resident process restart"
-        raw_turn["metadata"] = normalized_metadata
-    return prepared
+def build_runtime_app(runtime_root: Path, *, native_core: bool = False) -> PalRuntimeApp:
+    return PalRuntimeApp(handle=open_runtime(runtime_root, native_core=native_core))

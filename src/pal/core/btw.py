@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import uuid4
 
 from pal.control.contracts import ControlAction
 from pal.core.main_context import MainContext
+from pal.foundation import EventEnvelope
 from pal.core.agent_turn_runtime import AgentTurnRuntime
 from pal.core.core_events import TURN_END, TURN_START
 from pal.core.turn_executor import TurnExecutor
@@ -23,7 +24,7 @@ from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.prompt_context import prompt_date_pin
 from pal.memory.effort_pin import pinned_think_levels
 from pal.shared.prompt_dates import today_for_timezone
-from pal.shared import EventKind, LLMFinishReason, LLMPreflightStatus, RuntimeStatus
+from pal.shared import EventKind, LLMFinishReason, LLMPreflightStatus, RuntimeStatus, TurnDeliveryBinding
 from pal.shared.ports import PortRegistry
 
 
@@ -96,81 +97,104 @@ class BtwTurnExecutor(TurnExecutor):
             )
 
 
+@dataclass
+class BtwServices:
+    turn_id: str
+    event: EventEnvelope
+    binding: TurnDeliveryBinding
+    settings: dict[str, Any]
+    endpoint_id: str | None
+    model_id: str | None
+    max_output_tokens: int
+    memory: Any
+    context: MainContext
+    execution: Any
+    snapshots: Any
+    llm: Any
+    runtime: AgentTurnRuntime
+
+
+def prepare_btw_services(core: Any, action: ControlAction) -> BtwServices:
+    """Borrow the same read-only business context for either scheduler."""
+    turn_id = "btw:" + str(action.args.get("input_id") or uuid4().hex)
+    envelope = core._route_to_channel_envelope(action.route)
+    if envelope is None or envelope.opening_delivery_binding is None or action.route is None:
+        raise ValueError("A side question requires a reply route")
+    event = replace(
+        envelope.event, event_id=turn_id, event_kind=EventKind.USER_MESSAGE,
+        payload=LLMMessageIR(
+            role=MessageRole.USER,
+            parts=(TextPartIR(BTW_INSTRUCTION + "\n\nUser question:\n" + str(action.args["text"])),),
+            message_id=turn_id, semantic_kind="user_request",
+        ),
+    )
+    source = core.context.require_port("memory:memory")
+    memory = source.borrow_context()
+    ports = PortRegistry(dict(core.context.port_registry))
+    ports.pop(RESIDENT_HISTORY.name, None)
+    ports["memory:memory"] = memory
+    context = MainContext(execution_runtime=core.context.execution_runtime.fork_transient(),
+        port_registry=ports, prompt_fragment_registry=core.context.prompt_fragment_registry,
+        module_registry=core.context.module_registry)
+    execution = context.execution_runtime
+    snapshots = execution.result_snapshots
+    llm = core.context.require_port("llm:llm")
+    try:
+        snapshots.bind_history(memory.history)
+        main = core.active_main_turn_context()
+        settings = deepcopy(main.turn_settings_snapshot) if main is not None else core.snapshot_turn_settings()
+        facts = llm.metadata()
+        endpoint_id = (main.preferred_llm_endpoint_id if main is not None else None) or facts.endpoint_id
+        model_id = (main.preferred_llm_model_id if main is not None else None) or facts.model_id
+        settings["think_levels"] = pinned_think_levels(
+            memory, llm.metadata(preferred_endpoint_id=endpoint_id).to_payload(),
+            settings.get("think_levels") or {})
+        # Retain the captured generation's immutable schemas; deepcopy would
+        # try to mutate frozen tool definitions.
+        tools = core.turn_executor._build_llm_tool_contracts()
+        runtime = AgentTurnRuntime.build(
+            context=context, config=core.config,
+            debug_log_prompt=lambda *_: None, debug_log_outcome=lambda *_: None,
+            debug_log_reply=lambda *_: None, build_llm_tool_contracts=lambda: tools,
+            handle_failure_async=None, render_failure_feedback_text=lambda value: str(value),
+            should_enter_failure_flow_for_tool_result=lambda _: False,
+            handle_llm_provider_errors=False, executor_type=BtwTurnExecutor,
+        )
+        runtime.executor._scope_id = turn_id
+        pin = prompt_date_pin(source)
+        runtime.executor.borrowed_prompt_date = pin["date"] if pin else today_for_timezone("UTC")
+        output_budget = core.resolve_turn_output_budget(preferred_endpoint_id=endpoint_id)
+    except BaseException:
+        try:
+            llm.release_context(turn_id)
+        finally:
+            execution.unbind_result_history(memory)
+        raise
+    return BtwServices(turn_id, event, envelope.opening_delivery_binding, settings, endpoint_id,
+        model_id, output_budget, memory, context, execution, snapshots, llm, runtime)
+
+
 class BtwTurn:
-    """One resident-session side slot; cleanup also covers pre-start cancellation."""
+    """One legacy resident-session side slot; cleanup covers pre-start cancellation."""
 
     def __init__(self, core: Any, action: ControlAction) -> None:
         self.core = core
         self.action = action
-        self.turn_id = "btw:" + str(action.args.get("input_id") or uuid4().hex)
-        envelope = core._route_to_channel_envelope(action.route)
-        if envelope is None:
-            raise ValueError("A side question requires a reply route")
-        event = replace(
-            envelope.event, event_id=self.turn_id, event_kind=EventKind.USER_MESSAGE,
-            payload=LLMMessageIR(
-                role=MessageRole.USER,
-                parts=(TextPartIR(BTW_INSTRUCTION + "\n\nUser question:\n" + str(action.args["text"])),),
-                message_id=self.turn_id, semantic_kind="user_request",
-            ),
+        services = prepare_btw_services(core, action)
+        self.turn_id = services.turn_id
+        self.memory, self.context = services.memory, services.context
+        self.execution, self.snapshots, self.llm = services.execution, services.snapshots, services.llm
+        self.runtime = services.runtime
+        self.continuation = TurnContinuation(
+            turn_id=self.turn_id, opening_event=services.event, delivery_binding=services.binding,
+            correlation_id=action.route.correlation_id or self.turn_id,
+            control_scope_key=action.route.control_scope_key,
+            program=channel_turn_program(services.event, core_mode=core.state.mode,
+                max_output_tokens=services.max_output_tokens),
+            turn_settings_snapshot=services.settings,
+            preferred_llm_endpoint_id=services.endpoint_id,
+            preferred_llm_model_id=services.model_id,
         )
-        source = core.context.require_port("memory:memory")
-        # L can end in a closed prefix of the currently active main turn.
-        # Its captured immutable messages become settled only in this branch.
-        self.memory = source.borrow_context()
-        ports = PortRegistry(dict(core.context.port_registry))
-        ports.pop(RESIDENT_HISTORY.name, None)
-        ports["memory:memory"] = self.memory
-        self.context = MainContext(execution_runtime=core.context.execution_runtime.fork_transient(),
-            port_registry=ports, prompt_fragment_registry=core.context.prompt_fragment_registry,
-            module_registry=core.context.module_registry)
-        self.execution = self.context.execution_runtime
-        self.snapshots = self.execution.result_snapshots
-        self.llm = core.context.require_port("llm:llm")
-        try:
-            self.snapshots.bind_history(self.memory.history)
-            main = core.state.active_turns.get(core.state.active_turn_id)
-            settings = (deepcopy(main.turn_settings_snapshot) if main is not None
-                        else core.turn_manager._build_turn_settings_snapshot())
-            facts = self.llm.metadata()
-            endpoint_id = (main.preferred_llm_endpoint_id if main is not None else None) or facts.endpoint_id
-            model_id = (main.preferred_llm_model_id if main is not None else None) or facts.model_id
-            settings["think_levels"] = pinned_think_levels(
-                self.memory, self.llm.metadata(preferred_endpoint_id=endpoint_id).to_payload(),
-                settings.get("think_levels") or {})
-            # ToolSurface returns fresh contract dictionaries backed by the
-            # captured generation's immutable schemas. Retain those schemas;
-            # deepcopy tries to mutate their frozen dict/list implementations.
-            tools = core.turn_executor._build_llm_tool_contracts()
-            self.runtime = AgentTurnRuntime.build(
-                context=self.context, config=core.config,
-                debug_log_prompt=lambda *_: None, debug_log_outcome=lambda *_: None,
-                debug_log_reply=lambda *_: None, build_llm_tool_contracts=lambda: tools,
-                handle_failure_async=None, render_failure_feedback_text=lambda value: str(value),
-                should_enter_failure_flow_for_tool_result=lambda _: False,
-                handle_llm_provider_errors=False, executor_type=BtwTurnExecutor,
-            )
-            self.runtime.executor._scope_id = self.turn_id
-            pin = prompt_date_pin(source)
-            self.runtime.executor.borrowed_prompt_date = pin["date"] if pin else today_for_timezone("UTC")
-            self.continuation = TurnContinuation(
-                turn_id=self.turn_id, opening_event=event,
-                delivery_binding=envelope.opening_delivery_binding,
-                correlation_id=action.route.correlation_id or self.turn_id,
-                control_scope_key=action.route.control_scope_key,
-                program=channel_turn_program(event, core_mode=core.state.mode,
-                    max_output_tokens=core.turn_manager._resolve_max_output_tokens(
-                        preferred_endpoint_id=endpoint_id)),
-                turn_settings_snapshot=settings,
-                preferred_llm_endpoint_id=endpoint_id,
-                preferred_llm_model_id=model_id,
-            )
-        except BaseException:
-            try:
-                self.llm.release_context(self.turn_id)
-            finally:
-                self.execution.unbind_result_history(self.memory)
-            raise
         self.task: asyncio.Task | None = None
 
     def start(self) -> None:

@@ -7,43 +7,16 @@ run on a worker thread while the resident observes on its own thread.
 """
 from __future__ import annotations
 
-import base64
-import dataclasses
-import enum
 import threading
-from collections.abc import Mapping, Sequence
-from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 JSON = Any
 
 
-def jsonable(value: Any) -> JSON:
-    """Convert one observed production value to the writer's JSON vocabulary."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, (bytes, bytearray)):
-        return {"bytes": base64.b64encode(bytes(value)).decode("ascii")}
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, enum.Enum):
-        return value.value
-    if isinstance(value, Mapping):
-        return {str(key): jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [jsonable(item) for item in value]
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {
-            field.name: jsonable(getattr(value, field.name))
-            for field in dataclasses.fields(value)
-        }
-    if hasattr(value, "model_dump"):
-        try:
-            return jsonable(value.model_dump(mode="json"))
-        except Exception:
-            pass
-    return repr(value)
+from reference_dependency import load_dependency
 
+jsonable = load_dependency("pal_native_provider_observation").jsonable
 
 class EvidenceSession:
     """Thread-safe wrapper that also tracks the causal id of each observation."""

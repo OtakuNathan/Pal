@@ -5,7 +5,7 @@ import asyncio
 from copy import deepcopy
 import threading
 
-from pal.control.runtime_contracts import CORE_CONTROL
+from pal.control.runtime_contracts import CORE_CONTROL, BackgroundObservation
 from pal.core.scheduling import ResidentTurnKind
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_report
@@ -18,31 +18,24 @@ EVENT = "packages.job.completed"
 MODULE = "packages.completions"
 
 
-def completion_program(event, *, core_mode, max_output_tokens):
-    from pal.core.turns import L1CommitPayload, MailboxReplyEffect, agent_turn_program
-    from pal.memory import L1MessageKind, L1TranscriptMessage
-    from pal.shared import PromptAssemblyContext
-
-    def commit(final_reply, observations, replies):
-        return L1CommitPayload(turn_id=event.event_id, tool_observations=list(observations), transcript=[
-            L1TranscriptMessage(role="user", content=event.payload.text, kind=L1MessageKind.RUNTIME_CONTEXT_ARTIFACT),
-            *[L1TranscriptMessage(role="assistant", content=text, kind=L1MessageKind.ASSISTANT_REPLY)
-              for text in (replies or [final_reply]) if text],
-        ])
-
-    return (yield from agent_turn_program(
-        turn_id=event.event_id,
-        build_assembly_context=lambda frame: PromptAssemblyContext(
-            event=event, core_mode=core_mode,
-            metadata={"retry_note": frame.retry_note} if frame.retry_note else {}),
-        render_final_text=lambda outcome: str(outcome.text or "") if outcome else "",
-        build_commit_payload=commit, max_output_tokens=max_output_tokens,
-        emit_mid_text=lambda text: MailboxReplyEffect(text=text, terminal=False, stream_companion=True),
-        emit_final_text=lambda text: MailboxReplyEffect(text=text),
-    ))
+def completion_observation(job_id: str, state: dict, opening_turn: str) -> EventEnvelope:
+    """Build the business observation independently of the resident's scheduler."""
+    identity = f"package:{job_id}:completed"
+    text = (
+        "<runtime_context_update>Background package operation completed. This is an observation, "
+        "not a new user request. Continue unfinished work from the initiating task within its existing "
+        "authorization. Do not repeat the operation. Inspect the actual activation result; "
+        "completion alone does not mean activation succeeded.</runtime_context_update>\n"
+        + render_structured_for_llm(state)
+    )
+    message = LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR(text),),
+                          message_id=identity, semantic_kind="runtime_context_artifact",
+                          metadata={"opening_turn_id": opening_turn})
+    return EventEnvelope(event_kind=EVENT, source_kind="packages", payload=message, event_id=identity)
 
 
 class PackageCompletionSource:
+    may_emit_user_input = False
     source_id = MODULE
 
     def __init__(self, context):
@@ -56,6 +49,7 @@ class PackageCompletionSource:
         self.deliveries = {}
         self.started = set()
         self.tasks = set()
+        self._cancel_requests = {}
         self.lock = threading.Lock()
         self.closed = False
         self.registered = False
@@ -149,11 +143,13 @@ class PackageCompletionSource:
             self.claimed.add(job_id)
         return [EventEnvelope(event_kind=EVENT, source_kind="packages", payload=job_id)]
 
+    def drain_bounded(self, context, *, limit: int):
+        return self.drain(context) if limit > 0 else []
+
     def can_handle(self, event_kind):
         return event_kind == EVENT
 
     async def handle(self, event, context):
-        from pal.core.turns import TurnContinuation
         host = self.host.current
         job_id = event.payload
         with self.lock:
@@ -164,59 +160,54 @@ class PackageCompletionSource:
                 return []
             state, binding, opening_turn = self.pending[job_id]
             self.started.add(job_id)
-        identity = f"package:{job_id}:completed"
-        text = (
-            "<runtime_context_update>Background package operation completed. This is an observation, "
-            "not a new user request. Continue unfinished work from the initiating task within its existing "
-            "authorization. Do not repeat the operation. Inspect the actual activation result; "
-            "completion alone does not mean activation succeeded.</runtime_context_update>\n"
-            + render_structured_for_llm(state)
-        )
-        message = LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR(text),),
-                              message_id=identity, semantic_kind="runtime_context_artifact",
-                              metadata={"opening_turn_id": opening_turn})
-        opening = EventEnvelope(event_kind=EVENT, source_kind="packages", payload=message, event_id=identity)
-        continuation = TurnContinuation(turn_id=identity, opening_event=opening, delivery_binding=binding,
-            program=completion_program(opening, **host.turn_execution_options()), correlation_id=opening_turn)
-        # Admission and task registration are synchronous on the owner loop.
-        # User input can win admission before dispatch without consuming the job.
+        opening = completion_observation(job_id, state, opening_turn)
+        # An observation is not a reserved turn. The resident (Python or native)
+        # makes the admission decision and owns execution and joined teardown.
         try:
-            task = host.start_background_turn(
-                continuation, lambda: self._run(job_id, continuation), owner=None,
-                kind=ResidentTurnKind.BACKGROUND)
+            run = await host.offer_background_observation(
+                BackgroundObservation(opening, binding, opening_turn), owner=None)
         except BaseException:
             with self.lock:
                 self.started.discard(job_id)
                 self.claimed.discard(job_id)
             raise
-        if task is None:
+        if run is None:
             with self.lock:
                 self.started.discard(job_id)
                 self.claimed.discard(job_id)
             return []
-        self.tasks.add(task)
-        task.add_done_callback(lambda finished: self._on_task_done(job_id, finished))
+        completion = run.completion
+        with self.lock:
+            self.tasks.add(completion)
+            self._cancel_requests[completion] = run.request_cancel
+            closed = self.closed
+        completion.add_done_callback(lambda finished: self._on_task_done(job_id, finished))
+        if closed:
+            # Native admission may have crossed while this source was closing.
+            # Request stop, but keep the completion until the resident joins it.
+            run.request_cancel()
         return []
-
-    async def _run(self, job_id, continuation):
-        host = self.host.current
-        try:
-            await host.run_turn(continuation)
-            return "success"
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            host.record_diagnostic(EVENT + ".failed", {"job_id": job_id, "error": exception_report(exc)})
-            return "failed"
 
     def _on_task_done(self, job_id, task):
         # This also runs when cancellation precedes the coroutine's first step.
-        self.tasks.discard(task)
         with self.lock:
+            self.tasks.discard(task)
+            self._cancel_requests.pop(task, None)
             self.pending.pop(job_id, None)
             self.claimed.discard(job_id)
             self.started.discard(job_id)
-        self.host.current.notify_ready()
+        host = self.host.optional
+        if host is None:
+            return
+        if not task.cancelled():
+            try:
+                result = task.result()
+            except Exception as error:
+                host.record_diagnostic(EVENT + ".failed", {"job_id": job_id, "error": exception_report(error)})
+            else:
+                if result.status == "failed":
+                    host.record_diagnostic(EVENT + ".failed", {"job_id": job_id, "error": result.diagnostic})
+        host.notify_ready()
 
     def close(self):
         with self.lock:
@@ -224,6 +215,7 @@ class PackageCompletionSource:
             self.pending.clear()
             self.claimed.clear()
             self.deliveries.clear()
+            cancellations = tuple(self._cancel_requests.items())
         if self.registered:
             self.context.event_source_registry.detach_module(MODULE, expected_sources=(self,))
             self.context.event_handler_registry.detach_module(MODULE)
@@ -233,8 +225,8 @@ class PackageCompletionSource:
             owner_loop = asyncio.get_running_loop()
         except RuntimeError:
             owner_loop = None
-        for task in tuple(self.tasks):
+        for task, request_cancel in cancellations:
             if task.get_loop() is owner_loop:
-                task.cancel()
+                request_cancel()
             else:
-                task.get_loop().call_soon_threadsafe(task.cancel)
+                task.get_loop().call_soon_threadsafe(request_cancel)

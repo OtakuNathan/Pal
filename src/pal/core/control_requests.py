@@ -1,30 +1,28 @@
 """Pending controls own independent expiry events, never a main-loop scan."""
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
 
+from pal.control.contracts import ControlDelivery
 from pal.core.contracts import ControlScopeState, PendingControlRequest
-from pal.shared.timers import TimerHandlePort
-
-if TYPE_CHECKING:
-    from pal.core.runtime import PalCore
+from pal.shared.timers import TimerHandlePort, TimerScopePort
 
 
 class ControlRequests:
-    def __init__(self, core: PalCore) -> None:
-        self._core = core
-        self._timers = core.main_loop.timers.open_scope()
+    def __init__(self, scopes: dict[str, ControlScopeState], timers: TimerScopePort,
+                 deliver: Callable[[ControlDelivery], Awaitable[bool]]) -> None:
+        self._scopes = scopes
+        self._timers = timers
+        self._deliver = deliver
         self._expirations: dict[tuple[str, str], TimerHandlePort] = {}
 
     def get(self, scope: str, kind: str) -> PendingControlRequest | None:
-        state = self._core.state.control_scopes.get(scope)
+        state = self._scopes.get(scope)
         return state.pending_requests.get(kind) if state is not None else None
 
     def put(self, request: PendingControlRequest) -> None:
         self.remove(request.control_scope_key, request.request_kind)
-        state = self._core.state.control_scopes.setdefault(request.control_scope_key, ControlScopeState())
-        state.pending_requests[request.request_kind] = request
         if not request.executing:
             key = (request.control_scope_key, request.request_kind)
 
@@ -33,12 +31,15 @@ class ControlRequests:
 
             self._expirations[key] = self._timers.schedule(
                 (request.expires_at - datetime.now(timezone.utc)).total_seconds(), expire)
+        # A refused timer admission cannot publish a request that never expires.
+        state = self._scopes.setdefault(request.control_scope_key, ControlScopeState())
+        state.pending_requests[request.request_kind] = request
 
     def remove(self, scope: str, kind: str) -> PendingControlRequest | None:
         timer = self._expirations.pop((scope, kind), None)
         if timer is not None:
             timer.cancel()
-        state = self._core.state.control_scopes.get(scope)
+        state = self._scopes.get(scope)
         return state.pending_requests.pop(kind, None) if state is not None else None
 
     def is_current(self, request: PendingControlRequest) -> bool:
@@ -53,10 +54,10 @@ class ControlRequests:
         if self.is_current(request) and not request.executing:
             self.remove(request.control_scope_key, request.request_kind)
             if request.expired_delivery is not None:
-                await self._core.control_runtime.deliver(request.expired_delivery)
+                await self._deliver(request.expired_delivery)
 
     def invalidate_context(self) -> None:
-        for scope in self._core.state.control_scopes.values():
+        for scope in self._scopes.values():
             for request in tuple(scope.pending_requests.values()):
                 if request.context_sensitive:
                     self.remove(request.control_scope_key, request.request_kind)

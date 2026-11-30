@@ -1,0 +1,11 @@
+// Export side of the pinned Portal binding: the fixture rendezvous the Python session
+// calls back into.
+//
+// pal_native_edge.py declares ``GatePort`` as a protocol with
+// ``arrive(gate: str) -> bool``. Portal has no truthiness fallback, so the boundary
+// declares the exact Python bool and the adapter supplies a real callable; every call
+// runs on the interpreter thread the adapter owns.
+
+BEGIN_CALLABLE_GROUP(gate_arrive)
+    DECL_CALLABLE(bool, const std::string&)
+END_CALLABLE_GROUP

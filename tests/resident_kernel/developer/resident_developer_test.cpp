@@ -6,12 +6,14 @@
 
 #include "pal_native/resident.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -22,7 +24,7 @@ namespace {
 using namespace pal::native_v1;
 using namespace std::chrono_literals;
 
-using PreflightResult = std::variant<Prepared, NeedsCompaction>;
+using PreflightResult = Preflight::Result;
 using AcceptResult = std::variant<Batch, Answer>;
 
 int failures = 0;
@@ -70,6 +72,24 @@ struct Recorder final : Observer {
 private:
     mutable std::mutex mu_;
     std::vector<Trace> traces;
+};
+
+struct BackgroundReceipts {
+    void record(BackgroundReceipt receipt) {
+        std::lock_guard<std::mutex> lock{mu};
+        receipts.push_back(std::move(receipt));
+    }
+    BackgroundOffer offer(std::string id, std::uint64_t ref) {
+        return {{std::move(id), ref}, [this](BackgroundReceipt receipt) {
+            record(std::move(receipt));
+        }};
+    }
+    std::vector<BackgroundReceipt> copy() {
+        std::lock_guard<std::mutex> lock{mu};
+        return receipts;
+    }
+    std::mutex mu;
+    std::vector<BackgroundReceipt> receipts;
 };
 
 struct Port final : EffectPort {
@@ -927,6 +947,327 @@ void test_open_rejection_rolls_back() {
     CHECK(drain.unresolved.empty());
 }
 
+void test_background_runs_on_same_lease_and_does_not_fold_waiting_users() {
+    Port port;
+    Recorder recorder;
+    BackgroundReceipts receipts;
+    Resident resident{Limits{8, 8, 4}, port, recorder};
+    CHECK(resident.post(receipts.offer("", 5)) == Enqueue::invalid);
+    CHECK(resident.post(receipts.offer("background", 0)) == Enqueue::invalid);
+    CHECK(receipts.copy().empty());
+    CHECK(resident.post(receipts.offer("background", 51)) == Enqueue::queued);
+    TAKE(port, OpenBackground, open);
+    CHECK(open.input.opening.turn_id == "background");
+    CHECK(open.input.opening.reference == 51);
+    CHECK(open.ticket.owner.kind == TurnKind::background);
+    CHECK(receipts.copy().size() == 1);
+    CHECK(std::holds_alternative<BackgroundAdmitted>(receipts.copy().front()));
+    CHECK(resident.post(UserInput{"user", "hello", "binding"}) == Enqueue::queued);
+    CHECK(wait_until([&] { return resident.snapshot().pending_users == 1; }));
+    if (open.finish) open.finish(Terminal<OpenBackground>{Point{Persistence::saved}});
+    TAKE(port, Preflight, first_preflight);
+    if (first_preflight.finish) first_preflight.finish(PreflightResult{Prepared{}});
+    TAKE(port, Generate, first_generate);
+    if (first_generate.finish) first_generate.finish(Terminal<Generate>{DraftRef{1}});
+    TAKE(port, Accept, first_accept);
+    if (first_accept.finish) first_accept.finish(AcceptResult{Batch{BatchRef{2}, {CallId{"call"}}, std::monostate{}}});
+    TAKE(port, Invoke, invoke);
+    if (invoke.finish) invoke.finish(Terminal<Invoke>{RecordedResult{CallId{"call"}, true}});
+    TAKE(port, SealRound, seal);
+    if (seal.finish) seal.finish(Terminal<SealRound>{Point{Persistence::saved}});
+    TAKE(port, Preflight, second_preflight);
+    if (second_preflight.finish) second_preflight.finish(PreflightResult{Prepared{}});
+    // A background completion cannot absorb the waiting chat at a safe point.
+    TAKE(port, Generate, second_generate);
+    if (second_generate.finish) second_generate.finish(Terminal<Generate>{DraftRef{3}});
+    TAKE(port, Accept, second_accept);
+    if (second_accept.finish) second_accept.finish(AcceptResult{Answer{TextRef{4}}});
+    TAKE(port, SealRound, answer_seal);
+    if (answer_seal.finish) answer_seal.finish(Terminal<SealRound>{Point{Persistence::saved}});
+    TAKE(port, Reply, reply);
+    if (reply.finish) reply.finish(Terminal<Reply>{OutboxAccepted{"reply"}});
+    TAKE(port, CloseTurn, close);
+    CHECK(receipts.copy().size() == 1);
+    CHECK(close.ticket.owner.generation == open.ticket.owner.generation);
+    if (close.finish) close.finish(CloseReceipt{MemoryClosed{}, ClosePoint::saved, std::nullopt});
+    TAKE(port, Open, user_open);
+    auto result = receipts.copy();
+    CHECK(result.size() == 2);
+    if (result.size() == 2) {
+        auto const* ended = std::get_if<BackgroundEnded>(&result[1]);
+        CHECK(ended && ended->owner.generation == open.ticket.owner.generation);
+        CHECK(ended && ended->exit == ExitKind::completed && ended->close
+            && ended->close->memory == MemoryStatus::closed && ended->close->checkpoint == ClosePoint::saved);
+    }
+    CHECK(user_open.ticket.owner.kind == TurnKind::chat);
+    CHECK(user_open.input.opening.message_id == "user");
+    CHECK(user_open.ticket.owner.generation > open.ticket.owner.generation);
+    if (user_open.finish) user_open.finish(Terminal<Open>{Point{Persistence::saved}});
+    TAKE(port, Preflight, user_preflight);
+    std::thread stopper{[&] { (void)resident.stop_and_join(); }};
+    CHECK(wait_until([&] { return port.cancel_count() == 1; }));
+    if (user_preflight.finish) user_preflight.finish(Terminal<Preflight>{Fault{FaultKind::cancelled, Extent::not_applied, "stop"}});
+    TAKE(port, CloseTurn, user_close);
+    if (user_close.finish) user_close.finish(CloseReceipt{MemoryClosed{}, ClosePoint::saved, std::nullopt});
+    stopper.join();
+    CHECK(submitted_ops(recorder, TraceOp::interject) == 0);
+    CHECK(receipts.copy().size() == 2);
+}
+
+void test_background_offer_denied_by_queued_user_and_shutdown_returns_transferred_offer() {
+    Port port;
+    Recorder recorder;
+    BackgroundReceipts held, refused;
+    Resident resident{Limits{8, 8, 4}, port, recorder};
+    CHECK(resident.post(Barrier{"hold", true}) == Enqueue::queued);
+    CHECK(wait_until([&] { return resident.snapshot().barriers.count("hold") != 0; }));
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool arrived = false, released = false;
+    auto block_offer = [&] {
+        return BackgroundOffer{{"held", 1}, [&](BackgroundReceipt receipt) {
+            held.record(std::move(receipt));
+            // Test-only deterministic pause of the owner before the queued
+            // events are reduced; real receipt sinks must never block.
+            std::unique_lock lock{gate_mutex};
+            arrived = true;
+            gate_cv.notify_all();
+            gate_cv.wait(lock, [&] { return released; });
+        }};
+    };
+    CHECK(resident.post(block_offer()) == Enqueue::queued);
+    {
+        std::unique_lock lock{gate_mutex};
+        CHECK(gate_cv.wait_for(lock, 2s, [&] { return arrived; }));
+    }
+    CHECK(resident.post(Barrier{"hold", false}) == Enqueue::queued);
+    CHECK(resident.post(refused.offer("background", 2)) == Enqueue::queued);
+    CHECK(resident.post(UserInput{"user", "hello", "binding"}) == Enqueue::queued);
+    {
+        std::lock_guard lock{gate_mutex};
+        released = true;
+    }
+    gate_cv.notify_all();
+    TAKE(port, Open, user_open);
+    auto result = refused.copy();
+    CHECK(result.size() == 1);
+    if (!result.empty()) {
+        auto const* denial = std::get_if<BackgroundRefused>(&result.front());
+        auto const* reason = denial ? std::get_if<Admission>(&denial->reason) : nullptr;
+        CHECK(reason && *reason == Admission::user_priority);
+    }
+    CHECK(refused_with(recorder, Admission::user_priority));
+    // Hold a second queued offer until shutdown begins, then require its
+    // typed refusal rather than silent loss of ownership.
+    {
+        std::lock_guard lock{gate_mutex};
+        arrived = released = false;
+    }
+    CHECK(resident.post(block_offer()) == Enqueue::queued);
+    {
+        std::unique_lock lock{gate_mutex};
+        CHECK(gate_cv.wait_for(lock, 2s, [&] { return arrived; }));
+    }
+    BackgroundReceipts closing;
+    CHECK(resident.post(closing.offer("closing", 3)) == Enqueue::queued);
+    std::thread stopper{[&] { (void)resident.stop_and_join(); }};
+    CHECK(wait_until([&] { return resident.post(Barrier{"probe", true}) == Enqueue::closed; }));
+    {
+        std::lock_guard lock{gate_mutex};
+        released = true;
+    }
+    gate_cv.notify_all();
+    CHECK(wait_until([&] { return closing.copy().size() == 1; }));
+    auto closed = closing.copy();
+    if (!closed.empty()) {
+        auto const* denial = std::get_if<BackgroundRefused>(&closed.front());
+        auto const* reason = denial ? std::get_if<BackgroundUnavailable>(&denial->reason) : nullptr;
+        CHECK(reason && *reason == BackgroundUnavailable::closing);
+    }
+    if (user_open.finish) user_open.finish(Terminal<Open>{Point{Persistence::saved}});
+    TAKE(port, CloseTurn, close);
+    if (close.finish) close.finish(CloseReceipt{MemoryClosed{}, ClosePoint::saved, std::nullopt});
+    stopper.join();
+    CHECK(closing.copy().size() == 1);
+}
+
+void test_background_open_rejection_returns_joined_abort() {
+    Port port;
+    port.reject = Enqueue::full;
+    Recorder recorder;
+    BackgroundReceipts receipts;
+    Resident resident{Limits{8, 8, 4}, port, recorder};
+    CHECK(resident.post(receipts.offer("background", 1)) == Enqueue::queued);
+    CHECK(wait_until([&] { return receipts.copy().size() == 2; }));
+    auto result = receipts.copy();
+    if (result.size() == 2) {
+        auto const* ended = std::get_if<BackgroundEnded>(&result[1]);
+        CHECK(ended && ended->exit == ExitKind::aborted && !ended->close);
+    }
+    CHECK(resident.stop_and_join().clean);
+}
+
+void test_background_stale_reference_does_not_close_unopened_l1() {
+    Port port;
+    Recorder recorder;
+    BackgroundReceipts receipts;
+    Resident resident{Limits{8, 8, 4}, port, recorder};
+    CHECK(resident.post(receipts.offer("background", 1)) == Enqueue::queued);
+    TAKE(port, OpenBackground, open);
+    if (open.finish) open.finish(Fault{FaultKind::stale, Extent::not_applied, "consumed reference"});
+    CHECK(wait_until([&] { return receipts.copy().size() == 2; }));
+    auto const result = receipts.copy();
+    if (result.size() == 2) {
+        auto const* ended = std::get_if<BackgroundEnded>(&result[1]);
+        CHECK(ended && ended->exit == ExitKind::aborted && !ended->close);
+    }
+    CHECK(resident.stop_and_join().clean);
+}
+
+struct OwnerPort final : OwnerWorkPort {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<OwnerWork> pending;
+    std::vector<std::uint64_t> events_discarded, timers_discarded;
+    Enqueue submit_owner_work(OwnerWork work) noexcept override {
+        std::lock_guard lock{mutex};
+        pending.push_back(std::move(work));
+        changed.notify_all();
+        return Enqueue::queued;
+    }
+    void discard_owner_event(OwnerEventRef event) noexcept override {
+        std::lock_guard lock{mutex};
+        events_discarded.push_back(event.reference);
+        changed.notify_all();
+    }
+    void discard_timer_callback(std::uint64_t reference) noexcept override {
+        std::lock_guard lock{mutex};
+        timers_discarded.push_back(reference);
+        changed.notify_all();
+    }
+    std::optional<OwnerWork> take() {
+        std::unique_lock lock{mutex};
+        if (!changed.wait_for(lock, 2s, [&] { return !pending.empty(); })) return std::nullopt;
+        auto result = std::move(pending.front());
+        pending.pop_front();
+        return result;
+    }
+};
+
+void test_owner_scan_joins_transferred_refs_on_shutdown() {
+    Port port;
+    Recorder recorder;
+    OwnerPort owner;
+    Resident resident{Limits{1, 2, 1}, port, recorder, &owner};
+    CHECK(resident.notify_sources());
+    auto work = owner.take();
+    auto* scan = work ? std::get_if<OwnerRequest<ScanSources>>(&*work) : nullptr;
+    CHECK(scan && scan->input.capacity == 2);
+    CHECK(resident.post_owner_event({3, OwnerEventKind::control}) == Enqueue::full);
+    resident.request_stop();
+    if (scan) scan->finish(OwnerEventBatch{{{1, OwnerEventKind::user}, {2, OwnerEventKind::ordinary}}, false, false});
+    CHECK(resident.stop_and_join().clean);
+    CHECK(owner.events_discarded == std::vector<std::uint64_t>({1, 2}));
+    CHECK(owner.pending.empty());
+}
+
+void test_raw_owner_user_blocks_background_and_timer_withdrawal_joins() {
+    Port port;
+    Recorder recorder;
+    OwnerPort owner;
+    BackgroundReceipts background;
+    Resident resident{Limits{2, 3, 1}, port, recorder, &owner};
+    CHECK(resident.post_owner_event({1, OwnerEventKind::user}) == Enqueue::queued);
+    auto work = owner.take();
+    auto* dispatch = work ? std::get_if<OwnerRequest<DispatchOwnerEvent>>(&*work) : nullptr;
+    CHECK(dispatch && dispatch->input.event.reference == 1);
+    CHECK(resident.post(background.offer("background", 1)) == Enqueue::queued);
+    CHECK(wait_until([&] { return background.copy().size() == 1; }));
+    auto receipts = background.copy();
+    auto* refusal = receipts.empty() ? nullptr : std::get_if<BackgroundRefused>(&receipts.front());
+    CHECK(refusal && std::holds_alternative<Admission>(refusal->reason)
+        && std::get<Admission>(refusal->reason) == Admission::user_priority);
+    std::atomic<bool> due{false};
+    CHECK(resident.schedule_timer({1, 0, [&](TimerReceipt receipt) {
+        due.store(receipt.disposition == TimerDisposition::due);
+    }}) == Enqueue::queued);
+    CHECK(wait_until([&] { return due.load(); }));
+    CHECK(resident.cancel_timer(1));
+    if (dispatch) dispatch->finish(OwnerDispatchResult{OwnerDispatchDisposition::settled, {{}, false, false}});
+    {
+        std::unique_lock lock{owner.mutex};
+        CHECK(owner.changed.wait_for(lock, 2s, [&] { return owner.timers_discarded.size() == 1; }));
+        CHECK(owner.pending.empty());
+    }
+    CHECK(resident.stop_and_join().clean);
+}
+
+void test_control_hold_is_exact_and_release_remains_available_during_stop() {
+    Port port;
+    Recorder recorder;
+    Resident resident{Limits{1, 2, 1}, port, recorder};
+    std::atomic<bool> claimed{false};
+    auto lease = ControlLease{1, ControlWorkKind::memory_maintenance};
+    CHECK(resident.post(ControlOffer{lease, 0, [&](ControlClaimReceipt receipt) {
+        claimed.store(std::holds_alternative<ControlClaimed>(receipt));
+    }}) == Enqueue::queued);
+    CHECK(wait_until([&] { return claimed.load(); }));
+    CHECK(resident.post(Barrier{"memory_maintenance", false}) == Enqueue::queued);
+    CHECK(resident.post(UserInput{"waiting", "hello", "binding"}) == Enqueue::queued);
+    CHECK(wait_until([&] { return resident.snapshot().pending_users == 1; }));
+    CHECK(resident.snapshot().control_hold.has_value());
+    CHECK(resident.snapshot().barriers.count("memory_maintenance") == 1);
+    resident.request_stop();
+    std::atomic<bool> stale{false};
+    CHECK(resident.release_control({ControlLease{1, ControlWorkKind::context_change},
+        [&](ControlReleaseDisposition result) { stale.store(result == ControlReleaseDisposition::stale); }}) == Enqueue::queued);
+    CHECK(wait_until([&] { return stale.load(); }));
+    CHECK(resident.snapshot().control_hold.has_value());
+    std::atomic<bool> released{false};
+    CHECK(wait_until([&] { return resident.release_control({lease, [&](ControlReleaseDisposition result) {
+        released.store(result == ControlReleaseDisposition::released);
+    }}) == Enqueue::queued; }));
+    CHECK(resident.stop_and_join().clean);
+    CHECK(released.load());
+    CHECK(!resident.snapshot().control_hold.has_value());
+}
+
+void test_lost_control_claim_receipt_fences_successors() {
+    Port port;
+    Recorder recorder;
+    Resident resident{Limits{1, 2, 1}, port, recorder};
+    CHECK(resident.post(ControlOffer{{1, ControlWorkKind::idle_operation}, 0, [](ControlClaimReceipt) {
+        throw std::runtime_error("claim delivery lost");
+    }}) == Enqueue::queued);
+    CHECK(wait_until([&] { return resident.snapshot().other_work; }));
+    CHECK(!resident.snapshot().control_hold.has_value());
+    BackgroundReceipts receipts;
+    CHECK(resident.post(receipts.offer("background", 1)) == Enqueue::queued);
+    CHECK(wait_until([&] { return receipts.copy().size() == 1; }));
+    auto states = receipts.copy();
+    auto const* refused = states.empty() ? nullptr : std::get_if<BackgroundRefused>(&states.front());
+    CHECK(refused && std::holds_alternative<Admission>(refused->reason)
+        && std::get<Admission>(refused->reason) == Admission::draining);
+    CHECK(!resident.stop_and_join().clean);
+}
+
+void test_shutdown_rejected_close_does_not_require_another_event() {
+    Port port;
+    Recorder recorder;
+    Resident resident{Limits{1, 2, 1}, port, recorder};
+    CHECK(resident.post(UserInput{"opening", "hello", "binding"}) == Enqueue::queued);
+    TAKE(port, Open, open);
+    // The owner has disappeared after receiving Open. First stop observes
+    // the outstanding effect; only its later fault creates close residue.
+    resident.request_stop();
+    CHECK(wait_until([&] { return port.cancel_count() == 1; }));
+    port.reject = Enqueue::closed;
+    if (open.finish) open.finish(Fault{FaultKind::transport, Extent::uncertain, "owner vanished"});
+    auto const report = resident.stop_and_join();
+    CHECK(!report.clean);
+    CHECK(!report.unresolved.empty());
+}
+
 } // namespace
 
 int main() {
@@ -948,6 +1289,15 @@ int main() {
     test_unconfirmed_close_is_terminal();
     test_unsupported_compaction();
     test_open_rejection_rolls_back();
+    test_background_runs_on_same_lease_and_does_not_fold_waiting_users();
+    test_background_offer_denied_by_queued_user_and_shutdown_returns_transferred_offer();
+    test_background_open_rejection_returns_joined_abort();
+    test_background_stale_reference_does_not_close_unopened_l1();
+    test_owner_scan_joins_transferred_refs_on_shutdown();
+    test_raw_owner_user_blocks_background_and_timer_withdrawal_joins();
+    test_control_hold_is_exact_and_release_remains_available_during_stop();
+    test_lost_control_claim_receipt_fences_successors();
+    test_shutdown_rejected_close_does_not_require_another_event();
 
     if (failures == 0) {
         std::printf("resident kernel developer tests: all checks passed\n");

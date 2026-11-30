@@ -1,0 +1,140 @@
+# Native resident owner-loop transport
+
+This is the asynchronous transport used by the production native resident,
+not the fixture's blocking embedded interpreter owner. The same `Resident`
+uses the pinned FF executor and Jacquard phase relation in both transports.
+
+Build the opt-in Portal extension against the selected Pal Python interpreter:
+
+```sh
+cmake -S experiments/native_core -B build/native-live -G Ninja \
+  -DPAL_NATIVE_BUILD_APP=OFF -DPAL_NATIVE_BUILD_LIVE=ON \
+  -DPAL_NATIVE_BUILD_TESTS=ON \
+  -DPAL_NATIVE_FF_INCLUDE_DIR=<ff-headers> \
+  -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-headers> \
+  -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<portal-headers> \
+  -DPAL_NATIVE_PYTHON_EXECUTABLE=<pal-python>
+cmake --build build/native-live --target _pal_native_resident
+ctest --test-dir build/native-live -R 'native_live_' --output-on-failure
+```
+
+No runtime configuration or live services are changed by this build. To
+exercise it in a private runtime, add the build directory to `PYTHONPATH` and
+use `pal run --native-core --runtime-root <private-root>`.
+
+## Native wheel
+
+The native wheel incorporates the same extension and defaults to this resident.
+Set the local header roots to the revisions declared in the parent CMake file;
+the build requires CMake, a C++20 compiler, libuv and the selected CPython's
+development headers, and performs no dependency checkout or service changes.
+
+```sh
+PAL_BUILD_NATIVE=1 \
+PAL_NATIVE_FF_INCLUDE_DIR=<ff-headers> \
+PAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-headers> \
+PAL_NATIVE_PORTAL_INCLUDE_DIR=<portal-headers> \
+python -m pip wheel . --no-deps --no-build-isolation -w <wheel-directory>
+```
+
+Install the resulting platform-specific wheel into an isolated interpreter for
+verification. Plain `pal run --runtime-root <private-root>` selects native
+when the compatible extension is present; `--python-core` explicitly selects
+the legacy resident. `--native-core` fails before opening runtime state if the
+extension is missing or incompatible. A portable wheel built without
+`PAL_BUILD_NATIVE=1` retains Python behavior. An installed incompatible native
+extension is an explicit startup error, not a silent fallback. Neither wheel
+changes a running process or its selected runtime configuration.
+
+## Contract
+
+`live_session.hpp` is the C++ owner transport. `live_export.def` exports it via
+Portal (`LiveSession(queued_users, queued_events, owner_work, persistence_required)`
+explicitly selects source/dispatch and durable versus transient ownership),
+and `detail/effect_wire.hpp` defines the shared effect wire schema used
+by both transports. The FF thread never enters Python.
+
+* `post_user` and `offer_background` transfer ingress only on `queued`.
+  A duplicate chat identity pending or currently leased returns `duplicate`
+  without consuming another queue slot or transferring its binding reference.
+  Background offers reserve both their decision and possible joined receipt
+  before transfer. They are refused explicitly if native admission loses.
+* `wake_fd()` is borrowed, read-only, and owned by the session. On readiness the
+  owner calls `drain_json()`; it must not read or close the descriptor itself.
+  Native queues typed requests and receipts; the JSON encoding is performed on
+  the service owner thread when draining, not on the FF reducer.
+* A notice of type `effect` contains `attempt`, `operation`, `owner` and `args`.
+  The arguments are the same ordered operation schema as the isolated effect
+  port. A unique `attempt` identifies the exact issue, independently of the
+  resident ticket (a known close retry reuses its ticket). `complete` accepts
+  one terminal for the exposed attempt; an unknown or duplicate attempt is
+  inert. Bad terminal values are explicit uncertain faults, not replay.
+* `preflight` or `generate` may return typed `needs_compaction` advice with
+  target input and reserved output budgets. The resident issues `compact`
+  with the round ordinal, budgets and its limit decision. The owner installs
+  via the real Memory operation or returns a bound failure explanation.
+  The native turn never accepts a draft from a compact-required generation.
+  Terminal budget/provider failure is a separate typed result with a bound
+  explanation; neither failure nor preview can publish a provider draft.
+  The terminal `Reply` accepts either an ordinary reply receipt or a distinct
+  stream update receipt.
+* `cancel` identifies the original lease and effect sequence. The owner joins
+  the matching coroutine, abandons any unaccepted draft of that generation,
+  and returns its actual terminal. A stop after Accept does not cancel the
+  accepted batch's execution.
+* `background` carries the decision or joined teardown for the original
+  observation reference. `changed` coalesces native view-change notifications;
+  it does not carry admission authority. `stopped` follows native loop exit.
+* `schedule_timer(reference, delay_ms)` transfers a bounded one-shot deadline
+  into the same native FF/libuv loop. Positive decimal identities never repeat;
+  the monotonic delay is a nonnegative decimal integer. A `timer` notice gives
+  the exact disposition (`due`, `cancelled`, `shutdown`, or `unavailable`).
+  Cancellation has its own coalesced wake capacity even under ordinary ingress
+  saturation. `ack_timer(reference)` releases the exposed receipt slot when the
+  owner starts or withdraws its callback; a slow owner cannot accumulate
+  unbounded due notifications. Duplicate and unexposed acknowledgements fail.
+* With owner work enabled, `notify_sources()` coalesces producer wakes, and
+  `post_owner_event(reference, kind)` transfers an original owner-local event.
+  `owner_work` notices carry exact attempts for `scan_sources`, `dispatch_event`,
+  and `timer_callback`. Scan/derived capacity is reserved before transfer;
+  a dispatch may retry only an unconsumed user reference. `complete_owner_work`
+  accepts one typed terminal for an exposed attempt. The native lane orders
+  callbacks with ordinary handlers, retains raw-user priority and returns
+  unissued refs with `discard_owner_event` / `discard_timer_callback`.
+* `claim_control(reference, kind, origin_attempt)` transfers an exclusive
+  control request; `control_claim` returns an exact lease or refusal. The
+  origin attempt identifies a calling owner handler, so it is not mistaken
+  for competing work. `release_control` accepts only the exposed lease, uses
+  its own capacity through quiescence, and returns a matching release receipt.
+  The view includes the exact control hold and meaningful admission revision.
+  Reset reserves quiescence before interrupting the live turn, can withdraw a
+  waiting claim, and releases with an explicit committed-reset disposition.
+  Temporary turns hold an independent native slot and use a transient session.
+* `request_stop()` stops ingress without waiting for owner effects; keep serving
+  the mailbox until `stopped`, then `join_json()` returns the native drain.
+  Owner destruction without explicit join diagnoses lost issued effects and
+  joins the native worker rather than waiting for a vanished interpreter.
+
+The production Python adapters are `pal.core.native_bridge.NativeResidentBridge`
+and `pal.core.native_effects.NativeRoundEffects`. The first integrates the wake
+descriptor with the owning asyncio loop. The second retains original events,
+delivery bindings and private prepared generation handles while calling the
+existing production prompt, model, Execution, Memory, history and channel
+owners. Neither is a second resident scheduler.
+
+`NativeTimerScheduler` implements the existing `TimerScopePort` contract over
+native deadlines. With `NativeEventOwner` enabled the resident schedules each
+callback invocation itself on the unified owner-work lane; the Python scope
+holds only the callable and incarnation guard. The earlier timer-only transport
+retains a serial receipt-consumer FIFO for isolated compatibility tests. Neither
+uses a Python clock, deadline heap or polling. Bridge join settles all transferred
+references and already-started owner effects before disposing business services.
+
+The tests use the actual Portal extension and pinned native kernel. They
+exercise real production effects with offline provider frames/tool responses,
+as well as controlled asynchronous owner boundaries, actual host bootstrap,
+package observations and joined shutdown. The Linux `benchmark_runtime.py`
+script runs private, separate Python and native installed-wheel residents using
+the same offline stub and checks responses and durable points. It reports
+resident-process metrics only. The strict isolated differential harness remains
+separate and still reports mismatches; see [MIGRATION.md](../MIGRATION.md).

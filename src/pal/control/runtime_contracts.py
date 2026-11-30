@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 import asyncio
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 
 from pal.control.contracts import ControlAction, ControlDelivery, ControlRoute
 from pal.shared.ports import PortKey
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pal.llm.compaction_engine import CompactionRunResult
     from pal.llm.ir import LLMRequestIR
     from pal.memory.contracts import MemoryCompactResult
+    from pal.foundation import EventEnvelope
 
 T = TypeVar("T")
 
@@ -39,6 +40,31 @@ class ControlRuntimeSnapshot:
     prompt_log_enabled: bool
     memory_maintenance_component: str = ""
     memory_maintenance_token: MaintenanceToken | None = None
+
+
+@dataclass(frozen=True)
+class BackgroundObservation:
+    """Internal observation with its initiating delivery route; no turn program."""
+    event: EventEnvelope
+    delivery_binding: TurnDeliveryBinding
+    correlation_id: str
+
+
+@dataclass(frozen=True)
+class BackgroundObservationOutcome:
+    status: Literal["completed", "interrupted", "failed"]
+    diagnostic: str | None = None
+
+
+@dataclass(frozen=True)
+class BackgroundObservationRun:
+    """A joined completion and separate stop request on its owner loop.
+
+    Requesting stop does not cancel the completion future: the resident still
+    owns teardown. No handle is returned when the resident refuses admission.
+    """
+    completion: asyncio.Future[BackgroundObservationOutcome]
+    request_cancel: Callable[[], None]
 
 
 class ControlRequestsPort(Protocol):
@@ -73,10 +99,15 @@ class ControlRuntimePort(Protocol):
     def can_start_background_turn(self, *, kind: ResidentTurnKind = ResidentTurnKind.BACKGROUND) -> bool: ...
     def delivery_binding_for_turn(self, turn_id: str | None) -> TurnDeliveryBinding | None: ...
     def turn_execution_options(self) -> dict[str, Any]: ...
+    # None is a refused admission: the caller retains its observation for retry.
+    # Cancellation after transfer must arrange the matching resident stop/join;
+    # it cannot leave an admitted observation without a completion owner.
+    async def offer_background_observation(self, observation: BackgroundObservation, *,
+                                           owner: ModuleHandle | None) -> BackgroundObservationRun | None: ...
     def start_background_turn(self, continuation: TurnContinuation,
-                              runner: Callable[[], Awaitable[str]], *,
+                              runner: Callable[[], Awaitable[T]], *,
                               owner: ModuleHandle | None,
-                              kind: ResidentTurnKind = ResidentTurnKind.BACKGROUND) -> asyncio.Task[str] | None: ...
+                              kind: ResidentTurnKind = ResidentTurnKind.BACKGROUND) -> asyncio.Task[T] | None: ...
     async def run_turn(self, continuation: TurnContinuation) -> TurnOutcome: ...
     def finish_interrupted_turn(self, turn_id: str, *, reason: str) -> None: ...
     async def generate(self, request: LLMRequestIR) -> LLMGenerationResult: ...

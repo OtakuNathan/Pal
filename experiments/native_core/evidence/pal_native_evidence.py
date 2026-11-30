@@ -74,13 +74,13 @@ _WIRES = frozenset({"openai_completion", "anthropic_messages"})
 _MARKS = frozenset({
     "queued_user", "reserved", "admission_refused", "safe_point", "effect_submitted",
     "effect_rejected", "effect_completed", "batch_accepted", "result_recorded",
-    "stop_latched", "local_reply_accepted", "point_saved", "point_degraded",
+    "stop_latched", "local_reply_accepted", "terminal_stream_accepted", "point_saved", "point_degraded",
     "program_finished", "cleanup_pending", "stale", "illegal", "released", "failure",
 })
 _TURN_KINDS = frozenset({"chat", "background"})
 _OPERATIONS = frozenset({
     "open", "preflight", "interject", "generate", "accept", "invoke", "seal_round",
-    "reply", "close_turn", "present_update",
+    "reply", "close_turn", "present_update", "compact",
 })
 _HISTORY_BOUNDARIES = frozenset({"admission", "round", "close", "restore"})
 _FAULTS = frozenset({
@@ -415,6 +415,9 @@ class EvidenceWriter:
         if mark == "local_reply_accepted":
             _require(isinstance(decision, str), "local_reply_accepted decision is its reply_id")
             return self._ids.label("reply", decision)
+        if mark == "terminal_stream_accepted":
+            _require(isinstance(decision, str), "terminal_stream_accepted decision is its update_id")
+            return self._ids.label("stream", decision)
         return _relabel_identities(decision, self._ids)
 
     def _provider_body(self, body: bytes | JSON) -> JSON:

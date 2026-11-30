@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 
 from pal.bootstrap.contracts import RuntimeComposerPort
@@ -12,7 +12,8 @@ from pal.channel.provider_manager import ChannelEndpointProviderManager
 from pal.control import ControlPlane, register_with_core as register_control_with_core
 from pal.control.configuration import CoreConfigurationService
 from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core_with_core
+from pal.core.native_host import NativeCoreHost
+from pal.core.capabilities import register_with_core as register_core_with_core, register_native_with_core
 from pal.core.runtime_config import RuntimeConfig
 from pal.execution import register_with_core as register_execution_with_core
 from pal.failure import FailureRuntime, register_with_core as register_failure_with_core
@@ -39,7 +40,7 @@ class StubRuntimeHandle:
     wizard: WizardService
     registration: PalRegistration
     database: PalV2Database
-    core: PalCore
+    core: PalCore | NativeCoreHost
     channel_runtime: ChannelRuntime
     channel_provider_manager: ChannelEndpointProviderManager
     identity_service: IdentityService
@@ -49,6 +50,7 @@ class StubRuntimeHandle:
     control_plane: ControlPlane
     failure_runtime: FailureRuntime
     configuration_service: CoreConfigurationService | None = None
+    _quiesced: bool = field(default=False, init=False, repr=False)
 
     def _optional_port(self, key: str):
         return self.core.context.port_registry.get(key)
@@ -62,12 +64,18 @@ class StubRuntimeHandle:
         manager = self.proactive_manager
         return getattr(manager, "repository", None)
 
-    async def stop_async(self) -> None:
+    async def quiesce_async(self) -> None:
+        if self._quiesced:
+            return
         if self.configuration_service is not None:
             await self.configuration_service.stop_async()
         for handle in tuple(self.core.context.module_registry.modules.values()):
             if handle.quiesce_async is not None:
                 await handle.quiesce_async()
+        self._quiesced = True
+
+    async def stop_async(self) -> None:
+        await self.quiesce_async()
         await self.plugin_host.shutdown_async()
         if self.plugin_host.shutdown_errors:
             raise RuntimeError("plugin shutdown incomplete: " + "; ".join(self.plugin_host.shutdown_errors))
@@ -96,6 +104,7 @@ def compose_runtime(
     wizard: WizardService,
     registration: PalRegistration,
     database: PalV2Database,
+    native_core: bool = False,
 ) -> StubRuntimeHandle:
     # Bootstrap only wires the in-process runtime graph. Any first-run
     # provisioning and database-file ownership live in wizard.
@@ -116,7 +125,8 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    core = PalCore(config=config, context=MainContext(execution_runtime=build_execution_runtime()))
+    context = MainContext(execution_runtime=build_execution_runtime())
+    core = NativeCoreHost(context=context, config=config) if native_core else PalCore(config=config, context=context)
     core.context.execution_runtime.configure_runtime_root(registration.runtime.runtime_root)
     channel_runtime = ChannelRuntime(user_route_path=registration.runtime.runtime_root / "channel" / "last_user_route.json")
     secrets_path = registration.runtime.runtime_root / "secrets.json"
@@ -146,7 +156,10 @@ def compose_runtime(
     )
     control_plane = ControlPlane()
     failure_runtime = FailureRuntime()
-    register_core_with_core(core)
+    if isinstance(core, NativeCoreHost):
+        register_native_with_core(core)
+    else:
+        register_core_with_core(core)
     register_execution_with_core(core.context)
     register_channel_with_core(
         core.context,

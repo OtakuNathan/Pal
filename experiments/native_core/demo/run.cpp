@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <exception>
 #include <fstream>
@@ -314,9 +315,8 @@ Report run_single(DemoInput const& input, Layout const& layout, FixtureCorpus co
 
         EdgeClose const close = edge->close_and_join();
         verification.check("closed and joined the edge after the resident joined");
-        if (!close.unresolved.empty()) {
-            verification.difference("the edge reported " + std::to_string(close.unresolved.size()) +
-                " unresolved effects at shutdown");
+        for (auto const& fault : close.unresolved) {
+            verification.difference("unresolved edge effect at shutdown: " + fault.diagnostic);
         }
 
         bool const residue = !drain.unresolved.empty() || drain.terminal_close.has_value();
@@ -426,30 +426,31 @@ Report run_restart(DemoInput const& input, Layout const& layout, FixtureCorpus c
             }
             return true;
         };
-        bool const native_ready = require_marker(layout.native_evidence, "the native");
-        bool const reference_ready = require_marker(layout.reference_evidence, "the reference");
-        if (native_ready && reference_ready) {
-            verification.check(
-                "both writers published restart-ready.v1 for the verified corpus digest");
+        if (!native_writer || !reference_writer) {
+            throw std::runtime_error("both first writers must start before a restart cut");
         }
+        if (!require_marker(layout.native_evidence, "the native") ||
+            !require_marker(layout.reference_evidence, "the reference")) {
+            throw std::runtime_error("refusing a successor without two observed restart cuts");
+        }
+        verification.check("both writers published restart-ready.v1 for the verified corpus digest");
 
         auto const stop_writer = [&](std::optional<demo::ChildProcess>& writer, std::string_view side) {
-            if (!writer) {
-                return;
+            auto const status = writer->crash_and_wait();
+            if (!status || !writer->reaped() || status->exited || status->signal != SIGKILL) {
+                verification.difference(std::string{side} +
+                    " writer process death at the durable cut was not confirmed");
+                return false;
             }
-            demo::ExitStatus const status = writer->terminate(kStopGrace);
-            if (status.exited) {
-                verification.difference(std::string{side} + " writer exited with code " +
-                    std::to_string(status.code) +
-                    " instead of being stopped at its durable point");
-            } else {
-                verification.check(std::string{side} + " writer was stopped by signal " +
-                    std::to_string(status.signal) + " at its durable point");
-            }
+            verification.check(std::string{side} + " writer was killed and reaped at its durable point");
             writer.reset();
+            return true;
         };
-        stop_writer(native_writer, "the native");
-        stop_writer(reference_writer, "the reference");
+        bool const native_stopped = stop_writer(native_writer, "the native");
+        bool const reference_stopped = stop_writer(reference_writer, "the reference");
+        if (!native_stopped || !reference_stopped) {
+            throw std::runtime_error("refusing a successor without confirming both writer deaths");
+        }
         verification.check("reaped every stopped writer before opening a successor");
 
         if (self) {

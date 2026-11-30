@@ -4,6 +4,378 @@ Status of the `pal-native-demo` driver as implemented in this module, and the ex
 checks that were actually run. No measurement below is extrapolated, and no scenario
 result is reported that was not executed in this worktree.
 
+## Installed native resident and production smoke
+
+The actual bootstrap now supports `NativeCoreHost` in place of `PalCore`.
+FF/libuv owns the ordinary/background turn, source/dispatch, deadline and
+control lanes; the Python owner uses the existing business ports. Native reset
+reserves quiescence and joins the prior turn before Memory mutation. `/btw`
+uses a distinct temporary slot and transient resident, and cannot mutate the
+main L1 conversation. `Generate` may emit provisional presentation deltas,
+but native `Accept` and `Reply` control canonical L1 and output acceptance;
+the terminal stream receipt is distinct from an ordinary reply ID.
+
+An explicit CMake-built CPython wheel has been built for CPython 3.13 on Linux
+AArch64 and installed into a separate virtual environment. The default CLI
+selects the versioned native extension there; `--python-core` selects the
+legacy resident. The existing sidecar managers still start as separate RPC
+services and were not changed. A private `pal run --native-core`/`pal client`
+smoke returned the offline stub response, stopped normally and yielded a
+readable encrypted checkpoint. The actual bootstrap tests also exercised
+`CORE_CONTROL`, background package completion, reset and `/btw`.
+
+### Initial local performance measurement
+
+`live/benchmark_runtime.py` ran separately launched resident processes from
+the installed native candidate wheel, Python rollback first and native default
+second, with the same offline stub configuration. A warmup and five consecutive
+requests were sent via the existing Unix socket. Both processes exited normally
+and each held six settled L1 turns. A subsequent comparison of the role,
+semantic kind and parts of the messages found matching content across the two
+checkpoints. These are single-run resident-only observations on the local host;
+sidecar and client CPU/PSS are not included.
+
+| Metric | Python | Native |
+| --- | ---: | ---: |
+| Median socket response latency | 261.86 ms | 297.60 ms |
+| Resident CPU during five requests and final settle | 1.33 s | 1.44 s |
+| Warm idle PSS | 176,157 KiB | 175,147 KiB |
+| Sampled peak PSS | 176,634 KiB | 176,419 KiB |
+
+The initial candidate has not demonstrated a local speedup or meaningful
+whole-process memory reduction. Most business modules and dependencies remain
+in Python; crossing and persistence costs remain in the measured path. The
+isolated strict comparison corpus remains a separate test and has not achieved
+full evidence equality. No measurement or smoke test authorizes switching a
+live runtime; deployment remains a separate action.
+
+## Native exclusive control transactions
+
+The typed `control_work.hpp` claim/release contract adds a separate exact
+exclusive lease for idle business effects, context changes and memory
+maintenance. Admission uses the native phase, close residue, raw/normalized
+user priority, source discovery and the exact calling owner-work attempt.
+A named barrier cannot release an exclusive lease. Matching release has its
+own capacity and remains available during shutdown; a lost issued claim
+receipt fences successors. A vanished business owner is diagnosed instead of
+leaving the native loop waiting indefinitely. Admission revisions retain
+meaningful state changes across coalesced descriptor wakeups.
+
+`NativeControlAdmission` retains the exact claim/release receipts and
+withdraws a claim that completed after its Python caller was cancelled.
+`NativeControlTransactions` runs existing manual Memory compaction and
+configuration commit guards behind those native leases, with exact maintenance
+tokens and a joined release. Domain deadlines remain validity checks, not a
+Python admission scheduler; expiration does not clear an in-flight native
+hold. The six actual Portal control tests passed, including a real manual L1
+installation and stale/cancelled holder protection. Contract mypy passed 81
+files. These transactions still need to be mounted by the complete native
+production host; they are not an activation of the existing Pal process.
+
+## Joined owner work and native automatic compaction
+
+The live extension now enables one separately joined FF work lane for actual
+source scans, dispatch of exact raw/derived references and timer invocations.
+Its reserved batches are bounded independently from the turn effect lane.
+Raw users count before channel compilation; refused-full users keep the same
+prepared input while controls and timers behind them remain eligible. The
+optional typed ordinary-source declaration disambiguates incomplete ordinary
+scans from unscanned users (including the actual PackageCompletionSource with
+a single capacity slot). Source faults preserve previously drained envelopes.
+Native stop returns unissued references and waits for an active owner handler;
+no callback runs on the FF thread. The original timer-only adapter remains
+available for isolated compatibility tests, not production scheduling.
+
+`Compact` is now a typed resident effect. Both preflight and generation can
+return input/output budget advice; a provider attempt without an accepted draft
+still consumes its round ordinal. Native enforces the three-install limit per
+logical turn and folds waiting chat input into a fresh compacted context before
+budget recomputation. The owner invokes the existing production
+`MemoryCompactEffect`, including round closure checks, atomic L1 installation,
+projection rebase and history hooks; the owner provides the existing failure
+reply, rather than manufacturing a summary or another history. Stop after a
+sealed tool batch now withdraws the next unaccepted generation instead of
+inheriting the preceding batch's publication authority. The isolated fixture
+port explicitly declares that it does not support real compaction.
+The actual Portal tests included a real source-to-two-round production turn,
+a real automatic compact installation using fixture budget advice and offline
+provider frames, the three-install boundary and a provider-attempt ordinal,
+plus exact post-seal interruption. The 65-test focused regression passed;
+contract mypy (79 files), generated formal inventory and independent C++
+developer/phase tests passed. The C++ edge contract passed; its Python
+verifier initially resolved a different editable-created Pal checkout, then
+53 pinned-worktree Python tests and 7 subtests passed. The script now uses an
+explicit interpreter and the current checkout ahead of other editable packages.
+The strict 13-scenario differential rerun produced 13 validated DIFFERENCE
+artifacts, zero matches/timeouts/skips (`/tmp/pal-native-compact-wire.l3x16qoj`).
+No native performance claim follows from these results.
+
+## Native deadline ownership and event-transfer contracts
+
+One-shot deadlines now live on the resident's own FF/libuv loop (one native
+timer handle, no Python deadline heap). Deadline identities reserve an
+independent bounded slot; cancellation coalesces a native wake independently
+of ordinary user ingress. Exactly one typed due/cancelled/shutdown/unavailable
+receipt settles every transferred deadline, including schedule-vs-stop races.
+The live owner mailbox holds that receipt's capacity until the callback is
+started or withdrawn, so an awaiting business callback cannot cause an
+unbounded queue of later due callbacks. `NativeTimerScheduler` implements
+the original module scope/handle contract using owner-local callbacks and
+exact incarnation guards; stop cancels pending deadlines and joins already
+started callbacks. `ControlRequests` now uses the timer and delivery contracts
+without a dependency on `PalCore` or its main loop.
+
+The built-in event sources now support optional bounded transfer capacity;
+the original plugin source API remains accepted. In particular the resident
+Bunshin event adapter passes capacity to the existing RPC client before
+draining, not by truncating a transferred result. No sidecar implementation or
+process boundary was changed. The typed `OwnerWorkPort` contract and tested
+`NativeEventOwner` business adapter are prepared for native scan/dispatch:
+original envelopes survive bounded transfers, a refused-full user keeps its
+prepared input and exact reference, legacy/derived overflow is not lost, and
+failed scans retain already drained events. The subsequent stage below connects
+the actual FF source-work lane.
+
+The actual Portal extension's two CTest groups passed (ten live bridge tests
+and six native timer tests). The independent resident verifier passed its
+warning-clean behavioral, UBSan and TSan corpora including concurrent timer
+cancellation/stop, and consumer/rejected-use probes. AddressSanitizer could
+not initialize its shadow allocator on this host. The focused 96-test live,
+timer and production/architecture regression selection passed, as did the
+95-test source/registration/legacy-timer selection (two subtests) and final
+14-test native timer/event-owner/bounded-source selection. Contract mypy passed
+79 files and the generated formal inventory passed. These results do not
+assert that the production default resident has been replaced.
+
+The existing 13-scenario differential entrypoints all completed after the
+deadline-owner change, with both evidence artifacts validated: **0 MATCH,
+13 DIFFERENCE, 0 timeouts or skips** (`/tmp/pal-native-timer-wire.bvl4g3i0`).
+The comparator remains strict.
+
+## Event-driven production effect transport stage
+
+The opt-in `_pal_native_resident` Portal module was built and imported against
+the pinned FF/Jacquard kernel and actual Pal Python interpreter. `LiveSession`
+uses a bounded typed mailbox and a coalesced descriptor wakeup; no C++ worker
+calls Python or holds the GIL while waiting for business effects. Every exposed
+effect attempt has a distinct identity, including a known pending-close retry
+of the same resident ticket. Native stop now separates quiescence from join,
+keeping the service owner able to settle effects until the loop exits.
+
+`NativeResidentBridge` connects the descriptor to the existing owner asyncio
+loop and carries joined background receipts. `NativeRoundEffects` calls the
+production `AgentTurnRuntime` and `TurnExecutor`, not `PalCore`, `TurnManager`
+or a Python turn program. The original channel event and immutable binding
+stay owner-local; the native reducer chooses admission, interjection prefix,
+generation, acceptance, tool ordering and close. The interjection projection is
+shared with the Python reference. Both Portal transports use the same effect
+wire codec.
+
+The opt-in CTest bridge case passed all ten tests (real extension, owner-loop
+asynchrony, background refusal/stop/close, accepted batch stop, exact close
+retry attempts, bounded source receipts, owner destruction, real two-round
+production chat/background/interjection over offline I/O, and actual package
+source joined teardown via the native observation port). The broader focused
+regression run passed 127 tests and 7 subtests; the additional interjection and
+source cases and the final CTest run also passed. The warning-clean independent
+resident verifier and developer/phase corpora passed. Its refused-invoke setup
+previously armed the rejection after releasing the asynchronous Accept receipt;
+the test now arms before release and settles an unexpected taken request before
+quiescing, without changing the behavioral assertions. Contract mypy passed 77
+files, and the formal inventory passed. The new transport has not yet received
+its own full sanitizer matrix; the preceding stage's results do not cover it.
+
+The full existing differential corpus again completed with both artifacts
+validated in all 13 cases: **0 MATCH, 13 DIFFERENCE, 0 timeouts or skips**
+(`/tmp/pal-native-live-wire.w37ksl2a`). No comparator relaxation. The live
+transport tests demonstrate a real asynchronous effect composition, not a
+complete production runtime entrypoint, and establish no speed or PSS claim.
+The remaining timer, source dispatch, control, compaction and module-lifecycle
+authorities must move to the native resident before replacing `pal run`.
+
+## Native background admission stage
+
+The resident now accepts a typed `BackgroundOffer` on the FF owner loop. Its
+admission decision uses the same Jacquard lease and generation as chat, including
+already-posted user input, barriers and retained close obligations. A transferred
+offer is refused on shutdown rather than silently dropped. Once admitted it owns
+the same effect schedule and close, with a joined terminal receipt; a background
+turn cannot fold queued chat input. The FF event and effect receipt paths now
+queue even owner-local submissions rather than reentering a reducer inline.
+
+`OpenBackground` transfers only a single-use reference into the production Python
+effect owner. The background observation builder is shared with the actual package
+completion source; the internal L1 message, initiating correlation and opening
+delivery binding are retained without a synthetic chat input or Python turn
+program. A proved unbound reference rolls back the native reservation without
+asking Memory to close an unopened L1 turn. The production source also uses the new
+host-independent `CORE_CONTROL.offer_background_observation` contract, rather than
+building a Python continuation itself. Admission refusal permits retry; cancellation
+requests stop separately from the joined completion. The existing Python host
+implements the contract, and the effect registry accepts the same observation
+value. The native bridge from that control port is not yet connected in a deployed
+runtime.
+
+The C++ developer tests and generated phase-relation corpus passed. The Python
+production/package/edge/reference selection passed 87 tests (7 subtests), including
+two real production rounds over the package completion observation, stale reference
+rejection, immutable reply routing, and the old package cancellation behavior.
+The subsequent control-port refactor passed the full 110-test focused regression
+selection (7 subtests), plus the separately added chat-input rejection test.
+The warning-clean
+resident verifier, UBSan and TSan verifiers, compile probes and the independent
+edge port verifier passed; ASan could not initialize its allocator on this host.
+Contract types (75 files) and formal inventory passed. The 13-scenario rerun with
+native background scheduling produced validated native and reference artifacts in
+all cases: **0 MATCH, 13 DIFFERENCE, 0 timeouts or skips**
+(`/tmp/pal-native-background.v4n8gofg`). The strict comparator was unchanged.
+The final edge rebuild was also checked with ordinary and priority/barrier
+entrypoints; both artifacts validated, with the existing differential mismatches
+still present (`/tmp/pal-native-background-final.zujod3ii`).
+
+## Shared production effects stage
+
+The native Python edge no longer builds a miniature LLM request or invokes the
+codec directly. `ExternalTurnContext` has no Python turn program;
+`NativeRoundHost` composes the production agent kernel, LLM endpoint, Execution
+registry and resident history owner. `TurnExecutor` now shares the prepared
+generation/accept/abandon operations and an explicit tool batch seal between
+its existing Python host and the native scheduler. Deferred generation does
+not publish assistant/tool authority before Accept. Native Invoke uses real
+Execution dispatch and canonical result commit, not a synthetic L1 tool result.
+The restore path uses the production snapshot coordinator and interruption
+normalization without importing the Python application startup.
+
+In both ordinary wire scenarios, after connecting Invoke, each of the two
+actual encoded request bodies differed from the Python reference **only** in
+the private history-directory path inside the system prompt. This was a
+separate diagnostic comparison of the captured bodies; no normalization was
+added to the actual comparator, and ordered tool schemas were exactly equal.
+The provider observation, history and resident causal lanes still differ;
+in particular the experiment records separate private roots, distinct opaque
+runtime IDs and different observation coverage. This is not a MATCH claim.
+
+The staged effect rerun reached all 13 real entrypoints with both evidence
+artifacts validated: **0 MATCH, 13 DIFFERENCE, 0 timeouts or skips**
+(`/tmp/pal-native-effects.USX3pn`). After the restore coordinator change, the
+restart entrypoint again produced a valid differential artifact
+(`/tmp/pal-native-restore.WEwTEw`). The focused production/edge/reference
+regression selection passed 160 tests, the architecture/port/ownership selection
+passed 21 tests, the contract type check passed (75 source files), and the
+formal-model inventory check passed. The strict sink requires further work;
+no deployment was attempted.
+
+See [MIGRATION.md](MIGRATION.md) for the full resident cutover scope and the
+RPC-only sidecar boundary. The current stage does not yet replace the
+production resident entrypoint or complete non-chat resident behavior.
+
+## Independent history-boundary follow-up
+
+The native edge previously emitted `restore` even when no snapshot existed and
+omitted the history `close` boundary. It now records restore only after the
+production memory owner installs recovered state, and records close after
+confirmed RAM settlement independently of checkpoint success. Pending or
+unconfirmed settlement is still reported through the closure receipt, not as a
+successful history close. Both ordinary wires now capture native history in the
+order `admission`, `round`, `round`, `close`, ending with a settled L1 turn.
+
+Independent reruns with the existing pinned application build: all 13 entrypoints
+completed within the 115-second per-process bound, and both evidence artifacts
+passed validation in every case. **0 MATCH, 13 DIFFERENCE, 0 timeouts or skips.**
+The edge Python developer/verifier selection passed 50 tests; the developer
+selection passed 32 after the final protocol annotation update. The seven demo
+CTest cases and illegal CLI probe passed. TLC checked the generated
+`ResidentPhase.tla` (5 distinct reachable states, no invariant violations);
+this covers only the phase relation, not effect execution or I/O.
+
+The comparison remains strict. In particular, the two paths still use different
+request assembly, history serialization and resident observation coverage. The
+long-history runs again measured only combined process-tree PSS, with no usable
+idle sample or isolated Portal-crossing cost; they establish no speedup or
+memory saving. Local rerun artifacts: `/tmp/pal-native-boundaries.5zVQpQ`.
+
+## Repair pass
+
+All 13 real entrypoints ran with a 115-second per-process bound. Both v1
+artifacts passed reader validation in every run; **0 MATCH, 13 DIFFERENCE,
+0 timeouts or skips**. The strict pytest matrix run before the journal fix
+also reported 13 differences; its separate illegal-CLI probe passed.
+
+- A `FaultStep` arms the endpoint fault but does not acquire a gate hold. A
+  rendezvous still holds until explicitly released. Outbox rejection is armed
+  before local acceptance; it produces neither a receipt nor remote delivery.
+  The outbox observation uses the opening binding and actual reply text, not a
+  text handle. Remote failure after acceptance still has its own delivery record.
+- Restart now seals and releases evidence ownership at the saved round, kills
+  and reaps both first writers, then opens successors on their own private roots.
+  Native restore reads the encrypted journal **including its deltas**; reading
+  only its base checkpoint lost the accepted tool pairs. The successors preserve
+  both original ordered call/result pairs in interrupted L1 and produce no new
+  provider, tool, outbox or delivery records. This checks restart/no-replay for
+  this fixture, not equality of the two artifacts.
+- Interjection is captured at the next legal history boundary instead of as an
+  invalid v1 boundary. The provider writer adds the JSON tag exactly once. The
+  differential pairs records by full ID, drains both artifacts for real lane
+  totals, and reserves diagnostics for each lane. Missing IDs, unequal causal
+  links and unequal payload bytes all still fail the comparison.
+
+Ordinary requests still differ in system prompt, endpoint/model and generation
+policy, native replay/prefix and cache-routing evidence. The reference does not
+capture every native resident observation and the history serializers differ.
+Removing a JSON tag or making the report more precise does not fix these gaps.
+The next ordinary-run change should reuse the production request assembly and
+projection against one fixture endpoint, then capture the actual comparable
+fields on both sides. Do not synthesize absent resident events for the oracle.
+
+The two long-history runs still give raw observations only, not a performance
+comparison. The OpenAI run sampled 202053632 bytes peak whole-tree PSS and
+13331730924 ns native-path wall time; Anthropic sampled 200930304 bytes and
+15054726108 ns. Neither reached the idle window, and the Portal crossing is not
+isolated by this driver.
+
+## Slice A/B/C integration run (before repairs)
+
+The opt-in executable now builds and links against libuv and CPython 3.13. The
+run used clean Flux Foundry and Jacquard snapshots at the declared pins, Portal
+at the declared base plus the local ownership/conversion extension, and the Pal
+source at the reference pin. No production runtime was opened. The illegal CLI
+input probe passed. Resident developer and verifier corpora passed, including
+UBSan/TSan; ASan was unavailable on this host. Jacquard's generation check found
+no drift; TLC was not run. Portal's Python backend and exception tests passed.
+
+All 13 sink entrypoints were attempted: **0 MATCH**, 10 reported `DIFFERENCE`,
+and 3 timed out at a 145-second per-process bound. The comparator and fixture
+bytes were not relaxed. The principal findings were:
+
+- On each ordinary wire both sides produced complete, readable artifacts with
+  two provider, four tool, one outbox, one delivery and one closure record.
+  Native recorded 41 resident observations and four history records; the
+  reference recorded 14 and two respectively. Their causal links and provider
+  request/prefix/route evidence were unequal. Native also wrapped its JSON body
+  twice before capture; unwrapping alone would still leave different system
+  messages, model configuration and routing inputs.
+- `priority_and_barriers` did not finalize the native evidence artifact.
+  `stale_teardown`, both interrupt cases and `remote_failure` returned differences
+  rather than a match. `revoked_tool`, `outbox_rejection` and `transport_loss`
+  timed out: the native callback holds a fault schedule occurrence the driver
+  does not release. These are experiment integration failures, not skips.
+- Both restart writers published the matching durable-cut marker. The reference
+  handled termination by exiting zero (the driver expected a signal exit), and
+  the native successor rejected the nonempty evidence directory. Restart
+  recovery and no-replay are **not** established end to end.
+
+Both `measure long_history` runs collected peak PSS for the combined native and
+reference process tree, sampled every 10 ms. They also collected native-path
+wall and summed `post()` call times. Idle PSS was unavailable because the tree
+did not reach the required 250 ms quiet window; Portal crossing cost was not
+isolated. Both measurements ended in `DIFFERENCE`, so these are observations,
+not a matched-workload performance comparison.
+
+| Wire | Sampled peak tree PSS (bytes) | Native path wall (ns) | Sum of `post()` calls (ns) |
+| --- | ---: | ---: | ---: |
+| `openai_completion` | 202255360 | 10091741359 | 597075 |
+| `anthropic_messages` | 200285184 | 11512551593 | 1159892 |
+
 ## What the driver does
 
 `pal-native-demo <native|differential|measure> <script> <wire>`:
@@ -92,7 +464,7 @@ Developer corpus coverage (what is proven by test, not by reasoning):
   contributor, an invalid root is a diagnostic rather than zero usage, a quiet tree
   settles, and the monitor keeps a real peak sample.
 
-## Not yet observed (explicit gaps)
+## Initial isolated module delivery (historical gaps)
 
 - The `pal-native-demo` executable was **not built or linked here**: the sibling module
   implementations (`resident_kernel`, `python_boundary`) and the pinned Flux
@@ -127,20 +499,17 @@ Developer corpus coverage (what is proven by test, not by reasoning):
 
 ## Out of scope
 
-Background handoff, compact, reset, `/btw`, model switch, full maintenance/control,
+Production host/entrypoint cutover, manual compact, reset, `/btw`, model switch, full maintenance/control,
 PluginHost/discovery, proactive work and Bunshin workloads remain on the Python path.
 No live settings, credential, service, channel, production runtime root, deployment,
 activation or push is touched. Jacquard generated-spec checks are structural, not I/O
 proof.
 
-## Completing the experiment
+## Requirements for acceptance
 
-1. Configure the application target with the pinned local source overrides (see
-   `README.md`); a missing pin fails configuration by design.
-2. Run `differential ordinary` once per wire shape and read
-   `report/report.txt`: matching `EvidenceHeader` selection/digest plus equal record
-   streams with zero differences is the pass condition; the first differing
-   record/field is the defect.
-3. Run the remaining differential scripts, then `measure long_history`, and record the
-   new numbers with the commands, units, conditions and the named-empty gaps into this
-   report. Nothing is to be estimated in the absence of a run.
+1. Keep using the pinned offline build inputs and the real Portal session.
+2. Align production request inputs and capture actual comparable observations on
+   both paths; do not suppress meaningful provider or resident differences.
+3. Rerun the full sink corpus after any parity fix. Report only matching
+   evidence as `MATCH` and distinguish raw observations from comparative
+   performance claims.

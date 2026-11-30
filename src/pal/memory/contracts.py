@@ -331,6 +331,10 @@ class MemoryServicePort(Protocol):
 
     def close_compaction(self, run_id: str, *, cancelled: bool, reason: str) -> None: ...
 
+    def cancel_active_compaction(self, *, reason: str) -> Any: ...
+
+    def interrupt_compaction_for_turn(self, turn_id: str | None) -> str: ...
+
     def prepare_l1_prompt_context(self, turn_id: str, stable: list[LLMMessageIR],
         candidates: list[dict[str, Any]], *, boundary: str,
         date_pin: dict[str, Any] | None = None, today: str = "",

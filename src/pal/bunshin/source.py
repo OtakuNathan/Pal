@@ -16,6 +16,7 @@ from pal.shared import EventKind, SourceKind
 
 @dataclass
 class BunshinEventSource(EventSource):
+    may_emit_user_input = False
     provider: BunshinEventPort
     source_id: str = "bunshin.manager"
     drain_limit: int = 20
@@ -24,7 +25,14 @@ class BunshinEventSource(EventSource):
         return self.provider.has_pending_events()
 
     def drain(self, context) -> list[EventEnvelope]:
-        payload = self.provider.drain_events_sync(limit=self.drain_limit)
+        return self.drain_bounded(context, limit=self.drain_limit)
+
+    def drain_bounded(self, context, *, limit: int) -> list[EventEnvelope]:
+        if limit <= 0:
+            return []
+        # The provider remains the RPC-only event authority; pass capacity
+        # before transferring its batch rather than truncating it afterwards.
+        payload = self.provider.drain_events_sync(limit=min(self.drain_limit, limit))
         result = []
         for item in list(payload.get("events") or []):
             if not isinstance(item, dict):

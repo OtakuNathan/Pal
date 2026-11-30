@@ -131,6 +131,14 @@ DriveOutcome drive(Resident& resident, PythonEdge& edge, TraceForwarder const& t
         return outcome;
     };
 
+    auto wait_for_settlement = [&] {
+        // An idle snapshot may predate an accepted post. Require actual releases
+        // (or acknowledged folds) for all ingress before letting stop discard it.
+        return wait_for_view(resident, kIdleTimeout, [&](View const& view) {
+            return tap.settled_inputs() >= outcome.posted_inputs && idle_view(view);
+        });
+    };
+
     for (PlanStep const& step : steps) {
         if (auto const* post = std::get_if<PostFixtures>(&step)) {
             std::size_t posted = 0;
@@ -207,7 +215,7 @@ DriveOutcome drive(Resident& resident, PythonEdge& edge, TraceForwarder const& t
             continue;
         }
         if (std::holds_alternative<WaitIdle>(step)) {
-            if (!wait_for_view(resident, kIdleTimeout, idle_view)) {
+            if (!wait_for_settlement()) {
                 return fail("the session did not reach an idle phase before the observed timeout");
             }
             continue;
@@ -323,7 +331,7 @@ DriveOutcome drive(Resident& resident, PythonEdge& edge, TraceForwarder const& t
                 }
                 ++next_input;
                 ++outcome.posted_inputs;
-                if (!wait_for_view(resident, kIdleTimeout, idle_view)) {
+                if (!wait_for_settlement()) {
                     return fail("a released turn never freed the reservation for the next opening");
                 }
             }
@@ -347,6 +355,9 @@ DriveOutcome drive(Resident& resident, PythonEdge& edge, TraceForwarder const& t
                 ::pause();
             }
         }
+    }
+    if (outcome.posted_inputs && !wait_for_settlement()) {
+        return fail("accepted fixture ingress did not settle before shutdown");
     }
     return outcome;
 }

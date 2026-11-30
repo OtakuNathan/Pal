@@ -1327,6 +1327,13 @@ class LLMRuntime:
                 result = self._compact_required_result(endpoint, effective)
                 yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
                 return
+            if _is_stub_endpoint(endpoint):
+                # The provisioned offline endpoint must have identical local
+                # semantics through both respond() and the generation stream.
+                # It does not resolve a credential or submit provider bytes.
+                result = self._success(endpoint, _text_response("stub response", LLMFinishReason.STUB))
+                yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+                return
             semantic_seen = False
             attempt_limit = 1 if effective.metadata.get("single_compaction_attempt") else self.endpoint_retry_attempts
             for attempt in range(attempt_limit):

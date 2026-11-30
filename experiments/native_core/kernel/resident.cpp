@@ -5,8 +5,9 @@
 // event, completion and shutdown tick is a task on one caller-owned uv loop, so the
 // loop thread stays the only writer of turn state. Admission is bounded twice: by the
 // kernel's own quota counters and by the executor's fixed-capacity ring, which is sized
-// with headroom so a receipt can never be starved behind a full user queue. No mutex and
-// no condition variable is involved; producers never block. The public header
+// with headroom so a receipt can never be starved behind a full user queue. Turn
+// user and deadline identities use short producer registry locks,
+// while only the FF owner arms and expires deadlines. The public header
 // (pal_native/resident.hpp) names no executor type, so the seam stays private.
 //
 // The phase relation is rendered from the Jacquard spec through the generated DSL; keep
@@ -31,7 +32,9 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -45,8 +48,9 @@ namespace {
 
 // How many queued tasks one executor callback drains before yielding to libuv.
 constexpr std::size_t kDrainBudget = 32;
+constexpr std::uint64_t kNanosecondsPerMillisecond = 1000000;
 
-using PreflightResult = std::variant<Prepared, NeedsCompaction>;
+using PreflightResult = Preflight::Result;
 using AcceptResult = std::variant<Batch, Answer>;
 
 ObservedPhase observed_phase(Phase const& phase) {
@@ -132,6 +136,7 @@ char const* op_name(TraceOp op) {
     case TraceOp::reply: return "reply";
     case TraceOp::close_turn: return "close_turn";
     case TraceOp::present_update: return "present_update";
+    case TraceOp::compact: return "compact";
     }
     return "unknown";
 }
@@ -156,6 +161,7 @@ FaultKind rejected_kind(Enqueue result) {
     switch (result) {
     case Enqueue::full: return FaultKind::unavailable;
     case Enqueue::closed: return FaultKind::cancelled;
+    case Enqueue::duplicate:
     case Enqueue::invalid: return FaultKind::schema;
     case Enqueue::queued: break;
     }
@@ -186,10 +192,13 @@ Admission admission(View const& view, TurnKind kind) {
 
 class Resident::State {
 public:
-    State(Limits limits, EffectPort& port, Observer& observer)
-        : limits_(limits), port_(port), observer_(observer) {
+    State(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work)
+        : limits_(limits), port_(port), observer_(observer), owner_work_port_(owner_work) {
         if (limits_.queued_users == 0 || limits_.queued_events == 0
-            || limits_.outstanding_effects == 0) {
+            || limits_.outstanding_effects == 0
+            || limits_.outstanding_effects > std::numeric_limits<std::size_t>::max() - kDrainBudget - 8
+            || limits_.queued_events > (std::numeric_limits<std::size_t>::max() - kDrainBudget - 8
+                - limits_.outstanding_effects) / 3) {
             throw std::invalid_argument("resident limits must be positive and finite");
         }
     }
@@ -202,7 +211,12 @@ public:
         if (!valid(event)) return Enqueue::invalid;
         if (closing_.load(std::memory_order_acquire)) return Enqueue::closed;
         bool const is_user = std::holds_alternative<UserInput>(event);
+        auto held = std::make_unique<Event>(std::move(event));
+        std::string user_id;
         if (is_user) {
+            user_id = std::get<UserInput>(*held).message_id;
+            std::lock_guard identity_lock(user_identity_mutex_);
+            if (user_identities_.contains(user_id)) return Enqueue::duplicate;
             std::size_t queued = queued_users_.load(std::memory_order_acquire);
             for (;;) {
                 if (staged_users_.load(std::memory_order_acquire) + queued >= limits_.queued_users) {
@@ -213,11 +227,14 @@ public:
                     break;
                 }
             }
+            try { user_identities_.insert(user_id); }
+            catch (...) { release_user_quota(true); throw; }
         }
         std::size_t in_flight = events_in_flight_.load(std::memory_order_acquire);
         for (;;) {
             if (in_flight >= limits_.queued_events) {
                 release_user_quota(is_user);
+                if (is_user) release_user_identity(user_id);
                 return Enqueue::full;
             }
             if (events_in_flight_.compare_exchange_weak(in_flight, in_flight + 1,
@@ -230,18 +247,166 @@ public:
             && !loop_done_.load(std::memory_order_acquire)) {
             std::this_thread::yield();
         }
-        auto held = std::make_unique<Event>(std::move(event));
         flux_foundry::task_wrapper_sbo task{[this, held = std::move(held)]() noexcept {
             ingest(std::move(*held));
         }};
+        // Even an owner-local callback may offer another event. FF's batch
+        // admission is queue-only; single dispatch can reduce it reentrantly.
         bool const accepted = !loop_done_.load(std::memory_order_acquire)
-            && executor_ && executor_->try_dispatch(std::move(task));
+            && executor_ && executor_->try_dispatch_batch(&task, 1) == 1;
         if (!accepted) {
             (void)events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
             release_user_quota(is_user);
+            if (is_user) release_user_identity(user_id);
             return closing_.load(std::memory_order_acquire) ? Enqueue::closed : Enqueue::full;
         }
         return Enqueue::queued;
+    }
+
+    bool notify_sources() {
+        if (!owner_work_port_ || closing_.load(std::memory_order_acquire)) return false;
+        while (!executor_ready_.load(std::memory_order_acquire)
+            && !loop_done_.load(std::memory_order_acquire)) std::this_thread::yield();
+        if (loop_done_.load(std::memory_order_acquire)) return false;
+        if (owner_wake_pending_.exchange(true, std::memory_order_acq_rel)) return true;
+        flux_foundry::task_wrapper_sbo task{[this]() noexcept {
+            owner_wake_pending_.store(false, std::memory_order_release);
+            sources_dirty_ = true;
+            owner_retry_ready();
+            after_item();
+        }};
+        if (!executor_ || executor_->try_dispatch_batch(&task, 1) != 1) {
+            owner_wake_pending_.store(false, std::memory_order_release);
+            if (!closing_.load(std::memory_order_acquire) && !loop_done_.load(std::memory_order_acquire))
+                std::terminate();
+            return false;
+        }
+        return true;
+    }
+
+    Enqueue post_owner_event(OwnerEventRef ref) {
+        if (!owner_work_port_ || !valid_owner_ref(ref)) return Enqueue::invalid;
+        if (closing_.load(std::memory_order_acquire)) return Enqueue::closed;
+        if (!reserve_owner_capacity(1)) return Enqueue::full;
+        if (ref.kind == OwnerEventKind::user) owner_users_pending_.fetch_add(1, std::memory_order_acq_rel);
+        while (!executor_ready_.load(std::memory_order_acquire)
+            && !loop_done_.load(std::memory_order_acquire)) std::this_thread::yield();
+        flux_foundry::task_wrapper_sbo task{[this, ref]() noexcept {
+            // The direct producer already counted this pending raw user.
+            enqueue_transferred_owner(ref, true);
+            after_item();
+        }};
+        if (loop_done_.load(std::memory_order_acquire) || !executor_
+            || executor_->try_dispatch_batch(&task, 1) != 1) {
+            release_owner_capacity(1);
+            if (ref.kind == OwnerEventKind::user) owner_users_pending_.fetch_sub(1, std::memory_order_acq_rel);
+            return closing_.load(std::memory_order_acquire) || loop_done_.load(std::memory_order_acquire)
+                ? Enqueue::closed : Enqueue::full;
+        }
+        return Enqueue::queued;
+    }
+
+    Enqueue release_control(ControlRelease release) {
+        if (!valid_control(release.owner) || !release.receive
+            || (release.reset_committed && release.owner.kind != ControlWorkKind::reset)) return Enqueue::invalid;
+        bool const temporary = release.owner.kind == ControlWorkKind::temporary_turn;
+        auto& identity = temporary ? temporary_identity_ : control_identity_;
+        auto& pending = temporary ? temporary_release_pending_ : control_release_pending_;
+        if (identity.load(std::memory_order_acquire) != release.owner.reference)
+            return Enqueue::invalid;
+        if (pending.exchange(true, std::memory_order_acq_rel)) return Enqueue::full;
+        auto held = std::make_unique<ControlRelease>(std::move(release));
+        flux_foundry::task_wrapper_sbo task{[this, temporary, held = std::move(held)]() noexcept {
+            reduce_control_release(std::move(*held));
+            (temporary ? temporary_release_pending_ : control_release_pending_).store(false, std::memory_order_release);
+            after_item();
+        }};
+        if (!executor_ || executor_->try_dispatch_batch(&task, 1) != 1) {
+            pending.store(false, std::memory_order_release);
+            return loop_done_.load(std::memory_order_acquire) ? Enqueue::closed : Enqueue::full;
+        }
+        return Enqueue::queued;
+    }
+
+    bool withdraw_control_claim(std::uint64_t reference) {
+        if (!reference || closing_.load(std::memory_order_acquire)) return false;
+        while (!executor_ready_.load(std::memory_order_acquire)
+            && !loop_done_.load(std::memory_order_acquire)) std::this_thread::yield();
+        if (loop_done_.load(std::memory_order_acquire)
+            || control_withdraw_pending_.exchange(true, std::memory_order_acq_rel)) return false;
+        flux_foundry::task_wrapper_sbo task{[this, reference]() noexcept {
+            control_withdraw_pending_.store(false, std::memory_order_release);
+            if (pending_reset_claim_ && pending_reset_claim_->owner.reference == reference)
+                refuse_pending_reset(ControlUnavailable::cancelled);
+            after_item();
+        }};
+        if (!executor_ || executor_->try_dispatch_batch(&task, 1) != 1) {
+            control_withdraw_pending_.store(false, std::memory_order_release);
+            return false;
+        }
+        return true;
+    }
+
+    void abandon_control_owner() {
+        if (control_owner_abandoned_.exchange(true, std::memory_order_acq_rel)) return;
+        request_stop();
+        if (loop_done_.load(std::memory_order_acquire)) return;
+        flux_foundry::task_wrapper_sbo task{[this]() noexcept { after_item(); }};
+        // A hold prevents ordinary shutdown from closing the executor; if
+        // the close gate has already stopped it there is no retained hold.
+        if (executor_) (void)executor_->try_dispatch_batch(&task, 1);
+    }
+
+    Enqueue schedule_timer(TimerOffer offer) {
+        if (!offer.identity || !offer.receive) return Enqueue::invalid;
+        auto const now = uv_hrtime();
+        if (offer.delay_ms > (std::numeric_limits<std::uint64_t>::max() - now) / kNanosecondsPerMillisecond)
+            return Enqueue::invalid;
+        if (closing_.load(std::memory_order_acquire)) return Enqueue::closed;
+        while (!executor_ready_.load(std::memory_order_acquire)
+            && !loop_done_.load(std::memory_order_acquire)) std::this_thread::yield();
+        auto const expires = now + offer.delay_ms * kNanosecondsPerMillisecond;
+        auto record = std::make_shared<Deadline>(std::move(offer), expires);
+        std::lock_guard lock{timer_mutex_};
+        if (closing_.load(std::memory_order_acquire) || loop_done_.load(std::memory_order_acquire)) return Enqueue::closed;
+        if (record->offer.identity <= last_timer_id_) return Enqueue::invalid;
+        if (timers_.size() >= limits_.queued_events) return Enqueue::full;
+        auto const id = record->offer.identity;
+        timers_.emplace(id, record);
+        flux_foundry::task_wrapper_sbo task{[this, record]() noexcept {
+            arm_timer(record);
+            after_item();
+        }};
+        // The timer has a separately reserved queue slot, not the ordinary
+        // ingress quota. Hold the identity claim through the transfer.
+        if (!executor_ || executor_->try_dispatch_batch(&task, 1) != 1) {
+            timers_.erase(id);
+            return closing_.load(std::memory_order_acquire) ? Enqueue::closed : Enqueue::full;
+        }
+        last_timer_id_ = id;
+        return Enqueue::queued;
+    }
+
+    bool cancel_timer(std::uint64_t identity) {
+        std::lock_guard lock{timer_mutex_};
+        auto it = timers_.find(identity);
+        if (it == timers_.end()) return false;
+        if (it->second->cancelled.exchange(true, std::memory_order_acq_rel)) return true;
+        // One coalesced cancellation tick, independent of ingress capacity.
+        // A closing loop drains the same records without a separate tick.
+        if (!closing_.load(std::memory_order_acquire)
+            && !timer_cancel_tick_.exchange(true, std::memory_order_acq_rel)) {
+            flux_foundry::task_wrapper_sbo task{[this]() noexcept {
+                timer_cancel_tick_.store(false, std::memory_order_release);
+                prune_cancelled_timers();
+                after_item();
+            }};
+            if (!executor_ || executor_->try_dispatch_batch(&task, 1) != 1) {
+                timer_cancel_tick_.store(false, std::memory_order_release);
+                if (!closing_.load(std::memory_order_acquire)) std::terminate();
+            }
+        }
+        return true;
     }
 
     View view() const {
@@ -251,9 +416,8 @@ public:
 
     // Idempotent quiescence: stop ingress, finish or abort the owned turn, join the
     // loop and report what stayed unresolved.
-    Drain join() {
-        closing_.store(true, std::memory_order_release);
-        if (worker_.get_id() == std::this_thread::get_id()) return drain();
+    void request_stop() {
+        if (closing_.exchange(true, std::memory_order_acq_rel)) return;
         if (worker_.joinable()) {
             while (!executor_ready_.load(std::memory_order_acquire)
                 && !loop_done_.load(std::memory_order_acquire)) {
@@ -263,9 +427,16 @@ public:
             // itself stays on the loop thread and is idempotent.
             while (!loop_done_.load(std::memory_order_acquire)) {
                 flux_foundry::task_wrapper_sbo tick{[this]() noexcept { after_item(); }};
-                if (executor_ && executor_->try_dispatch(std::move(tick))) break;
+                if (executor_ && executor_->try_dispatch_batch(&tick, 1) == 1) break;
                 std::this_thread::yield();
             }
+        }
+    }
+
+    Drain join() {
+        request_stop();
+        if (worker_.get_id() == std::this_thread::get_id()) return drain();
+        if (worker_.joinable()) {
             worker_.join();
         }
         retired_.store(true, std::memory_order_release); // no later callback may mutate a joined session
@@ -277,7 +448,19 @@ public:
         if (is_user) (void)queued_users_.fetch_sub(1, std::memory_order_acq_rel);
     }
 
+    void release_user_identity(std::string const& identity) {
+        std::lock_guard lock(user_identity_mutex_);
+        user_identities_.erase(identity);
+    }
+
 private:
+    struct Deadline {
+        TimerOffer offer;
+        std::uint64_t expires;
+        std::atomic<bool> cancelled{false};
+        Deadline(TimerOffer request, std::uint64_t time) : offer(std::move(request)), expires(time) {}
+    };
+
     struct Outstanding {
         Ticket ticket;
         TraceOp op;
@@ -297,18 +480,19 @@ private:
         Ticket ticket;
         TraceOp op;
         std::optional<Fault> fault;
-        std::variant<std::monostate, Point, PreflightResult, Merged, DraftRef, AcceptResult,
-            RecordedResult, OutboxAccepted, CloseReceipt, UpdatePresented> value;
+        std::variant<std::monostate, Point, PreflightResult, Merged, Generate::Result, AcceptResult,
+            RecordedResult, Reply::Result, CloseReceipt, UpdatePresented, Compact::Result> value;
     };
 
     // One step of the turn program: the stage names the effect to issue next.
     // present_update is the confirmed batch's continuing text before its first call;
     // reply is terminal only.
-    enum class Stage { open, preflight, interject, generate, accept, present_update, invoke, seal, reply, close };
+    enum class Stage { open, preflight, interject, generate, compact, accept, present_update, invoke, seal, reply, close };
 
     struct Program {
         Lease lease;
-        UserInput opening;
+        std::variant<UserInput, BackgroundInput> opening;
+        std::function<void(BackgroundReceipt)> background_receipt;
         std::uint64_t round = 1;
         Stage stage = Stage::open;
         bool published = false;     // Accept confirmed: the contribution is canonical L1
@@ -317,6 +501,8 @@ private:
         bool injected = false;      // one bounded interjection fold per round
         bool sealing_answer = false;
         bool closing = false;
+        unsigned compaction_generations = 0;
+        NeedsCompaction compaction_budget{};
         DraftRef draft{};
         Batch batch{};
         std::size_t next_call = 0;
@@ -326,7 +512,7 @@ private:
         std::string exit_reason;
     };
 
-    // ---- ingress shared with producers: atomics only, never a lock ----
+    // ---- turn ingress shared with producers ----
     mutable std::atomic<bool> closing_{false};
     std::atomic<bool> retired_{false};
     std::atomic<bool> executor_ready_{false};
@@ -336,11 +522,31 @@ private:
     std::atomic<std::size_t> events_in_flight_{0};
     std::atomic<std::size_t> queued_users_{0};
     std::atomic<std::size_t> staged_users_{0};
+    // At most queued_users capacity plus the live chat. The producer registry
+    // spans both FF arrival and staged queues and the active lease.
+    std::mutex user_identity_mutex_;
+    std::set<std::string> user_identities_;
     std::atomic<std::shared_ptr<View const>> view_{};
+    // Deadline identity registration is separate from turn admission. The
+    // registry owns an accepted timer until its only receipt is emitted.
+    std::mutex timer_mutex_;
+    std::map<std::uint64_t, std::shared_ptr<Deadline>> timers_;
+    std::uint64_t last_timer_id_ = 0;
+    std::atomic<bool> timer_cancel_tick_{false};
+    std::atomic<std::size_t> owner_reserved_{0};
+    std::atomic<std::size_t> owner_users_pending_{0};
+    std::atomic<bool> owner_wake_pending_{false};
+    std::atomic<std::uint64_t> control_identity_{0};
+    std::atomic<std::uint64_t> temporary_identity_{0};
+    std::atomic<bool> control_release_pending_{false};
+    std::atomic<bool> temporary_release_pending_{false};
+    std::atomic<bool> control_withdraw_pending_{false};
+    std::atomic<bool> control_owner_abandoned_{false};
 
     Limits const limits_;
     EffectPort& port_;
     Observer& observer_;
+    OwnerWorkPort* const owner_work_port_;
     std::thread worker_;
 
     // Owner-loop input; staged_users_ mirrors its size for producers.
@@ -353,6 +559,37 @@ private:
     uv_loop_t loop_{};
     std::optional<flux_foundry::uv_executor> executor_;
     std::optional<Drain> final_drain_;
+    uv_timer_t deadline_timer_{};
+    bool timer_initialized_ = false;
+    bool timer_shutdown_ = false;
+    bool timer_due_tick_ = false;
+    std::optional<std::uint64_t> armed_deadline_;
+    std::map<std::pair<std::uint64_t, std::uint64_t>, std::shared_ptr<Deadline>> deadlines_;
+
+    using OwnerQueueItem = std::variant<OwnerEventRef, std::shared_ptr<Deadline>>;
+    using OwnerOperation = std::variant<ScanSources, DispatchOwnerEvent, RunTimerCallback>;
+    struct ActiveOwnerWork {
+        std::uint64_t attempt;
+        OwnerOperation operation;
+        std::size_t reserved;
+        std::uint64_t retry_epoch;
+    };
+    std::deque<OwnerQueueItem> owner_queue_;
+    std::set<std::uint64_t> owned_event_refs_;
+    std::optional<ActiveOwnerWork> owner_active_;
+    std::uint64_t owner_attempt_ = 0;
+    std::uint64_t owner_retry_epoch_ = 0;
+    bool sources_dirty_ = false;
+    bool sources_more_ = false;
+    bool unscanned_users_possible_ = false;
+    bool owner_user_blocked_ = false;
+    bool owner_port_blocked_ = false;
+    std::optional<ControlLease> control_hold_;
+    std::optional<ControlLease> temporary_hold_;
+    std::optional<ControlOffer> pending_reset_claim_;
+    std::uint64_t last_control_identity_ = 0;
+    bool control_uncertain_ = false;
+    bool serving_ = true;
 
     // ---- owner-loop state: written only by run() ----
     Phase phase_ = Idle{};
@@ -374,10 +611,22 @@ private:
                 return !value.message_id.empty();
             } else if constexpr (std::is_same_v<T, Barrier>) {
                 return !value.name.empty();
+            } else if constexpr (std::is_same_v<T, BackgroundOffer>) {
+                return !value.input.turn_id.empty() && value.input.reference != 0 && bool(value.receive);
+            } else if constexpr (std::is_same_v<T, ControlOffer>) {
+                return valid_control(value.owner) && bool(value.receive);
+            } else if constexpr (std::is_same_v<T, SetServing>) {
+                return true;
             } else {
                 return !value.owner.turn_id.empty() && value.owner.generation != 0;
             }
         }, event);
+    }
+
+    static bool valid_control(ControlLease const& lease) {
+        return lease.reference && (lease.kind == ControlWorkKind::idle_operation
+            || lease.kind == ControlWorkKind::context_change || lease.kind == ControlWorkKind::memory_maintenance
+            || lease.kind == ControlWorkKind::reset || lease.kind == ControlWorkKind::temporary_turn);
     }
 
     // ---- observation ----
@@ -402,10 +651,10 @@ private:
         emit(TraceEvent<Mark::reserved, Lease>{lease, std::monostate{}}, std::nullopt);
     }
 
-    void emit_refused(Admission reason) {
+    void emit_refused(Admission reason, TurnKind kind = TurnKind::chat) {
         // The blocker is never the subject of the refusal.
         emit(TraceEvent<Mark::admission_refused, std::monostate, AdmissionDenied>{
-            std::monostate{}, AdmissionDenied{TurnKind::chat, reason}}, std::nullopt,
+            std::monostate{}, AdmissionDenied{kind, reason}}, std::nullopt,
             admission_name(reason));
     }
 
@@ -430,7 +679,15 @@ private:
             std::move(identity), FailureCode{kind, extent}}, round, std::move(detail));
     }
 
-    void emit_point(Ticket const& ticket, TraceOp op, Persistence persistence) {
+    bool emit_point(Ticket const& ticket, TraceOp op, Persistence persistence) {
+        if (persistence == Persistence::not_required) {
+            if (!port_.requires_persistence()) return true;
+            unresolved_.push_back({FaultKind::schema, Extent::uncertain, "persistent session omitted its checkpoint disposition"});
+            emit_failure(TraceEffect{ticket, op}, FaultKind::schema, Extent::uncertain,
+                round_for(op), "persistent session omitted its checkpoint disposition");
+            finish_program(ExitKind::aborted, "invalid_persistence_disposition");
+            return false;
+        }
         if (persistence == Persistence::saved) {
             emit(TraceEvent<Mark::point_saved, TraceEffect>{TraceEffect{ticket, op}, std::monostate{}},
                 round_for(op));
@@ -438,6 +695,7 @@ private:
             emit(TraceEvent<Mark::point_degraded, TraceEffect>{TraceEffect{ticket, op}, std::monostate{}},
                 round_for(op));
         }
+        return true;
     }
 
     void emit_stale(TraceIdentity presented, Reduction attempted, TraceIdentity expected,
@@ -481,6 +739,7 @@ private:
         UserInput input = std::move(users_.front());
         users_.pop_front();
         staged_users_.store(users_.size(), std::memory_order_release);
+        owner_retry_ready();
         return input;
     }
 
@@ -491,23 +750,61 @@ private:
 
     void drop_users(std::size_t count) {
         count = std::min(count, users_.size());
+        for (std::size_t i = 0; i < count; ++i) release_user_identity(users_[i].message_id);
         users_.erase(users_.begin(), users_.begin() + static_cast<std::ptrdiff_t>(count));
         staged_users_.store(users_.size(), std::memory_order_release);
+        if (count) owner_retry_ready();
     }
 
     View current_view() {
         View view;
         view.phase = phase_;
         view.barriers = barriers_;
-        view.pending_users = user_count();
-        view.other_work = pending_close_.has_value() || fence_.has_value();
+        view.control_hold = control_hold_;
+        view.temporary_hold = temporary_hold_;
+        view.serving = serving_;
+        view.compaction_active = (program_ && program_->stage == Stage::compact)
+            || (control_hold_ && control_hold_->kind == ControlWorkKind::context_change);
+        if (!serving_) view.barriers.insert("quiescing:startup");
+        // The hold is not stored in the externally mutable barrier set.
+        // A same-named toggle can neither acquire nor release its lease.
+        if (control_hold_) view.barriers.insert(std::string(control_name(control_hold_->kind)));
+        view.pending_users = user_count() + owner_users_pending_.load(std::memory_order_acquire);
+        view.other_work = other_work();
+        view.pending_owner_events = owned_event_refs_.size();
+        view.owner_work_active = owner_active_.has_value();
+        view.source_scan_pending = sources_dirty_ || sources_more_ || unscanned_users_possible_
+            || owner_wake_pending_.load(std::memory_order_acquire)
+            || (owner_active_ && std::holds_alternative<ScanSources>(owner_active_->operation));
         return view;
     }
 
-    bool other_work() const { return pending_close_.has_value() || fence_.has_value(); }
+    bool other_work() const { return pending_close_.has_value() || fence_.has_value() || control_uncertain_; }
+
+    static bool same_view(View const& a, View const& b) {
+        if (a.phase.index() != b.phase.index() || a.barriers != b.barriers || a.pending_users != b.pending_users
+            || a.other_work != b.other_work || a.pending_owner_events != b.pending_owner_events
+            || a.owner_work_active != b.owner_work_active || a.source_scan_pending != b.source_scan_pending
+            || a.serving != b.serving || a.compaction_active != b.compaction_active
+            || a.control_hold.has_value() != b.control_hold.has_value()
+            || a.temporary_hold.has_value() != b.temporary_hold.has_value()) return false;
+        if (a.control_hold && (a.control_hold->reference != b.control_hold->reference
+                || a.control_hold->kind != b.control_hold->kind)) return false;
+        if (a.temporary_hold && a.temporary_hold->reference != b.temporary_hold->reference) return false;
+        if (auto const* running = std::get_if<Running>(&a.phase))
+            return same_lease(running->owner, std::get<Running>(b.phase).owner);
+        if (auto const* finishing = std::get_if<Finalizing>(&a.phase))
+            return same_lease(finishing->owner, std::get<Finalizing>(b.phase).owner);
+        return true;
+    }
 
     void publish_view() {
-        view_.store(std::make_shared<View const>(current_view()), std::memory_order_release);
+        auto next = current_view();
+        auto previous = view_.load(std::memory_order_acquire);
+        next.admission_revision = previous ? previous->admission_revision : 0;
+        if (!previous || !same_view(*previous, next)) ++next.admission_revision;
+        view_.store(std::make_shared<View const>(std::move(next)), std::memory_order_release);
+        observer_.view_changed();
     }
 
     // ---- reductions ----
@@ -532,13 +829,70 @@ private:
         UserInput opening = pop_user();
         ++generation_;
         Lease const lease{opening.message_id, TurnKind::chat, generation_};
-        if (!apply(Reduction::admit, lease)) return;
+        start_program(lease, std::move(opening));
+    }
+
+    void start_program(Lease const& lease, std::variant<UserInput, BackgroundInput> opening,
+        std::function<void(BackgroundReceipt)> receive = {}) {
+        if (!apply(Reduction::admit, lease)) {
+            if (lease.kind == TurnKind::chat) release_user_identity(lease.turn_id);
+            emit_failure(std::monostate{}, FaultKind::unavailable, Extent::not_applied,
+                std::nullopt, "admission_transition_rejected");
+            if (receive) notify_background(receive, BackgroundRefused{BackgroundUnavailable::transition_rejected});
+            return;
+        }
         program_ = Program{};
         program_->lease = lease;
         program_->opening = std::move(opening);
+        program_->background_receipt = std::move(receive);
         program_->round = 1;
         program_->stage = Stage::open;
         emit_reserved(lease);
+        if (program_->background_receipt) {
+            notify_background(program_->background_receipt, BackgroundAdmitted{lease}, lease);
+        }
+    }
+
+    void notify_background(std::function<void(BackgroundReceipt)> const& receive,
+        BackgroundReceipt receipt, TraceIdentity owner = std::monostate{}) {
+        try {
+            receive(std::move(receipt));
+        } catch (...) {
+            // A source violating its notification contract cannot interrupt
+            // the reducer or silently release another lease.
+            Fault fault{FaultKind::transport, Extent::uncertain, "background receipt receiver failed"};
+            unresolved_.push_back(fault);
+            emit_failure(std::move(owner), fault.kind, fault.extent, std::nullopt, fault.diagnostic);
+        }
+    }
+
+    void admit_background(BackgroundOffer offer) {
+        if (closing_.load(std::memory_order_acquire)) {
+            notify_background(offer.receive, BackgroundRefused{BackgroundUnavailable::closing});
+            return;
+        }
+        auto reason = admission(current_view(), TurnKind::background);
+        // Before a producer scan settles, additional raw user work is
+        // possible. This admission check is authoritative; the advisory
+        // snapshot still allows a source's own prepare() to gather its event.
+        if (reason == Admission::eligible && owner_work_port_
+            && (sources_dirty_ || unscanned_users_possible_
+                || owner_wake_pending_.load(std::memory_order_acquire)
+                || (owner_active_ && std::holds_alternative<ScanSources>(owner_active_->operation))))
+            reason = Admission::user_priority;
+        if (reason != Admission::eligible) {
+            emit_refused(reason, TurnKind::background);
+            notify_background(offer.receive, BackgroundRefused{reason});
+            return;
+        }
+        if (generation_ == std::numeric_limits<std::uint64_t>::max()) {
+            emit_failure(std::monostate{}, FaultKind::unavailable, Extent::not_applied,
+                std::nullopt, "generation_exhausted");
+            notify_background(offer.receive, BackgroundRefused{BackgroundUnavailable::generation_exhausted});
+            return;
+        }
+        Lease const lease{offer.input.turn_id, TurnKind::background, ++generation_};
+        start_program(lease, std::move(offer.input), std::move(offer.receive));
     }
 
     void latch_stop() {
@@ -550,6 +904,7 @@ private:
         // Cancellation of an accepted contribution keeps its authority and moves the
         // phase to finalizing; only the matching receipt releases it.
         (void)apply(Reduction::cancel, program_->lease);
+        port_.stop_latched(program_->lease);
         emit(TraceEvent<Mark::stop_latched, Lease>{program_->lease, std::monostate{}}, std::nullopt,
             "stop_after_batch");
     }
@@ -568,10 +923,15 @@ private:
     }
 
     // The only release boundary: the matching joined task receipt.
-    void release(Lease const& lease) {
+    void release(Lease lease, std::optional<CloseCode> close = std::nullopt) {
         if (!apply(Reduction::task_finished, lease)) return;
+        auto receive = std::move(program_->background_receipt);
+        auto const exit = program_->exit;
         emit(TraceEvent<Mark::released, Lease>{lease, std::monostate{}}, std::nullopt);
         program_.reset();
+        if (lease.kind == TurnKind::chat) release_user_identity(lease.turn_id);
+        if (owner_work_port_) { sources_dirty_ = true; owner_retry_ready(); }
+        if (receive) notify_background(receive, BackgroundEnded{lease, exit, std::move(close)}, lease);
     }
 
     void retain_close(PendingClose pending, std::optional<FaultKind> diagnostic) {
@@ -594,6 +954,14 @@ private:
                 // Barriers are orthogonal to phase and hold nothing else.
                 if (value.enabled) barriers_.insert(value.name);
                 else barriers_.erase(value.name);
+                if (owner_work_port_) { sources_dirty_ = true; owner_retry_ready(); }
+            } else if constexpr (std::is_same_v<T, BackgroundOffer>) {
+                admit_background(std::move(value));
+            } else if constexpr (std::is_same_v<T, ControlOffer>) {
+                reduce_control_offer(std::move(value));
+            } else if constexpr (std::is_same_v<T, SetServing>) {
+                serving_ = value.enabled;
+                if (serving_ && owner_work_port_) { sources_dirty_ = true; owner_retry_ready(); }
             } else {
                 task_receipt(value.owner);
             }
@@ -693,16 +1061,19 @@ private:
         TraceOp const op = done.op;
         switch (op) {
         case TraceOp::open: {
-            emit_point(ticket, op, std::get<Point>(done.value).persistence);
+            if (!emit_point(ticket, op, std::get<Point>(done.value).persistence)) break;
             program_->stage = Stage::preflight;
             break;
         }
         case TraceOp::preflight: {
-            if (std::holds_alternative<NeedsCompaction>(std::get<PreflightResult>(done.value))) {
-                // No substitute compaction policy exists in this slice.
-                emit_failure(TraceEffect{ticket, op}, FaultKind::unsupported, Extent::not_applied,
-                    round_for(op), "unsupported_compaction");
-                finish_program(ExitKind::aborted, "unsupported_compaction");
+            auto const& result = std::get<PreflightResult>(done.value);
+            if (auto const* failure = std::get_if<TerminalFailure>(&result)) {
+                program_->final_text = failure->explanation;
+                program_->stage = Stage::reply;
+                break;
+            }
+            if (auto* needed = std::get_if<NeedsCompaction>(&result)) {
+                prepare_compaction(ticket, op, *needed);
                 break;
             }
             bool const chat = program_->lease.kind == TurnKind::chat;
@@ -723,8 +1094,48 @@ private:
             break;
         }
         case TraceOp::generate: {
-            program_->draft = std::get<DraftRef>(done.value);
-            program_->stage = Stage::accept;
+            auto const& result = std::get<Generate::Result>(done.value);
+            if (auto const* failure = std::get_if<TerminalFailure>(&result)) {
+                program_->final_text = failure->explanation;
+                program_->stage = Stage::reply;
+            } else if (auto const* needed = std::get_if<NeedsCompaction>(&result)) {
+                if (!port_.supports_compaction()) {
+                    prepare_compaction(ticket, op, *needed);
+                    break;
+                }
+                // A completed provider attempt consumed its round index even
+                // when no draft can be accepted. The next attempt is distinct.
+                if (program_->round == std::numeric_limits<std::uint64_t>::max()) {
+                    finish_program(ExitKind::aborted, "generation_exhausted");
+                    break;
+                }
+                ++program_->round;
+                program_->injected = false;
+                prepare_compaction(ticket, op, *needed);
+            } else {
+                program_->draft = std::get<DraftRef>(result);
+                program_->stage = Stage::accept;
+            }
+            break;
+        }
+        case TraceOp::compact: {
+            auto const& result = std::get<Compact::Result>(done.value);
+            if (auto const* refusal = std::get_if<CompactionRefused>(&result)) {
+                program_->final_text = refusal->explanation;
+                program_->stage = Stage::reply;
+            } else if (program_->compaction_generations >= 3) {
+                unresolved_.push_back({FaultKind::schema, Extent::uncertain, "compaction installed after resident limit"});
+                emit_failure(TraceEffect{ticket, op}, FaultKind::schema, Extent::uncertain,
+                    round_for(op), "compaction installed after resident limit");
+                finish_program(ExitKind::aborted, "compaction_limit_violated");
+            } else {
+                ++program_->compaction_generations;
+                program_->injected = false;
+                // After installing a new LEFT, fold waiting chat input
+                // into the fresh context before the next budget decision.
+                program_->stage = program_->lease.kind == TurnKind::chat && ready_user_count() > 0
+                    ? Stage::interject : Stage::preflight;
+            }
             break;
         }
         case TraceOp::accept: {
@@ -760,13 +1171,14 @@ private:
             break;
         }
         case TraceOp::seal_round: {
-            emit_point(ticket, op, std::get<Point>(done.value).persistence);
+            if (!emit_point(ticket, op, std::get<Point>(done.value).persistence)) break;
             if (program_->stop_latched) {
                 finish_program(ExitKind::interrupted, "interrupted");
             } else if (program_->sealing_answer) {
                 program_->stage = Stage::reply;
             } else {
                 ++program_->round;
+                program_->published = false;
                 program_->injected = false;
                 program_->sealing_answer = false;
                 program_->stage = Stage::preflight;
@@ -779,15 +1191,29 @@ private:
             break;
         }
         case TraceOp::reply: {
-            OutboxAccepted const accepted = std::get<OutboxAccepted>(done.value);
-            emit(TraceEvent<Mark::local_reply_accepted, TraceEffect, OutboxAccepted>{
-                TraceEffect{ticket, op}, accepted}, round_for(op));
+            auto const& result = std::get<Reply::Result>(done.value);
+            if (auto const* accepted = std::get_if<OutboxAccepted>(&result))
+                emit(TraceEvent<Mark::local_reply_accepted, TraceEffect, OutboxAccepted>{
+                    TraceEffect{ticket, op}, *accepted}, round_for(op));
+            else emit(TraceEvent<Mark::terminal_stream_accepted, TraceEffect, StreamAccepted>{
+                    TraceEffect{ticket, op}, std::get<StreamAccepted>(result)}, round_for(op));
             finish_program(ExitKind::completed, "completed");
             break;
         }
         case TraceOp::close_turn:
             break; // handled before the success dispatch
         }
+    }
+
+    void prepare_compaction(Ticket const& ticket, TraceOp op, NeedsCompaction budget) {
+        if (!port_.supports_compaction()) {
+            emit_failure(TraceEffect{ticket, op}, FaultKind::unsupported, Extent::not_applied,
+                round_for(op), "unsupported_compaction");
+            finish_program(ExitKind::aborted, "unsupported_compaction");
+            return;
+        }
+        program_->compaction_budget = budget;
+        program_->stage = Stage::compact;
     }
 
     void handle_fault(TraceOp op, Fault const& fault, bool cancelled) {
@@ -801,6 +1227,12 @@ private:
             reason = "interrupted";
         }
         finish_program(kind, std::move(reason));
+        // A missing/consumed background reference is a proved pre-open failure.
+        // Do not ask the L1 owner to close an observation that it never opened.
+        if (op == TraceOp::open && program_->lease.kind == TurnKind::background
+            && fault.extent == Extent::not_applied) {
+            release(program_->lease);
+        }
     }
 
     void handle_close(Ticket const& ticket, CloseReceipt const& receipt) {
@@ -832,7 +1264,9 @@ private:
                 CloseCode{MemoryStatus::unconfirmed, receipt.checkpoint, diagnostic}},
                 std::nullopt, std::get<CloseUnconfirmed>(receipt.memory).reason);
         }
-        if (program_ && program_->closing) release(program_->lease);
+        if (program_ && program_->closing) {
+            release(program_->lease, CloseCode{memory_status(receipt.memory), receipt.checkpoint, diagnostic});
+        }
     }
 
     // ---- effect submission ----
@@ -867,7 +1301,7 @@ private:
             ExitKind const kind = program_ ? program_->exit : ExitKind::aborted;
             std::string const reason = program_ ? program_->exit_reason : std::string{"close_rejected"};
             retain_close(PendingClose{ticket, kind, reason, ClosePoint::not_attempted}, fault.kind);
-            release(program_->lease);
+            release(program_->lease, CloseCode{MemoryStatus::pending, ClosePoint::not_attempted, fault.kind});
             return false;
         }
         if (op == TraceOp::open) {
@@ -886,13 +1320,18 @@ private:
         if (!program_ || outstanding_) return false;
         switch (program_->stage) {
         case Stage::open:
-            return launch(Open{program_->opening}, TraceOp::open);
+            if (auto const* chat = std::get_if<UserInput>(&program_->opening)) {
+                return launch(Open{*chat}, TraceOp::open);
+            }
+            return launch(OpenBackground{std::get<BackgroundInput>(program_->opening)}, TraceOp::open);
         case Stage::preflight:
             return launch(Preflight{}, TraceOp::preflight);
         case Stage::interject:
             return launch(Interject{user_prefix(limits_.queued_users)}, TraceOp::interject);
         case Stage::generate:
             return launch(Generate{}, TraceOp::generate);
+        case Stage::compact:
+            return launch(Compact{program_->compaction_budget, program_->compaction_generations >= 3}, TraceOp::compact);
         case Stage::accept:
             return launch(Accept{program_->draft}, TraceOp::accept);
         case Stage::invoke:
@@ -949,9 +1388,504 @@ private:
     }
 
     bool ready_to_join() const {
-        if (program_ || outstanding_) return false;
+        if (program_ || outstanding_ || owner_active_ || control_hold_ || temporary_hold_) return false;
         if (pending_close_ && !close_retry_done_) return false;
         return true;
+    }
+
+    static std::string_view control_name(ControlWorkKind kind) {
+        switch (kind) {
+        case ControlWorkKind::idle_operation: return "control:idle_operation";
+        case ControlWorkKind::context_change: return "control:context_change";
+        case ControlWorkKind::memory_maintenance: return "memory_maintenance";
+        case ControlWorkKind::reset: return "quiescing:reset";
+        case ControlWorkKind::temporary_turn: return "temporary_turn";
+        }
+        std::terminate();
+    }
+
+    void send_control_claim(ControlOffer const& offer, ControlClaimReceipt receipt) {
+        try {
+            offer.receive(std::move(receipt));
+        } catch (...) {
+            // A lost admission receipt cannot silently strand a hold.
+            if (control_hold_ && control_hold_->reference == offer.owner.reference) {
+                control_hold_.reset();
+                control_identity_.store(0, std::memory_order_release);
+                control_uncertain_ = true;
+            }
+            if (temporary_hold_ && temporary_hold_->reference == offer.owner.reference) {
+                temporary_hold_.reset();
+                temporary_identity_.store(0, std::memory_order_release);
+                control_uncertain_ = true;
+            }
+            owner_fault({FaultKind::transport, Extent::uncertain, "control claim receipt receiver failed"});
+        }
+    }
+
+    void reduce_control_offer(ControlOffer offer) {
+        std::optional<ControlUnavailable> refusal;
+        if (offer.owner.reference <= last_control_identity_) refusal = ControlUnavailable::stale;
+        else last_control_identity_ = offer.owner.reference;
+        if (!refusal) {
+            if (closing_.load(std::memory_order_acquire)) refusal = ControlUnavailable::closing;
+            else if (!serving_ || control_hold_ || !barriers_.empty()) refusal = ControlUnavailable::barrier;
+            else if (offer.origin_owner_attempt
+                    && (!owner_active_ || owner_active_->attempt != offer.origin_owner_attempt))
+                refusal = ControlUnavailable::stale;
+            else if (offer.owner.kind == ControlWorkKind::temporary_turn) {
+                if (temporary_hold_) refusal = ControlUnavailable::owner_busy;
+                else if (other_work()) refusal = ControlUnavailable::unresolved_close;
+                else {
+                    // A borrowed temporary context has a separate exact
+                    // slot. It does not reserve or hold the main turn lane.
+                    temporary_hold_ = offer.owner;
+                    temporary_identity_.store(offer.owner.reference, std::memory_order_release);
+                    publish_view();
+                    send_control_claim(offer, ControlClaimed{offer.owner});
+                    return;
+                }
+            }
+            else if (temporary_hold_) refusal = ControlUnavailable::owner_busy;
+            else if (offer.owner.kind == ControlWorkKind::reset) {
+                // Reset owns quiescence before stopping/draining the old
+                // turn. The business owner receives no permission to mutate
+                // history until that turn has actually joined.
+                control_hold_ = offer.owner;
+                control_identity_.store(offer.owner.reference, std::memory_order_release);
+                pending_reset_claim_ = std::move(offer);
+                if (program_ && !program_->closing) cooperative_stop();
+                publish_view();
+                return;
+            }
+            else if (program_ || outstanding_) refusal = ControlUnavailable::active_turn;
+            else if (other_work()) refusal = ControlUnavailable::unresolved_close;
+            else if (current_view().pending_users) refusal = ControlUnavailable::pending_users;
+            else if (owner_work_port_
+                    && (sources_dirty_ || unscanned_users_possible_
+                        || owner_wake_pending_.load(std::memory_order_acquire)
+                        || (owner_active_ && std::holds_alternative<ScanSources>(owner_active_->operation))))
+                refusal = ControlUnavailable::pending_sources;
+            else if (offer.owner.kind != ControlWorkKind::context_change
+                    && (!owner_queue_.empty() || (owner_active_ && owner_active_->attempt != offer.origin_owner_attempt)))
+                refusal = ControlUnavailable::owner_busy;
+        }
+        if (refusal) {
+            send_control_claim(offer, ControlRefused{*refusal});
+            return;
+        }
+        control_hold_ = offer.owner;
+        control_identity_.store(offer.owner.reference, std::memory_order_release);
+        // The owner may immediately consult the claim's coherent view.
+        publish_view();
+        send_control_claim(offer, ControlClaimed{offer.owner});
+    }
+
+    void reduce_control_release(ControlRelease release) {
+        bool const temporary = release.owner.kind == ControlWorkKind::temporary_turn;
+        auto& held = temporary ? temporary_hold_ : control_hold_;
+        bool const current = held && held->reference == release.owner.reference
+            && held->kind == release.owner.kind && (temporary || !pending_reset_claim_);
+        if (current) {
+            if (release.reset_committed) {
+                pending_close_.reset();
+                fence_.reset();
+                close_retry_done_ = false;
+            }
+            held.reset();
+            (temporary ? temporary_identity_ : control_identity_).store(0, std::memory_order_release);
+            if (owner_work_port_) { sources_dirty_ = true; owner_retry_ready(); }
+            publish_view();
+        }
+        try {
+            release.receive(current ? ControlReleaseDisposition::released : ControlReleaseDisposition::stale);
+        } catch (...) {
+            owner_fault({FaultKind::transport, Extent::uncertain, "control release receipt receiver failed"});
+        }
+    }
+
+    void refuse_pending_reset(ControlUnavailable reason) {
+        if (!pending_reset_claim_) return;
+        auto offer = std::move(*pending_reset_claim_);
+        pending_reset_claim_.reset();
+        control_hold_.reset();
+        control_identity_.store(0, std::memory_order_release);
+        if (owner_work_port_) { sources_dirty_ = true; owner_retry_ready(); }
+        publish_view();
+        send_control_claim(offer, ControlRefused{reason});
+    }
+
+    void settle_reset_claim() {
+        if (!pending_reset_claim_) return;
+        if (closing_.load(std::memory_order_acquire)) {
+            refuse_pending_reset(ControlUnavailable::closing);
+            return;
+        }
+        if (program_ || outstanding_
+            || (owner_active_ && owner_active_->attempt != pending_reset_claim_->origin_owner_attempt)) return;
+        auto offer = std::move(*pending_reset_claim_);
+        pending_reset_claim_.reset();
+        publish_view();
+        send_control_claim(offer, ControlClaimed{offer.owner});
+    }
+
+    // ---- joined native owner-work lane ----
+    static bool valid_owner_ref(OwnerEventRef ref) {
+        return ref.reference && (ref.kind == OwnerEventKind::user || ref.kind == OwnerEventKind::control
+            || ref.kind == OwnerEventKind::ordinary);
+    }
+
+    std::size_t reserve_owner_capacity(std::size_t maximum) {
+        auto held = owner_reserved_.load(std::memory_order_acquire);
+        for (;;) {
+            auto const count = std::min(maximum, limits_.queued_events - held);
+            if (!count) return 0;
+            if (owner_reserved_.compare_exchange_weak(held, held + count,
+                    std::memory_order_acq_rel, std::memory_order_acquire)) return count;
+        }
+    }
+
+    void release_owner_capacity(std::size_t count) {
+        if (count && owner_reserved_.fetch_sub(count, std::memory_order_acq_rel) < count) std::terminate();
+    }
+
+    void owner_retry_ready() {
+        if (!owner_work_port_) return;
+        ++owner_retry_epoch_;
+        owner_user_blocked_ = false;
+        owner_port_blocked_ = false;
+    }
+
+    void owner_fault(Fault fault) {
+        if (fault.extent == Extent::uncertain) unresolved_.push_back(fault);
+        emit_failure(std::monostate{}, fault.kind, fault.extent, std::nullopt, std::move(fault.diagnostic));
+    }
+
+    void enqueue_transferred_owner(OwnerEventRef ref, bool user_already_counted) {
+        if (!owned_event_refs_.insert(ref.reference).second) {
+            // A duplicate ref cannot retire the other transfer's actual
+            // business record. Reject it without replaying or discarding it.
+            release_owner_capacity(1);
+            if (user_already_counted && ref.kind == OwnerEventKind::user)
+                owner_users_pending_.fetch_sub(1, std::memory_order_acq_rel);
+            owner_fault({FaultKind::schema, Extent::uncertain, "duplicate owner event reference"});
+            return;
+        }
+        if (!user_already_counted && ref.kind == OwnerEventKind::user)
+            owner_users_pending_.fetch_add(1, std::memory_order_acq_rel);
+        if (closing_.load(std::memory_order_acquire)) {
+            forget_owner_event(ref, true);
+            return;
+        }
+        owner_queue_.emplace_back(ref);
+    }
+
+    void forget_owner_event(OwnerEventRef ref, bool discard) {
+        if (owned_event_refs_.erase(ref.reference) != 1) std::terminate();
+        release_owner_capacity(1);
+        if (ref.kind == OwnerEventKind::user) owner_users_pending_.fetch_sub(1, std::memory_order_acq_rel);
+        if (discard) owner_work_port_->discard_owner_event(ref);
+    }
+
+    bool install_owner_batch(OwnerEventBatch const& batch, std::size_t reserved, bool scan) {
+        std::set<std::uint64_t> incoming;
+        bool valid = batch.events.size() <= reserved;
+        for (auto ref : batch.events) {
+            if (!valid_owner_ref(ref) || owned_event_refs_.count(ref.reference) || !incoming.insert(ref.reference).second)
+                valid = false;
+        }
+        if (!valid) {
+            release_owner_capacity(reserved);
+            incoming.clear();
+            for (auto ref : batch.events) {
+                if (incoming.size() >= reserved) break;
+                if (valid_owner_ref(ref) && !owned_event_refs_.count(ref.reference) && incoming.insert(ref.reference).second)
+                    owner_work_port_->discard_owner_event(ref);
+            }
+            owner_fault({FaultKind::schema, Extent::uncertain, "invalid owner event batch"});
+            return false;
+        }
+        release_owner_capacity(reserved - batch.events.size());
+        for (auto ref : batch.events) enqueue_transferred_owner(ref, false);
+        if (scan) {
+            sources_more_ = batch.more;
+            unscanned_users_possible_ = batch.unscanned_users_possible;
+        } else {
+            sources_more_ = sources_more_ || batch.more;
+            unscanned_users_possible_ = unscanned_users_possible_ || batch.unscanned_users_possible;
+        }
+        return true;
+    }
+
+    template<class Op>
+    bool issue_owner_work(Op op, std::size_t reserved) {
+        if (owner_attempt_ == std::numeric_limits<std::uint64_t>::max()) {
+            release_owner_capacity(reserved);
+            owner_port_blocked_ = true;
+            owner_fault({FaultKind::unavailable, Extent::not_applied, "owner work attempts exhausted"});
+            return false;
+        }
+        auto const attempt = ++owner_attempt_;
+        owner_active_ = ActiveOwnerWork{attempt, op, reserved, owner_retry_epoch_};
+        // Business prepare/handler may consult the resident's current phase.
+        // Publish the settled reduction before making its request readable.
+        publish_view();
+        auto const accepted = owner_work_port_->submit_owner_work(OwnerRequest<Op>{attempt, op,
+            [this, attempt](OwnerTerminal<Op> terminal) { deliver_owner_work<Op>(attempt, std::move(terminal)); }});
+        if (accepted == Enqueue::queued) return true;
+        owner_active_.reset();
+        release_owner_capacity(reserved);
+        owner_port_blocked_ = true; // retry only on a later producer/capacity wake
+        owner_fault({rejected_kind(accepted), Extent::not_applied, "owner work submit rejected"});
+        return false;
+    }
+
+    template<class Op>
+    void deliver_owner_work(std::uint64_t attempt, OwnerTerminal<Op> terminal) {
+        if (retired_.load(std::memory_order_acquire) || loop_done_.load(std::memory_order_acquire)) return;
+        auto held = std::make_unique<OwnerTerminal<Op>>(std::move(terminal));
+        flux_foundry::task_wrapper_sbo task{[this, attempt, held = std::move(held)]() noexcept {
+            settle_owner_work<Op>(attempt, std::move(*held));
+            after_item();
+        }};
+        if (!executor_ || executor_->try_dispatch_batch(&task, 1) != 1) std::terminate();
+    }
+
+    template<class Op>
+    void settle_owner_work(std::uint64_t attempt, OwnerTerminal<Op> terminal) {
+        if (!owner_active_ || owner_active_->attempt != attempt || !std::holds_alternative<Op>(owner_active_->operation))
+            return; // stale terminal cannot settle a successor
+        auto work = std::move(*owner_active_);
+        owner_active_.reset();
+        auto const op = std::get<Op>(work.operation);
+        if (auto* fault = std::get_if<Fault>(&terminal)) {
+            release_owner_capacity(work.reserved);
+            if constexpr (std::is_same_v<Op, ScanSources>) {
+                sources_more_ = false;
+                unscanned_users_possible_ = false;
+            } else if constexpr (std::is_same_v<Op, DispatchOwnerEvent>) {
+                forget_owner_event(op.event, true); // may already have been consumed by owner
+            } else owner_work_port_->discard_timer_callback(op.reference);
+            owner_fault(std::move(*fault));
+            return;
+        }
+        auto result = std::get<typename Op::Result>(std::move(terminal));
+        if constexpr (std::is_same_v<Op, ScanSources>) {
+            if (!install_owner_batch(result, work.reserved, true)) {
+                sources_more_ = false;
+                unscanned_users_possible_ = false;
+            }
+        } else if constexpr (std::is_same_v<Op, DispatchOwnerEvent>) {
+            if (result.disposition == OwnerDispatchDisposition::retry) {
+                if (op.event.kind != OwnerEventKind::user || !result.derived.events.empty()) {
+                    (void)install_owner_batch(result.derived, work.reserved, false);
+                    forget_owner_event(op.event, true);
+                    owner_fault({FaultKind::schema, Extent::uncertain, "invalid owner event retry"});
+                    return;
+                }
+                (void)install_owner_batch(result.derived, work.reserved, false);
+                if (closing_.load(std::memory_order_acquire)) forget_owner_event(op.event, true);
+                else {
+                    owner_queue_.emplace_front(op.event);
+                    owner_user_blocked_ = work.retry_epoch == owner_retry_epoch_;
+                }
+            } else {
+                (void)install_owner_batch(result.derived, work.reserved, false);
+                forget_owner_event(op.event, false);
+            }
+        } else (void)result;
+    }
+
+    void retire_due_callback(std::shared_ptr<Deadline> const& record) {
+        {
+            std::lock_guard lock{timer_mutex_};
+            if (timers_.erase(record->offer.identity) != 1) std::terminate();
+        }
+        owner_work_port_->discard_timer_callback(record->offer.identity);
+    }
+
+    void pump_owner_work() {
+        if (!owner_work_port_ || !serving_ || owner_active_ || owner_port_blocked_ || closing_.load(std::memory_order_acquire)
+            || (control_hold_ && control_hold_->kind == ControlWorkKind::reset)) return;
+        // A blocked raw user retains its exact ref but cannot prevent a
+        // control event or deadline behind it from executing.
+        auto eligible = [this](OwnerQueueItem const& item) {
+            auto* ref = std::get_if<OwnerEventRef>(&item);
+            return !ref || ref->kind != OwnerEventKind::user || !owner_user_blocked_;
+        };
+        auto next = std::find_if(owner_queue_.begin(), owner_queue_.end(), eligible);
+        // Complete source discovery before dispatch when capacity permits.
+        // `more` alone is only a rescan hint, not potential user work.
+        bool const scan = sources_dirty_ || unscanned_users_possible_ || (next == owner_queue_.end() && sources_more_);
+        if (scan) {
+            if (auto room = reserve_owner_capacity(limits_.queued_events)) {
+                sources_dirty_ = false;
+                sources_more_ = false;
+                if (!issue_owner_work(ScanSources{room}, room)) sources_dirty_ = true;
+                return;
+            }
+        }
+        // A cancellation may have won after the deadline receipt but before
+        // callback transfer. Retire without invoking business code.
+        while (next != owner_queue_.end()) {
+            if (auto* ref = std::get_if<OwnerEventRef>(&*next)) {
+                auto event = *ref;
+                auto room = reserve_owner_capacity(limits_.queued_events);
+                if (issue_owner_work(DispatchOwnerEvent{event, room}, room)) owner_queue_.erase(next);
+                return;
+            }
+            auto record = std::get<std::shared_ptr<Deadline>>(*next);
+            if (record->cancelled.load(std::memory_order_acquire)) {
+                owner_queue_.erase(next);
+                retire_due_callback(record);
+                next = std::find_if(owner_queue_.begin(), owner_queue_.end(), eligible);
+                continue;
+            }
+            // Release the deadline slot atomically with callback transfer;
+            // its owner may schedule a replacement from inside the callback.
+            std::lock_guard lock{timer_mutex_};
+            auto it = timers_.find(record->offer.identity);
+            if (it == timers_.end()) std::terminate();
+            if (record->cancelled.load(std::memory_order_acquire)) {
+                timers_.erase(it);
+                owner_queue_.erase(next);
+                owner_work_port_->discard_timer_callback(record->offer.identity);
+                next = std::find_if(owner_queue_.begin(), owner_queue_.end(), eligible);
+                continue;
+            }
+            if (issue_owner_work(RunTimerCallback{record->offer.identity}, 0)) {
+                timers_.erase(it);
+                owner_queue_.erase(next);
+            }
+            return;
+        }
+    }
+
+    void shutdown_owner_work() {
+        if (!owner_work_port_) return;
+        while (!owner_queue_.empty()) {
+            auto item = std::move(owner_queue_.front());
+            owner_queue_.pop_front();
+            if (auto* ref = std::get_if<OwnerEventRef>(&item)) forget_owner_event(*ref, true);
+            else retire_due_callback(std::get<std::shared_ptr<Deadline>>(item));
+        }
+        sources_dirty_ = sources_more_ = unscanned_users_possible_ = false;
+    }
+
+    // ---- deadline ownership, only on the resident owner loop ----
+    void finish_timer(std::shared_ptr<Deadline> const& record, TimerDisposition disposition) {
+        {
+            std::lock_guard lock{timer_mutex_};
+            auto it = timers_.find(record->offer.identity);
+            if (it == timers_.end() || it->second != record) std::terminate();
+            if (record->cancelled.load(std::memory_order_acquire)) disposition = TimerDisposition::cancelled;
+            else if (disposition == TimerDisposition::due && closing_.load(std::memory_order_acquire))
+                disposition = TimerDisposition::shutdown;
+            if (disposition != TimerDisposition::due || !owner_work_port_)
+                timers_.erase(it); // native owner callbacks retain the slot until transfer
+        }
+        try {
+            record->offer.receive(TimerReceipt{record->offer.identity, disposition});
+        } catch (...) {
+            unresolved_.push_back({FaultKind::transport, Extent::uncertain, "timer receipt receiver failed"});
+            if (disposition == TimerDisposition::due && owner_work_port_) {
+                retire_due_callback(record);
+                return;
+            }
+        }
+        if (disposition == TimerDisposition::due && owner_work_port_)
+            owner_queue_.emplace_back(record);
+    }
+
+    void arm_timer(std::shared_ptr<Deadline> const& record) {
+        if (closing_.load(std::memory_order_acquire) || timer_shutdown_) {
+            finish_timer(record, TimerDisposition::shutdown);
+            return;
+        }
+        if (record->cancelled.load(std::memory_order_acquire)) {
+            finish_timer(record, TimerDisposition::cancelled);
+            return;
+        }
+        deadlines_.emplace(std::pair{record->expires, record->offer.identity}, record);
+        rearm_timer();
+    }
+
+    void prune_cancelled_timers() {
+        for (auto it = deadlines_.begin(); it != deadlines_.end();) {
+            if (!it->second->cancelled.load(std::memory_order_acquire)) { ++it; continue; }
+            auto record = std::move(it->second);
+            it = deadlines_.erase(it);
+            finish_timer(record, TimerDisposition::cancelled);
+        }
+        rearm_timer();
+    }
+
+    void expire_timers() {
+        auto const now = uv_hrtime();
+        while (!deadlines_.empty() && deadlines_.begin()->first.first <= now) {
+            auto record = std::move(deadlines_.begin()->second);
+            deadlines_.erase(deadlines_.begin());
+            finish_timer(record, TimerDisposition::due);
+        }
+        rearm_timer();
+    }
+
+    void rearm_timer() {
+        if (!timer_initialized_ || timer_shutdown_ || timer_due_tick_) return;
+        if (deadlines_.empty()) {
+            (void)uv_timer_stop(&deadline_timer_);
+            armed_deadline_.reset();
+            return;
+        }
+        auto const next = deadlines_.begin()->first.first;
+        if (armed_deadline_ == next) return;
+        auto const now = uv_hrtime();
+        auto const delta = next > now ? next - now : 0;
+        auto const delay = delta / kNanosecondsPerMillisecond + (delta % kNanosecondsPerMillisecond != 0);
+        // libuv caches its loop clock. Round up, never fire before the
+        // requested monotonic deadline, and check the deadline again on wake.
+        uv_update_time(&loop_);
+        auto const error = uv_timer_start(&deadline_timer_, [](uv_timer_t* handle) noexcept {
+            auto& self = *static_cast<State*>(handle->data);
+            self.armed_deadline_.reset();
+            if (self.timer_due_tick_ || self.closing_.load(std::memory_order_acquire)) return;
+            self.timer_due_tick_ = true;
+            flux_foundry::task_wrapper_sbo task{[state = &self]() noexcept {
+                state->timer_due_tick_ = false;
+                state->expire_timers();
+                state->after_item();
+            }};
+            if (self.executor_->try_dispatch_batch(&task, 1) != 1) std::terminate();
+        }, delay, 0);
+        if (error == 0) {
+            armed_deadline_ = next;
+            return;
+        }
+        // Failed arming cannot silently strand transferred callbacks.
+        (void)uv_timer_stop(&deadline_timer_);
+        armed_deadline_.reset();
+        unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot arm resident deadline"});
+        while (!deadlines_.empty()) {
+            auto record = std::move(deadlines_.begin()->second);
+            deadlines_.erase(deadlines_.begin());
+            finish_timer(record, TimerDisposition::unavailable);
+        }
+    }
+
+    void shutdown_timers() {
+        if (timer_shutdown_) return;
+        timer_shutdown_ = true;
+        if (timer_initialized_) {
+            (void)uv_timer_stop(&deadline_timer_);
+            uv_close(reinterpret_cast<uv_handle_t*>(&deadline_timer_), nullptr);
+        }
+        while (!deadlines_.empty()) {
+            auto record = std::move(deadlines_.begin()->second);
+            deadlines_.erase(deadlines_.begin());
+            finish_timer(record, TimerDisposition::shutdown);
+        }
+        // An accepted arm command already in the FF ring will observe
+        // timer_shutdown_ and emit its own terminal, even during drain.
     }
 
     Drain drain() const {
@@ -988,16 +1922,31 @@ private:
         }};
         // Receipts have their own ring headroom, so rejection here would be a caller
         // contract violation; FF terminates instead of dropping a receipt.
-        executor_->dispatch(std::move(task));
+        // Queue-only delivery also protects the submit/Outstanding ordering
+        // if the port settles from the owner thread before submit returns.
+        if (executor_->try_dispatch_batch(&task, 1) != 1) std::terminate();
     }
 
     // ---- owner-loop entry points ----
     void ingest(Event event) {
         bool const is_user = std::holds_alternative<UserInput>(event);
-        if (is_user) (void)queued_users_.fetch_sub(1, std::memory_order_acq_rel);
         (void)events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
+        owner_retry_ready();
         // Ingress is quiesced at stop; a receipt still has to settle.
-        if (!closing_.load(std::memory_order_acquire)) reduce_event(event);
+        if (!closing_.load(std::memory_order_acquire)) {
+            reduce_event(event);
+        } else if (auto* background = std::get_if<BackgroundOffer>(&event)) {
+            // Queued means the offer was transferred, even if shutdown wins
+            // before reduction. Return it explicitly instead of dropping it.
+            notify_background(background->receive, BackgroundRefused{BackgroundUnavailable::closing});
+        } else if (auto* control = std::get_if<ControlOffer>(&event)) {
+            send_control_claim(*control, ControlRefused{ControlUnavailable::closing});
+        } else if (is_user) {
+            release_user_identity(std::get<UserInput>(event).message_id);
+        }
+        // Move to the staged queue before releasing the ingress quota, so a
+        // producer cannot observe a gap and exceed the bounded user capacity.
+        release_user_quota(is_user);
         after_item();
     }
 
@@ -1008,8 +1957,30 @@ private:
 
     void after_item() {
         // Shutdown drives the owned program to its close; it never admits.
-        if (closing_.load(std::memory_order_acquire)) drive_shutdown();
+        if (closing_.load(std::memory_order_acquire)) {
+            shutdown_timers();
+            shutdown_owner_work();
+            if (pending_reset_claim_) refuse_pending_reset(ControlUnavailable::closing);
+            if (control_hold_ && control_owner_abandoned_.load(std::memory_order_acquire)) {
+                control_hold_.reset();
+                control_identity_.store(0, std::memory_order_release);
+                owner_fault({FaultKind::transport, Extent::uncertain, "control owner abandoned its exclusive hold"});
+            }
+            if (temporary_hold_ && control_owner_abandoned_.load(std::memory_order_acquire)) {
+                temporary_hold_.reset();
+                temporary_identity_.store(0, std::memory_order_release);
+                owner_fault({FaultKind::transport, Extent::uncertain, "control owner abandoned its temporary turn"});
+            }
+            drive_shutdown();
+        }
         pump();
+        // A close submission can be refused by a vanished owner while
+        // shutdown is already driving this item. That creates a known
+        // pending-close obligation after the first shutdown pass. Consume
+        // its bounded retry now; there may be no future ingress tick.
+        if (closing_.load(std::memory_order_acquire)) drive_shutdown();
+        settle_reset_claim();
+        pump_owner_work();
         publish_view();
         if (closing_.load(std::memory_order_acquire) && ready_to_join()) {
             // Idempotent: the close gate rejects a second request. Closing on the loop
@@ -1020,30 +1991,48 @@ private:
 
     void run() {
         if (uv_loop_init(&loop_) != 0) {
-            loop_done_.store(true, std::memory_order_release);
+            unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident loop"});
+            mark_stopped();
             return;
         }
         // Receipts must never wait behind a full event queue: the ring carries the event
-        // quota plus one slot per outstanding effect plus one drain budget.
-        std::size_t const capacity = limits_.queued_events + limits_.outstanding_effects + kDrainBudget;
+        // quota plus one slot per outstanding effect, separately bounded timer
+        // arms and coalesced cancel/due commands, plus one drain budget.
+        std::size_t const capacity = 3 * limits_.queued_events + limits_.outstanding_effects + kDrainBudget + 8;
         executor_.emplace(std::nothrow, &loop_, capacity, kDrainBudget);
         if (!executor_ || executor_->error() != 0) {
             executor_.reset();
             (void)uv_loop_close(&loop_);
-            loop_done_.store(true, std::memory_order_release);
+            unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident executor"});
+            mark_stopped();
             return;
         }
+        if (uv_timer_init(&loop_, &deadline_timer_) != 0) {
+            unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident deadline timer"});
+            executor_->close();
+            uv_run(&loop_, UV_RUN_DEFAULT);
+            (void)uv_loop_close(&loop_);
+            mark_stopped();
+            return;
+        }
+        deadline_timer_.data = this;
+        timer_initialized_ = true;
         publish_view();
         executor_ready_.store(true, std::memory_order_release);
         uv_run(&loop_, UV_RUN_DEFAULT);
-        final_drain_ = drain();
         (void)uv_loop_close(&loop_);
+        mark_stopped();
+    }
+
+    void mark_stopped() {
+        final_drain_ = drain();
         loop_done_.store(true, std::memory_order_release);
+        observer_.stopped();
     }
 };
 
-Resident::Resident(Limits limits, EffectPort& port, Observer& observer)
-    : state_(std::make_unique<State>(limits, port, observer)) {
+Resident::Resident(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work)
+    : state_(std::make_unique<State>(limits, port, observer, owner_work)) {
     state_->start();
 }
 
@@ -1051,7 +2040,23 @@ Resident::~Resident() { (void)state_->join(); }
 
 Enqueue Resident::post(Event event) { return state_->post(std::move(event)); }
 
+bool Resident::notify_sources() { return state_->notify_sources(); }
+
+Enqueue Resident::post_owner_event(OwnerEventRef ref) { return state_->post_owner_event(ref); }
+
+Enqueue Resident::release_control(ControlRelease release) { return state_->release_control(std::move(release)); }
+
+bool Resident::withdraw_control_claim(std::uint64_t reference) { return state_->withdraw_control_claim(reference); }
+
+void Resident::abandon_control_owner() { state_->abandon_control_owner(); }
+
+Enqueue Resident::schedule_timer(TimerOffer offer) { return state_->schedule_timer(std::move(offer)); }
+
+bool Resident::cancel_timer(std::uint64_t identity) { return state_->cancel_timer(identity); }
+
 View Resident::snapshot() const { return state_->view(); }
+
+void Resident::request_stop() { state_->request_stop(); }
 
 Drain Resident::stop_and_join() { return state_->join(); }
 

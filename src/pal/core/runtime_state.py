@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Awaitable, Mapping, Protocol, Sequence
 
@@ -160,3 +161,30 @@ def runtime_spec_hash(
 
 async def _maybe_await(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
+
+
+def interrupt_active_resident_turns(snapshot: dict[str, object]) -> dict[str, object]:
+    """Resident checkpoints restore context, never an in-flight continuation."""
+
+    prepared = deepcopy(snapshot)
+    modules = prepared.get("modules")
+    if not isinstance(modules, dict):
+        return prepared
+    memory = modules.get("memory")
+    if not isinstance(memory, dict):
+        return prepared
+    payload = memory.get("payload")
+    if not isinstance(payload, dict):
+        return prepared
+    turns = payload.get("l1_turns")
+    if not isinstance(turns, list):
+        return prepared
+    for raw_turn in turns:
+        if not isinstance(raw_turn, dict) or raw_turn.get("state") != "active":
+            continue
+        raw_turn["state"] = "interrupted"
+        metadata = raw_turn.get("metadata")
+        normalized_metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        normalized_metadata["interrupt_reason"] = "resident process restart"
+        raw_turn["metadata"] = normalized_metadata
+    return prepared

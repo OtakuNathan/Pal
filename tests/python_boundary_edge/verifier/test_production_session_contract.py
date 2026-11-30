@@ -204,7 +204,7 @@ def test_generate_and_accept_publish_the_ordinary_round(live) -> None:
         assert replied["reply_id"], "local outbox acceptance returns its receipt id"
 
 
-def test_second_round_records_the_replay_and_the_artifact_finalizes(live) -> None:
+def test_second_round_records_the_replay_and_the_artifact_finalizes(live, tmp_path) -> None:
     """The ordinary history is two model rounds; both must be observable evidence."""
     session, _gates, spies = live
     assert call(session, "open", *OPEN_FIELDS) == {"status": "ok", "point": "saved"}
@@ -237,11 +237,20 @@ def test_second_round_records_the_replay_and_the_artifact_finalizes(live) -> Non
     # replays the produced messages, so its replay inputs must also be comparable
     # JSON: a non-JSON envelope fails the writer and the run can never finalize.
     assert len(spies[0].provider_calls) == 2
+    first_body, first_prefix = spies[0].provider_calls[0][1:3]
     second_body, second_prefix, _tools, second_replay, _route = spies[0].provider_calls[1][1:6]
-    assert second_body[0] == "json"
-    prefix_ids = [item["message_id"] for item in second_prefix]
-    assert "msg:1" in prefix_ids, f"round 2 must keep the stable prefix, saw {prefix_ids}"
-    assert isinstance(second_replay, list)
+    assert isinstance(second_body, dict)
+    assert second_body["messages"], "the body is the actual encoded request"
+    # v1 defines the prefix as actual provider-visible stable items, not
+    # reconstructed L1 IDs. Require it to be nonempty and unchanged, and
+    # separately prove the opening input and accepted tool protocol ride round 2.
+    assert first_prefix and second_prefix == first_prefix
+    assert first_prefix == first_body["messages"][:len(first_prefix)]
+    assert second_prefix == second_body["messages"][:len(second_prefix)]
+    user_text = OPEN_FIELDS[4]
+    assert json.dumps(second_body["messages"], ensure_ascii=False).count(user_text) == 1
+    assert [m["tool_call_id"] for m in second_body["messages"] if m["role"] == "tool"] == ["call_1", "call_2"]
+    assert second_replay["replayed_messages"] == len(second_replay["envelopes"]) == 1
 
     try:
         session.finish()
@@ -252,6 +261,59 @@ def test_second_round_records_the_replay_and_the_artifact_finalizes(live) -> Non
         ) from fault
     assert spies[0].finished == 1
     assert spies[0].aborted == 0
+    lane = tmp_path / "evidence" / "inc-000001" / "provider.v1"
+    records = [json.loads(line.split(" ", 6)[-1].rsplit(" ", 1)[0])
+               for line in lane.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 2
+    assert records[1][3] == ["json", second_body]
+
+
+def test_background_observation_opens_once_and_uses_production_rounds(live) -> None:
+    from pal.control.runtime_contracts import BackgroundObservation
+    from pal.packages.notifications import completion_observation
+
+    session, _gates, spies = live
+    event = completion_observation("job", {"job_id": "job", "status": "ready"}, "initiating-turn")
+    turn = event.event_id
+    text = event.payload.text
+    binding = session.ports._envelope("initiating-turn", "original-binding")
+    ref = session.ports.register_background(BackgroundObservation(event, binding, "initiating-turn"))
+    assert not session.ports.history_snapshot()
+    for wrong_turn, wrong_ref, kind in ((turn, True, "schema"), ("wrong", ref, "stale"),
+                                       (turn, ref + 1, "stale")):
+        refusal = call(session, "open_background", wrong_turn, 1, 1, wrong_ref)
+        assert (refusal["status"], refusal["kind"], refusal["extent"]) == ("fault", kind, "not_applied")
+        assert not session.ports.history_snapshot()
+    assert call(session, "open_background", turn, 1, 1, ref) == {"status": "ok", "point": "saved"}
+    duplicate = call(session, "open_background", turn, 1, 2, ref)
+    assert (duplicate["kind"], duplicate["extent"]) == ("stale", "not_applied")
+    l1 = session.ports.memory.active_l1_turn(turn)
+    assert l1.messages[0].semantic_kind == "runtime_context_artifact"
+    assert l1.messages[0].metadata["opening_turn_id"] == "initiating-turn"
+    assert call(session, "preflight", turn, 1, 3) == {"status": "ok", "advice": "prepared"}
+    first = call(session, "generate", turn, 1, 4, 1)
+    assert first["status"] == "ok", first
+    accepted = call(session, "accept", turn, 1, 5, 1, first["draft"])
+    assert accepted["kind"] == "batch", accepted
+    for sequence, call_id in enumerate(accepted["calls"], 6):
+        assert call(session, "invoke", turn, 1, sequence, 1, accepted["batch"], call_id)["tool_ok"]
+    assert call(session, "seal_round", turn, 1, 10, 1)["point"] == "saved"
+    second = call(session, "generate", turn, 1, 11, 2)
+    assert second["status"] == "ok", second
+    answer = call(session, "accept", turn, 1, 12, 2, second["draft"])
+    assert answer["kind"] == "answer", answer
+    assert call(session, "seal_round", turn, 1, 13, 2)["point"] == "saved"
+    assert call(session, "reply", turn, 1, 14, 2, answer["text"], "terminal")["status"] == "ok"
+    assert call(session, "close_turn", turn, 1, 15, "completed", "done") == {
+        "status": "close", "memory": "closed", "checkpoint": "saved", "diagnostic": None,
+    }
+    assert len(spies[0].provider_calls) == 2
+    for observed in spies[0].provider_calls:
+        # The JSON encoding escapes newlines and the structured observation;
+        # compare its encoded string content, not the raw multi-line text.
+        assert json.dumps(text, ensure_ascii=False)[1:-1] in json.dumps(observed[1], ensure_ascii=False)
+    assert session.ports._bindings[turn] == binding
+    session.finish()
 
 
 def test_incomplete_evidence_is_aborted_with_a_diagnostic(live) -> None:

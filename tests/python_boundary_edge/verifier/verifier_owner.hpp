@@ -60,7 +60,7 @@ public:
     Point open_point{Persistence::saved};
     Point seal_point{Persistence::saved};
     OutboxAccepted outbox{"reply:verifier"};
-    std::variant<Prepared, NeedsCompaction> advice{Prepared{}};
+    Preflight::Result advice{Prepared{}};
     std::variant<Batch, Answer> contribution{
         Batch{BatchRef{11}, std::vector<CallId>{CallId{"call:1"}}, std::monostate{}}};
     CloseReceipt close_receipt{MemoryClosed{}, ClosePoint::saved, std::nullopt};
@@ -124,7 +124,15 @@ public:
         return open_point;
     }
 
-    std::variant<Prepared, NeedsCompaction> preflight(Preflight const&, Ticket const&) override {
+    Point open_background(OpenBackground const& input, Ticket const& ticket) override {
+        note("open_background");
+        if (input.opening.turn_id != ticket.owner.turn_id || input.opening.reference != 42) {
+            throw edge::OwnerFault(Fault{FaultKind::stale, Extent::not_applied, "unbound background input"});
+        }
+        return open_point;
+    }
+
+    Preflight::Result preflight(Preflight const&, Ticket const&) override {
         note("preflight");
         return advice;
     }
@@ -134,7 +142,7 @@ public:
         return Merged{input.prefix.size()};
     }
 
-    DraftRef generate(Generate const&, Ticket const&) override {
+    Generate::Result generate(Generate const&, Ticket const&) override {
         note("generate");
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -164,7 +172,7 @@ public:
         return seal_point;
     }
 
-    OutboxAccepted reply(Reply const&, Ticket const&) override {
+    Reply::Result reply(Reply const&, Ticket const&) override {
         note("reply");
         return outbox;
     }

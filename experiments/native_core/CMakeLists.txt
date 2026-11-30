@@ -1,13 +1,14 @@
 cmake_minimum_required(VERSION 3.25)
 project(pal_native_core LANGUAGES CXX)
 
-# Opt-in, offline, isolated experiment project. Nothing here is part of the Pal
-# Python build, packaging, deployment or entrypoint; configuring this directory is
-# the only opt-in. No download happens at configure or build time.
+# Offline native resident and differential experiment project. The native wheel
+# builds only _pal_native_resident; the standalone demo remains opt-in.
+# No download happens at configure or build time.
 
 option(PAL_NATIVE_BUILD_APP
     "Build the pal-native-demo executable (needs the pinned dependency sources and libraries)" ON)
 option(PAL_NATIVE_BUILD_TESTS "Build the isolated_demo developer tests" ON)
+option(PAL_NATIVE_BUILD_LIVE "Build the Portal asynchronous resident extension" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,21 +22,17 @@ set(PAL_NATIVE_FLUX_FOUNDRY_PIN "af454029d77a6d641652cd74674b91b0e5cfc326" CACHE
 set(PAL_NATIVE_JACQUARD_PIN "d5296bb0dff255f929968d741efe7b69e44f3f0c" CACHE STRING
     "Jacquard revision providing the generated production DSL")
 set(PAL_NATIVE_PORTAL_PIN "7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0" CACHE STRING
-    "Portal revision providing CPython embedding and the asyncio bridge")
+    "Portal revision providing the typed in-process Python binding")
 set(PAL_NATIVE_PAL_REFERENCE_COMMIT "8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00" CACHE STRING
     "Pal reference tree whose Python environment provides the effect implementations")
 
-# Explicit local source overrides for the pinned projects. Each value must point at an
-# already built/checked-out local source tree; the experiment never resolves these
-# through the network.
-set(PAL_NATIVE_FF_INCLUDE_DIR "" CACHE PATH "Flux Foundry public headers (<pin>/include)")
-set(PAL_NATIVE_FF_LIBRARY "" CACHE FILEPATH "Flux Foundry library built from the pin")
-set(PAL_NATIVE_JACQUARD_INCLUDE_DIR "" CACHE PATH "Jacquard generated DSL headers")
-set(PAL_NATIVE_JACQUARD_LIBRARY "" CACHE FILEPATH "Jacquard generated DSL library")
-set(PAL_NATIVE_PORTAL_INCLUDE_DIR "" CACHE PATH "Portal public headers")
-set(PAL_NATIVE_PORTAL_LIBRARY "" CACHE FILEPATH "Portal CPython embedding library")
+# Explicit overrides for the pinned, header-only C++ projects. No synthetic archives
+# or network resolution. The Portal checkout must also include the binding extension.
+set(PAL_NATIVE_FF_INCLUDE_DIR "" CACHE PATH "Flux Foundry header root")
+set(PAL_NATIVE_JACQUARD_INCLUDE_DIR "" CACHE PATH "Jacquard DSL header root")
+set(PAL_NATIVE_PORTAL_INCLUDE_DIR "" CACHE PATH "Portal header root with the Python binding extension")
 set(PAL_NATIVE_PYTHON_EXECUTABLE "" CACHE FILEPATH
-    "Pal Python >=3.11 interpreter used by the separate reference adapter")
+    "Pal Python >=3.11 interpreter used for embedding and the separate reference adapter")
 
 add_library(pal_native_demo_core STATIC
     demo/demo_input.cpp
@@ -62,15 +59,18 @@ function(pal_native_require variable pin purpose)
     endif()
 endfunction()
 
-if(PAL_NATIVE_BUILD_APP)
+if(PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE)
     pal_native_require(PAL_NATIVE_FF_INCLUDE_DIR "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
-    pal_native_require(PAL_NATIVE_FF_LIBRARY "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
     pal_native_require(PAL_NATIVE_JACQUARD_INCLUDE_DIR "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")
-    pal_native_require(PAL_NATIVE_JACQUARD_LIBRARY "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")
     pal_native_require(PAL_NATIVE_PORTAL_INCLUDE_DIR "${PAL_NATIVE_PORTAL_PIN}" "Portal")
-    pal_native_require(PAL_NATIVE_PORTAL_LIBRARY "${PAL_NATIVE_PORTAL_PIN}" "Portal")
     pal_native_require(PAL_NATIVE_PYTHON_EXECUTABLE "${PAL_NATIVE_PAL_REFERENCE_COMMIT}"
         "the Pal Python environment")
+
+    set(Python3_EXECUTABLE "${PAL_NATIVE_PYTHON_EXECUTABLE}")
+    find_package(Python3 3.11 COMPONENTS Interpreter Development.Embed Development.Module QUIET)
+    if(NOT Python3_FOUND)
+        message(FATAL_ERROR "input blocker: the selected Pal Python needs matching CPython embedding headers and library (>= 3.11).")
+    endif()
 
     find_library(PAL_NATIVE_LIBUV_LIBRARY uv)
     if(NOT PAL_NATIVE_LIBUV_LIBRARY)
@@ -78,7 +78,9 @@ if(PAL_NATIVE_BUILD_APP)
             "input blocker: libuv was not found. Install the pinned libuv used by Flux Foundry "
             "at ${PAL_NATIVE_FLUX_FOUNDRY_PIN} or set PAL_NATIVE_LIBUV_LIBRARY.")
     endif()
+endif()
 
+if(PAL_NATIVE_BUILD_APP)
     # Compose every module of this experiment tree, including the driver translation
     # units that need the dependency implementations. The units this library already
     # provides, plus the CLI entry point, are filtered out so nothing is compiled twice;
@@ -88,26 +90,77 @@ if(PAL_NATIVE_BUILD_APP)
         ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX
         "/demo/(demo_input|evidence_compare|memory_metrics|report|run_plan|stale_receipts|supervisor|main)\\.cpp$")
+    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/live/")
 
     add_executable(pal-native-demo ${PAL_NATIVE_MODULE_SOURCES} demo/main.cpp)
     target_link_libraries(pal-native-demo PRIVATE
         pal_native_demo_core
-        ${PAL_NATIVE_FF_LIBRARY}
-        ${PAL_NATIVE_JACQUARD_LIBRARY}
-        ${PAL_NATIVE_PORTAL_LIBRARY}
+        Python3::Python
         ${PAL_NATIVE_LIBUV_LIBRARY}
         ${CMAKE_DL_LIBS}
         pthread)
     target_include_directories(pal-native-demo PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
-        ${PAL_NATIVE_PORTAL_INCLUDE_DIR})
+        ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/edge
+        ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
     target_compile_definitions(pal-native-demo PRIVATE
-        PAL_NATIVE_PYTHON_EXECUTABLE="${PAL_NATIVE_PYTHON_EXECUTABLE}")
+        PAL_NATIVE_PINNED_PORTAL
+        PAL_NATIVE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        PAL_NATIVE_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}")
+endif()
+
+if(PAL_NATIVE_BUILD_LIVE)
+    Python3_add_library(_pal_native_resident MODULE WITH_SOABI
+        live/python_module.cpp live/live_session.cpp kernel/resident.cpp)
+    target_include_directories(_pal_native_resident PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
+        ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
+        ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR})
+    target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
 endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
     enable_testing()
+    if(PAL_NATIVE_BUILD_LIVE)
+        add_test(NAME native_live_owner_bridge
+            COMMAND ${CMAKE_COMMAND} -E env
+                PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_live_bridge.py)
+        set_tests_properties(native_live_owner_bridge PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+        add_test(NAME native_live_timers
+            COMMAND ${CMAKE_COMMAND} -E env
+                PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_timers.py)
+        set_tests_properties(native_live_timers PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+        add_test(NAME native_live_owner_work
+            COMMAND ${CMAKE_COMMAND} -E env
+                PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_owner_work.py)
+        set_tests_properties(native_live_owner_work PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+        add_test(NAME native_live_compaction_policy
+            COMMAND ${CMAKE_COMMAND} -E env
+                PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_compaction_policy.py)
+        set_tests_properties(native_live_compaction_policy PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+        add_test(NAME native_live_control
+            COMMAND ${CMAKE_COMMAND} -E env
+                PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_control_admission.py tests/test_native_control_transactions.py)
+        set_tests_properties(native_live_control PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+        add_test(NAME native_live_core_host
+            COMMAND ${CMAKE_COMMAND} -E env
+                PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_core_host.py tests/test_native_runtime_app.py)
+        set_tests_properties(native_live_core_host PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+    endif()
     set(PAL_NATIVE_DEVELOPER_TEST_DIR
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer)
     foreach(test IN ITEMS demo_input evidence_compare report run_plan supervisor memory_metrics stale_receipts)

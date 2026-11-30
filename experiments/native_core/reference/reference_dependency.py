@@ -47,11 +47,17 @@ def load_dependency(module_name: str) -> ModuleType:
             continue
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
+        # The frozen modules can import private siblings (e.g. _evidence_format).
+        # Give only the selected implementation's directory priority while loading.
+        parent = str(path.parent)
+        sys.path.insert(0, parent)
         try:
             spec.loader.exec_module(module)
         except BaseException:
             sys.modules.pop(module_name, None)
             raise
+        finally:
+            sys.path.remove(parent)
         return module
     raise ReferenceDependencyError(
         f"missing public dependency module {module_name!r}"

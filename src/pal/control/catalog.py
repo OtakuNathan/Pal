@@ -8,6 +8,7 @@ from pal.shared import EventKind, SourceKind
 
 
 class ControlCatalogSource:
+    may_emit_user_input = False
     source_id = "control.catalog"
 
     def __init__(self, control: ControlPlane):
@@ -21,3 +22,6 @@ class ControlCatalogSource:
         self.published_revision = self.control.catalog_revision
         return [EventEnvelope(event_kind=EventKind.CONTROL_ACTION, source_kind=SourceKind.CONTROL,
                               payload=ControlAction(action_kind="publish_control_catalog", target_scope="control"))]
+
+    def drain_bounded(self, context, *, limit: int) -> list[EventEnvelope]:
+        return self.drain(context) if limit > 0 else []

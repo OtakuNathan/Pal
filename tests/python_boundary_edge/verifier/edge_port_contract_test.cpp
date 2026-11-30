@@ -215,6 +215,35 @@ void test_rejected_admission_runs_no_owner_call_and_no_callback() {
     (void)session->close_and_join();
 }
 
+void test_background_open_requires_its_own_kind_and_reference() {
+    Workspace workspace("background");
+    auto probe = std::make_unique<ScriptedOwner>();
+    auto& owner = *probe;
+    auto session = edge::open_session_with_owner(workspace.config(2), std::move(probe));
+    Ticket const background{Lease{"background", TurnKind::background, 1}, 1};
+    Sink<Terminal<OpenBackground>> sink;
+    auto effect = [&](Ticket t, std::string turn, std::uint64_t ref) -> Effect {
+        return Request<OpenBackground>{std::move(t), OpenBackground{{std::move(turn), ref}}, collector(sink)};
+    };
+    Sink<Terminal<Open>> chat_only;
+    CHECK(session->submit(open_effect(chat_only, background)) == Enqueue::invalid);
+    Sink<Terminal<Interject>> fold;
+    CHECK(session->submit(Request<Interject>{background, Interject{{UserInput{"user", "text", "binding"}}}, collector(fold)}) == Enqueue::invalid);
+    CHECK(session->submit(effect(ticket("background"), "background", 42)) == Enqueue::invalid);
+    CHECK(session->submit(effect(background, "different", 42)) == Enqueue::invalid);
+    CHECK(session->submit(effect(background, "background", 0)) == Enqueue::invalid);
+    CHECK(owner.count("open_background") == 0 && sink.size() == 0);
+    CHECK(session->submit(effect(background, "background", 999)) == Enqueue::queued);
+    auto missing = sink.next();
+    auto const* fault = missing ? std::get_if<Fault>(&*missing) : nullptr;
+    CHECK(fault && fault->kind == FaultKind::stale && fault->extent == Extent::not_applied);
+    CHECK(session->submit(effect(Ticket{background.owner, 2}, "background", 42)) == Enqueue::queued);
+    auto terminal = sink.next();
+    CHECK(terminal && std::holds_alternative<Point>(*terminal));
+    CHECK(owner.count("open_background") == 2 && owner.count("open") == 0);
+    (void)session->close_and_join();
+}
+
 // python_edge.hpp: completion/cancel capacity is reserved, so a terminal must give
 // the admission slot back instead of shrinking the session for good.
 void test_admission_capacity_is_released_by_each_terminal() {
@@ -234,7 +263,7 @@ void test_admission_capacity_is_released_by_each_terminal() {
     owner.open_latch();
     auto delivered = first.next();
     CHECK(delivered.has_value());
-    CHECK(delivered && std::holds_alternative<DraftRef>(*delivered));
+    CHECK(delivered && (std::holds_alternative<Generate::Result>(*delivered) && std::holds_alternative<DraftRef>(std::get<Generate::Result>(*delivered))));
 
     // The single reserved slot is reusable once that terminal arrived.
     CHECK(session->submit(generate_effect(third, ticket("turn:3", 1, 1))) == Enqueue::queued);
@@ -368,8 +397,8 @@ void test_continuing_text_is_presented_once_and_never_a_terminal_reply() {
     Sink<Terminal<Generate>> generate_sink;
     CHECK(session->submit(generate_effect(generate_sink)) == Enqueue::queued);
     auto drafted = generate_sink.next();
-    CHECK(drafted && std::holds_alternative<DraftRef>(*drafted));
-    DraftRef const draft = drafted ? std::get<DraftRef>(*drafted) : DraftRef{0};
+    CHECK(drafted && (std::holds_alternative<Generate::Result>(*drafted) && std::holds_alternative<DraftRef>(std::get<Generate::Result>(*drafted))));
+    DraftRef const draft = drafted ? std::get<DraftRef>(std::get<Generate::Result>(*drafted)) : DraftRef{0};
 
     Sink<Terminal<Accept>> accept_sink;
     CHECK(session->submit(Request<Accept>{ticket(), Accept{draft}, collector(accept_sink)}) ==
@@ -426,6 +455,7 @@ std::string project_resident(Trace const&) { return "[]"; }
 int main() {
     test_streaming_digest_matches_independent_vectors();
     test_rejected_admission_runs_no_owner_call_and_no_callback();
+    test_background_open_requires_its_own_kind_and_reference();
     test_admission_capacity_is_released_by_each_terminal();
     test_wait_at_reports_false_when_the_session_closes_before_the_occurrence();
     test_unresolved_close_pending_keeps_the_known_unsettled_extent();

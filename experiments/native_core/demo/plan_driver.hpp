@@ -5,6 +5,7 @@
 #include "run_plan.hpp"
 #include "stale_receipts.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -26,6 +27,12 @@ public:
     void observe(Trace const& trace) noexcept override {
         edge_.observe_native(trace);
         receipts_.observe(trace.observation);
+        if (std::holds_alternative<TraceEvent<Mark::released, Lease>>(trace.observation)) {
+            settled_inputs_.fetch_add(1, std::memory_order_release);
+        } else if (auto const* folded = std::get_if<TraceEvent<Mark::safe_point, TraceEffect, Merged>>(
+                       &trace.observation)) {
+            settled_inputs_.fetch_add(folded->status.acknowledged_prefix, std::memory_order_release);
+        }
     }
 
     std::optional<StaleTaskReceipt> stale_task_receipt(Lease const& presented) const {
@@ -33,10 +40,14 @@ public:
     }
 
     bool stale_receipts_overflowed() const { return receipts_.overflowed(); }
+    std::uint64_t settled_inputs() const noexcept {
+        return settled_inputs_.load(std::memory_order_acquire);
+    }
 
 private:
     PythonEdge& edge_;
     StaleReceiptRecorder receipts_;
+    std::atomic<std::uint64_t> settled_inputs_{0};
 };
 
 // Read the verified corpus' indexed ingress envelopes. False plus a diagnostic when

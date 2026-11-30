@@ -7,7 +7,9 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pal.control.contracts import ControlAction, ControlDelivery, ControlRoute
-from pal.control.runtime_contracts import ControlBusyError, ControlRuntimeSnapshot
+from pal.control.runtime_contracts import (BackgroundObservation, BackgroundObservationOutcome,
+    BackgroundObservationRun, ControlBusyError, ControlRuntimeSnapshot)
+from pal.core.turns import TurnContinuation, background_observation_program
 from pal.shared.timers import TimerScopePort
 from pal.shared.maintenance import MaintenanceToken
 from pal.core.compaction_coordinator import CompactionTicket
@@ -15,7 +17,7 @@ from pal.core.control_requests import ControlRequests
 from pal.core.scheduling import ResidentTurnKind
 from pal.foundation.diagnostics import exception_reason, exception_report
 from pal.llm.conversions import tool_definition_ir_from_dict
-from pal.llm.ir import LLMRequestIR, PromptRegionIR
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, PromptRegionIR
 from pal.llm.contracts import LLM_RUNTIME, collect_generation
 from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER
 from pal.shared.tool_protocol import ToolExecutionResult
@@ -23,12 +25,12 @@ from pal.core.core_events import TURN_TOOL_CALL_BEFORE, TURN_TOOL_CALL_AFTER, TU
 from pal.memory.context_view import projected_messages
 from pal.memory.prompt_context import prompt_date_pin
 from pal.memory.contracts import MEMORY, MemoryCompactResult
-from pal.shared import PromptAssemblyContext, TurnDeliveryBinding
+from pal.shared import EventKind, PromptAssemblyContext, TurnDeliveryBinding
 
 if TYPE_CHECKING:
     from pal.core.module_registry import ModuleHandle
     from pal.core.runtime import PalCore
-    from pal.core.turns import TurnContinuation, TurnOutcome
+    from pal.core.turns import TurnOutcome
     from pal.llm.contracts import LLMGenerationResult
     from pal.shared.tool_protocol import ToolCallIR
     from pal.llm.compaction_engine import CompactionRunResult
@@ -71,13 +73,8 @@ class ContextChange:
         await self._core._start_next_queued_turn_async()
 
 
-class CoreControlRuntime:
-    def __init__(self, core: PalCore) -> None:
-        self._core = core
-        self.requests = ControlRequests(core)
-
-    def notify_ready(self) -> None:
-        self._core.notify_ready()
+class ResidentControlRuntimeBusiness:
+    """Owner-side control effects shared by native and legacy resident hosts."""
 
     def record_diagnostic(self, kind: str, payload: dict[str, Any]) -> None:
         self._core.state.diagnostics.append({**payload, "kind": kind})
@@ -112,36 +109,11 @@ class CoreControlRuntime:
         finally:
             handle.background_work.resume()
 
-    async def idle_operation(self, operation: Callable[[], T]) -> T:
-        async with self._core.state.channel_turn_transition_lock:
-            if self._core.memory_maintenance_busy():
-                raise ControlBusyError("Pal is busy; retry when idle")
-            return operation()
-
-    def can_start_background_turn(self, *, kind: ResidentTurnKind = ResidentTurnKind.BACKGROUND) -> bool:
-        return not self._core.resident_admission_reason(kind)
-
-    def delivery_binding_for_turn(self, turn_id: str | None) -> TurnDeliveryBinding | None:
-        continuation = self._core.state.active_turns.get(str(turn_id or ""))
-        return continuation.delivery_binding if continuation is not None else None
-
     def turn_execution_options(self) -> dict[str, Any]:
         return self._core.turn_execution_options()
 
-    def start_background_turn(self, continuation: TurnContinuation,
-                              runner: Callable[[], Awaitable[str]], *,
-                              owner: ModuleHandle | None,
-                              kind: ResidentTurnKind = ResidentTurnKind.BACKGROUND) -> asyncio.Task[str] | None:
-        return self._core.start_background_turn(continuation, runner, owner=owner, kind=kind)
-
-    async def run_turn(self, continuation: TurnContinuation) -> TurnOutcome:
-        return await self._core.run_turn_continuation_async(continuation)
-
-    def finish_interrupted_turn(self, turn_id: str, *, reason: str) -> None:
-        self._core.turn_manager.cleanup_interrupted(turn_id, reason=reason)
-
     async def generate(self, request: LLMRequestIR) -> LLMGenerationResult:
-        parent = self._core.state.active_turns.get(str(request.metadata.get("parent_turn_id") or ""))
+        parent = self._core.active_turn_context(str(request.metadata.get("parent_turn_id") or ""))
         if parent is not None and parent.stop_after_tool_batch:
             raise RuntimeError("Recovery generation stopped by resident interrupt")
         self._core._debug_log_prompt(request)
@@ -163,7 +135,7 @@ class CoreControlRuntime:
 
     async def execute_local_tool(self, call: ToolCallIR, *, scope_id: str, phase: str,
                                  turn_id: str = "") -> ToolExecutionResult:
-        parent = self._core.state.active_turns.get(turn_id)
+        parent = self._core.active_turn_context(turn_id)
         if phase == "safe_mode" and parent is not None and parent.stop_after_tool_batch:
             return ToolExecutionResult(name=call.name, ok=False, call_id=call.call_id,
                                        llm_text="Optional recovery stopped by resident interrupt")
@@ -186,27 +158,6 @@ class CoreControlRuntime:
     def ensure_silent_once(self, *, proactive_id: str, goal: str, method: str) -> str | None:
         scheduler = self._core.context.port_registry.optional(SILENT_ONCE_SCHEDULER)
         return scheduler.ensure_silent_once(proactive_id=proactive_id, goal=goal, method=method) if scheduler is not None else None
-
-    async def try_enter_memory_maintenance_async(self) -> MaintenanceToken | None:
-        return await self._core.try_enter_memory_maintenance_async()
-
-    async def wait_for_memory_maintenance_async(self) -> None:
-        await self._core.wait_for_memory_maintenance_async()
-
-    def begin_memory_sleep(self, token: MaintenanceToken, *, component: str = "maintenance") -> None:
-        self._core.begin_memory_sleep(token, component=component)
-
-    async def leave_memory_maintenance_async(self, token: MaintenanceToken) -> bool:
-        return bool(await self._core.leave_memory_maintenance_async(token))
-
-    def snapshot(self) -> ControlRuntimeSnapshot:
-        state = self._core.state
-        return ControlRuntimeSnapshot(
-            active_turns=len(state.active_turns), queued_inputs=len(state.pending_channel_turns),
-            quiescing=state.resident_quiescing, memory_maintenance=state.memory_maintenance,
-            prompt_log_enabled=state.prompt_log_enabled,
-            memory_maintenance_component=state.memory_maintenance_component,
-            memory_maintenance_token=state.memory_maintenance_token)
 
     async def reply(self, action: ControlAction, text: str) -> None:
         await self._core._complete_action_reply_async(action, text)
@@ -239,6 +190,115 @@ class CoreControlRuntime:
         return replace(prompt,
             messages=(*prompt.messages, *(replace(m, prompt_region=PromptRegionIR.SETTLED_HISTORY) for m in history)),
             tools=tuple(tool_definition_ir_from_dict(tool) for tool in core._build_llm_tool_contracts()))
+
+    async def user_activity(self) -> None:
+        await self.notify("core.user_activity", {})
+
+    async def deliver_compact_candidates(self, action: ControlAction, result: MemoryCompactResult) -> None:
+        await self._core._deliver_compact_candidates_async(action, result)
+
+    async def notify(self, topic: str, payload: dict[str, Any]) -> dict[str, str]:
+        errors = await self._core.context.control_action_registry.notify(topic, payload)
+        for owner, exc in errors.items():
+            self._core.state.diagnostics.append({
+                "kind": "control.observer.failed", "topic": topic,
+                "module": owner, "error": exception_report(exc),
+            })
+        return {owner: exception_reason(exc) for owner, exc in errors.items()}
+
+
+class CoreControlRuntime(ResidentControlRuntimeBusiness):
+    def __init__(self, core: PalCore) -> None:
+        self._core = core
+        self.requests = ControlRequests(core.state.control_scopes, core.main_loop.timers.open_scope(),
+                                        lambda delivery: self.deliver(delivery))
+
+    def notify_ready(self) -> None:
+        self._core.notify_ready()
+
+    async def idle_operation(self, operation: Callable[[], T]) -> T:
+        async with self._core.state.channel_turn_transition_lock:
+            if self._core.memory_maintenance_busy():
+                raise ControlBusyError("Pal is busy; retry when idle")
+            return operation()
+
+    def can_start_background_turn(self, *, kind: ResidentTurnKind = ResidentTurnKind.BACKGROUND) -> bool:
+        return not self._core.resident_admission_reason(kind)
+
+    def delivery_binding_for_turn(self, turn_id: str | None) -> TurnDeliveryBinding | None:
+        continuation = self._core.state.active_turns.get(str(turn_id or ""))
+        return continuation.delivery_binding if continuation is not None else None
+
+    async def offer_background_observation(self, observation: BackgroundObservation, *,
+                                           owner: ModuleHandle | None) -> BackgroundObservationRun | None:
+        event = observation.event
+        if (not event.event_id or event.event_kind == EventKind.USER_MESSAGE
+                or not isinstance(event.payload, LLMMessageIR) or not observation.correlation_id
+                or not isinstance(observation.delivery_binding, TurnDeliveryBinding)):
+            raise ValueError("background input requires an internal typed observation and opening binding")
+        continuation = TurnContinuation(turn_id=event.event_id, opening_event=event,
+            delivery_binding=observation.delivery_binding, correlation_id=observation.correlation_id,
+            program=background_observation_program(event, **self.turn_execution_options()))
+
+        async def run() -> BackgroundObservationOutcome:
+            try:
+                await self.run_turn(continuation)
+                return BackgroundObservationOutcome("completed")
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                return BackgroundObservationOutcome("failed", exception_report(error))
+
+        task = self.start_background_turn(continuation, run, owner=owner)
+        if task is None:
+            return None
+        completion: asyncio.Future[BackgroundObservationOutcome] = task.get_loop().create_future()
+
+        def joined(finished: asyncio.Task[BackgroundObservationOutcome]) -> None:
+            # Core's matching lease teardown callback was registered before this
+            # one. Cancellation of a producer is not cancellation of the receipt.
+            if not completion.done():
+                completion.set_result(BackgroundObservationOutcome("interrupted")
+                    if finished.cancelled() else finished.result())
+
+        def request_cancel() -> None:
+            task.cancel()
+
+        task.add_done_callback(joined)
+        return BackgroundObservationRun(completion, request_cancel)
+
+    def start_background_turn(self, continuation: TurnContinuation,
+                              runner: Callable[[], Awaitable[T]], *,
+                              owner: ModuleHandle | None,
+                              kind: ResidentTurnKind = ResidentTurnKind.BACKGROUND) -> asyncio.Task[T] | None:
+        return self._core.start_background_turn(continuation, runner, owner=owner, kind=kind)
+
+    async def run_turn(self, continuation: TurnContinuation) -> TurnOutcome:
+        return await self._core.run_turn_continuation_async(continuation)
+
+    def finish_interrupted_turn(self, turn_id: str, *, reason: str) -> None:
+        self._core.turn_manager.cleanup_interrupted(turn_id, reason=reason)
+
+    async def try_enter_memory_maintenance_async(self) -> MaintenanceToken | None:
+        return await self._core.try_enter_memory_maintenance_async()
+
+    async def wait_for_memory_maintenance_async(self) -> None:
+        await self._core.wait_for_memory_maintenance_async()
+
+    def begin_memory_sleep(self, token: MaintenanceToken, *, component: str = "maintenance") -> None:
+        self._core.begin_memory_sleep(token, component=component)
+
+    async def leave_memory_maintenance_async(self, token: MaintenanceToken) -> bool:
+        return bool(await self._core.leave_memory_maintenance_async(token))
+
+    def snapshot(self) -> ControlRuntimeSnapshot:
+        state = self._core.state
+        return ControlRuntimeSnapshot(
+            active_turns=len(state.active_turns), queued_inputs=len(state.pending_channel_turns),
+            quiescing=state.resident_quiescing, memory_maintenance=state.memory_maintenance,
+            prompt_log_enabled=state.prompt_log_enabled,
+            memory_maintenance_component=state.memory_maintenance_component,
+            memory_maintenance_token=state.memory_maintenance_token)
 
     def busy_reason(self) -> str:
         core = self._core
@@ -283,18 +343,3 @@ class CoreControlRuntime:
 
     def open_timer_scope(self) -> TimerScopePort:
         return self._core.main_loop.timers.open_scope()
-
-    async def user_activity(self) -> None:
-        await self.notify("core.user_activity", {})
-
-    async def deliver_compact_candidates(self, action: ControlAction, result: MemoryCompactResult) -> None:
-        await self._core._deliver_compact_candidates_async(action, result)
-
-    async def notify(self, topic: str, payload: dict[str, Any]) -> dict[str, str]:
-        errors = await self._core.context.control_action_registry.notify(topic, payload)
-        for owner, exc in errors.items():
-            self._core.state.diagnostics.append({
-                "kind": "control.observer.failed", "topic": topic,
-                "module": owner, "error": exception_report(exc),
-            })
-        return {owner: exception_reason(exc) for owner, exc in errors.items()}

@@ -1,0 +1,49 @@
+// Import side of the pinned Portal binding: the fixed Python session schema of
+// edge/pal_native_edge.py (ENTRY_POINTS), one coarse call per native effect.
+//
+// open_session is a factory returning a Session object. Portal has no descriptor
+// return for objects and an object_ref must not cross the value channel, so the
+// declaration takes the raw handle and the adapter wraps it in Session::object_t.
+// Everything else is declarative: the adapter calls the declared member symbols only.
+
+BEGIN_CALLABLE_GROUP(open_session)
+    DECL_CALLABLE(PyObject*, const std::string&, CALLABLE(gate_arrive))
+END_CALLABLE_GROUP
+
+BEGIN_CLASS(Session)
+    // call_json(operation, payload_json) -> terminal_json
+    BEGIN_MEMBER_CALLABLE_GROUP(call_json)
+        DECL_CALLABLE(std::string, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+
+    // Best-effort abandonment is a lifecycle signal, not an effect terminal.
+    BEGIN_MEMBER_CALLABLE_GROUP(cancel_generation)
+        DECL_CALLABLE(void, ::pal::native_v1::edge::GenerationId)
+    END_MEMBER_CALLABLE_GROUP
+
+    // observe_resident(projected_json) -> None
+    BEGIN_MEMBER_CALLABLE_GROUP(observe_resident)
+        DECL_CALLABLE(void, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+
+    // checkpoint_json(reason) -> saved | degraded | not_attempted | unconfirmed
+    BEGIN_MEMBER_CALLABLE_GROUP(checkpoint_json)
+        DECL_CALLABLE(std::string, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+
+    BEGIN_MEMBER_CALLABLE_GROUP(seal_restart_cut)
+        DECL_CALLABLE(void)
+    END_MEMBER_CALLABLE_GROUP
+
+    BEGIN_MEMBER_CALLABLE_GROUP(finish)
+        DECL_CALLABLE(void)
+    END_MEMBER_CALLABLE_GROUP
+
+    BEGIN_MEMBER_CALLABLE_GROUP(abort)
+        DECL_CALLABLE(void, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+
+    BEGIN_MEMBER_CALLABLE_GROUP(shutdown)
+        DECL_CALLABLE(void)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

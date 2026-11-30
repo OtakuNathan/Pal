@@ -13,6 +13,62 @@ from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.shared.payloads import extract_text_from_payload
 
 
+def prepare_interjection_batch(context: Any, snapshot: tuple[Any, ...]) -> tuple[list[Any], LLMMessageIR | None]:
+    """Project the accepted FIFO prefix without owning admission or its queue."""
+    batch = []
+    messages = []
+    for envelope in snapshot:
+        payload = envelope.event.payload
+        if isinstance(payload, LLMMessageIR):
+            message = replace(payload, semantic_kind="user_interjection")
+        else:
+            text = extract_text_from_payload(payload).strip()
+            if not text:
+                break
+            message = LLMMessageIR(
+                role=MessageRole.USER,
+                parts=(TextPartIR(text),),
+                message_id=envelope.event.event_id,
+                semantic_kind="user_interjection",
+            )
+        # Leave unsupported entries and their successors for normal queue
+        # processing; never silently discard them or change FIFO order.
+        if not message.parts or message.role != MessageRole.USER:
+            break
+        if context.port_registry.get(RESIDENT_HISTORY.name) is not None:
+            message = replace(message, metadata={**dict(message.metadata),
+                "conversation_origin": "user", "conversation_timestamp": envelope.event.created_at})
+        batch.append(envelope)
+        messages.append(message)
+    if not messages:
+        return [], None
+    message = messages[0]
+    if len(messages) > 1:
+        source_ids = [item.message_id for item in messages]
+        digest = hashlib.sha256(json.dumps(source_ids).encode()).hexdigest()
+        parts = []
+        for item in messages:
+            if parts:
+                parts.append(TextPartIR("\n\n"))
+            parts.extend(item.parts)
+        message = LLMMessageIR(
+            role=MessageRole.USER,
+            parts=tuple(parts),
+            message_id=f"interjection-batch:{digest}",
+            semantic_kind="user_interjection",
+            metadata={"interjection_sources": [
+                {"message_id": item.message_id, "metadata": dict(item.metadata)}
+                for item in messages
+            ]},
+        )
+        if context.port_registry.get(RESIDENT_HISTORY.name) is not None:
+            sources = [{"message_id": item.message_id, "metadata": dict(item.metadata),
+                        "conversation_text": "".join(part.text for part in item.parts if isinstance(part, TextPartIR))}
+                       for item in messages]
+            message = replace(message, metadata={**dict(message.metadata), "interjection_sources": sources})
+    return batch, message
+
+
 async def inject_pending_interjection_async(
     *,
     context: Any,
@@ -38,57 +94,9 @@ async def inject_pending_interjection_async(
         snapshot = tuple(state.pending_channel_turns)
 
     try:
-        batch = []
-        messages = []
-        for envelope in snapshot:
-            payload = envelope.event.payload
-            if isinstance(payload, LLMMessageIR):
-                message = replace(payload, semantic_kind="user_interjection")
-            else:
-                text = extract_text_from_payload(payload).strip()
-                if not text:
-                    break
-                message = LLMMessageIR(
-                    role=MessageRole.USER,
-                    parts=(TextPartIR(text),),
-                    message_id=envelope.event.event_id,
-                    semantic_kind="user_interjection",
-                )
-            # Leave unsupported entries and their successors for normal queue
-            # processing; never silently discard them or change FIFO order.
-            if not message.parts or message.role != MessageRole.USER:
-                break
-            if context.port_registry.get(RESIDENT_HISTORY.name) is not None:
-                message = replace(message, metadata={**dict(message.metadata),
-                    "conversation_origin": "user", "conversation_timestamp": envelope.event.created_at})
-            batch.append(envelope)
-            messages.append(message)
-        if not messages:
+        batch, message = prepare_interjection_batch(context, snapshot)
+        if message is None:
             return
-        message = messages[0]
-        if len(messages) > 1:
-            source_ids = [item.message_id for item in messages]
-            digest = hashlib.sha256(json.dumps(source_ids).encode()).hexdigest()
-            parts = []
-            for item in messages:
-                if parts:
-                    parts.append(TextPartIR("\n\n"))
-                parts.extend(item.parts)
-            message = LLMMessageIR(
-                role=MessageRole.USER,
-                parts=tuple(parts),
-                message_id=f"interjection-batch:{digest}",
-                semantic_kind="user_interjection",
-                metadata={"interjection_sources": [
-                    {"message_id": item.message_id, "metadata": dict(item.metadata)}
-                    for item in messages
-                ]},
-            )
-            if context.port_registry.get(RESIDENT_HISTORY.name) is not None:
-                sources = [{"message_id": item.message_id, "metadata": dict(item.metadata),
-                            "conversation_text": "".join(part.text for part in item.parts if isinstance(part, TextPartIR))}
-                           for item in messages]
-                message = replace(message, metadata={**dict(message.metadata), "interjection_sources": sources})
         memory_service = context.port_registry.get("memory:memory")
         if memory_service is None:
             return

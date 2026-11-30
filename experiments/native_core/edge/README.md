@@ -13,29 +13,31 @@ Implements the frozen contract `experiments/native_core/include/pal_native/pytho
 | `portal_owner.cpp` | the production binding factory: pinned Portal in-process session, or a diagnostic naming the missing pin (never a surrogate ABI) |
 | `sha256.cpp`, `sha256.hpp` | streaming SHA-256 used to verify the immutable corpus package before any service attaches |
 | `pal_native_edge.py` | the Python side of the same session: pinned operation schema, fixture cursors and correlation, schedule/gate/fault arming, capability check at use, local outbox versus remote delivery, two-stage close, evidence feed |
-| `pal_native_edge_ports.py` | the narrow production composition: `MemoryService` L1, prompt projection and shape codec, encrypted journal/checkpoint stores with the memory snapshot pair, published-capability check at use, `ChannelRuntime.queue_reply` |
+| `pal_native_edge_ports.py` | the session's L1, draft/text handles and `ChannelRuntime.queue_reply`; adapts operations to the shared production effects |
+| `pal_native_round_host.py` | the owner-local `AgentTurnRuntime`, real LLM endpoint/transport, Execution registry and `ResidentHistory`; drives individual effects without a Python resident scheduler |
+| `pal_native_fixture_contract.py`, `pal_native_provider_observation.py` | common fixture endpoint/capability definitions and actual provider evidence, consumed by both native and reference paths |
 
 Nothing here parses or re-implements the corpus or evidence formats: `pal_native_corpus`
 and `pal_native_evidence` own them and are imported.
 
-## Pinned Portal binding (composition gap)
+## Pinned Portal binding
 
 `python_edge.hpp` requires "the supplied pinned Portal binding, not a surrogate ABI. If
 unavailable, report the missing dependency before opening the session."
 
-Portal (`OtakuNathan/portal` @ `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0`) and its public
-C++ surface are not part of this sandbox, so this module does **not** guess that API and
-does **not** fall back to CPython's C API. `open_portal_owner` therefore reports the
-missing pin unless the isolated build defines `PAL_NATIVE_PINNED_PORTAL` and compiles the
-pinned adapter (local source override) that provides:
+The isolated executable defines `PAL_NATIVE_PINNED_PORTAL` and compiles
+`pinned_portal_owner.cpp` against the local Portal checkout. Use
+`OtakuNathan/portal` at `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0` with the
+Python binding extension: strict `bool` conversion and a raw `PyObject*` result
+that transfers one new reference to `Session::object_t`. The handle is never
+passed as an `object_ref` value. The unextended pin alone cannot build this binding.
 
-```
-std::unique_ptr<Owner> open_pinned_portal_owner(OwnerConfig config);
-```
-
-That adapter is mechanical against the schema below: it must drive `pal_native_edge.py`
-on its own interpreter/asyncio thread, one coarse call per native effect, map the JSON
-terminal back into `Terminal<Op>`, and route `GatePort::arrive` through the embedding.
+CPython initializes on the existing edge owner thread and is finalized there
+only after releasing the session. Bootstrap uses the CPython embedding API;
+all session calls and gate callbacks use Portal declarations. Each effect sends
+one ordered payload, receives one typed terminal, and preserves distinct close
+stages and outbox semantics. Generation abandonment has its own private, typed
+lifecycle call to the existing `Session.cancel_generation` method.
 
 `EdgeConfig` validation, digest verification, capacity, gate accounting, cancellation and
 the close report are all native and complete; the developer test exercises them over a
@@ -64,6 +66,7 @@ Session.shutdown() -> None
 | operation | payload array | terminal |
 | --- | --- | --- |
 | `open` | `[turn, generation, sequence, message_id, text, binding]` | `{"status":"ok","point":...}` |
+| `open_background` | `[turn, generation, sequence, reference]` | `{"status":"ok","point":...}` |
 | `preflight` | `[turn, generation, sequence]` | `{"status":"ok","advice":...}` |
 | `interject` | `[turn, generation, sequence, prefix]` | `{"status":"ok","acknowledged_prefix":n}` |
 | `generate` | `[turn, generation, sequence, round]` | `{"status":"ok","draft":handle}` |
@@ -82,20 +85,33 @@ Faults are `{"status":"fault","kind":...,"extent":...}` with the declaration spe
 
 `pal_native_edge_ports.py` composes the narrow production owners directly:
 
-- **Memory L1 / persistence**: `MemoryService` for turns, assistant publication and tool
-  results; the encrypted `ResidentJournalStore`/`ResidentCheckpointStore` pair with
-  `MemoryRuntimeStatePort` for the snapshot document; restore installs the prepared
-  state before any work is accepted.
-- **Prompt IR / codec**: the canonical request is built from the published L1 store with
-  `MemoryService.project_continuity`, encoded by the production shape codec selected for
-  the run's wire, and the offline frame group is decoded by that same codec as the
-  `_JSONFrame` transport type. Provider evidence records the actual body, ordered prefix,
-  ordered tool schemas, native replay and cache route before I/O.
-- **Publication / capability**: `accept` publishes the canonical assistant once through
-  `upsert_l1_assistant` and publishes the accepted calls; invocation re-checks that
-  published capability at use, so a revocation never runs the body.
+- **Memory L1 / persistence**: `MemoryService` for turn state, and the production
+  `ResidentHistory` writer and `RuntimeSnapshotCoordinator` for encrypted checkpoint,
+  submission journal, restore and round/close points.
+- **Background observation**: a bounded owner-local registry holds the original
+  typed internal event, immutable initiating delivery binding and correlation ID.
+  `OpenBackground` consumes the matching single-use reference only after native
+  admission; a mismatched or consumed reference does not open L1. A refused source
+  or an ended source releases any unconsumed reference, including startup rollback.
+  The production package event source is not
+  mounted in the isolated fixture yet.
+- **Prompt IR / codec**: the existing `AgentTurnRuntime` and `TurnExecutor` compile
+  prompts and preflight with the actual `LLMRuntime` and projection owner. The only
+  substitute is the verified offline model transport. Both paths use the same fixture
+  endpoint, tool publication and actual transport-observation vocabulary.
+- **Publication / capability**: `Generate` drains a configured provider and retains
+  one private prepared round. `Accept` publishes its canonical L1 contribution and
+  projection exactly once, using the shared executor. `Invoke` re-checks the next
+  accepted call against live Execution publication, calls the mounted fixture body
+  through production Execution and commits the resulting canonical tool receipt.
+  `SealRound`, not Python invocation, decides the boundary for the completed batch.
 - **Outbox / delivery**: `ChannelRuntime.queue_reply` gives the local acceptance receipt;
   the fixture transport row is a separate delivery observation and never rewrites it.
+
+The C++ resident still schedules every effect. The Python owner keeps only
+`ExternalTurnContext`, not a `TurnProgram` or `PalCore`. Failure orchestration,
+complete interjection and close parity, and non-chat resident features remain
+separate migration work. No sidecar implementation is embedded or changed.
 
 Session references (draft, batch, continuing text, terminal answer) come from one
 owner-side id space, so a handle can never alias another kind or generation. A confirmed

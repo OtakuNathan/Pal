@@ -155,6 +155,7 @@ std::string_view mark_name(Mark mark) noexcept {
     case Mark::result_recorded: return "result_recorded";
     case Mark::stop_latched: return "stop_latched";
     case Mark::local_reply_accepted: return "local_reply_accepted";
+    case Mark::terminal_stream_accepted: return "terminal_stream_accepted";
     case Mark::point_saved: return "point_saved";
     case Mark::point_degraded: return "point_degraded";
     case Mark::program_finished: return "program_finished";
@@ -179,6 +180,7 @@ std::string_view operation_name(TraceOp op) noexcept {
     case TraceOp::reply: return "reply";
     case TraceOp::close_turn: return "close_turn";
     case TraceOp::present_update: return "present_update";
+    case TraceOp::compact: return "compact";
     }
     return {};
 }

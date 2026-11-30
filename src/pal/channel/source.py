@@ -21,3 +21,9 @@ class ChannelEventSource(EventSource):
         _ = context
         self.runtime.flush_outbox()
         return self.runtime.mailbox.drain()
+
+    def drain_bounded(self, context, *, limit: int) -> list:
+        if limit <= 0:
+            return []
+        self.runtime.flush_outbox()
+        return self.runtime.mailbox.drain(limit=limit)

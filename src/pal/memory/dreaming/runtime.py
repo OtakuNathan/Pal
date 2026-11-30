@@ -16,6 +16,7 @@ from pal.shared.cron import cron_occurrence
 
 
 class DreamingEventSource:
+    may_emit_user_input = False
     source_id = "memory.dreaming"
 
     def __init__(self, service, timers=None):
@@ -59,6 +60,9 @@ class DreamingEventSource:
             db.execute("INSERT OR REPLACE INTO memory_settings VALUES ('dreaming_next_due',?)", (self.due.isoformat(),))
         self.arm_timer()
         return [EventEnvelope(event_kind="memory.dreaming", source_kind="memory", payload={"run_id": run_id})]
+
+    def drain_bounded(self, context, *, limit: int):
+        return self.drain(context) if limit > 0 else []
 
     def seconds_until_next_due(self):
         if not self.service.config.enabled or (self.service.task is not None and not self.service.task.done()):
@@ -157,7 +161,7 @@ def _register_dreaming(context, provider, llm, runtime_root, cleanup):
         control_commands=(ControlCommandSpec(name="dreaming", handler=command,
             description="Inspect or start conservative memory duplicate consolidation.",
             usage="/dreaming status | report | start [--dry-run] | resume | config | configure <JSON> | enable | disable"),),
-        shutdown_async=service.shutdown, timer_scope=timers)
+        quiesce_async=service.shutdown, shutdown_async=service.shutdown, timer_scope=timers)
     context.register_module(handle)
     cleanup.callback(context.unregister_module, handle)
     context.event_source_registry.attach("memory.dreaming", source)

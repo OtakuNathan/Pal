@@ -166,6 +166,7 @@ class ExecutionProjectionPort(Protocol):
 
 class ExecutionRuntimePort(ExecutionProjectionPort, Protocol):
     runtime_root: Path | None
+    lifecycle_controller: object | None
     lifecycle_gate: WriterPreferredRWGate
     sync_executor: ThreadPoolExecutor | None
     logical_state: LogicalExecutionStateBackend

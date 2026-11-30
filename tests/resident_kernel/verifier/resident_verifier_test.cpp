@@ -30,7 +30,7 @@ namespace {
 using namespace pal::native_v1;
 using namespace std::chrono_literals;
 
-using PreflightResult = std::variant<Prepared, NeedsCompaction>;
+using PreflightResult = Preflight::Result;
 using AcceptResult = std::variant<Batch, Answer>;
 
 // ---------------------------------------------------------------- static shape
@@ -39,13 +39,14 @@ using AcceptResult = std::variant<Batch, Answer>;
 // both stages (never a generic fault alternative).
 static_assert(std::is_same_v<Terminal<CloseTurn>, CloseReceipt>);
 static_assert(std::is_same_v<Terminal<Open>, std::variant<Point, Fault>>);
+static_assert(std::is_same_v<Terminal<OpenBackground>, std::variant<Point, Fault>>);
 static_assert(std::is_same_v<Terminal<Invoke>, std::variant<RecordedResult, Fault>>);
 static_assert(std::is_same_v<Terminal<Interject>, std::variant<Merged, Fault>>);
 static_assert(std::is_same_v<Terminal<SealRound>, std::variant<Point, Fault>>);
-static_assert(std::is_same_v<Terminal<Reply>, std::variant<OutboxAccepted, Fault>>);
+static_assert(std::is_same_v<Terminal<Reply>, std::variant<Reply::Result, Fault>>);
 static_assert(std::is_same_v<Terminal<PresentUpdate>, std::variant<UpdatePresented, Fault>>);
 // One owned alternative per operation in the effect protocol.
-static_assert(std::variant_size_v<Effect> == 10);
+static_assert(std::variant_size_v<Effect> == 12);
 // The borrowed relationship is unique: a Resident is never copied or assigned.
 static_assert(!std::is_copy_constructible_v<Resident>);
 static_assert(!std::is_copy_assignable_v<Resident>);
@@ -97,12 +98,10 @@ private:
 struct Port final : EffectPort {
     Enqueue submit(Effect effect) noexcept override {
         std::lock_guard<std::mutex> lock{mu_};
-        if (once != Enqueue::queued) {
-            Enqueue const answer = once;
-            once = Enqueue::queued;
-            return answer;
-        }
-        if (always != Enqueue::queued) return always;
+        Enqueue const one_shot = once.exchange(Enqueue::queued);
+        if (one_shot != Enqueue::queued) return one_shot;
+        Enqueue const sticky = always.load();
+        if (sticky != Enqueue::queued) return sticky;
         queue.push_back(std::move(effect));
         cv_.notify_all();
         return Enqueue::queued;
@@ -131,8 +130,8 @@ struct Port final : EffectPort {
         return cancelled;
     }
 
-    Enqueue once = Enqueue::queued;  // one-shot enqueue answer
-    Enqueue always = Enqueue::queued; // sticky enqueue answer
+    std::atomic<Enqueue> once{Enqueue::queued};  // one-shot enqueue answer
+    std::atomic<Enqueue> always{Enqueue::queued}; // sticky enqueue answer
 
 private:
     mutable std::mutex mu_;
@@ -286,22 +285,6 @@ bool idle(Resident const& resident) {
 
 // ---------------------------------------------------------------- effect taking
 
-template<class Op>
-std::optional<Request<Op>> take_request(Port& port, char const* what) {
-    std::optional<Effect> effect = port.take();
-    if (!effect) {
-        fail_message(what);
-        return std::nullopt;
-    }
-    auto* request = std::get_if<Request<Op>>(&*effect);
-    if (request == nullptr) {
-        std::fprintf(stderr, "VERIFIER SETUP failed: unexpected effect kind for %s\n", what);
-        ++failures;
-        return std::nullopt;
-    }
-    return *request;
-}
-
 void settle_open(Request<Open> const& request, Persistence persistence) {
     if (request.finish) request.finish(Terminal<Open>{Point{persistence}});
 }
@@ -319,8 +302,14 @@ struct QuiescingEdge {
     void operator()(Request<Open>& request) const {
         if (request.finish) request.finish(Terminal<Open>{Point{Persistence::saved}});
     }
+    void operator()(Request<OpenBackground>& request) const {
+        if (request.finish) request.finish(Terminal<OpenBackground>{Point{Persistence::saved}});
+    }
     void operator()(Request<Preflight>& request) const {
         if (request.finish) request.finish(PreflightResult{Prepared{}});
+    }
+    void operator()(Request<Compact>& request) const {
+        if (request.finish) request.finish(Compact::Result{CompactionRefused{TextRef{1}}});
     }
     void operator()(Request<Interject>& request) const {
         if (request.finish) request.finish(Terminal<Interject>{Merged{0}});
@@ -372,9 +361,17 @@ Drain quiesce(Resident& resident, Port& port) {
 // the case quiesces before it returns.
 template<class Op>
 std::optional<Request<Op>> take_or_quiesce(Resident& resident, Port& port, char const* what) {
-    std::optional<Request<Op>> request = take_request<Op>(port, what);
-    if (!request) quiesce(resident, port);
-    return request;
+    auto effect = port.take();
+    if (effect) {
+        if (auto* request = std::get_if<Request<Op>>(&*effect)) return *request;
+        std::fprintf(stderr, "VERIFIER SETUP failed: unexpected effect kind for %s\n", what);
+        ++failures;
+        // We already took this request; quiesce cannot observe it again.
+        // Settle its original callback before waiting for native shutdown.
+        std::visit(QuiescingEdge{}, *effect);
+    } else fail_message(what);
+    quiesce(resident, port);
+    return std::nullopt;
 }
 
 SimpleTurn run_simple_turn(Resident& resident, Port& port, std::string const& message_id,
@@ -1062,11 +1059,10 @@ void test_invoke_rejection_trace() {
     if (generate->finish) generate->finish(Terminal<Generate>{DraftRef{101}});
     auto accept = take_or_quiesce<Accept>(resident, port, "Accept");
     if (!accept) return;
+    port.once = Enqueue::closed; // arm before the asynchronous Accept receipt can issue Invoke
     if (accept->finish) {
         accept->finish(AcceptResult{Batch{BatchRef{9}, {CallId{"c1"}, CallId{"c2"}}, std::monostate{}}});
     }
-
-    port.once = Enqueue::closed; // the named call is refused at the boundary
     auto close = take_or_quiesce<CloseTurn>(resident, port, "CloseTurn after refused invoke");
     if (!close) return;
     CHECK(close->input.kind == ExitKind::aborted);
@@ -2022,6 +2018,120 @@ void test_concurrent_ingress_during_stop() {
     watchdog.join();
 }
 
+void test_native_timer_one_terminal_per_transfer() {
+    Port port;
+    Recorder recorder;
+    std::mutex mutex;
+    std::vector<TimerReceipt> receipts;
+    auto offer = [&](std::uint64_t id, std::uint64_t delay) {
+        return TimerOffer{id, delay, [&](TimerReceipt receipt) {
+            std::lock_guard lock{mutex}; receipts.push_back(receipt);
+        }};
+    };
+    auto snapshot = [&] { std::lock_guard lock{mutex}; return receipts; };
+    Resident resident{Limits{2, 2, 1}, port, recorder};
+    CHECK(resident.schedule_timer(offer(0, 0)) == Enqueue::invalid);
+    CHECK(resident.schedule_timer(offer(1, 60000)) == Enqueue::queued);
+    CHECK(resident.schedule_timer(offer(2, 60000)) == Enqueue::queued);
+    CHECK(resident.schedule_timer(offer(3, 0)) == Enqueue::full);
+    CHECK(resident.cancel_timer(1));
+    CHECK(wait_until([&] { return snapshot().size() == 1; }));
+    CHECK(!resident.cancel_timer(1));
+    CHECK(resident.schedule_timer(offer(1, 0)) == Enqueue::invalid);
+    CHECK(resident.schedule_timer(offer(3, 0)) == Enqueue::queued);
+    CHECK(wait_until([&] { return snapshot().size() == 2; }));
+    resident.request_stop();
+    CHECK(resident.stop_and_join().clean);
+    auto final = snapshot();
+    CHECK(final.size() == 3);
+    if (final.size() == 3) {
+        CHECK(final[0].identity == 1 && final[0].disposition == TimerDisposition::cancelled);
+        CHECK(final[1].identity == 3 && final[1].disposition == TimerDisposition::due);
+        CHECK(final[2].identity == 2 && final[2].disposition == TimerDisposition::shutdown);
+    }
+    CHECK(resident.schedule_timer(offer(4, 0)) == Enqueue::closed);
+    CHECK(port.pending() == 0);
+}
+
+void test_concurrent_timer_cancel_and_shutdown() {
+    for (int round = 0; round < 12; ++round) {
+        Port port;
+        Recorder recorder;
+        std::mutex mutex;
+        std::vector<TimerReceipt> receipts;
+        std::vector<std::uint64_t> accepted;
+        Resident resident{Limits{1, 16, 1}, port, recorder};
+        std::atomic<std::uint64_t> latest{0};
+        std::atomic<bool> stop{false};
+        std::thread producer{[&] {
+            for (std::uint64_t id = 1; !stop.load(); ++id) {
+                auto result = resident.schedule_timer(TimerOffer{id, 60000, [&](TimerReceipt value) {
+                    std::lock_guard lock{mutex}; receipts.push_back(value);
+                }});
+                if (result == Enqueue::closed) break;
+                if (result == Enqueue::queued) { accepted.push_back(id); latest.store(id); }
+                else std::this_thread::yield();
+            }
+        }};
+        std::thread canceller{[&] {
+            while (!stop.load()) {
+                auto id = latest.load();
+                if (id) (void)resident.cancel_timer(id);
+                std::this_thread::yield();
+            }
+        }};
+        CHECK(wait_until([&] { return latest.load() != 0; }));
+        std::this_thread::sleep_for(2ms);
+        CHECK(resident.stop_and_join().clean);
+        stop.store(true);
+        producer.join(); canceller.join();
+        std::vector<std::uint64_t> settled;
+        for (auto const& receipt : receipts) {
+            settled.push_back(receipt.identity);
+            CHECK(receipt.disposition == TimerDisposition::cancelled || receipt.disposition == TimerDisposition::shutdown);
+        }
+        std::sort(settled.begin(), settled.end());
+        CHECK(settled == accepted);
+    }
+}
+
+void test_concurrent_control_claims_join_every_transferred_hold() {
+    for (int iteration = 0; iteration < 8; ++iteration) {
+        Port port;
+        Recorder recorder;
+        Resident resident{Limits{2, 8, 1}, port, recorder};
+        std::atomic<unsigned> accepted{0}, decisions{0}, claims{0}, released{0}, failed_releases{0};
+        std::thread producer([&] {
+            for (std::uint64_t reference = 1; reference <= 2000; ++reference) {
+                auto lease = ControlLease{reference, ControlWorkKind::context_change};
+                auto disposition = resident.post(ControlOffer{lease, 0, [&, lease](ControlClaimReceipt receipt) {
+                    ++decisions;
+                    if (!std::holds_alternative<ControlClaimed>(receipt)) return;
+                    ++claims;
+                    auto result = resident.release_control(ControlRelease{lease, [&](ControlReleaseDisposition terminal) {
+                        if (terminal == ControlReleaseDisposition::released) ++released;
+                        else ++failed_releases;
+                    }});
+                    if (result != Enqueue::queued) {
+                        ++failed_releases;
+                        resident.abandon_control_owner();
+                    }
+                }});
+                if (disposition == Enqueue::queued) ++accepted;
+                if (disposition == Enqueue::closed) break;
+                if (disposition == Enqueue::full) std::this_thread::yield();
+            }
+        });
+        CHECK(wait_until([&] { return accepted.load() > 0; }));
+        std::this_thread::sleep_for(2ms);
+        CHECK(resident.stop_and_join().clean);
+        producer.join();
+        CHECK(decisions.load() == accepted.load());
+        CHECK(claims.load() == released.load());
+        CHECK(failed_releases.load() == 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2058,6 +2168,9 @@ int main() {
     CASE(test_second_turn_advances_generation);
     CASE(test_stop_and_join_is_idempotent);
     CASE(test_concurrent_ingress_during_stop);
+    CASE(test_native_timer_one_terminal_per_transfer);
+    CASE(test_concurrent_timer_cancel_and_shutdown);
+    CASE(test_concurrent_control_claims_join_every_transferred_hold);
 #undef CASE
 
     if (failures != 0) {

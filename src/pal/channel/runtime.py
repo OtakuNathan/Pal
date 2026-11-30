@@ -12,7 +12,7 @@ from copy import deepcopy
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal
+from typing import Any, Literal, TYPE_CHECKING
 from uuid import uuid4
 
 from pal.channel.contracts import (
@@ -37,6 +37,9 @@ from pal.core.mailbox import Mailbox
 from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared import ChannelStreamUpdateKind, EventKind, SourceKind
 from pal.channel.ingress import ChannelIngressCompiler
+
+if TYPE_CHECKING:
+    from pal.control.contracts import ControlRoute
 from pal.channel.lifecycle import (
     ABSENT_ENDPOINT_HUB_SNAPSHOT,
     EndpointHubAction,
@@ -302,13 +305,13 @@ class ChannelRuntime(ChannelRuntimePort):
     def __post_init__(self) -> None:
         self.mailbox.on_put = self._notify_ready
 
-    def remember_user_route(self, route) -> None:
+    def remember_user_route(self, route: ControlRoute) -> None:
         from pal.channel.user_route import save_user_route
         if self.user_route_path is not None:
             save_user_route(self.user_route_path, route)
         self._last_user_route = route
 
-    def last_user_route(self):
+    def last_user_route(self) -> ControlRoute | None:
         from pal.channel.user_route import load_user_route
         if self._last_user_route is None and self.user_route_path is not None:
             self._last_user_route = load_user_route(self.user_route_path)

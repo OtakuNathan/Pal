@@ -1,0 +1,536 @@
+"""The opt-in Portal extension runs the real FF resident on an owner asyncio loop."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from pal.control.runtime_contracts import BackgroundObservation
+from pal.core.native_bridge import NativeResidentBridge
+from pal.foundation import EventEnvelope
+from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+from pal.shared import EndpointConfig, ResponseHandle, TurnDeliveryBinding
+
+
+@pytest.fixture
+def native_module():
+    build = os.environ.get("PAL_NATIVE_LIVE_DIR")
+    if build:
+        sys.path.insert(0, str(Path(build)))
+    try:
+        yield pytest.importorskip("_pal_native_resident", reason="opt-in Portal native extension not built")
+    finally:
+        if build:
+            sys.path.remove(str(Path(build)))
+
+
+def observation(name="background"):
+    return BackgroundObservation(EventEnvelope(event_kind="packages.job.completed", source_kind="packages",
+        event_id=name, payload=LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR("job complete"),),
+            semantic_kind="runtime_context_artifact")),
+        TurnDeliveryBinding(EndpointConfig("tg", "telegram", "original"), ResponseHandle("tg", {}), "scope"),
+        "initiating-turn")
+
+
+class AsyncOwner:
+    def __init__(self):
+        self.operations = []
+        self.opened = asyncio.Event()
+        self.generating = asyncio.Event()
+        self.generate_release = asyncio.Event()
+        self.generate_release.set()
+        self.closed = asyncio.Event()
+        self.close_release = asyncio.Event()
+        self.close_release.set()
+        self.refs = {}
+        self.next_ref = 0
+        self.abandoned = []
+        self.latched = []
+        self.after_accept = asyncio.Event()
+        self.invoke_release = asyncio.Event()
+        self.invoke_release.set()
+        self.use_tools = False
+        self.pending_close_once = False
+        self.close_attempts = 0
+
+    def register_background(self, event):
+        self.next_ref += 1
+        self.refs[self.next_ref] = event
+        return self.next_ref
+
+    def discard_background(self, ref):
+        return self.refs.pop(ref, None) is not None
+
+    def abandon_generation(self, lease):
+        self.abandoned.append(lease)
+
+    def latch_stop(self, lease):
+        self.latched.append(lease)
+
+    async def execute_effect(self, operation, args):
+        self.operations.append((operation, args))
+        if operation in {"open", "open_background"}:
+            if operation == "open_background":
+                assert self.refs[args[3]].event.event_id == args[0]
+            self.opened.set()
+            return dict(status="ok", point="saved")
+        if operation == "preflight":
+            return dict(status="ok", advice="prepared")
+        if operation == "interject":
+            return dict(status="ok", acknowledged_prefix=len(args[3]))
+        if operation == "generate":
+            self.generating.set()
+            try:
+                await self.generate_release.wait()
+            except asyncio.CancelledError:
+                # This fixture holds before sending to a provider.
+                return dict(status="fault", kind="cancelled", extent="not_applied", diagnostic="cancelled before send")
+            return dict(status="ok", draft=str(args[3]))
+        if operation == "accept":
+            if self.use_tools and args[3] == 1:
+                return dict(status="ok", kind="batch", batch="90", calls=["a", "b"], mid_text="91")
+            return dict(status="ok", kind="answer", text="92")
+        if operation == "present_update":
+            return dict(status="ok", presented=True)
+        if operation == "invoke":
+            self.after_accept.set()
+            await self.invoke_release.wait()
+            return dict(status="ok", call_id=args[-1], tool_ok=True)
+        if operation == "seal_round":
+            return dict(status="ok", point="saved")
+        if operation == "reply":
+            return dict(status="ok", reply_id="reply")
+        if operation == "close_turn":
+            self.close_attempts += 1
+            self.closed.set()
+            await self.close_release.wait()
+            if self.pending_close_once and self.close_attempts == 1:
+                return dict(status="close", memory="pending", checkpoint="not_attempted",
+                    diagnostic=dict(kind="closure_pending", diagnostic="known pending"))
+            return dict(status="close", memory="closed", checkpoint="saved", diagnostic=None)
+        raise AssertionError(operation)
+
+
+async def until(bridge, predicate):
+    # Owner view notification, not a timed polling loop.
+    event = asyncio.Event()
+    bridge.on_changed = event.set
+    async with asyncio.timeout(5):
+        while not predicate(bridge.snapshot()):
+            event.clear()
+            await event.wait()
+
+
+def test_live_owner_two_rounds_and_background_priority(native_module):
+    async def run():
+        owner = AsyncOwner()
+        owner.use_tools = True
+        owner.generate_release.clear()
+        bridge = NativeResidentBridge(owner)
+        try:
+            assert bridge.post_user("chat", "hello", "binding") == "queued"
+            await asyncio.wait_for(owner.generating.wait(), 5)
+            # The owner loop remains responsive during the actual native request.
+            assert await bridge.offer_background_observation(observation()) is None
+            assert not owner.refs
+            owner.generate_release.set()
+            await asyncio.wait_for(owner.closed.wait(), 5)
+            await until(bridge, lambda s: s["phase"] == "idle")
+            assert [op for op, _ in owner.operations] == ["open", "preflight", "generate", "accept",
+                "present_update", "invoke", "invoke", "seal_round", "preflight", "generate", "accept",
+                "seal_round", "reply", "close_turn"]
+            assert [args[3] for op, args in owner.operations if op == "generate"] == [1, 2]
+            assert not bridge.transport.complete("1", '{"status":"ok","point":"saved"}')
+        finally:
+            owner.generate_release.set()
+            assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+    asyncio.run(run())
+
+
+def test_duplicate_user_does_not_transfer_or_consume_capacity(native_module):
+    async def run():
+        owner = AsyncOwner()
+        owner.generate_release.clear()
+        bridge = NativeResidentBridge(owner, queued_users=1)
+        try:
+            assert bridge.post_user("first", "hello", "first-binding") == "queued"
+            await asyncio.wait_for(owner.generating.wait(), 5)
+            assert bridge.post_user("first", "duplicate", "duplicate-binding") == "duplicate"
+            assert bridge.post_user("second", "second", "second-binding") == "queued"
+            assert bridge.post_user("second", "duplicate", "duplicate-binding") == "duplicate"
+            assert bridge.post_user("third", "full", "third-binding") == "full"
+            owner.generate_release.set()
+            await until(bridge, lambda s: s["phase"] == "idle" and s["pending_users"] == 0)
+            assert [args[0] for op, args in owner.operations if op == "open"] == ["first", "second"]
+        finally:
+            owner.generate_release.set()
+            assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+    asyncio.run(run())
+
+
+def test_background_stop_waits_for_close_and_chat_successor(native_module):
+    async def run():
+        owner = AsyncOwner()
+        owner.generate_release.clear()
+        owner.close_release.clear()
+        bridge = NativeResidentBridge(owner)
+        try:
+            receipt = await asyncio.wait_for(bridge.offer_background_observation(observation()), 5)
+            assert receipt is not None
+            await asyncio.wait_for(owner.generating.wait(), 5)
+            assert bridge.post_user("waiting", "user", "route") == "queued"
+            receipt.request_cancel()
+            await asyncio.wait_for(owner.closed.wait(), 5)
+            assert not receipt.completion.done() and owner.refs
+            assert not any(op == "open" for op, _ in owner.operations)
+            owner.close_release.set()
+            outcome = await asyncio.wait_for(receipt.completion, 5)
+            assert outcome.status == "interrupted"
+            assert not owner.refs and len(owner.abandoned) == 1
+            owner.generate_release.set()
+            await until(bridge, lambda s: s["phase"] == "idle" and s["pending_users"] == 0)
+            assert [args[0] for op, args in owner.operations if op == "open"] == ["waiting"]
+        finally:
+            owner.generate_release.set(); owner.close_release.set()
+            assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+    asyncio.run(run())
+
+
+def test_stop_after_accept_settles_batch_and_never_cancels_owner_tool(native_module):
+    async def run():
+        owner = AsyncOwner(); owner.use_tools = True; owner.invoke_release.clear()
+        bridge = NativeResidentBridge(owner)
+        try:
+            receipt = await asyncio.wait_for(bridge.offer_background_observation(observation()), 5)
+            await asyncio.wait_for(owner.after_accept.wait(), 5)
+            receipt.request_cancel()
+            owner.invoke_release.set()
+            assert (await asyncio.wait_for(receipt.completion, 5)).status == "interrupted"
+            assert [args[-1] for op, args in owner.operations if op == "invoke"] == ["a", "b"]
+            assert [op for op, _ in owner.operations].count("generate") == 1
+            assert not owner.abandoned
+        finally:
+            owner.invoke_release.set()
+            assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+    asyncio.run(run())
+
+
+def test_close_retry_gets_distinct_attempt_and_stale_terminal_is_inert(native_module):
+    import select
+    session = native_module.LiveSession(8, 8, False, True)
+    assert session.post_user("chat", "text", "binding") == "queued"
+    first_close = None
+    for _ in range(30):
+        assert select.select([session.wake_fd()], [], [], 5)[0]
+        for notice in json.loads(session.drain_json()):
+            if notice["type"] == "stopped":
+                assert json.loads(session.join_json())["clean"]
+                return
+            if notice["type"] != "effect":
+                continue
+            attempt, operation, args = notice["attempt"], notice["operation"], notice["args"]
+            if operation == "close_turn":
+                if first_close is None:
+                    first_close = (attempt, args)
+                    terminal = dict(status="close", memory="pending", checkpoint="not_attempted",
+                        diagnostic=dict(kind="closure_pending", diagnostic="pending"))
+                    session.request_stop()
+                else:
+                    assert first_close[0] != attempt and first_close[1] == args
+                    assert not session.complete(first_close[0], json.dumps(dict(status="close", memory="closed", checkpoint="saved", diagnostic=None)))
+                    terminal = dict(status="close", memory="closed", checkpoint="saved", diagnostic=None)
+            else:
+                terminal = dict(open=dict(status="ok", point="saved"), preflight=dict(status="ok", advice="prepared"),
+                    generate=dict(status="ok", draft="1"), accept=dict(status="ok", kind="answer", text="2"),
+                    seal_round=dict(status="ok", point="saved"), reply=dict(status="ok", reply_id="reply"))[operation]
+            assert session.complete(attempt, json.dumps(terminal))
+    pytest.fail("native loop did not stop")
+
+
+@pytest.mark.parametrize("mode", ["chat", "background", "interjection", "compact", "source", "stream", "provider_failure"])
+def test_live_bridge_runs_real_production_generation_execution_and_history(native_module, tmp_path, monkeypatch, mode):
+    """Only provider frames and external tool bodies are fixture I/O.
+
+    The async bridge runs production compiler, projection, Execution, Memory,
+    channel outbox and persistence without PalCore or a Python turn program.
+    """
+    import hashlib
+    from pal.core.native_effects import NativeRoundEffects
+    from pal.packages.notifications import completion_observation
+    from pal.shared import EventKind
+    from pal.shared.agent_io import ChannelEnvelope
+    background = mode == "background"
+
+    experiment = Path(__file__).resolve().parents[1] / "experiments" / "native_core"
+    for subdir in ("edge", "corpus", "evidence"):
+        monkeypatch.syspath_prepend(str(experiment / subdir))
+    import pal_native_edge as edge
+    fixture, = (experiment / "corpus" / "packages").glob("ordinary.openai_completion.*.palcorpus")
+    root = tmp_path / "root"; root.mkdir()
+    config = dict(script="ordinary", wire="openai_completion", corpus_file=str(fixture),
+        corpus_sha256=hashlib.sha256(fixture.read_bytes()).hexdigest(), recovery_root=str(root),
+        evidence_dir=str(tmp_path / "evidence"), capacity=8, resume=False)
+    class Gates:
+        def arrive(self, _name): return True
+    session = edge.open_session(json.dumps(config), Gates())
+    host = session.ports._round_host()
+    host.context.port_registry["agent_io:output"] = session.ports.outbox
+    if mode == "stream":
+        monkeypatch.setattr(session.ports.outbox, "supports_stream_delivery", lambda _: True)
+    if mode == "provider_failure":
+        def failed_frames(endpoint, request):
+            host.transport.request = request
+            raise OSError("offline provider unavailable")
+        monkeypatch.setattr(host.transport, "frames", failed_frames)
+    if mode == "compact":
+        from pal.llm.contracts import LLMPreflightAdvice
+        from pal.shared import LLMPreflightStatus
+        from tests.test_compaction_fixtures import _settled_transcript
+        memory = host.agent.executor.memory.current
+        memory.l1_store.append(_settled_transcript("previous native compact source"))
+        memory.history_root.promote()
+        original_preflight = host.llm.preflight
+        first_advice = True
+        async def preflight(request):
+            nonlocal first_advice
+            if first_advice:
+                first_advice = False
+                return LLMPreflightAdvice(status=LLMPreflightStatus.COMPACT_REQUIRED,
+                    target_input_budget=100_000, reserved_output_tokens=1024)
+            return await original_preflight(request)
+        monkeypatch.setattr(host.llm, "preflight", preflight)
+    actual = []
+    replies = []
+    class FixtureBusinessOwner(NativeRoundEffects):
+        async def execute_effect(self, operation, args):
+            if operation == "compact":
+                from tests.test_runtime_compaction import _valid_pal_payload
+                host.transport.attach([{"payload": {"choices": [{"message": {"role": "assistant",
+                    "content": _valid_pal_payload("native installed continuity")}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 2}}}])
+            if operation == "generate":
+                host.transport.attach(session._next_request_frames())
+            if operation == "invoke":
+                call_id = args[-1]
+                if mode == "interjection" and call_id == "call_1":
+                    self.first_tool.set()
+                    await self.tool_release.wait()
+                call = self._active.context.pending_tool_call_batch[len(self._active.context.pending_tool_results)]
+                host._pending_tool_response = (call_id, call.name, session._tool_response(call_id))
+            result = await super().execute_effect(operation, args)
+            actual.append((operation, args, result))
+            if operation == "generate" and result["status"] == "ok":
+                assert host.transport.request is not None
+            if operation == "reply" and result["status"] == "ok":
+                replies.append(result.get("reply_id") or result["stream_update_id"])
+            if operation == "invoke":
+                assert host._pending_tool_response is None
+            if operation == "close_turn":
+                self.closed.set()
+            return result
+
+    async def run():
+        owner = FixtureBusinessOwner(host.agent)
+        owner.closed = asyncio.Event()
+        owner.first_tool = asyncio.Event()
+        owner.tool_release = asyncio.Event()
+        event_owner = None
+        if mode == "source":
+            from pal.channel.ingress import ChannelIngressCompiler
+            from pal.channel.source import ChannelEventSource
+            from pal.core.native_event_owner import NativeEventOwner
+            context = host.context
+            context.event_source_registry.attach("channel", ChannelEventSource(session.ports.outbox))
+            async def prepare(envelope):
+                return ChannelIngressCompiler().compile(envelope)
+            event_owner = NativeEventOwner(context, prepare_user=prepare,
+                submit_user=lambda envelope: owner.post_user(bridge, envelope))
+        bridge = NativeResidentBridge(owner, event_owner=event_owner)
+        if event_owner is not None:
+            session.ports.outbox.on_ready = bridge.notify_sources
+        binding = TurnDeliveryBinding(EndpointConfig("endpoint", "fixture", "original"),
+            ResponseHandle("endpoint", {"message_id": "opening-msg"}), "original-scope")
+        try:
+            if background:
+                event = completion_observation("native-job", {"status": "ready", "job_id": "native-job"}, "opening-turn")
+                admitted = await asyncio.wait_for(bridge.offer_background_observation(BackgroundObservation(event, binding, "opening-turn")), 5)
+                assert admitted is not None
+                assert (await asyncio.wait_for(admitted.completion, 20)).status == "completed", actual
+            else:
+                event = EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind="channel",
+                    event_id="msg", payload={"text": "Please read the alpha and beta notes and summarize them."})
+                envelope = ChannelEnvelope(event, binding.endpoint, binding.response_handle, binding)
+                if mode == "source":
+                    session.ports.outbox.mailbox.put(EventEnvelope(event_kind=EventKind.USER_MESSAGE,
+                        source_kind="channel", payload=envelope))
+                else:
+                    assert owner.post_user(bridge, envelope) == "queued"
+                if mode == "interjection":
+                    await asyncio.wait_for(owner.first_tool.wait(), 20)
+                    second_binding = TurnDeliveryBinding(EndpointConfig("second", "fixture", "second-route"),
+                        ResponseHandle("second", {"message_id": "second-msg"}), "other-scope")
+                    interjection = EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind="channel",
+                        event_id="interjected", payload={"text": "Please keep the summary concise."})
+                    assert owner.post_user(bridge, ChannelEnvelope(interjection, second_binding.endpoint,
+                        second_binding.response_handle, second_binding)) == "queued"
+                    owner.tool_release.set()
+                await asyncio.wait_for(owner.closed.wait(), 20)
+                await until(bridge, lambda view: view["phase"] == "idle")
+            if mode == "provider_failure":
+                generation, = [result for op, _, result in actual if op == "generate"]
+                assert generation.get("failure_text"), actual
+                assert not any(op in {"accept", "invoke"} for op, _, _ in actual)
+            else:
+                assert [op for op, _, _ in actual if op == "generate"] == ["generate", "generate"], actual
+                assert [args[-1] for op, args, result in actual if op == "invoke" and result["tool_ok"]] == ["call_1", "call_2"]
+            assert len(replies) == 1 and actual[-1][2]["memory"] == "closed", actual
+            assert not owner._users and not owner._background and owner._active is None
+            turns = session.ports.history_snapshot()
+            if mode == "compact":
+                assert [result["kind"] for op, _, result in actual if op == "compact"] == ["installed"], actual
+                assert "native installed continuity" in repr(memory.history_root.left_messages())
+                assert memory.history_root.last_run.phase.value == "committed"
+                turn = next(item for item in turns if item["turn_id"] == "msg")
+            else:
+                turn, = turns
+            assert turn["state"] == "settled"
+            if background:
+                assert turn["messages"][0]["semantic_kind"] == "runtime_context_artifact"
+                assert turn["messages"][0]["metadata"]["opening_turn_id"] == "opening-turn"
+            if mode == "interjection":
+                assert any(message["semantic_kind"] == "user_interjection" for message in turn["messages"])
+                assert [result["acknowledged_prefix"] for op, _, result in actual if op == "interject"] == [1]
+            assert session.ports.journal.read() is not None
+            # The outbox used the immutable initiating response handle.
+            queued = [*session.ports.outbox.outbox, *(delivery.item
+                for hub in session.ports.outbox.endpoint_hubs.values() for delivery in hub.buffer)]
+            if mode == "stream":
+                from pal.shared import ChannelStreamUpdateKind
+                streams = [*session.ports.outbox.stream_update_outbox, *queued]
+                assert any(getattr(item, "update_id", None) == replies[0]
+                           and item.response_handle == binding.response_handle for item in streams)
+                updates = [item.update for item in streams if hasattr(item, "update")]
+                terminals = [update for update in updates if update.kind == ChannelStreamUpdateKind.DONE]
+                assert len(terminals) == 2 and terminals[0].finish_reason == "tool_calls"
+                assert not any(getattr(item, "reply_id", None) == replies[0] for item in queued)
+            else:
+                assert any(getattr(item, "reply_id", None) == replies[0]
+                           and item.response_handle == binding.response_handle for item in queued)
+            if mode == "interjection":
+                assert any(getattr(item, "response_handle", None) == second_binding.response_handle
+                           and "Message added to the active conversation" in getattr(item, "text", "") for item in queued)
+        finally:
+            owner.tool_release.set()
+            report = await asyncio.wait_for(bridge.close(), 10)
+            owner.release_unadmitted_inputs()
+            assert report["clean"], (report, actual)
+    try:
+        asyncio.run(run())
+    finally:
+        session.shutdown()
+
+
+def test_live_background_receipt_capacity_and_shutdown_refusal(native_module):
+    import select
+    session = native_module.LiveSession(1, 1, False, True)
+    assert session.barrier("hold", True) == "queued"
+    for _ in range(10):
+        assert select.select([session.wake_fd()], [], [], 5)[0]
+        session.drain_json()
+        if json.loads(session.snapshot_json())["barriers"] == ["hold"]:
+            break
+    assert session.offer_background("first", "1") == "queued"
+    assert session.offer_background("duplicate", "1") == "invalid"
+    assert session.offer_background("second", "2") == "full"
+    session.request_stop()
+    seen = []
+    for _ in range(10):
+        assert select.select([session.wake_fd()], [], [], 5)[0]
+        notices = json.loads(session.drain_json()); seen.extend(notices)
+        if any(item["type"] == "stopped" for item in notices):
+            break
+    receipts = [item for item in seen if item["type"] == "background"]
+    assert len(receipts) == 1 and receipts[0]["reference"] == "1" and receipts[0]["status"] == "refused"
+    assert receipts[0]["reason"] in {"barrier", "closing"}
+    assert json.loads(session.join_json())["clean"]
+    assert session.offer_background("after", "3") == "closed"
+
+
+def test_unjoined_portal_session_destruction_does_not_wait_for_python(native_module):
+    import subprocess
+    # A subprocess gives the destructor its own bounded observation; no native
+    # worker may wait for an unavailable interpreter after owner destruction.
+    code = '''
+import gc, json, select, os
+from _pal_native_resident import LiveSession
+s=LiveSession(4, 4, False, True)
+assert s.post_user("msg","text","route") == "queued"
+while True:
+    assert select.select([s.wake_fd()],[],[],3)[0]
+    if any(n["type"]=="effect" for n in json.loads(s.drain_json())): break
+# The effect is exposed but deliberately never settled by Python.
+fd=s.wake_fd()
+del s
+gc.collect()
+try:
+    os.fstat(fd)
+except OSError:
+    pass
+else:
+    raise AssertionError("native session retained its wake descriptor")
+print("destroyed")
+'''
+    module_path = str(Path(native_module.__file__).parent)
+    ran = subprocess.run([sys.executable, "-c", code], env={**os.environ,
+        "PYTHONPATH": module_path + os.pathsep + os.environ.get("PYTHONPATH", "")},
+        capture_output=True, text=True, timeout=10)
+    assert ran.returncode == 0 and "destroyed" in ran.stdout, ran.stdout + ran.stderr
+
+
+def test_real_package_source_joins_through_native_observation_port(native_module):
+    from pal.execution import register_with_core
+    from pal.memory.service import MemoryService
+    from pal.packages.notifications import PackageCompletionSource
+    from tests.core_factory import build_core
+
+    async def run():
+        # Existing CoreControlRuntime is used here only as a registered test
+        # port for the real package source; it never schedules a Python turn.
+        core = build_core()
+        register_with_core(core.context)
+        core.context.port_registry["memory:memory"] = MemoryService()
+        owner = AsyncOwner(); owner.generate_release.clear(); owner.close_release.clear()
+        bridge = NativeResidentBridge(owner, module_registry=core.context.module_registry)
+        host = core.control_runtime
+        bound = observation().delivery_binding
+        host.delivery_binding_for_turn = lambda turn_id: bound
+        host.can_start_background_turn = lambda **_kw: bridge.snapshot()["background_admission"] == "eligible"
+        host.offer_background_observation = bridge.offer_background_observation
+        host.notify_ready = lambda: None
+        source = PackageCompletionSource(core.context)
+        try:
+            notify = source.notifier("initiating-turn")
+            assert notify is not None
+            notify({"job_id": "native-source", "status": "ready"})
+            event, = source.drain(core.context)
+            await asyncio.wait_for(source.handle(event, core.context), 5)
+            await asyncio.wait_for(owner.generating.wait(), 5)
+            completion, = source.tasks
+            assert owner.refs and not core.state.turn_tasks and core.state.scheduler.state.owner is None
+            source.close()
+            await asyncio.wait_for(owner.closed.wait(), 5)
+            assert not completion.done() and source.tasks == {completion}
+            owner.close_release.set()
+            assert (await asyncio.wait_for(completion, 5)).status == "interrupted"
+            await asyncio.sleep(0)
+            assert not source.tasks and not source.pending and not owner.refs
+        finally:
+            source.close(); owner.generate_release.set(); owner.close_release.set()
+            assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+            core.close()
+            core.context.execution_runtime.shutdown()
+    asyncio.run(run())

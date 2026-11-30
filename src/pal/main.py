@@ -70,6 +70,12 @@ def _build_parser() -> argparse.ArgumentParser:
     # -- run -----------------------------------------------------------------
     run_parser = subparsers.add_parser("run", help="Run the Pal runtime")
     run_parser.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)
+    resident_group = run_parser.add_mutually_exclusive_group()
+    resident_group.add_argument("--native-core", dest="native_core", action="store_true",
+        help="Require the Portal/FF native resident")
+    resident_group.add_argument("--python-core", dest="native_core", action="store_false",
+        help="Use the legacy Python resident (rollback)")
+    run_parser.set_defaults(native_core=None)
 
     # -- client --------------------------------------------------------------
     client_parser = subparsers.add_parser("client", help="Send one message to a running Pal instance")
@@ -137,6 +143,12 @@ async def _run_async(args: argparse.Namespace) -> int:
         from pal.bunshin.config_cli import run_bunshin_config_cli_async
         return await run_bunshin_config_cli_async(args)
     if args.command == "run":
+        from pal.core.native_backend import select_native_core
+        try:
+            native_core = select_native_core(args.native_core)
+        except (ImportError, RuntimeError, OSError) as exc:
+            print(f"Pal native resident extension is unavailable: {exc}. Use --python-core for rollback.", file=sys.stderr)
+            return 2
         from pal.runtime_app import DEFAULT_DB_FILENAME
         if not (args.runtime_root / DEFAULT_DB_FILENAME).is_file():
             print(f"No configured Pal runtime found at {args.runtime_root}. "
@@ -147,7 +159,7 @@ async def _run_async(args: argparse.Namespace) -> int:
         from pal.llm.schema import LLMEndpointSchemaError
         with runtime_lease(args.runtime_root):
             try:
-                app = build_runtime_app(args.runtime_root)
+                app = build_runtime_app(args.runtime_root, native_core=native_core)
             except LLMEndpointSchemaError as exc:
                 print(f"Pal cannot start: {exc}", file=sys.stderr)
                 return 2

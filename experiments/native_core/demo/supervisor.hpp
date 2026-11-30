@@ -47,6 +47,9 @@ public:
     // followed by a reap. A clean exit code here means the writer finished on its
     // own instead of being stopped at a durable point.
     ExitStatus terminate(std::chrono::milliseconds grace);
+    // Force process death without invoking a writer's cooperative shutdown.
+    // An empty result does not prove that the child was reaped.
+    std::optional<ExitStatus> crash_and_wait();
 
 private:
     explicit ChildProcess(pid_t pid) : pid_{pid} {}

@@ -1,9 +1,18 @@
 # pal-native-core (isolated_demo)
 
-Opt-in, offline, standalone C++20 experiment that runs the accepted native resident
-loop against the production Python effect implementations and compares both sides.
-Nothing here is part of the Pal Python build, packaging, deployment or entrypoint;
-configuring this directory is the only opt-in.
+See [MIGRATION.md](MIGRATION.md) for the contract and cutover sequence for the full
+resident runtime, including the separate sidecar RPC boundary.
+
+The standalone C++20 experiment runs the native resident loop against the
+production Python effect implementations and compares both sides. The same
+kernel is used by the explicitly built production native wheel; the standalone
+comparison driver itself is not a deployed runtime.
+
+In addition to the differential executable, the [live Portal transport](live/README.md)
+builds `_pal_native_resident`, an event-driven native session consumed by the
+real Python business owners on their existing asyncio loop. The actual
+production host and native wheel can select it at `pal run`, with explicit
+`--python-core` rollback.
 
 The driver is `pal-native-demo <native|differential|measure> <script> <wire>`
 (`pal_native/demo.hpp`). It creates a fresh private experiment directory, selects the
@@ -18,7 +27,7 @@ then reads both evidence artifacts and compares them field for field.
 | --- | --- | --- |
 | Flux Foundry | `af454029d77a6d641652cd74674b91b0e5cfc326` | bounded FF/libuv loop (not a second event loop) |
 | Jacquard | `d5296bb0dff255f929968d741efe7b69e44f3f0c` | generated production DSL (`smgen`) |
-| Portal | `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0` | CPython embedding and asyncio bridge |
+| Portal | `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0` + local Python binding extension | typed in-process Python calls and callbacks |
 | Pal Python environment | `8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00` | retained effect implementations, encrypted storage, differential oracle |
 
 Each pin is supplied as a *local source override* through an explicit CMake cache
@@ -29,16 +38,18 @@ checks are structural evidence, not proof of I/O correctness.
 
 ## Build
 
-The whole application (all three experiment modules plus the pinned externals):
+The C++ pins are header-only. Use the pinned Flux Foundry and Jacquard trees
+and a Portal checkout based on the pin with the [local Python binding extension](edge/README.md).
+The system link dependencies are libuv and the development/embed library for
+the selected Pal interpreter. The interpreter must import the pinned Pal source
+and its Python dependencies; it serves both the native owner and the separate
+reference process.
 
 ```sh
 cmake -S experiments/native_core -B build/native_core -G Ninja \
-  -DPAL_NATIVE_FF_INCLUDE_DIR=<flux-foundry/include> \
-  -DPAL_NATIVE_FF_LIBRARY=<flux-foundry build>/libff.a \
+  -DPAL_NATIVE_FF_INCLUDE_DIR=<flux-foundry checkout root> \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard/include> \
-  -DPAL_NATIVE_JACQUARD_LIBRARY=<jacquard build>/libjacquard.a \
-  -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<portal/include> \
-  -DPAL_NATIVE_PORTAL_LIBRARY=<portal build>/libportal.a \
+  -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<patched portal checkout root> \
   -DPAL_NATIVE_PYTHON_EXECUTABLE=<pal python>
 cmake --build build/native_core -j 4
 ```
@@ -102,11 +113,15 @@ never parses private artifact filenames and never normalizes a difference away.
 
 ## Deliberately on the Python side
 
-Background handoff, compact, reset, `/btw`, model switch, full maintenance/control,
-PluginHost/discovery, proactive work and Bunshin workloads are not exercised or
-migrated. There is no live settings, credential, service, channel, production runtime
-root, deployment or activation path anywhere in this experiment. The future Bunshin
-seam is the existing shared Python agent ports, not a duplicated role runner.
+The standalone fixture executable is intentionally not the full host. Its
+private corpus does not exercise all production module/control or sidecar
+behaviors. The separate live transport mounts the actual package-completion
+source, compact, reset, `/btw`, maintenance and model-change admission using
+the existing business service ports. The sidecars, provider adapters, Memory,
+prompt IR and their persistence implementations remain independent business
+owners. Bunshin's resident client continues to use RPC, not an embedded role
+runner. See [live/README.md](live/README.md) for the production path; experimental
+driver runs must still use fresh private roots.
 
 `contracts/` holds the `python_boundary` public record contracts (`pal_native_corpus.pyi`,
 `pal_native_evidence.pyi`, `pal_native_reference.pyi`): the verified fixture streams and

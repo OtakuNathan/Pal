@@ -61,13 +61,22 @@ public:
     virtual void boot(GatePort& gates) = 0;
 
     virtual Point open(Open const&, Ticket const&) = 0;
-    virtual std::variant<Prepared, NeedsCompaction> preflight(Preflight const&, Ticket const&) = 0;
+    // The fixture-only owner has no registered background observations. It
+    // must refuse rather than convert an opaque internal event to user text.
+    virtual Point open_background(OpenBackground const&, Ticket const&) {
+        throw OwnerFault(Fault{FaultKind::unsupported, Extent::not_applied,
+            "owner has no background input registry"});
+    }
+    virtual Preflight::Result preflight(Preflight const&, Ticket const&) = 0;
     virtual Merged interject(Interject const&, Ticket const&) = 0;
-    virtual DraftRef generate(Generate const&, Ticket const&) = 0;
+    virtual Generate::Result generate(Generate const&, Ticket const&) = 0;
+    virtual Compact::Result compact(Compact const&, Ticket const&) {
+        throw OwnerFault(Fault{FaultKind::unsupported, Extent::not_applied, "fixture owner cannot compact"});
+    }
     virtual std::variant<Batch, Answer> accept(Accept const&, Ticket const&) = 0;
     virtual RecordedResult invoke(Invoke const&, Ticket const&) = 0;
     virtual Point seal_round(SealRound const&, Ticket const&) = 0;
-    virtual OutboxAccepted reply(Reply const&, Ticket const&) = 0;
+    virtual Reply::Result reply(Reply const&, Ticket const&) = 0;
     // Present the continuing text of a confirmed batch once on the opening binding.
     // This is a local presentation update: no reply ID, outbox slot or transport
     // response, so an owner without a separate presentation channel settles it.

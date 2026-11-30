@@ -33,11 +33,12 @@ if [ -x "$build/edge_port_contract_test" ]; then
 fi
 
 echo "== python_boundary_edge: session contract checks (Python) =="
-python_bin=/usr/bin/python3.13
-if [ ! -x "$python_bin" ]; then
+python_bin=${PAL_NATIVE_PYTHON_EXECUTABLE:-/usr/bin/python3.13}
+if [ ! -x "$python_bin" ] && [ -z "${PAL_NATIVE_PYTHON_EXECUTABLE:-}" ]; then
     python_bin=python3
 fi
-"$python_bin" -B -m pytest -p no:cacheprovider --maxfail=0 --tb=short -q \
+# A separately editable-installed Pal must not replace this worktree's code.
+PYTHONPATH="$root/src:$root${PYTHONPATH:+:$PYTHONPATH}" "$python_bin" -B -m pytest -p no:cacheprovider --maxfail=0 --tb=short -q \
     -- tests/python_boundary_edge/verifier || status=1
 
 if [ -n "$cleanup" ]; then

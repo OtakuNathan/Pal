@@ -14,7 +14,7 @@ import inspect
 import json
 import logging
 from datetime import datetime, timezone
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import singledispatchmethod
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -29,7 +29,9 @@ from pal.core.tool_stagnation import (
     canonical_tool_signature_hash,
 )
 from pal.core.turns import (
+    EffectRequest,
     EffectResult,
+    ExternalTurnContext,
     LLMPreflightEffect,
     LLMRequestEffect,
     MailboxReplyEffect,
@@ -103,6 +105,31 @@ def _artifact_unavailable_summary(refs: list[ArtifactRefPartIR]) -> str:
         )
     return "\n".join(lines)
 
+
+@dataclass
+class PreparedLLMRound:
+    """An owner-local generation resource, not a resident scheduling cursor.
+
+    Native hosts retain this object behind a private handle between Generate
+    and Accept. The provider and projection remain Python-owned. Closing a
+    resource releases only its own projection attempt, never a successor.
+    """
+
+    owner: TurnExecutor
+    continuation: Any
+    index: int
+    runtime: Any
+    request: LLMRequestIR
+    projection: tuple | None
+    on_submitted: Any
+    deferred: bool = False
+    preview_stream: bool = False
+    started: bool = False
+    accepting: bool = False
+    closed: bool = False
+    outcome: LLMGenerationResult | None = None
+
+
 class TurnExecutor:
     borrowed_prompt_date: str | None = None
     include_live_execution_context = True
@@ -159,7 +186,7 @@ class TurnExecutor:
 
     # ── public entry point ──────────────────────────────────────────────
 
-    async def execute_turn_effect_async(self, continuation, effect):
+    async def execute_turn_effect_async(self, continuation: Any, effect: EffectRequest) -> EffectResult:
         self._ensure_not_interrupted(continuation)
         continuation.waiting_effect_id = effect.effect_id
         result = await self._dispatch_effect(effect, continuation)
@@ -167,7 +194,7 @@ class TurnExecutor:
         continuation.waiting_effect_id = None
         return result
 
-    async def _checkpoint_resident_async(self, turn_id: str, reason: str, continuation=None) -> None:
+    async def _checkpoint_resident_async(self, turn_id: str, reason: str, continuation=None) -> bool | None:
         history = self.context.port_registry.get(RESIDENT_HISTORY.name)
         if history is not None:
             history.finish_partial_stream(str(turn_id))
@@ -189,6 +216,8 @@ class TurnExecutor:
                                      "history may be incomplete; Pal will retry saving at the next round boundary."})
                     except Exception:
                         self.state.diagnostics.append({"kind": "resident.history.notice_failed", "turn_id": turn_id})
+            return saved
+        return None
 
     # ── effect dispatch (singledispatch — C++ overload style) ────────────
 
@@ -484,6 +513,27 @@ class TurnExecutor:
                     response_mode=LLMResponseMode.CHAT,
                 ),
             )
+        prepared = self.prepare_llm_round(effect, continuation)
+        try:
+            await self.generate_prepared_llm_round(prepared)
+            outcome = await self.accept_prepared_llm_round(prepared)
+        finally:
+            self.abandon_prepared_llm_round(prepared)
+        if not outcome.tool_calls:
+            await self._checkpoint_resident_async(continuation.turn_id, "round", continuation)
+        if (
+            self._handle_llm_provider_errors
+            and effect.assembly_context.turn_kind != "failure"
+            and outcome.finish_reason == LLMFinishReason.ERROR
+        ):
+            outcome = await self._recover_llm_provider_failure(continuation, outcome)
+        return EffectResult(status=RuntimeStatus.OK, payload=outcome)
+
+    def prepare_llm_round(
+        self, effect: LLMRequestEffect, continuation: Any, *, deferred: bool = False,
+        preview_stream: bool = False,
+    ) -> PreparedLLMRound:
+        """Compile the real generation inputs without scheduling a resident turn."""
         continuation.llm_round_index = continuation.llm_round_index + 1
         llm_runtime = self.llm.current
         tools = self._resolve_llm_tools(continuation, effect.tools_override)
@@ -522,7 +572,52 @@ class TurnExecutor:
         # canonical acceptance boundary, authorized by the send receipt.
         # None everywhere means the honest cold codec path.
         projection_pack = self.projection.prepare(llm_runtime, request)
-        on_submitted = self._history_submission_observer(request)
+        try:
+            on_submitted = self._history_submission_observer(request)
+        except BaseException:
+            self.projection.abandon(projection_pack)
+            raise
+        return PreparedLLMRound(
+            self, continuation, continuation.llm_round_index, llm_runtime, request,
+            projection_pack, on_submitted, deferred=deferred, preview_stream=preview_stream,
+        )
+
+    def _check_prepared_llm_round(self, prepared: PreparedLLMRound) -> None:
+        if prepared.owner is not self or prepared.closed:
+            raise ValueError("LLM round is not an open resource of this executor")
+        if prepared.continuation.llm_round_index != prepared.index:
+            raise ValueError("LLM round belongs to an earlier generation")
+
+    async def generate_prepared_llm_round(self, prepared: PreparedLLMRound) -> LLMGenerationResult:
+        """Drain one generation. Deferred hosts keep its contribution private."""
+        self._check_prepared_llm_round(prepared)
+        if prepared.started:
+            raise ValueError("LLM round generation already started")
+        prepared.started = True
+        try:
+            options: dict[str, Any] = {"projection_pack": prepared.projection, "on_submitted": prepared.on_submitted}
+            if prepared.deferred:
+                options["publish_stream"] = False
+                if prepared.preview_stream:
+                    options["preview_stream"] = True
+            outcome = await self.stream_llm_request_async(
+                prepared.continuation, prepared.runtime, prepared.request, **options,
+            )
+            self._check_prepared_llm_round(prepared)
+            prepared.outcome = outcome
+            return outcome
+        except BaseException:
+            self.abandon_prepared_llm_round(prepared)
+            raise
+
+    async def accept_prepared_llm_round(self, prepared: PreparedLLMRound) -> LLMGenerationResult:
+        """Publish exactly this generation's contribution and projection."""
+        self._check_prepared_llm_round(prepared)
+        if prepared.outcome is None or prepared.accepting:
+            raise ValueError("LLM round has no completed generation to accept")
+        prepared.accepting = True
+        continuation = prepared.continuation
+        original = prepared.outcome
         # R6 (review 95373ef): the prepared projection draft belongs to THIS
         # attempt.  Any exit between prepare and canonical observation —
         # cancellation of the provider await, a failed L1 acceptance, an
@@ -530,30 +625,32 @@ class TurnExecutor:
         # check in the guard keeps it from ever touching a successor round
         # or rolling back an accept that already committed.
         try:
-            outcome = await self.stream_llm_request_async(
-                continuation, llm_runtime, request, projection_pack=projection_pack,
-                on_submitted=on_submitted)
+            if prepared.deferred and original.finish_reason in {
+                LLMFinishReason.ERROR, LLMFinishReason.COMPACT_REQUIRED,
+            }:
+                raise ValueError("a failed or compaction-required generation cannot be accepted")
             # F4 (review af51d74): the AcceptedContribution boundary.  Owner-side
             # postprocessing (finalization_only) may still discard the provider's
             # tool-call/empty answer and replace it with fallback text; the
             # projection may only freeze what canonical L1 actually keeps.
-            outcome = await self._finalize_accepted_contribution(continuation, outcome)
+            outcome = await self._finalize_accepted_contribution(continuation, original)
             # Publish the final assistant contribution and its batch together.
             # Until here streaming tool calls are drafts, including a terminal
             # frame still awaiting iterator/channel teardown.
-            if outcome.tool_calls:
+            if outcome.tool_calls or (prepared.deferred and outcome is original):
                 self._upsert_l1_assistant(continuation, outcome.response.message)
+            if outcome.tool_calls:
                 continuation.accepted_tool_batch_open = True
                 continuation.pending_assistant_tool_text = str(outcome.text or "")
                 continuation.pending_tool_call_batch = list(outcome.tool_calls)
                 continuation.pending_tool_results = []
             # F2: observe only what the transport receipt authorizes.
-            self.projection.accept(projection_pack, continuation, outcome)
+            self.projection.accept(prepared.projection, continuation, outcome)
         finally:
             # Normal exits closed the round inside the observation; this only
             # bites for cancelled/failed rounds, and only while the lineage
             # still holds THIS attempt's draft.
-            self.projection.abandon(projection_pack)
+            self.abandon_prepared_llm_round(prepared)
         self._debug_log_outcome(continuation, outcome)
         if self.include_live_execution_context:
             self.context.execution_runtime.model_response_received(continuation)
@@ -565,62 +662,66 @@ class TurnExecutor:
             outcome,
             used_tools=bool(continuation.tool_observations),
         )
-        if not outcome.tool_calls:
-            await self._checkpoint_resident_async(continuation.turn_id, "round", continuation)
-        if (
-            self._handle_llm_provider_errors
-            and effect.assembly_context.turn_kind != "failure"
-            and outcome.finish_reason == LLMFinishReason.ERROR
-        ):
-            failure_metadata = dict(outcome.response.message.metadata)
-            failure_subsystem = str(
-                failure_metadata.get("failure_subsystem") or "llm"
-            )
-            local_state_failure = failure_subsystem == "persistence"
-            failure_component = (
-                "runtime_database"
-                if local_state_failure
-                else continuation.preferred_llm_endpoint_id
-                or "llm_runtime"
-            )
-            failure_kind = str(
-                failure_metadata.get("failure_kind")
-                or ("local_state" if local_state_failure else "provider_failure")
-            )
-            # The LLM owner has already rendered the failure. Private metadata
-            # is diagnostic evidence, never reply text or a second model prompt.
-            blocker_text = str(outcome.text or "LLM invocation failed.")
-            try:
-                failure_result = await self._handle_failure_async(
-                    FailureSignal(
-                        subsystem=failure_subsystem,
-                        component=failure_component,
-                        failure_kind=failure_kind,
-                        severity="high",
-                        primary_blocker=blocker_text,
-                        evidence={
-                            "llm_text": outcome.text,
-                            "preferred_model_id": continuation.preferred_llm_model_id,
-                            **dict(failure_metadata.get("failure_evidence") or {}),
-                        },
-                        related_ids={"turn_id": continuation.turn_id},
-                        safe_to_retry=False,
-                        repair_domain=(
-                            "core:persistence" if local_state_failure else "llm:core"
-                        ),
+        return outcome
+
+    def abandon_prepared_llm_round(self, prepared: PreparedLLMRound) -> None:
+        """Idempotently release the exact resource, even after successful Accept."""
+        if prepared.owner is not self:
+            raise ValueError("LLM round belongs to a different executor")
+        if not prepared.closed:
+            prepared.closed = True
+            self.projection.abandon(prepared.projection)
+
+    async def _recover_llm_provider_failure(self, continuation: Any, outcome: LLMGenerationResult) -> LLMGenerationResult:
+        failure_metadata = dict(outcome.response.message.metadata)
+        failure_subsystem = str(
+            failure_metadata.get("failure_subsystem") or "llm"
+        )
+        local_state_failure = failure_subsystem == "persistence"
+        failure_component = (
+            "runtime_database"
+            if local_state_failure
+            else continuation.preferred_llm_endpoint_id
+            or "llm_runtime"
+        )
+        failure_kind = str(
+            failure_metadata.get("failure_kind")
+            or ("local_state" if local_state_failure else "provider_failure")
+        )
+        # The LLM owner has already rendered the failure. Private metadata
+        # is diagnostic evidence, never reply text or a second model prompt.
+        blocker_text = str(outcome.text or "LLM invocation failed.")
+        try:
+            failure_result = await self._handle_failure_async(
+                FailureSignal(
+                    subsystem=failure_subsystem,
+                    component=failure_component,
+                    failure_kind=failure_kind,
+                    severity="high",
+                    primary_blocker=blocker_text,
+                    evidence={
+                        "llm_text": outcome.text,
+                        "preferred_model_id": continuation.preferred_llm_model_id,
+                        **dict(failure_metadata.get("failure_evidence") or {}),
+                    },
+                    related_ids={"turn_id": continuation.turn_id},
+                    safe_to_retry=False,
+                    repair_domain=(
+                        "core:persistence" if local_state_failure else "llm:core"
                     ),
-                    origin="llm_request",
-                    conversation_context={"turn_id": continuation.turn_id},
-                )
-                feedback_text = self._render_failure_feedback_text(failure_result.user_feedback)
-            except Exception as exc:
-                feedback_text = "Blocker: " + blocker_text + "\nFailure recovery also failed: " + exception_reason(exc)
-            outcome = self._generation_result_from_text(
-                feedback_text,
-                finish_reason=LLMFinishReason.FALLBACK,
-                response_mode=LLMResponseMode.CHAT,
+                ),
+                origin="llm_request",
+                conversation_context={"turn_id": continuation.turn_id},
             )
-        return EffectResult(status=RuntimeStatus.OK, payload=outcome)
+            feedback_text = self._render_failure_feedback_text(failure_result.user_feedback)
+        except Exception as exc:
+            feedback_text = "Blocker: " + blocker_text + "\nFailure recovery also failed: " + exception_reason(exc)
+        outcome = self._generation_result_from_text(
+            feedback_text,
+            finish_reason=LLMFinishReason.FALLBACK,
+            response_mode=LLMResponseMode.CHAT,
+        )
+        return outcome
 
     async def _finalize_accepted_contribution(self, continuation: Any, outcome: Any) -> Any:
         """F4 (review af51d74): the explicit AcceptedContribution boundary.
@@ -670,6 +771,14 @@ class TurnExecutor:
 
     @_dispatch_effect.register(ToolCallEffect)
     async def _handle_tool_call(self, effect, continuation):
+        return await self.invoke_tool_effect(effect, continuation)
+
+    async def invoke_tool_effect(self, effect: ToolCallEffect, continuation: Any, *, deferred_seal: bool = False):
+        """Invoke through Execution and commit its result to the published batch.
+
+        An external scheduler can keep the completed batch open until its own
+        explicit SealRound. No second call path or result conversion is needed.
+        """
         self._ensure_not_interrupted(continuation)
         execution_call = effect.tool_call
         if execution_call is None and continuation.pending_tool_call_batch:
@@ -805,17 +914,24 @@ class TurnExecutor:
                 continuation.pending_assistant_tool_text = ""
                 continuation.pending_tool_call_batch = []
                 continuation.pending_tool_results = []
-                if self._after_tool_batch is not None:
-                    await self._after_tool_batch(continuation)
-                await self._checkpoint_resident_async(continuation.turn_id, "round", continuation)
-                if self.include_live_execution_context:
-                    self.context.execution_runtime.model_response_received(continuation)
-                continuation.accepted_tool_batch_open = False
+                if not deferred_seal:
+                    await self.seal_completed_tool_batch(continuation)
         return EffectResult(
             status=RuntimeStatus.OK if tool_result.ok else RuntimeStatus.ERROR,
             payload=tool_result,
             text=tool_result.text,
         )
+
+    async def seal_completed_tool_batch(self, continuation: Any) -> bool | None:
+        if continuation.pending_tool_call_batch or continuation.pending_tool_results:
+            raise ValueError("cannot seal an unfinished tool batch")
+        if self._after_tool_batch is not None:
+            await self._after_tool_batch(continuation)
+        saved = await self._checkpoint_resident_async(continuation.turn_id, "round", continuation)
+        if self.include_live_execution_context:
+            self.context.execution_runtime.model_response_received(continuation)
+        continuation.accepted_tool_batch_open = False
+        return saved
 
     _ECHO_MARKDOWN_MAX_CHARS = 4000
 
@@ -999,10 +1115,16 @@ class TurnExecutor:
         )
         history = self.context.port_registry.get(RESIDENT_HISTORY.name)
         if history is not None:
-            history.record_stream(str(continuation.turn_id), str(effect.update.kind), str(effect.update.text or ""))
+            try:
+                history.record_stream(str(continuation.turn_id), str(effect.update.kind), str(effect.update.text or ""))
+            except Exception as exc:
+                # Channel acceptance and the diagnostic history stream are
+                # distinct authorities. Preserve the actual update receipt.
+                self.state.diagnostics.append({"kind": "resident.history.stream_failed", "turn_id": continuation.turn_id,
+                                               "error": exception_summary(exc)})
         return EffectResult(status=RuntimeStatus.QUEUED, payload={"update_id": update_id})
 
-    def _agent_output_port(self):
+    def _agent_output_port(self) -> Any:
         return self.context.port_registry.get("agent_io:output") or self.context.port_registry.get("channel:channel")
 
     def _channel_supports_stream_delivery(self, continuation: Any) -> bool:
@@ -1028,13 +1150,18 @@ class TurnExecutor:
         *,
         projection_pack: tuple | None = None,
         on_submitted: Any = None,
+        publish_stream: bool = True,
+        preview_stream: bool = False,
     ) -> LLMGenerationResult:
         final_response: LLMResponseIR | None = None
         completion: LLMGenerationResult | None = None
         stream = llm_runtime.generate
-        continuation.channel_stream_active = self._channel_supports_stream_delivery(
-            continuation
-        )
+        if publish_stream or preview_stream:
+            continuation.channel_stream_active = self._channel_supports_stream_delivery(continuation)
+            if preview_stream:
+                continuation.channel_stream_terminal_text = ""
+                continuation.channel_stream_terminal_finish_reason = ""
+                continuation.channel_preview_text = ""
         if projection_pack is not None:
             iterator = stream(
                 request,
@@ -1046,7 +1173,7 @@ class TurnExecutor:
             ).__aiter__()
         else:
             iterator = stream(request, on_submitted=on_submitted).__aiter__()
-        schedule = self._llm_wait_status_schedule()
+        schedule = self._llm_wait_status_schedule() if publish_stream or preview_stream else ()
         schedule_index = 0
         started_at = asyncio.get_running_loop().time()
         semantic_seen = False
@@ -1079,7 +1206,10 @@ class TurnExecutor:
                     update.delta_kind != LLMResponseDeltaKind.STATE
                     and bool(update.response.message.parts)
                 )
-                await self._handle_ir_stream_update(continuation, update)
+                if publish_stream:
+                    await self._handle_ir_stream_update(continuation, update)
+                elif preview_stream:
+                    await self._preview_ir_stream_update(continuation, update)
         finally:
             if pending is not None and not pending.done():
                 pending.cancel()
@@ -1201,6 +1331,29 @@ class TurnExecutor:
                     update=channel_update,
                 ),
             )
+
+    async def _preview_ir_stream_update(self, continuation: Any, update: Any) -> None:
+        """Presentation of an unaccepted provider draft, not L1 publication.
+
+        Only text/reasoning deltas may preview. Native Accept and Reply own
+        the canonical terminal and tool authority. The preview never writes
+        an assistant message or a resident history stream record.
+        """
+        if not continuation.channel_stream_active or continuation.interrupted:
+            return
+        output = self._agent_output_port()
+        binding = continuation.delivery_binding
+        if output is None or binding is None:
+            return
+        if update.delta_kind == LLMResponseDeltaKind.TEXT and update.text_delta:
+            preview = ChannelStreamUpdate(kind=ChannelStreamUpdateKind.TEXT_DELTA, text=update.text_delta)
+        elif update.delta_kind == LLMResponseDeltaKind.REASONING and update.text_delta:
+            preview = ChannelStreamUpdate(kind=ChannelStreamUpdateKind.REASONING_DELTA, reasoning_text=update.text_delta)
+        else:
+            return
+        await self._call_output_port_async(output.queue_stream_update, binding, preview)
+        if preview.kind == ChannelStreamUpdateKind.TEXT_DELTA:
+            continuation.channel_preview_text += preview.text
 
     async def _emit_synthetic_stream_terminal(
         self,
@@ -1753,7 +1906,7 @@ class TurnExecutor:
 
     def _begin_l1_turn(
         self,
-        continuation: TurnContinuation,
+        continuation: TurnContinuation | ExternalTurnContext,
         assembly_context: PromptAssemblyContext,
     ) -> None:
         memory_service = self.memory.current

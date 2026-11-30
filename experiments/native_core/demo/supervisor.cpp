@@ -167,10 +167,15 @@ ExitStatus ChildProcess::terminate(std::chrono::milliseconds grace) {
     if (auto status = wait(grace)) {
         return *status;
     }
+    return crash_and_wait().value_or(ExitStatus{true, -1, 0});
+}
+
+std::optional<ExitStatus> ChildProcess::crash_and_wait() {
+    if (auto status = poll()) return status;
     if (::kill(-pid_, SIGKILL) != 0) {
         ::kill(pid_, SIGKILL);
     }
-    return wait(kReapTimeout).value_or(ExitStatus{false, 0, SIGKILL});
+    return wait(kReapTimeout);
 }
 
 bool wait_for_file(std::filesystem::path const& path, std::string_view expected,

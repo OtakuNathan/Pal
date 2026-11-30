@@ -2,6 +2,7 @@
 // pal_native/resident.hpp. The projection copies only typed observations, so a
 // producer's diagnostic prose, ticket or later event can never become a status.
 
+#include "../detail/json.hpp"
 #include "evidence_format.hpp"
 #include "pal_native/resident.hpp"
 
@@ -27,31 +28,7 @@ using evidence_v1::phase_name;
 using evidence_v1::reduction_name;
 using evidence_v1::turn_kind_name;
 
-void append_quoted(std::string& out, std::string_view text) {
-    out.push_back('"');
-    for (char const raw : text) {
-        auto const byte = static_cast<unsigned char>(raw);
-        switch (raw) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (byte < 0x20U) {
-                constexpr char kHex[] = "0123456789abcdef";
-                out += "\\u00";
-                out.push_back(kHex[byte >> 4U]);
-                out.push_back(kHex[byte & 0x0FU]);
-            } else {
-                out.push_back(raw);
-            }
-        }
-    }
-    out.push_back('"');
-}
+using detail::json::append_quoted;
 
 void append_count(std::string& out, std::uint64_t value) { out += std::to_string(value); }
 
@@ -240,6 +217,8 @@ std::string project_resident(Trace const& trace) {
                 decision = "\"stop_after_batch\"";
             } else if constexpr (mark == Mark::local_reply_accepted) {
                 append_quoted(decision, event.status.reply_id);
+            } else if constexpr (mark == Mark::terminal_stream_accepted) {
+                append_quoted(decision, event.status.update_id);
             } else if constexpr (mark == Mark::point_saved) {
                 decision = "\"saved\"";
             } else if constexpr (mark == Mark::point_degraded) {

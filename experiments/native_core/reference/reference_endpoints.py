@@ -13,28 +13,11 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from pal.execution.contracts import CapabilityCall, CapabilityDescriptor
-from pal.execution.tool_facade import (
-    EffectKind,
-    Idempotency,
-    InvocationMode,
-    LifecycleAccess,
-    PagingMode,
-    RetryPolicy,
-    ToolExecutionSemantics,
-    ToolGuidance,
-)
+from pal.execution.contracts import CapabilityCall
 from pal.llm.shapes.base import _JSONFrame
-from pal.shared import (
-    BoundCapabilityAction,
-    CompleteResult,
-    EffectOutcome,
-    FailedResult,
-    MountedSubtreeHandle,
-    RetryDirective,
-    SINGLETON_TARGET,
-)
+from pal.shared import EffectOutcome, FailedResult, RetryDirective
 
+from reference_dependency import load_dependency
 from reference_fixture import FixtureCorrelationError, FixtureStreams
 from reference_schedule import ScheduleError
 
@@ -118,19 +101,7 @@ class ScriptedModelTransport:
 
 
 # ── tool endpoint ───────────────────────────────────────────────────────
-_TOOL_EXECUTION = ToolExecutionSemantics(
-    lifecycle_access=LifecycleAccess.SHARED,
-    invocation_mode=InvocationMode.DIRECT,
-    effect_kind=EffectKind.EXTERNAL_READ,
-    idempotency=Idempotency.NON_IDEMPOTENT,
-    retry_policy=RetryPolicy.NEVER_AUTOMATIC,
-    paging=PagingMode.NEVER,
-)
-
-
-@dataclass
-class _ScriptedHandle:
-    mounted_subtree: MountedSubtreeHandle
+_fixture_contract = load_dependency("pal_native_fixture_contract")
 
 
 class ScriptedToolBox:
@@ -140,47 +111,14 @@ class ScriptedToolBox:
         self._runtime = runtime
         self._streams = streams
         self._session = session
-        self._handle: _ScriptedHandle | None = None
+        self._handle: Any = None
         self._transport_lost = False
 
     def mount(self) -> None:
         records = self._streams.tool_schemas()
-        subtree = MountedSubtreeHandle(module_id="reference::fixture_tools")
-        for record in records:
-            name = str(record["name"])
-            guidance = ToolGuidance(
-                purpose=str(record.get("description") or ""),
-                use_when="the verified offline fixture schedules this call",
-                do_not_use_when="outside the isolated reference replay",
-                failure_next_steps="inspect the reference replay diagnostic",
-            )
-            # MCP-shaped descriptors keep the fixture's published JSON schema
-            # verbatim instead of rebuilding a model that must round-trip it.
-            descriptor = CapabilityDescriptor(
-                name=name,
-                aliases=(name,),
-                canonical_path=f"reference_tool_{name}",
-                family="fixture",
-                source="reference",
-                target_id=SINGLETON_TARGET,
-                guidance=guidance,
-                execution=_TOOL_EXECUTION,
-                mcp_input_schema=dict(record["input_schema"]),
-                metadata={"mcp": {"kind": "tool"}},
-                module_id="reference",
-            )
-            bound = BoundCapabilityAction(
-                canonical_path=descriptor.canonical_path,
-                target_id=SINGLETON_TARGET,
-                descriptor=descriptor,
-                callable=lambda call, alias=name: self._invoke_sync(alias, call),
-                async_callable=lambda call, alias=name: self._invoke_async(alias, call),
-            )
-            subtree.descriptors.append(descriptor)
-            subtree.bound_actions.append(bound)
-            subtree.bound_action_keys.append((descriptor.canonical_path, SINGLETON_TARGET))
-            subtree.search_record_ids.append(name)
-        self._handle = _ScriptedHandle(mounted_subtree=subtree)
+        self._handle = _fixture_contract.fixture_tool_handle(
+            records, self._invoke_sync, self._invoke_async,
+        )
         self._runtime.mount_subtree(self._handle)
         self._session.verify_tool_publication(records)
 
@@ -247,23 +185,7 @@ class ScriptedToolBox:
                 llm_text="tool issue lost its confirmation; do not repeat the effect",
             )
         response = self._streams.tool_response(self._session.incarnation, call_id)
-        if response.get("outcome") == "return":
-            result = CompleteResult(
-                output=response.get("value"),
-                effect=EffectOutcome.APPLIED,
-                llm_text=json.dumps(
-                    response.get("value"), ensure_ascii=False, sort_keys=True
-                ),
-            )
-        else:
-            result = FailedResult(
-                kind="failed",
-                error_code=str(response.get("error_code") or "handler_failed"),
-                error=str(response.get("message") or "scripted handler failed"),
-                effect=EffectOutcome.APPLIED,
-                retry=RetryDirective.NEVER_AUTOMATIC,
-                llm_text=str(response.get("message") or "scripted handler failed"),
-            )
+        result = _fixture_contract.fixture_tool_result(response)
         self._session.on_tool_result(name, call_id, response)
         return result
 

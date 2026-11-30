@@ -125,9 +125,16 @@ class RecordingPorts:
         if error is not None:
             raise error
 
-    def restore(self) -> None:
+    def restore(self) -> bool:
         self.calls.append("restore")
         self._maybe_raise("restore")
+        return False
+
+    def configure_tools(self, rows) -> None:
+        pass
+
+    def shutdown(self) -> None:
+        pass
 
     def checkpoint(self, reason: str) -> str:
         self.calls.append(f"checkpoint:{reason}")
@@ -142,6 +149,9 @@ class RecordingPorts:
         self.calls.append(f"begin_turn:{turn}")
         self.backends.append(message_id)
         self._maybe_raise("begin_turn")
+
+    def begin_background_turn(self, turn, reference) -> bool:
+        return False
 
     def append_interjections(self, turn, prefix) -> int:
         self.calls.append(f"append_interjections:{turn}")
@@ -180,6 +190,9 @@ class RecordingPorts:
         self.calls.append(f"capability:{call_id}")
         return self.capability_name
 
+    def tool_arguments(self, turn, call_id) -> dict:
+        return {}
+
     def record_result(self, turn, call_id, name, value, ok) -> None:
         self.calls.append(f"record_result:{call_id}")
         self.results.append((turn, call_id, name, value, ok))
@@ -189,6 +202,9 @@ class RecordingPorts:
         self.calls.append(f"seal_round:{turn}:{round_number}")
         self._maybe_raise("seal_round")
         return {"point": self.points.pop(0) if self.points else "saved"}
+
+    def reply_payload(self, turn, text):
+        return "binding:1", f"answer for {text}"
 
     def queue_reply(self, turn, text, kind):
         self.calls.append(f"queue_reply:{turn}:{kind}")

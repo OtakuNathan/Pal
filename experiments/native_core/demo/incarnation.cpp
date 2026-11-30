@@ -74,8 +74,9 @@ std::optional<IncarnationConfig> parse(std::span<std::string const> arguments,
         diagnostic = "the incarnation corpus digest is not lowercase SHA-256 hex";
         return std::nullopt;
     }
-    // Script and wire names come from the same tables the user-facing CLI uses.
-    std::string const names[] = {"native", arguments[5], arguments[6]};
+    // A private incarnation belongs to the differential restart, not the public
+    // single-writer mode (which correctly rejects restart).
+    std::string const names[] = {"differential", arguments[5], arguments[6]};
     auto const selection = parse_arguments(std::span<std::string const>{names, 3}, diagnostic);
     if (!selection) {
         return std::nullopt;

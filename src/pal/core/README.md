@@ -51,7 +51,8 @@ Interaction rule:
   call ID; repeated calls remain separate even when their text is identical.
   User-facing LLM failures place the cause in the failure owner's `Blocker`
   field rather than prepending a second copy to that feedback
-- `PalCore` is the only governance center
+- A runtime has exactly one resident governance center: `NativeCoreHost` in
+  the native package or `PalCore` in the portable/rollback implementation.
 - module-owned commands and button callbacks use declared action handlers;
   Core's own orchestration commands use the same registry. Ordinary control
   requests need no dialogue turn; `/btw` explicitly starts a temporary turn.
@@ -67,6 +68,34 @@ Interaction rule:
   conversation, or execution scope
 - Pal and Bunshin supply host policy and ports to the same `AgentTurnRuntime`;
   they do not maintain separate prompt compilers or turn executors
+- `TurnExecutor` exposes owner-local prepared LLM rounds for hosts that separate
+  `Generate` from `Accept`. The same production compiler, generation stream and
+  projection acceptance are used; deferred generation exposes no canonical
+  assistant/tool authority until acceptance. The host must release an abandoned
+  round, which retires only that round's projection resource, not its successor.
+  `ExternalTurnContext` owns business-effect state without a Python `TurnProgram`;
+  external schedulers can invoke the same Execution effect and explicitly seal
+  the finished batch rather than letting a Python effect advance the schedule.
+- `NativeResidentBridge` is the owner-loop transport for a Portal native
+  session. C++ owns admission/effect sequencing and signals a bounded mailbox
+  through its wake descriptor; `NativeRoundEffects` retains prepared rounds and
+  original channel/internal observations, runs the real business effects, and
+  returns one terminal for each native attempt. Neither constructs `PalCore`,
+  `MainLoop` or a Python `TurnProgram`. The production `NativeCoreHost` mounts
+  the real `CORE_CONTROL`, existing module registry and business owners. Native
+  claims govern idle/configuration/context changes, maintenance, reset and
+  temporary turns; `/btw` uses a transient native resident and read-only
+  borrowed services. No sidecar implementation is brought into the resident.
+  A native wheel defaults to this host; `--python-core` remains rollback.
+- `NativeTimerScheduler` provides the same module-owned timer scope using native
+  FF/libuv deadlines and exact one-shot cancellation/stop receipts. It retains
+  only owner-local callbacks and module-incarnation guards; the native receipt
+  slot is held until the callback is started or withdrawn. Pending control
+  requests depend on that timer-scope contract rather than the old main loop.
+- Built-in event sources offer optional `BoundedEventSource.drain_bounded`
+  capacity before transferring their events. Legacy plugin sources retain the
+  existing source contract, and resident-side Bunshin event draining still
+  goes through its RPC provider.
 - automatic compaction is requested only by the real model context-budget
   path; host clocks annotate snapshots but never trigger fixed-round compact
 - the immutable captured history is compaction's sole semantic input. Native
@@ -132,7 +161,11 @@ timer events determine timed wakeups; Core does not probe event sources or name
 individual scheduling services.
 
 Package completion turns use the generic resident background admission and
-task lifecycle. Modules can capture an
+task lifecycle. The module submits its internal `BackgroundObservation` through
+`CORE_CONTROL.offer_background_observation`; a host may run the shared Python
+observation program or a native effect schedule. Refusal leaves the source's
+observation available for retry, while a stop requests cancellation without
+discarding the joined outcome. Modules can capture an
 active turn's immutable delivery binding through `CORE_CONTROL`; they never
 edit the active-turn registry or initialize L1 independently. Cancellation before
 the first coroutine step still completes the Core lease and module bookkeeping.

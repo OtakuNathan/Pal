@@ -122,7 +122,8 @@ def test_close_checkpoint_transport_loss_is_recorded_in_the_closure_lane() -> No
 
     sealed = call(session, "seal_round", "turn:1", 1, 1, 1)
     assert sealed["status"] == "ok"
-    assert gates.hits == ["accepted_round_saved"]
+    # A fault row arms the endpoint injection without acquiring a driver hold.
+    assert gates.hits == []
 
     receipt = _close(session)
     assert (receipt["memory"], receipt["checkpoint"]) == ("closed", "unconfirmed")
@@ -177,7 +178,8 @@ def test_armed_memory_close_fault_reports_a_known_unclosed_turn() -> None:
     session, gates = build_session(ports, writer, script=script, schedule=schedule)
 
     assert call(session, "seal_round", "turn:1", 1, 1, 1)["status"] == "ok"
-    assert gates.hits == ["accepted_round_saved"]
+    # A fault row arms the endpoint injection without acquiring a driver hold.
+    assert gates.hits == []
 
     receipt = _close(session)
     assert receipt["memory"] == "pending", (
@@ -318,6 +320,33 @@ def test_presented_continuing_text_is_local_only() -> None:
     assert again["status"] == "fault" and again["kind"] == "stale"
 
 
+def test_outbox_fault_arms_before_acceptance_and_never_creates_delivery() -> None:
+    script = "outbox_rejection"
+    schedule = [{
+        "incarnation": 1, "boundary": "delivery_pending", "occurrence": 1,
+        "stimulus": script, "fault": "outbox_rejected", "site": "outbox_before_accept",
+        "visit": 1,
+    }]
+    frames = [{"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}]
+    ports, writer = RecordingPorts(), RecordingWriter()
+    ports.contribution = {"kind": "answer", "text": "41"}
+    session, gates = build_session(
+        ports, writer, script=script, schedule=schedule, provider_frames=frames,
+    )
+    draft = call(session, "generate", "turn:1", 1, 1, 1)["draft"]
+    text = call(session, "accept", "turn:1", 1, 2, 1, draft)["text"]
+    result = call(session, "reply", "turn:1", 1, 3, 1, text, "terminal")
+    assert (result["status"], result["kind"], result["extent"]) == (
+        "fault", "outbox_rejected", "not_applied",
+    )
+    assert not ports.replies and not ports.deliveries and not gates.hits
+    assert writer.lane_records("delivery") == []
+    outbox, = writer.lane_records("outbox")
+    assert outbox[1:5] == (
+        "rejected", None, {"binding": "binding:1", "reason": "outbox_rejected"}, "answer for 41",
+    )
+
+
 def test_abandoned_generation_never_publishes_a_late_handle() -> None:
     """A cancelled generation keeps its terminal but publishes no session handle."""
     ports = RecordingPorts()
@@ -331,6 +360,12 @@ def test_abandoned_generation_never_publishes_a_late_handle() -> None:
     assert terminal["extent"] == "not_applied"
     assert "handle" not in terminal
     assert ports.drafts == []
+
+    # Abandoning the generation must still permit its mandatory close and checkpoint.
+    receipt = _close(session, generation=2)
+    assert (receipt["status"], receipt["memory"], receipt["checkpoint"]) == (
+        "close", "closed", "saved"
+    )
 
 
 def test_evidence_lanes_are_written_once_per_observed_stage() -> None:

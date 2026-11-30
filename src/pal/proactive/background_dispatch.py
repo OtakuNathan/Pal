@@ -16,6 +16,7 @@ from pal.shared.timers import TimerScopePort, TimerHandlePort
 
 @dataclass
 class BackgroundScheduleSource(EventSource):
+    may_emit_user_input = False
     manager: ProactiveManager
     timers: TimerScopePort
     source_id: str = "proactive.background"
@@ -60,6 +61,9 @@ class BackgroundScheduleSource(EventSource):
 
     def drain(self, context) -> list[EventEnvelope]:
         return [EventEnvelope(event_kind=EventKind.PROACTIVE_TRIGGER, source_kind=SourceKind.PROACTIVE, payload={})]
+
+    def drain_bounded(self, context, *, limit: int) -> list[EventEnvelope]:
+        return self.drain(context) if limit > 0 else []
 
 
 @dataclass

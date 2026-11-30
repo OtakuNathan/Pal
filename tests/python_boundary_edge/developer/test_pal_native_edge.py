@@ -13,6 +13,8 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 EDGE = Path(__file__).resolve().parents[3] / "experiments" / "native_core" / "edge"
 sys.path.insert(0, str(EDGE))
@@ -110,6 +112,12 @@ class FakePorts:
         self.presented: list[tuple[str, str]] = []
 
     def restore(self):
+        return False
+
+    def configure_tools(self, rows):
+        pass
+
+    def shutdown(self):
         pass
 
     def checkpoint(self, reason):
@@ -121,6 +129,9 @@ class FakePorts:
 
     def begin_turn(self, turn, message_id, text, binding):
         pass
+
+    def begin_background_turn(self, turn, reference):
+        return False
 
     def append_interjections(self, turn, prefix):
         return len(prefix)
@@ -151,11 +162,17 @@ class FakePorts:
     def capability(self, turn, call_id):
         return self.capability_name
 
+    def tool_arguments(self, turn, call_id):
+        return {}
+
     def record_result(self, turn, call_id, name, value, ok):
         self.results.append((call_id, ok))
 
     def seal_round(self, turn, round_number):
         return {"point": self.points.pop(0) if self.points else "saved"}
+
+    def reply_payload(self, turn, text):
+        return "binding:1", f"answer for {text}"
 
     def queue_reply(self, turn, text, kind):
         self.reply_seq += 1
@@ -250,6 +267,24 @@ class SchemaTest(unittest.TestCase):
 
 
 class FlowTest(unittest.TestCase):
+    def test_session_open_records_only_an_actual_restore(self):
+        for restored in (False, True):
+            with self.subTest(restored=restored):
+                fixture = FakeFixture({})
+                writer = FakeWriter()
+                ports = FakePorts()
+                ports.restore = lambda: restored
+                modules = {
+                    "pal_native_corpus": SimpleNamespace(open_fixture=lambda *args: fixture),
+                    "pal_native_evidence": SimpleNamespace(open_writer=lambda *args, **kwargs: writer),
+                    "pal_native_edge_ports": SimpleNamespace(ProductionPorts=lambda config: ports),
+                }
+                with patch.dict(sys.modules, modules):
+                    edge.open_session(json.dumps(CONFIG), FakeGates())
+                self.assertEqual(writer.lanes(), ["history"] if restored else [])
+                if restored:
+                    self.assertEqual(writer.records[0][1][1], "restore")
+
     def test_open_interject_and_round(self):
         session, ports, writer, _ = make_session()
         opened = call(session, "open", "turn:1", 1, 1, "msg:1", "hello", "binding:1")
@@ -517,6 +552,25 @@ class GateAndFaultTest(unittest.TestCase):
 
 
 class CloseTest(unittest.TestCase):
+    def test_close_history_requires_observed_memory_settlement(self):
+        for memory, point in (("closed", "saved"), ("closed", "degraded"),
+                              ("closed", "unconfirmed"), ("pending", "saved"),
+                              ("unconfirmed", "saved")):
+            with self.subTest(memory=memory, point=point):
+                session, ports, writer, _ = make_session()
+                ports.memory = memory
+                ports.points = [point]
+                receipt = call(session, "close_turn", "turn:1", 1, 2, "completed", "done")
+                self.assertEqual(receipt["memory"], memory)
+                history = [record for lane, record in writer.records if lane == "history"]
+                if memory == "closed":
+                    self.assertEqual(len(history), 1)
+                    self.assertEqual(history[0][:3], (("turn:1", 1, None), "close", [{"turn_id": "turn:1"}]))
+                    self.assertEqual(writer.lanes(), ["history", "closure"])
+                else:
+                    self.assertEqual(history, [])
+                    self.assertEqual(writer.lanes(), ["closure"])
+
     def test_close_reports_both_stages_independently(self):
         session, ports, writer, _ = make_session()
         ports.memory = "pending"

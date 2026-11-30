@@ -9,6 +9,7 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -139,29 +140,37 @@ ValidatedConfig validate_edge_config(EdgeConfig const& config) {
     if (std::filesystem::is_symlink(config.evidence_dir, error) || error) {
         throw std::runtime_error("evidence directory must not be a symbolic link");
     }
+    // A nonempty evidence run is eligible only for the private restart replay
+    // with a nonempty recovery root and this corpus's marker. The evidence owner
+    // still verifies the sealed prefix, exact identity, and absence of a writer.
     if (evidence_exists) {
-        if (!std::filesystem::is_directory(config.evidence_dir, error)) {
+        if (!std::filesystem::is_directory(config.evidence_dir, error) || error) {
             throw std::runtime_error("evidence directory exists but is not a directory: " +
                                      path_text(config.evidence_dir));
         }
-        if (!std::filesystem::is_empty(config.evidence_dir, error) || error) {
-            throw std::runtime_error("evidence directory must be a fresh private directory: " +
-                                     path_text(config.evidence_dir));
+    }
+    bool const resume = root_exists && !std::filesystem::is_empty(config.temporary_root, error);
+    if (error) throw std::runtime_error("recovery root contents cannot be inspected");
+    bool const evidence_nonempty = evidence_exists &&
+        !std::filesystem::is_empty(config.evidence_dir, error);
+    if (error) throw std::runtime_error("evidence directory contents cannot be inspected");
+    if (resume || evidence_nonempty) {
+        auto const marker = config.evidence_dir / "restart-ready.v1";
+        if (!resume || !evidence_nonempty || config.corpus.selection.script != Replay::restart ||
+            !std::filesystem::is_regular_file(std::filesystem::symlink_status(marker, error)) || error) {
+            throw std::runtime_error("existing recovery or evidence requires a sealed restart cut");
         }
-    } else if (!std::filesystem::create_directories(config.evidence_dir, error) || error) {
+        std::ifstream input(marker, std::ios::binary);
+        auto const expected = config.corpus.sha256 + '\n';
+        std::string value(expected.size(), '\0');
+        if (!input.read(value.data(), static_cast<std::streamsize>(value.size())) ||
+            value != expected || input.peek() != std::ifstream::traits_type::eof()) {
+            throw std::runtime_error("restart marker does not match the verified corpus digest");
+        }
+    } else if (!evidence_exists &&
+               (!std::filesystem::create_directories(config.evidence_dir, error) || error)) {
         throw std::runtime_error("evidence directory cannot be created: " +
                                  path_text(config.evidence_dir));
-    }
-
-    // A non-empty root is this experiment's designated closed recovery fixture; a
-    // fresh (absent or empty) root starts incarnation one. No live writer is shared.
-    bool resume = false;
-    if (root_exists) {
-        resume = !std::filesystem::is_empty(config.temporary_root, error);
-        if (error) {
-            throw std::runtime_error("recovery root contents cannot be inspected: " +
-                                     path_text(config.temporary_root));
-        }
     }
 
     ValidatedConfig validated{};
@@ -469,6 +478,11 @@ private:
             if (evidence_ok && point != ClosePoint::unconfirmed) {
                 try {
                     owner_->finish_evidence();
+                } catch (std::exception const& error) {
+                    std::string const diagnostic = std::string("evidence finalization failed: ") + error.what();
+                    owner_->abort_evidence(diagnostic);
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    unresolved_.push_back(Fault{FaultKind::transport, Extent::uncertain, diagnostic});
                 } catch (...) {
                     try {
                         owner_->abort_evidence("evidence finalization failed");
@@ -601,12 +615,16 @@ private:
         try {
             if constexpr (std::is_same_v<Op, Open>) {
                 return owner_->open(input, ticket);
+            } else if constexpr (std::is_same_v<Op, OpenBackground>) {
+                return owner_->open_background(input, ticket);
             } else if constexpr (std::is_same_v<Op, Preflight>) {
                 return owner_->preflight(input, ticket);
             } else if constexpr (std::is_same_v<Op, Interject>) {
                 return owner_->interject(input, ticket);
             } else if constexpr (std::is_same_v<Op, Generate>) {
                 return owner_->generate(input, ticket);
+            } else if constexpr (std::is_same_v<Op, Compact>) {
+                return owner_->compact(input, ticket);
             } else if constexpr (std::is_same_v<Op, Accept>) {
                 return owner_->accept(input, ticket);
             } else if constexpr (std::is_same_v<Op, Invoke>) {
@@ -686,9 +704,20 @@ private:
         LeaseKey const owner_key = key_of(ticket.owner);
         std::lock_guard<std::mutex> lock(mutex_);
         if constexpr (std::is_same_v<Op, Generate>) {
-            if (auto const* draft = std::get_if<DraftRef>(&terminal)) {
-                live_drafts_[draft->value] = owner_key;
+            if (auto const* result = std::get_if<Generate::Result>(&terminal)) {
+                if (auto const* draft = std::get_if<DraftRef>(result))
+                    live_drafts_[draft->value] = owner_key;
+                else if (auto const* failure = std::get_if<TerminalFailure>(result))
+                    live_texts_[failure->explanation.value] = owner_key;
             }
+        } else if constexpr (std::is_same_v<Op, Preflight>) {
+            if (auto const* result = std::get_if<Preflight::Result>(&terminal))
+                if (auto const* failure = std::get_if<TerminalFailure>(result))
+                    live_texts_[failure->explanation.value] = owner_key;
+        } else if constexpr (std::is_same_v<Op, Compact>) {
+            if (auto const* result = std::get_if<Compact::Result>(&terminal))
+                if (auto const* refusal = std::get_if<CompactionRefused>(result))
+                    live_texts_[refusal->explanation.value] = owner_key;
         } else if constexpr (std::is_same_v<Op, Accept>) {
             // The staged draft is adopted or discarded exactly once.
             retire_handles_of(owner_key);
@@ -762,11 +791,16 @@ private:
                 LeaseKey const key = key_of(request.ticket.owner);
                 Op const& op = request.input;
                 if constexpr (std::is_same_v<Op, Open>) {
-                    return !op.opening.message_id.empty() && !op.opening.binding.empty();
+                    return request.ticket.owner.kind == TurnKind::chat
+                        && !op.opening.message_id.empty() && !op.opening.binding.empty();
+                } else if constexpr (std::is_same_v<Op, OpenBackground>) {
+                    return request.ticket.owner.kind == TurnKind::background
+                        && op.opening.reference != 0
+                        && op.opening.turn_id == request.ticket.owner.turn_id;
                 } else if constexpr (std::is_same_v<Op, Preflight> || std::is_same_v<Op, Generate>) {
                     return true;
                 } else if constexpr (std::is_same_v<Op, Interject>) {
-                    if (op.prefix.empty()) {
+                    if (request.ticket.owner.kind != TurnKind::chat || op.prefix.empty()) {
                         return false;
                     }
                     std::set<std::string> seen;

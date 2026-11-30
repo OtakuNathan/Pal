@@ -270,11 +270,14 @@ def test_continuing_text_records_present_update_only(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
     session, recorder = _session(tmp_path, _records())
-    session._turn = SimpleNamespace(turn_id="turn-1", round=0, effects=0, lease=None)
+    session._turn = SimpleNamespace(
+        turn_id="turn-1", round=0, effects=0, lease=None, pending_effects={}
+    )
     session.on_present_update(None)
     resident = [call[0] for name, call in recorder.calls if name == "resident"]
     assert [record[3] for record in resident] == ["effect_submitted", "effect_completed"]
     assert [record[4] for record in resident] == ["present_update", "present_update"]
+    assert [record[5:] for record in resident] == [[1, "queued"], [1, "ok"]]
     assert _stages(recorder, "outbox") == []
     assert _stages(recorder, "delivery") == []
 

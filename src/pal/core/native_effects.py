@@ -1,0 +1,536 @@
+"""Production business effects for the externally scheduled resident.
+
+No MainLoop, TurnManager, Python TurnProgram or admission queue lives here.
+The owner retains domain objects and immutable channel binding references;
+FF chooses the next effect and the lifetime of the generation lease.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
+
+from pal.control.runtime_contracts import BackgroundObservation
+from pal.core.agent_turn_runtime import AgentTurnRuntime
+from pal.core.core_events import TURN_END, TURN_START, TURN_INPUT_ADMITTED
+from pal.core.interjection import prepare_interjection_batch, _acknowledge_cross_scope_interjection_async
+from pal.core.native_bridge import NativeInputFull, NativeLease
+from pal.core.turn_executor import PreparedLLMRound
+from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, ToolCallEffect
+from pal.foundation import EventEnvelope
+from pal.foundation.diagnostics import exception_report
+from pal.llm.ir import LLMMessageIR
+from pal.memory.persistence.contracts import RESIDENT_HISTORY
+from pal.memory.prompt_context import completed_tool_contexts
+from pal.shared import ChannelStreamUpdateKind, EventKind, LLMFinishReason, LLMPreflightStatus, PromptAssemblyContext, RuntimeStatus
+from pal.shared.agent_io import ChannelEnvelope, ChannelStreamUpdate, TurnDeliveryBinding
+from pal.shared.payloads import extract_text_from_payload
+
+if TYPE_CHECKING:
+    from pal.core.native_bridge import NativeResidentBridge
+
+
+def _ok(**fields: Any) -> dict[str, Any]:
+    return {"status": "ok", **fields}
+
+
+def _fault(kind: str, extent: str, diagnostic: str) -> dict[str, str]:
+    return {"status": "fault", "kind": kind, "extent": extent, "diagnostic": diagnostic}
+
+
+def _point(saved: bool | None) -> str:
+    return "saved" if saved else "degraded"
+
+
+@dataclass
+class _Active:
+    lease: NativeLease
+    context: ExternalTurnContext
+    assembly: PromptAssemblyContext
+    started: bool = False
+
+
+class NativeRoundEffects:
+    """One live Python business composition, accessed only on its owning loop."""
+
+    def __init__(self, agent: AgentTurnRuntime, *, capacity: int = 192, core_mode: str = "normal",
+                 prompt_log_enabled: bool = False,
+                 settings: Callable[[], tuple[str, bool]] | None = None,
+                 on_settled: Callable[[ExternalTurnContext], Awaitable[None]] | None = None,
+                 transient: bool = False,
+                 context_factory: Callable[[NativeLease, EventEnvelope, TurnDeliveryBinding, str], ExternalTurnContext] | None = None) -> None:
+        if capacity <= 0:
+            raise ValueError("native input reference capacity must be positive")
+        self.agent = agent
+        self.executor = agent.executor
+        self.capacity = capacity
+        self.core_mode = core_mode
+        self.prompt_log_enabled = prompt_log_enabled
+        self.settings = settings
+        self.on_settled = on_settled
+        self.transient = transient
+        self.context_factory = context_factory
+        self._serial = 0
+        self._users: dict[str, ChannelEnvelope] = {}
+        self._background: dict[int, BackgroundObservation] = {}
+        self._active: _Active | None = None
+        self._draft: tuple[str, PreparedLLMRound] | None = None
+        self._batch: str | None = None
+        self._texts: dict[str, tuple[str, int, str, str]] = {}
+
+    def _next(self) -> str:
+        self._serial += 1
+        if self._serial >= 1 << 64:
+            raise OverflowError("native owner identity space exhausted")
+        return str(self._serial)
+
+    def post_user(self, bridge: NativeResidentBridge, envelope: ChannelEnvelope) -> str:
+        """Retain the original event and binding; the native enqueue decides transfer."""
+        if (envelope.opening_delivery_binding is None or not envelope.event.event_id
+                or envelope.event.event_kind != EventKind.USER_MESSAGE):
+            raise ValueError("native ingress requires a normalized user envelope and opening binding")
+        if len(self._users) + len(self._background) >= self.capacity:
+            return "full"
+        ref = self._next()
+        self._users[ref] = envelope
+        try:
+            result = bridge.post_user(envelope.event.event_id, extract_text_from_payload(envelope.event.payload), ref)
+        except BaseException:
+            del self._users[ref]
+            raise
+        if result != "queued":
+            del self._users[ref]
+        return result
+
+    def register_background(self, observation: BackgroundObservation) -> int:
+        event = observation.event
+        if (not event.event_id or event.event_kind == EventKind.USER_MESSAGE
+                or not isinstance(event.payload, LLMMessageIR) or not observation.correlation_id
+                or not isinstance(observation.delivery_binding, TurnDeliveryBinding)):
+            raise ValueError("background input requires an internal typed observation and opening binding")
+        if len(self._users) + len(self._background) >= self.capacity:
+            raise NativeInputFull("native input registry is full")
+        reference = int(self._next())
+        self._background[reference] = observation
+        return reference
+
+    def discard_background(self, reference: int) -> bool:
+        return self._background.pop(reference, None) is not None
+
+    def delivery_binding_for_turn(self, turn_id: str | None) -> TurnDeliveryBinding | None:
+        if self._active is not None and self._active.lease.turn == turn_id:
+            return self._active.context.delivery_binding
+        return None
+
+    def context_for_turn(self, turn_id: str | None) -> ExternalTurnContext | None:
+        return self._active.context if self._active is not None and self._active.lease.turn == turn_id else None
+
+    def _active_for(self, turn: str, generation: int) -> _Active | None:
+        value = self._active
+        return value if value is not None and value.lease.turn == turn and value.lease.generation == str(generation) else None
+
+    def abandon_generation(self, lease: NativeLease) -> None:
+        if self._active is not None and self._active.lease == lease:
+            self._abandon_draft()
+
+    def latch_stop(self, lease: NativeLease) -> None:
+        if self._active is None or self._active.lease != lease:
+            return
+        ctx = self._active.context
+        ctx.stop_after_tool_batch = True
+        recovery = ctx.recovery_generation_task
+        if recovery is not None and not recovery.done():
+            recovery.cancel()
+
+    def _abandon_draft(self) -> None:
+        if self._draft is not None:
+            _, draft = self._draft
+            self._draft = None
+            self.executor.abandon_prepared_llm_round(draft)
+
+    def release_unadmitted_inputs(self) -> None:
+        """Call only after the native resident has joined."""
+        if self._active is not None:
+            self._abandon_draft()
+        self._users.clear()
+        self._background.clear()
+
+    async def execute_effect(self, operation: str, args: list[Any]) -> Mapping[str, Any]:
+        turn, generation, _sequence, *fields = args
+        if operation == "open":
+            message_id, _text, reference = fields
+            envelope = self._users.get(reference)
+            if envelope is None or envelope.event.event_id != message_id or message_id != turn:
+                return _fault("stale", "not_applied", "unbound user envelope")
+            binding = envelope.opening_delivery_binding
+            assert binding is not None
+            return await self._open(NativeLease(turn, "chat", str(generation)), envelope.event, binding,
+                envelope.event.correlation_id or turn, lambda: self._users.pop(reference))
+        if operation == "open_background":
+            reference, = fields
+            observation = self._background.get(reference)
+            if observation is None or observation.event.event_id != turn:
+                return _fault("stale", "not_applied", "unbound background observation")
+            return await self._open(NativeLease(turn, "background", str(generation)), observation.event,
+                observation.delivery_binding, observation.correlation_id, lambda: self._background.pop(reference))
+        active = self._active_for(turn, generation)
+        if operation == "close_turn":
+            return await self._close(turn, active, *fields)
+        if active is None:
+            return _fault("stale", "not_applied", "effect belongs to an unbound generation")
+        ctx = active.context
+        if operation == "preflight":
+            effect = LLMPreflightEffect(assembly_context=active.assembly,
+                max_output_tokens=self.executor.llm.current.resolve_output_budget(preferred_endpoint_id=ctx.preferred_llm_endpoint_id))
+            advice = await self.executor.execute_turn_effect_async(ctx, effect)
+            if ctx.budget_failure_feedback_text:
+                if self.transient:
+                    return _ok(advice="needs_compaction", target_input_budget=0, reserved_output_tokens=0)
+                text = ctx.budget_failure_feedback_text
+                ctx.budget_failure_feedback_text = ""
+                return _ok(advice="terminal_failure", text=self._store_text("reply", ctx.llm_round_index + 1, text))
+            if advice.payload.status == LLMPreflightStatus.COMPACT_REQUIRED:
+                return _ok(advice="needs_compaction", target_input_budget=advice.payload.target_input_budget,
+                           reserved_output_tokens=advice.payload.reserved_output_tokens)
+            return _ok(advice="prepared")
+        if operation == "interject":
+            return await self._interject(active, fields[0])
+        if operation == "generate":
+            return await self._generate(active, fields[0])
+        if operation == "compact":
+            return await self._compact(active, *fields)
+        if operation == "accept":
+            return await self._accept(active, *fields)
+        if operation == "invoke":
+            return await self._invoke(active, *fields)
+        if operation == "seal_round":
+            number, = fields
+            if ctx.llm_round_index != number:
+                return _fault("stale", "not_applied", "round seal belongs to another native round")
+            saved = (await self.executor.seal_completed_tool_batch(ctx) if ctx.accepted_tool_batch_open
+                     else await self.executor._checkpoint_resident_async(turn, "round", ctx))
+            self._batch = None
+            return _ok(point="not_required" if self.transient else _point(saved))
+        if operation in {"reply", "present_update"}:
+            number, reference, *_ = fields
+            value = self._texts.get(reference)
+            if value is None or value[:2] != (operation, number):
+                return _fault("stale", "not_applied", "text belongs to a different effect")
+            text, finish_reason = value[2:]
+            if operation == "reply":
+                stream_update_id = None
+                if ctx.channel_stream_active:
+                    # Only the native terminal Reply may publish the accepted
+                    # final text. Its local stream receipt is not a reply ID.
+                    stream_update_id = await self._publish_accepted_stream(ctx, text, finish_reason)
+                    if not stream_update_id:
+                        return _fault("outbox_rejected", "not_applied", "terminal stream update was not accepted")
+                try:
+                    result = await self.executor.execute_turn_effect_async(ctx, MailboxReplyEffect(text=text))
+                except Exception as error:
+                    if stream_update_id is None:
+                        raise
+                    # The channel already accepted the canonical terminal.
+                    # A bookkeeping failure cannot revoke that receipt or
+                    # authorize publishing the same answer a second time.
+                    self.agent.state.diagnostics.append({"kind": "native.reply.after_commit", "error": exception_report(error)})
+                    del self._texts[reference]
+                    return _ok(stream_update_id=stream_update_id)
+                reply_id = (result.payload or {}).get("reply_id")
+                if result.status != RuntimeStatus.QUEUED or (not reply_id and not stream_update_id):
+                    return _fault("outbox_rejected", "not_applied", "output did not accept the reply")
+                del self._texts[reference]
+                return _ok(stream_update_id=stream_update_id) if stream_update_id else _ok(reply_id=reply_id)
+            if ctx.channel_stream_active:
+                for call in ctx.pending_tool_call_batch:
+                    result = await self.executor.execute_turn_effect_async(ctx, MailboxReplyStreamUpdateEffect(
+                        update=ChannelStreamUpdate(kind=ChannelStreamUpdateKind.TOOL_CALL, tool_call=call)))
+                    if result.status != RuntimeStatus.QUEUED:
+                        return _fault("unavailable", "not_applied", "output did not accept tool presentation")
+                if not await self._publish_accepted_stream(ctx, text, finish_reason):
+                    return _fault("unavailable", "not_applied", "output did not accept presentation")
+            else:
+                result = await self.executor.execute_turn_effect_async(ctx, MailboxReplyStreamUpdateEffect(
+                    update=ChannelStreamUpdate(kind=ChannelStreamUpdateKind.TEXT_DELTA, text=text)))
+                if result.status != RuntimeStatus.QUEUED:
+                    return _fault("unavailable", "not_applied", "output did not accept presentation")
+            del self._texts[reference]
+            return _ok(presented=True)
+        return _fault("unsupported", "not_applied", f"unsupported native business effect {operation}")
+
+    async def _open(self, lease: NativeLease, event: EventEnvelope, binding: TurnDeliveryBinding,
+                    correlation_id: str, consume: Callable[[], object]) -> Mapping[str, Any]:
+        if self._active is not None:
+            return _fault("stale", "not_applied", "a resident effect context is still open")
+        mode, prompt_log = self.settings() if self.settings is not None else (self.core_mode, self.prompt_log_enabled)
+        if self.context_factory is not None:
+            ctx = self.context_factory(lease, event, binding, correlation_id)
+        else:
+            settings = self.executor.llm.current.snapshot_turn_settings().to_payload()
+            ctx = ExternalTurnContext(turn_id=lease.turn, correlation_id=correlation_id, opening_event=event,
+                delivery_binding=binding, control_scope_key=binding.control_scope_key,
+                turn_settings_snapshot={**settings, "prompt_log_enabled": prompt_log})
+        assembly = PromptAssemblyContext(event=event, core_mode=mode)
+        self._active = _Active(lease, ctx, assembly)
+        # The native Open request has consumed this ingress. The context keeps
+        # the original event even if its L1 opening subsequently fails.
+        consume()
+        self.executor._begin_l1_turn(ctx, assembly)
+        execution = self.agent.context.execution_runtime
+        execution.begin_tool_result_turn(turn_id=lease.turn,
+            scope_key=self.agent.state.resident_execution_lifetime_id, input_id=lease.turn)
+        self.agent.context.core_event_bus.emit(TURN_START, self._event_fields(ctx))
+        self._active.started = True
+        if self.transient:
+            return _ok(point="not_required")
+        history = self.agent.context.require_port(RESIDENT_HISTORY)
+        return _ok(point=_point(await history.checkpoint_async("admission")))
+
+    def _event_fields(self, ctx: ExternalTurnContext) -> dict[str, Any]:
+        binding = ctx.delivery_binding
+        assert binding is not None
+        return {"turn_id": ctx.turn_id, "scope_key": binding.control_scope_key, "endpoint_id": binding.endpoint.endpoint_id,
+            "channel_kind": binding.endpoint.channel_kind, "reply_target": dict(binding.response_handle.reply_target)}
+
+    async def _generate(self, active: _Active, number: int) -> Mapping[str, Any]:
+        ctx = active.context
+        if self._draft is not None or ctx.accepted_tool_batch_open or ctx.llm_round_index + 1 != number:
+            return _fault("stale", "not_applied", "generation does not own the next unsealed round")
+        effect = LLMRequestEffect(assembly_context=active.assembly,
+            max_output_tokens=self.executor.llm.current.resolve_output_budget(preferred_endpoint_id=ctx.preferred_llm_endpoint_id))
+        prepared = self.executor.prepare_llm_round(effect, ctx, deferred=True, preview_stream=True)
+        try:
+            outcome = await self.executor.generate_prepared_llm_round(prepared)
+            if outcome.finish_reason == LLMFinishReason.COMPACT_REQUIRED:
+                # Production budget advice precedes provider invocation. An
+                # empty preview needs no terminal channel event (which older
+                # socket clients would mistake for the end of the turn).
+                if ctx.channel_preview_text:
+                    await self._finish_preview(ctx, str(LLMFinishReason.COMPACT_REQUIRED))
+                return _ok(advice="needs_compaction", target_input_budget=outcome.target_input_budget,
+                           reserved_output_tokens=outcome.reserved_output_tokens)
+            if outcome.finish_reason == LLMFinishReason.ERROR:
+                if self.executor._handle_llm_provider_errors:
+                    outcome = await self.executor._recover_llm_provider_failure(ctx, outcome)
+                text = outcome.text or "The LLM request failed."
+                return _ok(failure_text=self._store_text("reply", number, text))
+            handle = self._next()
+            self._draft = (handle, prepared)
+            return _ok(draft=handle)
+        finally:
+            if self._draft is None:
+                self.executor.abandon_prepared_llm_round(prepared)
+
+    async def _compact(self, active: _Active, number: int, target_input_budget: int,
+                       reserved_output_tokens: int, limit_reached: bool) -> Mapping[str, Any]:
+        ctx = active.context
+        if (self._draft is not None or ctx.accepted_tool_batch_open or self._batch is not None
+                or ctx.llm_round_index + 1 != number):
+            return _fault("stale", "not_applied", "compaction requires the next unpublished round")
+        if self.transient:
+            detail = (ctx.budget_failure_feedback_text or "The side question exceeds the available context budget; "
+                      "the main conversation was not compacted. Please shorten the question.")
+            return _ok(kind="refused", text=self._store_text("reply", number, detail))
+        if limit_reached:
+            detail = ("Context remains over budget after three atomic L1 compactions; "
+                      "stopping instead of compacting the same logical turn again.")
+        else:
+            result = await self.executor.execute_turn_effect_async(ctx, MemoryCompactEffect(
+                assembly_context=active.assembly, target_input_budget=target_input_budget,
+                reserved_output_tokens=reserved_output_tokens))
+            if result.status == RuntimeStatus.OK:
+                return _ok(kind="installed")
+            detail = str(result.text or "Memory compaction failed; the current turn cannot safely continue.").strip()
+        recovery = "Please run `/compact` manually, then resend your request."
+        if recovery not in detail:
+            detail = f"{detail}\n\n{recovery}"
+        return _ok(kind="refused", text=self._store_text("reply", number, detail))
+
+    def _store_text(self, operation: str, number: int, text: str,
+                    finish_reason: str = LLMFinishReason.FALLBACK.value) -> str:
+        handle = self._next()
+        self._texts[handle] = operation, number, text, finish_reason
+        return handle
+
+    async def _finish_preview(self, ctx: ExternalTurnContext, reason: str) -> None:
+        if not ctx.channel_stream_active or ctx.channel_stream_terminal_finish_reason:
+            return
+        output = self.executor._agent_output_port()
+        if output is not None and ctx.delivery_binding is not None:
+            await self.executor._call_output_port_async(output.queue_stream_update, ctx.delivery_binding,
+                ChannelStreamUpdate(kind=ChannelStreamUpdateKind.DONE, finish_reason=reason))
+        ctx.channel_stream_terminal_finish_reason = reason
+        ctx.channel_preview_text = ""
+
+    async def _publish_accepted_stream(self, ctx: ExternalTurnContext, text: str, finish_reason: str) -> str | None:
+        # Some providers return only a state frame. Others preview every byte.
+        # Fill an unshown accepted suffix before its canonical terminal, but
+        # do not repeat a preview that already equals the accepted text.
+        preview = ctx.channel_preview_text
+        missing = text[len(preview):] if text.startswith(preview) else text
+        if missing:
+            delta = await self.executor.execute_turn_effect_async(ctx, MailboxReplyStreamUpdateEffect(
+                update=ChannelStreamUpdate(kind=ChannelStreamUpdateKind.TEXT_DELTA, text=missing)))
+            if delta.status != RuntimeStatus.QUEUED:
+                return None
+        terminal = await self.executor.execute_turn_effect_async(ctx, MailboxReplyStreamUpdateEffect(
+            update=ChannelStreamUpdate(kind=ChannelStreamUpdateKind.DONE, text=text, finish_reason=finish_reason)))
+        update_id = (terminal.payload or {}).get("update_id")
+        if terminal.status != RuntimeStatus.QUEUED or not update_id:
+            return None
+        ctx.channel_stream_terminal_text = text.strip()
+        ctx.channel_stream_terminal_finish_reason = finish_reason
+        ctx.channel_preview_text = ""
+        return str(update_id)
+
+    async def _accept(self, active: _Active, number: int, reference: str) -> Mapping[str, Any]:
+        if self._draft is None or self._draft[0] != reference or self._draft[1].index != number:
+            return _fault("stale", "not_applied", "draft is not the staged contribution")
+        _, prepared = self._draft
+        self._draft = None
+        try:
+            outcome = await self.executor.accept_prepared_llm_round(prepared)
+            message = outcome.response.message
+        finally:
+            self.executor.abandon_prepared_llm_round(prepared)
+        text = message.text
+        calls = [call.call_id for call in message.tool_calls]
+        if calls:
+            self._batch = self._next()
+            return _ok(kind="batch", batch=self._batch, calls=calls,
+                       mid_text=self._store_text("present_update", number, text, str(LLMFinishReason.TOOL_CALLS))
+                           if text or active.context.channel_stream_active else None)
+        return _ok(kind="answer", text=self._store_text("reply", number,
+            text or "The LLM completed this turn without producing a final answer.",
+            str(outcome.finish_reason) if text else str(LLMFinishReason.FALLBACK)))
+
+    async def _invoke(self, active: _Active, number: int, reference: str, call_id: str) -> Mapping[str, Any]:
+        ctx = active.context
+        index = len(ctx.pending_tool_results)
+        if (self._batch != reference or ctx.llm_round_index != number or not ctx.accepted_tool_batch_open
+                or index >= len(ctx.pending_tool_call_batch) or ctx.pending_tool_call_batch[index].call_id != call_id):
+            return _fault("stale", "not_applied", "call is not the next accepted batch member")
+        call = ctx.pending_tool_call_batch[index]
+        if self.agent.context.execution_runtime.get_tool_spec(call.name) is None:
+            return _fault("revoked", "not_applied", "tool is no longer published")
+        result = await self.executor.invoke_tool_effect(ToolCallEffect(tool_call=call), ctx, deferred_seal=True)
+        return _ok(call_id=call_id, tool_ok=bool(result.payload.ok))
+
+    async def _interject(self, active: _Active, prefix: list[dict[str, Any]]) -> Mapping[str, Any]:
+        if active.lease.kind != "chat":
+            return _fault("schema", "not_applied", "background turn cannot consume user input")
+        registered = []
+        for item in prefix:
+            envelope = self._users.get(item["binding"])
+            if envelope is None or envelope.event.event_id != item["message_id"]:
+                break
+            registered.append(envelope)
+        batch, message = prepare_interjection_batch(self.agent.context, tuple(registered))
+        if message is None:
+            return _ok(acknowledged_prefix=0)
+        memory = self.executor.memory.current
+        ctx = active.context
+        # A cancelled caller cannot leave an applied append without its prefix
+        # acknowledgement. FF keeps the effect outstanding until this settles.
+        async def commit() -> bool:
+            try:
+                await memory.append_interjection(ctx.turn_id, message)
+            except Exception:
+                if not memory.contains_l1_message(ctx.turn_id, message.message_id):
+                    return False
+            for item, envelope in zip(prefix, batch):
+                self._users.pop(item["binding"])
+                source = envelope.opening_delivery_binding
+                binding = ctx.delivery_binding
+                if source is not None and binding is not None:
+                    self.agent.context.core_event_bus.emit(TURN_INPUT_ADMITTED, {"turn_id": ctx.turn_id,
+                        "endpoint_id": source.endpoint.endpoint_id, "request_id": source.response_handle.reply_target.get("request_id", ""),
+                        "reply_endpoint_id": binding.endpoint.endpoint_id,
+                        "reply_request_id": binding.response_handle.reply_target.get("request_id", ""), "scope_key": binding.control_scope_key})
+            for envelope in batch:
+                await _acknowledge_cross_scope_interjection_async(context=self.agent.context, envelope=envelope, continuation=ctx)
+            return True
+        task = asyncio.create_task(commit())
+        try:
+            committed = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            committed = await asyncio.shield(task)
+        return _ok(acknowledged_prefix=len(batch) if committed else 0)
+
+    async def _close(self, turn: str, active: _Active | None, exit_kind: str, reason: str) -> Mapping[str, Any]:
+        memory = self.executor.memory.current
+        if active is None:
+            if memory.active_l1_turn(turn) is not None:
+                return {"status": "close", "memory": "unconfirmed", "checkpoint": "not_attempted",
+                        "diagnostic": {"kind": "stale", "diagnostic": "close has no matching business context"}}
+            return {"status": "close", "memory": "closed", "checkpoint": "not_attempted", "diagnostic": None}
+        ctx = active.context
+        self._abandon_draft()
+        if exit_kind != "completed":
+            try:
+                await self._finish_preview(ctx, "interrupted" if exit_kind == "interrupted" else str(LLMFinishReason.ERROR))
+            except Exception as error:
+                self.agent.state.diagnostics.append({"kind": "native.preview.close_failed", "error": exception_report(error)})
+        try:
+            live = memory.active_l1_turn(turn)
+            if live is not None:
+                if exit_kind == "completed":
+                    memory.settle_l1_turn(turn)
+                elif exit_kind == "aborted":
+                    memory.abort_l1_turn(turn, reason=reason, context_messages=completed_tool_contexts(ctx, live))
+                else:
+                    memory.interrupt_l1_turn(turn, reason=reason, context_messages=completed_tool_contexts(ctx, live))
+        except Exception as error:
+            if memory.active_l1_turn(turn) is not None:
+                return {"status": "close", "memory": "pending", "checkpoint": "not_attempted",
+                        "diagnostic": {"kind": "closure_pending", "diagnostic": exception_report(error)}}
+            self.agent.state.diagnostics.append({"kind": "native.close.after_commit", "error": exception_report(error)})
+        diagnostic = None
+        point = "not_attempted"
+        try:
+            self.executor.llm.current.end_prompt_cache_turn(turn)
+        except Exception as error:
+            self.agent.state.diagnostics.append({"kind": "native.llm.close_failed", "error": exception_report(error)})
+        if exit_kind == "completed" and not self.transient:
+            try:
+                memory.tick_heat()
+                self.executor._reap_expired_artifacts()
+                if self.on_settled is not None:
+                    await self.on_settled(ctx)
+            except Exception as error:
+                self.agent.state.diagnostics.append({"kind": "native.turn.settled_effect_failed", "error": exception_report(error)})
+        try:
+            if not self.transient:
+                history = self.agent.context.require_port(RESIDENT_HISTORY)
+                history.finish_partial_stream(turn)
+                point = _point(await history.checkpoint_async("close_turn", rebase=True))
+        except Exception as error:
+            point = "unconfirmed"
+            diagnostic = {"kind": "transport", "diagnostic": exception_report(error)}
+        finally:
+            try:
+                execution = self.agent.context.execution_runtime
+                if execution.result_snapshots is not None:
+                    execution.result_snapshots.finish_turn(turn)
+                execution.execution_sessions.clear_visible_results(turn)
+                self.agent.guard_host.guard.clear(turn)
+            except Exception as error:
+                self.agent.state.diagnostics.append({"kind": "native.turn.cleanup_failed", "error": exception_report(error)})
+                if diagnostic is None:
+                    diagnostic = {"kind": "transport", "diagnostic": exception_report(error)}
+            finally:
+                if active.started:
+                    self.agent.context.core_event_bus.emit(TURN_END, {**self._event_fields(ctx),
+                        "status": "success" if exit_kind == "completed" else "interrupted" if exit_kind == "interrupted" else "failed"})
+                if active.lease.kind == "chat" and ctx.delivery_binding is not None:
+                    output = self.executor._agent_output_port()
+                    if output is not None:
+                        try:
+                            await self.executor._call_output_port_async(output.queue_status, ctx.delivery_binding,
+                                "working_stop", payload={"typing_owner": f"turn:{turn}"})
+                        except Exception as error:
+                            self.agent.state.diagnostics.append({"kind": "native.typing.close_failed", "error": exception_report(error)})
+                self._active = None
+                self._batch = None
+                self._texts.clear()
+        return {"status": "close", "memory": "closed", "checkpoint": point, "diagnostic": diagnostic}

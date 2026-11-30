@@ -253,8 +253,8 @@ void test_ordinary_chain_and_handles() {
     Sink<Terminal<Generate>> generate_sink;
     CHECK(session->submit(generate_effect(generate_sink)) == Enqueue::queued);
     auto drafted = generate_sink.next();
-    CHECK(drafted && std::holds_alternative<DraftRef>(*drafted));
-    DraftRef const draft = drafted ? std::get<DraftRef>(*drafted) : DraftRef{0};
+    CHECK(drafted && (std::holds_alternative<Generate::Result>(*drafted) && std::holds_alternative<DraftRef>(std::get<Generate::Result>(*drafted))));
+    DraftRef const draft = drafted ? std::get<DraftRef>(std::get<Generate::Result>(*drafted)) : DraftRef{0};
     CHECK(draft.value != 0);
 
     Sink<Terminal<Accept>> accept_sink;
@@ -307,8 +307,8 @@ void test_continuing_text_is_presented_once() {
     Sink<Terminal<Generate>> generate_sink;
     CHECK(session->submit(generate_effect(generate_sink)) == Enqueue::queued);
     auto drafted = generate_sink.next();
-    CHECK(drafted && std::holds_alternative<DraftRef>(*drafted));
-    DraftRef const draft = drafted ? std::get<DraftRef>(*drafted) : DraftRef{0};
+    CHECK(drafted && (std::holds_alternative<Generate::Result>(*drafted) && std::holds_alternative<DraftRef>(std::get<Generate::Result>(*drafted))));
+    DraftRef const draft = drafted ? std::get<DraftRef>(std::get<Generate::Result>(*drafted)) : DraftRef{0};
 
     Sink<Terminal<Accept>> accept_sink;
     CHECK(session->submit(accept_effect(accept_sink, draft)) == Enqueue::queued);

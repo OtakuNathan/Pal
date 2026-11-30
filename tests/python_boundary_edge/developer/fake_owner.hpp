@@ -27,7 +27,7 @@ public:
     Point seal_point{Persistence::saved};
     OutboxAccepted outbox{"reply:1"};
     int presents = 0;
-    std::variant<Prepared, NeedsCompaction> preflight_result{Prepared{}};
+    Preflight::Result preflight_result{Prepared{}};
     std::variant<Batch, Answer> accept_result{Batch{BatchRef{7}, std::vector<CallId>{CallId{"call:1"}}, std::monostate{}}};
     bool invoke_tool_ok = true;
     CloseReceipt close_receipt{MemoryClosed{}, ClosePoint::saved, std::nullopt};
@@ -112,7 +112,7 @@ public:
         return open_point;
     }
 
-    std::variant<Prepared, NeedsCompaction> preflight(Preflight const&, Ticket const&) override {
+    Preflight::Result preflight(Preflight const&, Ticket const&) override {
         note("preflight");
         return preflight_result;
     }
@@ -122,7 +122,7 @@ public:
         return Merged{input.prefix.size()};
     }
 
-    DraftRef generate(Generate const&, Ticket const&) override {
+    Generate::Result generate(Generate const&, Ticket const&) override {
         note("generate");
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -149,7 +149,7 @@ public:
         return seal_point;
     }
 
-    OutboxAccepted reply(Reply const&, Ticket const&) override {
+    Reply::Result reply(Reply const&, Ticket const&) override {
         note("reply");
         return outbox;
     }
