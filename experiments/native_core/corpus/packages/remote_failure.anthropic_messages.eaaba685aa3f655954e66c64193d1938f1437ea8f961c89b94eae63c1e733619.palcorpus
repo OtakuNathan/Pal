@@ -1,0 +1,12 @@
+#pal-native-corpus/1	{"format":1,"script":"remote_failure","wire":"anthropic_messages","streams":["ingress","tool_schemas","provider_frames","tool_responses","transport_responses","schedule"]}
+ingress	{"message_id":"msg:1","text":"Say hello.","binding":"binding:1"}
+tool_schemas	{"name":"note_read","description":"Read one stored note by name.","input_schema":{"type":"object","properties":{"name":{"type":"string","description":"Note name."}},"required":["name"],"additionalProperties":false}}
+tool_schemas	{"name":"note_list","description":"List the stored note names in order.","input_schema":{"type":"object","properties":{},"additionalProperties":false}}
+tool_schemas	{"name":"metric_record","description":"Record one labeled measurement.","input_schema":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"number"}},"required":["label","value"],"additionalProperties":false}}
+provider_frames	{"incarnation":1,"request":1,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0101","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello from the offline replay."}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":5,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":12}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":6,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+transport_responses	{"incarnation":1,"reply_id":"reply:1","outcome":"failed","diagnostic":"offline transport returned 503 for the delivery"}

@@ -1,0 +1,593 @@
+"""Developer test for the fixed-schema native edge session (pal_native_edge.py).
+
+The shared corpus and evidence formats belong to their own modules, so this test uses
+recording stand-ins for those two dependencies and for the production ports. The
+session's own semantics - schema, identity, handle lifetime, fixture correlation, gate
+and fault arming, local outbox versus remote delivery, and the two-stage close - are
+exercised for real.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+EDGE = Path(__file__).resolve().parents[3] / "experiments" / "native_core" / "edge"
+sys.path.insert(0, str(EDGE))
+
+import pal_native_edge as edge  # noqa: E402
+
+CONFIG = {
+    "script": "ordinary",
+    "wire": "openai_completion",
+    "corpus_file": "/nonexistent/slice.palcorpus",
+    "corpus_sha256": "a" * 64,
+    "recovery_root": "/nonexistent/root",
+    "evidence_dir": "/nonexistent/evidence",
+    "capacity": 8,
+    "resume": False,
+}
+
+
+class FakeFixture:
+    def __init__(self, streams):
+        self.streams = {name: list(rows) for name, rows in streams.items()}
+        self.closed = False
+
+    def records(self, stream):
+        return iter(self.streams.get(stream, []))
+
+    def close(self):
+        self.closed = True
+
+
+class FakeWriter:
+    def __init__(self):
+        self.records = []
+        self.finished = False
+        self.aborted = ""
+        self.restart_cut = 0
+        self.fail = False
+
+    def _record(self, lane, payload):
+        if self.fail:
+            raise RuntimeError("writer overflow")
+        self.records.append((lane, payload))
+        return (1, lane, len(self.records))
+
+    def resident(self, fields, causes):
+        return self._record("resident", (fields, causes))
+
+    def history(self, subject, boundary, turns, causes):
+        return self._record("history", (subject, boundary, turns, causes))
+
+    def provider(self, subject, body, prefix, tools, replay, route, causes):
+        return self._record("provider", (subject, body, prefix, tools, replay, route, causes))
+
+    def tool(self, subject, stage, call_id, name, value, causes):
+        return self._record("tool", (subject, stage, call_id, name, value, causes))
+
+    def outbox(self, subject, stage, reply_id, binding, text, causes):
+        return self._record("outbox", (subject, stage, reply_id, binding, text, causes))
+
+    def delivery(self, subject, stage, reply_id, status, causes):
+        return self._record("delivery", (subject, stage, reply_id, status, causes))
+
+    def closure(self, subject, exit_kind, memory, point, fault, extent, fenced, causes):
+        return self._record(
+            "closure", (subject, exit_kind, memory, point, fault, extent, fenced, causes)
+        )
+
+    def seal_restart_cut(self):
+        self.restart_cut += 1
+
+    def finish(self):
+        self.finished = True
+
+    def abort(self) -> None:
+        # The published writer abort takes no prose; the session keeps diagnostics.
+        self.aborted = "aborted"
+
+    def lanes(self):
+        return [lane for lane, _ in self.records]
+
+
+class FakePorts:
+    def __init__(self):
+        self.points = ["saved"]
+        self.memory = "closed"
+        self.reply_seq = 0
+        self.results = []
+        self.deliveries = []
+        self.advice = "prepared"
+        self.accepted = {"kind": "answer", "text": "9"}
+        self.capability_name = "read_file"
+        self.handle = 1
+        self.close_raises = False
+        self.calls: list[str] = []
+        self.presented: list[tuple[str, str]] = []
+
+    def restore(self):
+        pass
+
+    def checkpoint(self, reason):
+        self.calls.append(f"checkpoint:{reason}")
+        return self.points.pop(0) if self.points else "saved"
+
+    def history_snapshot(self):
+        return [{"turn_id": "turn:1"}]
+
+    def begin_turn(self, turn, message_id, text, binding):
+        pass
+
+    def append_interjections(self, turn, prefix):
+        return len(prefix)
+
+    def preflight(self):
+        return self.advice
+
+    def generate(self, turn, round_number, frames):
+        self.handle += 1
+        return {
+            "handle": str(self.handle),
+            "body": ["bytes", "AAAA"],
+            "prefix": [{"kind": "message"}],
+            "tools": [{"name": "read_file"}],
+            "replay": {"round": round_number},
+            "route": {"wire": "openai_completion"},
+        }
+
+    def accept(self, draft, turn, round_number):
+        return dict(self.accepted)
+
+    def abandon(self, draft):
+        pass
+
+    def present_update(self, turn, text):
+        self.presented.append((turn, text))
+
+    def capability(self, turn, call_id):
+        return self.capability_name
+
+    def record_result(self, turn, call_id, name, value, ok):
+        self.results.append((call_id, ok))
+
+    def seal_round(self, turn, round_number):
+        return {"point": self.points.pop(0) if self.points else "saved"}
+
+    def queue_reply(self, turn, text, kind):
+        self.reply_seq += 1
+        return f"outbox:{self.reply_seq}"
+
+    def dispatch_delivery(self, reply_id, response):
+        self.deliveries.append((reply_id, response))
+
+    def close_turn(self, turn, exit_kind, reason):
+        self.calls.append("close_turn")
+        if self.close_raises:
+            raise RuntimeError("settlement failed")
+        return self.memory
+
+    def cancel_generation(self, generation):
+        pass
+
+
+class FakeGates:
+    def __init__(self, allow=True):
+        self.allow = allow
+        self.arrivals = []
+
+    def arrive(self, gate):
+        self.arrivals.append(gate)
+        return self.allow
+
+
+def make_session(streams=None, gates=None, script="ordinary"):
+    config = dict(CONFIG)
+    config["script"] = script
+    parsed = edge.parse_config(config)
+    fixture = FakeFixture(streams or {})
+    writer = FakeWriter()
+    ports = FakePorts()
+    session = edge.Session(
+        config=parsed,
+        fixtures=fixture,
+        writer=writer,
+        ports=ports,
+        gates=gates or FakeGates(),
+    )
+    session._frame_cursor = fixture.records("provider_frames")
+    session._tool_cursor = fixture.records("tool_responses")
+    return session, ports, writer, fixture
+
+
+def call(session, operation, *values):
+    return json.loads(session.call_json(operation, json.dumps(list(values))))
+
+
+class SchemaTest(unittest.TestCase):
+    def test_config_is_validated_before_services(self):
+        for key, bad in (
+            ("script", "unknown"),
+            ("wire", "unknown"),
+            ("corpus_sha256", "A" * 64),
+            ("capacity", 0),
+        ):
+            config = dict(CONFIG)
+            config[key] = bad
+            with self.assertRaises(edge.SessionFault):
+                edge.parse_config(config)
+
+    def test_operation_schema_is_closed(self):
+        edge._validate_schema()
+        self.assertEqual(set(edge.SCHEMA), {name for name in edge.SCHEMA})
+        session, _, _, _ = make_session()
+        result = call(session, "unknown_op", 1)
+        self.assertEqual(result["status"], "fault")
+        self.assertEqual(result["kind"], "schema")
+        truncated = json.loads(session.call_json("open", json.dumps(["turn:1"])))
+        self.assertEqual(truncated["kind"], "schema")
+
+    def test_bad_identity_and_cancelled_generation_are_refused(self):
+        session, ports, _, _ = make_session()
+        bad = call(session, "preflight", "turn:1", 0, 1)
+        self.assertEqual(bad["kind"], "stale")
+        session.cancel_generation(3)
+        cancelled = call(session, "preflight", "turn:1", 3, 1)
+        self.assertEqual(cancelled["kind"], "cancelled")
+        self.assertEqual(cancelled["extent"], "not_applied")
+
+    def test_expired_handles_never_advance_l1(self):
+        session, _, _, _ = make_session()
+        result = call(session, "accept", "turn:1", 1, 1, 1, "404")
+        self.assertEqual(result["kind"], "stale")
+        invoked = call(session, "invoke", "turn:1", 1, 1, 1, "404", "call:1")
+        self.assertEqual(invoked["kind"], "stale")
+        replied = call(session, "reply", "turn:1", 1, 1, 1, "404", "terminal")
+        self.assertEqual(replied["kind"], "stale")
+
+
+class FlowTest(unittest.TestCase):
+    def test_open_interject_and_round(self):
+        session, ports, writer, _ = make_session()
+        opened = call(session, "open", "turn:1", 1, 1, "msg:1", "hello", "binding:1")
+        self.assertEqual(opened, {"status": "ok", "point": "saved"})
+        merged = call(
+            session,
+            "interject",
+            "turn:1",
+            1,
+            2,
+            [{"message_id": "msg:2", "text": "and", "binding": "binding:1"}],
+        )
+        self.assertEqual(merged["acknowledged_prefix"], 1)
+        empty = call(session, "interject", "turn:1", 1, 3, [])
+        self.assertEqual(empty["kind"], "schema")
+        self.assertIn("history", writer.lanes())
+
+    def test_generate_requires_fixture_frames_and_records_provider_evidence(self):
+        streams = {
+            "provider_frames": [
+                {"incarnation": 1, "request": 1, "frame": 1, "payload": {"a": 1}, "last": True}
+            ]
+        }
+        session, _, writer, _ = make_session(streams)
+        drafted = call(session, "generate", "turn:1", 1, 1, 1)
+        self.assertEqual(drafted["status"], "ok")
+        self.assertTrue(drafted["draft"].isdigit())
+        provider = [r for r in writer.records if r[0] == "provider"]
+        self.assertEqual(len(provider), 1)
+        payload = provider[0][1]
+        self.assertEqual(len(payload), 7)  # subject, body, prefix, tools, replay, route, causes
+
+    def test_provider_frame_ordinal_must_match_the_actual_send(self):
+        streams = {
+            "provider_frames": [
+                {"incarnation": 1, "request": 2, "frame": 1, "payload": {}, "last": True}
+            ]
+        }
+        session, _, _, _ = make_session(streams)
+        missing = call(session, "generate", "turn:1", 1, 1, 1)
+        self.assertEqual(missing["kind"], "schema")
+
+    def test_tool_response_correlation_is_exact(self):
+        streams = {
+            "provider_frames": [
+                {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+            ],
+            "tool_responses": [
+                {"incarnation": 1, "call_id": "call:9", "outcome": "return", "value": {"ok": 1}}
+            ],
+        }
+        session, ports, writer, _ = make_session(streams)
+        ports.accepted = {"kind": "batch", "handle": "100", "calls": ["call:1"], "mid_text": None}
+        drafted = call(session, "generate", "turn:1", 1, 1, 1)
+        accepted = call(session, "accept", "turn:1", 1, 1, 1, drafted["draft"])
+        self.assertEqual(accepted["kind"], "batch")
+        self.assertEqual(accepted["calls"], ["call:1"])
+        invoked = call(session, "invoke", "turn:1", 1, 1, 1, "100", "call:1")
+        self.assertEqual(invoked["kind"], "schema")
+        self.assertEqual(ports.results, [])
+
+    def test_definite_tool_error_is_a_real_paired_result(self):
+        streams = {
+            "provider_frames": [
+                {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+            ],
+            "tool_responses": [
+                {
+                    "incarnation": 1,
+                    "call_id": "call:1",
+                    "outcome": "error",
+                    "error_code": "denied",
+                    "message": "not allowed",
+                }
+            ],
+        }
+        session, ports, writer, _ = make_session(streams)
+        ports.accepted = {"kind": "batch", "handle": "100", "calls": ["call:1"], "mid_text": None}
+        drafted = call(session, "generate", "turn:1", 1, 1, 1)
+        call(session, "accept", "turn:1", 1, 1, 1, drafted["draft"])
+        result = call(session, "invoke", "turn:1", 1, 1, 1, "100", "call:1")
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse(result["tool_ok"])
+        self.assertEqual(ports.results, [("call:1", False)])
+        self.assertIn("tool", writer.lanes())
+
+    def test_revoked_capability_never_runs_the_body(self):
+        streams = {
+            "provider_frames": [
+                {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+            ],
+            "tool_responses": [
+                {"incarnation": 1, "call_id": "call:1", "outcome": "return", "value": {}}
+            ],
+        }
+        session, ports, writer, _ = make_session(streams)
+        ports.accepted = {"kind": "batch", "handle": "100", "calls": ["call:1"], "mid_text": None}
+        ports.capability_name = ""
+        drafted = call(session, "generate", "turn:1", 1, 1, 1)
+        call(session, "accept", "turn:1", 1, 1, 1, drafted["draft"])
+        revoked = call(session, "invoke", "turn:1", 1, 1, 1, "100", "call:1")
+        self.assertEqual(revoked["kind"], "revoked")
+        self.assertEqual(revoked["extent"], "not_applied")
+        self.assertEqual(ports.results, [])
+
+    def test_continuing_text_is_presented_once_and_is_not_an_answer(self):
+        streams = {
+            "provider_frames": [
+                {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+            ]
+        }
+        session, ports, writer, _ = make_session(streams)
+        ports.accepted = {
+            "kind": "batch",
+            "handle": "100",
+            "calls": ["call:1"],
+            "mid_text": "200",
+        }
+        drafted = call(session, "generate", "turn:1", 1, 1, 1)
+        accepted = call(session, "accept", "turn:1", 1, 2, 1, drafted["draft"])
+        self.assertEqual(accepted["mid_text"], "200")
+
+        presented = call(session, "present_update", "turn:1", 1, 3, 1, accepted["mid_text"])
+        self.assertEqual(presented, {"status": "ok", "presented": True})
+        self.assertEqual(ports.presented, [("turn:1", "200")])
+
+        # Presented once: the reference is consumed and never re-presented.
+        again = call(session, "present_update", "turn:1", 1, 4, 1, accepted["mid_text"])
+        self.assertEqual(again["kind"], "stale")
+        # Continuing text is not a terminal answer reference.
+        wrong_kind = call(session, "reply", "turn:1", 1, 5, 1, accepted["mid_text"], "terminal")
+        self.assertEqual(wrong_kind["kind"], "stale")
+
+        # A non-terminal reply attempt writes no outbox/delivery record and takes no
+        # fixture reply slot, so a later terminal reply still binds reply:1.
+        refused = call(session, "reply", "turn:1", 1, 6, 1, accepted["batch"], "mid_text")
+        self.assertEqual(refused["kind"], "stale")
+        self.assertEqual([lane for lane in writer.lanes() if lane in ("outbox", "delivery")], [])
+        self.assertEqual(session._reply_seq, 0)
+        session._register("300", 1, "terminal")
+        terminal = call(session, "reply", "turn:1", 1, 7, 1, "300", "terminal")
+        self.assertEqual(terminal["status"], "ok")
+        self.assertIn("outbox", writer.lanes())
+
+    def test_local_acceptance_is_not_remote_delivery(self):
+        streams = {
+            "transport_responses": [
+                {
+                    "incarnation": 1,
+                    "reply_id": "reply:1",
+                    "outcome": "failed",
+                    "diagnostic": "socket closed",
+                }
+            ]
+        }
+        session, ports, writer, _ = make_session(streams)
+        accepted_text = "1"
+        session._register(accepted_text, 1)
+        result = call(session, "reply", "turn:1", 1, 1, 1, accepted_text, "terminal")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["reply_id"], "outbox:1")
+        stages = [r[1][1] for r in writer.records if r[0] == "outbox"]
+        self.assertEqual(stages, ["accepted"])
+        self.assertEqual(ports.deliveries[0][1]["stage"], "failed")
+
+
+class GateAndFaultTest(unittest.TestCase):
+    def test_scheduled_gate_stimulus_must_match_the_selected_replay(self):
+        streams = {
+            "schedule": [
+                {
+                    "incarnation": 1,
+                    "boundary": "model_stream_open",
+                    "occurrence": 1,
+                    "stimulus": "restart",
+                    "fault": None,
+                }
+            ]
+        }
+        session, _, _, _ = make_session(streams, script="ordinary")
+        refused = call(session, "generate", "turn:1", 1, 1, 1)
+        self.assertEqual(refused["kind"], "schema")
+
+    def test_gate_release_and_stop_are_observed(self):
+        streams = {
+            "schedule": [
+                {
+                    "incarnation": 1,
+                    "boundary": "model_stream_open",
+                    "occurrence": 1,
+                    "stimulus": "ordinary",
+                    "fault": None,
+                }
+            ],
+            "provider_frames": [
+                {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+            ],
+        }
+        gates = FakeGates()
+        session, _, _, _ = make_session(streams, gates=gates)
+        opened = call(session, "generate", "turn:1", 1, 1, 1)
+        self.assertEqual(opened["status"], "ok")
+        self.assertEqual(gates.arrivals, ["model_stream_open"])
+
+    def test_stopped_gate_aborts_the_operation(self):
+        streams = {
+            "schedule": [
+                {
+                    "incarnation": 1,
+                    "boundary": "model_stream_open",
+                    "occurrence": 1,
+                    "stimulus": "ordinary",
+                    "fault": None,
+                }
+            ]
+        }
+        session, _, _, _ = make_session(streams, gates=FakeGates(allow=False))
+        with self.assertRaises(edge.SessionStop):
+            session.call_json(
+                "generate", json.dumps(["turn:1", 1, 1, 1])
+            )
+
+    def test_armed_fault_fires_once_at_its_site(self):
+        streams = {
+            "schedule": [
+                {
+                    "incarnation": 1,
+                    "boundary": "first_tool_in_flight",
+                    "occurrence": 1,
+                    "stimulus": "revoked_tool",
+                    "fault": "revoked",
+                    "site": "authority_check",
+                    "visit": 1,
+                }
+            ],
+            "provider_frames": [
+                {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+            ],
+            "tool_responses": [
+                {"incarnation": 1, "call_id": "call:1", "outcome": "return", "value": {}},
+                {"incarnation": 1, "call_id": "call:2", "outcome": "return", "value": {}},
+            ],
+        }
+        session, ports, _, _ = make_session(streams, script="revoked_tool")
+        ports.accepted = {
+            "kind": "batch",
+            "handle": "100",
+            "calls": ["call:1", "call:2"],
+            "mid_text": None,
+        }
+        drafted = call(session, "generate", "turn:1", 1, 1, 1)
+        call(session, "accept", "turn:1", 1, 1, 1, drafted["draft"])
+        first = call(session, "invoke", "turn:1", 1, 1, 1, "100", "call:1")
+        self.assertEqual(first["kind"], "revoked")
+        # A revoked call was never issued, so it is still the batch's next call and
+        # no later call may jump the queue.
+        out_of_order = call(session, "invoke", "turn:1", 1, 1, 2, "100", "call:2")
+        self.assertEqual(out_of_order["kind"], "stale")
+        retried = call(session, "invoke", "turn:1", 1, 1, 3, "100", "call:1")
+        self.assertEqual(retried["status"], "ok")
+        self.assertTrue(retried["tool_ok"])
+        second = call(session, "invoke", "turn:1", 1, 1, 4, "100", "call:2")
+        self.assertEqual(second["status"], "ok")
+        self.assertEqual(ports.results, [("call:1", True), ("call:2", True)])
+
+
+class CloseTest(unittest.TestCase):
+    def test_close_reports_both_stages_independently(self):
+        session, ports, writer, _ = make_session()
+        ports.memory = "pending"
+        receipt = call(session, "close_turn", "turn:1", 1, 2, "interrupted", "stop")
+        self.assertEqual(receipt["memory"], "pending")
+        # A skipped save on a failed close is not_attempted, never degraded.
+        self.assertEqual(receipt["checkpoint"], "not_attempted")
+        closure = [r[1] for r in writer.records if r[0] == "closure"][0]
+        self.assertEqual(closure[1], "interrupted")
+        self.assertEqual(closure[2], "pending")
+        self.assertEqual(closure[3], "not_attempted")
+
+    def test_clean_close_saves_a_point(self):
+        session, ports, _, _ = make_session()
+        ports.points = ["saved"]
+        receipt = call(session, "close_turn", "turn:1", 1, 2, "completed", "done")
+        self.assertEqual(receipt["memory"], "closed")
+        self.assertEqual(receipt["checkpoint"], "saved")
+
+    def test_unobserved_close_checkpoint_is_unconfirmed_with_diagnostic(self):
+        session, ports, _, _ = make_session()
+        ports.points = ["unconfirmed"]
+        receipt = call(session, "close_turn", "turn:1", 1, 2, "completed", "done")
+        self.assertEqual(receipt["memory"], "closed")
+        self.assertEqual(receipt["checkpoint"], "unconfirmed")
+        self.assertEqual(receipt["diagnostic"]["kind"], "transport")
+
+    def test_failed_settlement_reports_a_skipped_save(self):
+        session, ports, writer, _ = make_session()
+        ports.close_raises = True
+        receipt = call(session, "close_turn", "turn:1", 1, 2, "completed", "done")
+        # The settlement is unobserved, but no save was attempted at all.
+        self.assertEqual((receipt["memory"], receipt["checkpoint"]), ("unconfirmed", "not_attempted"))
+        self.assertNotIn("checkpoint:close_turn", ports.calls)
+        closure = [r[1] for r in writer.records if r[0] == "closure"][0]
+        self.assertEqual((closure[2], closure[3], closure[5]),
+                         ("unconfirmed", "not_attempted", "uncertain"))
+
+    def test_armed_memory_close_fault_is_never_a_false_success(self):
+        streams = {
+            "schedule": [
+                {
+                    "incarnation": 1,
+                    "boundary": "accepted_round_saved",
+                    "occurrence": 1,
+                    "stimulus": "transport_loss",
+                    "fault": "closure_pending",
+                    "site": "memory_close",
+                    "visit": 1,
+                }
+            ]
+        }
+        session, _ports, writer, _ = make_session(streams, script="transport_loss")
+        call(session, "seal_round", "turn:1", 1, 1, 1)
+        receipt = call(session, "close_turn", "turn:1", 1, 2, "completed", "done")
+        # A known-unclosed close, not a confirmed close.
+        self.assertEqual(receipt["memory"], "pending")
+        self.assertEqual(receipt["checkpoint"], "not_attempted")
+        self.assertEqual(receipt["diagnostic"]["kind"], "closure_pending")
+        closure = [r[1] for r in writer.records if r[0] == "closure"][0]
+        self.assertEqual((closure[4], closure[5]), ("closure_pending", "not_applied"))
+
+    def test_writer_failure_cannot_finalize_evidence(self):
+        session, _, writer, _ = make_session()
+        writer.fail = True
+        call(session, "open", "turn:1", 1, 1, "msg:1", "hello", "binding:1")
+        with self.assertRaises(edge.SessionFault):
+            session.finish()
+        self.assertTrue(writer.aborted)
+        self.assertFalse(writer.finished)
+
+
+if __name__ == "__main__":
+    unittest.main()

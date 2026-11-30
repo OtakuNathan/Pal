@@ -1,0 +1,460 @@
+#pal-native-corpus/1	{"format":1,"script":"long_history","wire":"anthropic_messages","streams":["ingress","tool_schemas","provider_frames","tool_responses","transport_responses","schedule"]}
+ingress	{"message_id":"msg:1","text":"Work through the incident rounds and report the final tally.","binding":"binding:1"}
+tool_schemas	{"name":"note_read","description":"Read one stored note by name.","input_schema":{"type":"object","properties":{"name":{"type":"string","description":"Note name."}},"required":["name"],"additionalProperties":false}}
+tool_schemas	{"name":"note_list","description":"List the stored note names in order.","input_schema":{"type":"object","properties":{},"additionalProperties":false}}
+tool_schemas	{"name":"metric_record","description":"Record one labeled measurement.","input_schema":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"number"}},"required":["label","value"],"additionalProperties":false}}
+provider_frames	{"incarnation":1,"request":1,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0101","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 1: reading note n1 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_01","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n1\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_02","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-1\",\"value\":1}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":2,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0102","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 2: reading note n2 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_03","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n2\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_04","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-2\",\"value\":2}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":2,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":3,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0103","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 3: reading note n3 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_05","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n3\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_06","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-3\",\"value\":3}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":3,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":4,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0104","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 4: reading note n4 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_07","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n4\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_08","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-4\",\"value\":4}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":4,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":5,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0105","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 5: reading note n5 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_09","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n5\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_10","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-5\",\"value\":5}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":5,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":6,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0106","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 6: reading note n6 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_11","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n6\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_12","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-6\",\"value\":6}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":6,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":7,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0107","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 7: reading note n7 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_13","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n7\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_14","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-7\",\"value\":7}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":7,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":8,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0108","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 8: reading note n8 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_15","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n8\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_16","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-8\",\"value\":8}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":8,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":9,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0109","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 9: reading note n9 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_17","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n9\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_18","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-9\",\"value\":9}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":9,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":10,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0110","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 10: reading note n10 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_19","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n10\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_20","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-10\",\"value\":10}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":10,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":11,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0111","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 11: reading note n11 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_21","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n11\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_22","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-11\",\"value\":11}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":11,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":12,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0112","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 12: reading note n12 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_23","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n12\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_24","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-12\",\"value\":12}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":12,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":13,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0113","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 13: reading note n13 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_25","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n13\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_26","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-13\",\"value\":13}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":13,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":14,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0114","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 14: reading note n14 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_27","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n14\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_28","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-14\",\"value\":14}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":14,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":15,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0115","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 15: reading note n15 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_29","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n15\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_30","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-15\",\"value\":15}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":15,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":16,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0116","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 16: reading note n16 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_31","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n16\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_32","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-16\",\"value\":16}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":16,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":17,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0117","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 17: reading note n17 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_33","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n17\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_34","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-17\",\"value\":17}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":17,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":18,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0118","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 18: reading note n18 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_35","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n18\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_36","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-18\",\"value\":18}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":18,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":19,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0119","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 19: reading note n19 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_37","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n19\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_38","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-19\",\"value\":19}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":19,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":20,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0120","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 20: reading note n20 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_39","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n20\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_40","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-20\",\"value\":20}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":20,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":21,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0121","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 21: reading note n21 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_41","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n21\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_42","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-21\",\"value\":21}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":21,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":22,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0122","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 22: reading note n22 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_43","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n22\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_44","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-22\",\"value\":22}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":22,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":23,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0123","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 23: reading note n23 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_45","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n23\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_46","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-23\",\"value\":23}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":23,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":24,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0124","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 24: reading note n24 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_47","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n24\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_48","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-24\",\"value\":24}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":24,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":25,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0125","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 25: reading note n25 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_49","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n25\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_50","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-25\",\"value\":25}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":25,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":26,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0126","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 26: reading note n26 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_51","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n26\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_52","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-26\",\"value\":26}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":26,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":27,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0127","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 27: reading note n27 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_53","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n27\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_54","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-27\",\"value\":27}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":27,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":28,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0128","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 28: reading note n28 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_55","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n28\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_56","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-28\",\"value\":28}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":28,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":29,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0129","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 29: reading note n29 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_57","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n29\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_58","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-29\",\"value\":29}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":29,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":30,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0130","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 30: reading note n30 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_59","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n30\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_60","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-30\",\"value\":30}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":30,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":31,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0131","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 31: reading note n31 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_61","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n31\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_62","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-31\",\"value\":31}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":31,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":32,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0132","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Round 32: reading note n32 and recording the round metric."}}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":5,"payload":{"kind":"json","value":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_63","name":"note_read","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":6,"payload":{"kind":"json","value":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"n32\"}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":7,"payload":{"kind":"json","value":{"type":"content_block_stop","index":1}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":8,"payload":{"kind":"json","value":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_64","name":"metric_record","input":{}}}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":9,"payload":{"kind":"json","value":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"label\":\"round-32\",\"value\":32}"}}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":10,"payload":{"kind":"json","value":{"type":"content_block_stop","index":2}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":11,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}},"last":false}
+provider_frames	{"incarnation":1,"request":32,"frame":12,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+provider_frames	{"incarnation":1,"request":33,"frame":1,"payload":{"kind":"json","value":{"type":"message_start","message":{"id":"msg_0133","type":"message","role":"assistant","model":"claude-3-5-sonnet","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":41,"output_tokens":1}}}},"last":false}
+provider_frames	{"incarnation":1,"request":33,"frame":2,"payload":{"kind":"json","value":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}},"last":false}
+provider_frames	{"incarnation":1,"request":33,"frame":3,"payload":{"kind":"json","value":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"All 32 rounds are recorded; the final tally is 32."}}},"last":false}
+provider_frames	{"incarnation":1,"request":33,"frame":4,"payload":{"kind":"json","value":{"type":"content_block_stop","index":0}},"last":false}
+provider_frames	{"incarnation":1,"request":33,"frame":5,"payload":{"kind":"json","value":{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":12}}},"last":false}
+provider_frames	{"incarnation":1,"request":33,"frame":6,"payload":{"kind":"json","value":{"type":"message_stop"}},"last":true}
+tool_responses	{"incarnation":1,"call_id":"toolu_01","outcome":"return","value":{"name":"n1","body":"offline note n1"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_02","outcome":"return","value":{"recorded":true,"label":"round-1","value":1}}
+tool_responses	{"incarnation":1,"call_id":"toolu_03","outcome":"return","value":{"name":"n2","body":"offline note n2"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_04","outcome":"return","value":{"recorded":true,"label":"round-2","value":2}}
+tool_responses	{"incarnation":1,"call_id":"toolu_05","outcome":"return","value":{"name":"n3","body":"offline note n3"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_06","outcome":"return","value":{"recorded":true,"label":"round-3","value":3}}
+tool_responses	{"incarnation":1,"call_id":"toolu_07","outcome":"return","value":{"name":"n4","body":"offline note n4"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_08","outcome":"return","value":{"recorded":true,"label":"round-4","value":4}}
+tool_responses	{"incarnation":1,"call_id":"toolu_09","outcome":"return","value":{"name":"n5","body":"offline note n5"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_10","outcome":"return","value":{"recorded":true,"label":"round-5","value":5}}
+tool_responses	{"incarnation":1,"call_id":"toolu_11","outcome":"return","value":{"name":"n6","body":"offline note n6"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_12","outcome":"return","value":{"recorded":true,"label":"round-6","value":6}}
+tool_responses	{"incarnation":1,"call_id":"toolu_13","outcome":"return","value":{"name":"n7","body":"offline note n7"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_14","outcome":"return","value":{"recorded":true,"label":"round-7","value":7}}
+tool_responses	{"incarnation":1,"call_id":"toolu_15","outcome":"return","value":{"name":"n8","body":"offline note n8"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_16","outcome":"return","value":{"recorded":true,"label":"round-8","value":8}}
+tool_responses	{"incarnation":1,"call_id":"toolu_17","outcome":"return","value":{"name":"n9","body":"offline note n9"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_18","outcome":"return","value":{"recorded":true,"label":"round-9","value":9}}
+tool_responses	{"incarnation":1,"call_id":"toolu_19","outcome":"return","value":{"name":"n10","body":"offline note n10"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_20","outcome":"return","value":{"recorded":true,"label":"round-10","value":10}}
+tool_responses	{"incarnation":1,"call_id":"toolu_21","outcome":"return","value":{"name":"n11","body":"offline note n11"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_22","outcome":"return","value":{"recorded":true,"label":"round-11","value":11}}
+tool_responses	{"incarnation":1,"call_id":"toolu_23","outcome":"return","value":{"name":"n12","body":"offline note n12"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_24","outcome":"return","value":{"recorded":true,"label":"round-12","value":12}}
+tool_responses	{"incarnation":1,"call_id":"toolu_25","outcome":"return","value":{"name":"n13","body":"offline note n13"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_26","outcome":"return","value":{"recorded":true,"label":"round-13","value":13}}
+tool_responses	{"incarnation":1,"call_id":"toolu_27","outcome":"return","value":{"name":"n14","body":"offline note n14"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_28","outcome":"return","value":{"recorded":true,"label":"round-14","value":14}}
+tool_responses	{"incarnation":1,"call_id":"toolu_29","outcome":"return","value":{"name":"n15","body":"offline note n15"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_30","outcome":"return","value":{"recorded":true,"label":"round-15","value":15}}
+tool_responses	{"incarnation":1,"call_id":"toolu_31","outcome":"return","value":{"name":"n16","body":"offline note n16"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_32","outcome":"return","value":{"recorded":true,"label":"round-16","value":16}}
+tool_responses	{"incarnation":1,"call_id":"toolu_33","outcome":"return","value":{"name":"n17","body":"offline note n17"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_34","outcome":"return","value":{"recorded":true,"label":"round-17","value":17}}
+tool_responses	{"incarnation":1,"call_id":"toolu_35","outcome":"return","value":{"name":"n18","body":"offline note n18"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_36","outcome":"return","value":{"recorded":true,"label":"round-18","value":18}}
+tool_responses	{"incarnation":1,"call_id":"toolu_37","outcome":"return","value":{"name":"n19","body":"offline note n19"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_38","outcome":"return","value":{"recorded":true,"label":"round-19","value":19}}
+tool_responses	{"incarnation":1,"call_id":"toolu_39","outcome":"return","value":{"name":"n20","body":"offline note n20"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_40","outcome":"return","value":{"recorded":true,"label":"round-20","value":20}}
+tool_responses	{"incarnation":1,"call_id":"toolu_41","outcome":"return","value":{"name":"n21","body":"offline note n21"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_42","outcome":"return","value":{"recorded":true,"label":"round-21","value":21}}
+tool_responses	{"incarnation":1,"call_id":"toolu_43","outcome":"return","value":{"name":"n22","body":"offline note n22"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_44","outcome":"return","value":{"recorded":true,"label":"round-22","value":22}}
+tool_responses	{"incarnation":1,"call_id":"toolu_45","outcome":"return","value":{"name":"n23","body":"offline note n23"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_46","outcome":"return","value":{"recorded":true,"label":"round-23","value":23}}
+tool_responses	{"incarnation":1,"call_id":"toolu_47","outcome":"return","value":{"name":"n24","body":"offline note n24"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_48","outcome":"return","value":{"recorded":true,"label":"round-24","value":24}}
+tool_responses	{"incarnation":1,"call_id":"toolu_49","outcome":"return","value":{"name":"n25","body":"offline note n25"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_50","outcome":"return","value":{"recorded":true,"label":"round-25","value":25}}
+tool_responses	{"incarnation":1,"call_id":"toolu_51","outcome":"return","value":{"name":"n26","body":"offline note n26"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_52","outcome":"return","value":{"recorded":true,"label":"round-26","value":26}}
+tool_responses	{"incarnation":1,"call_id":"toolu_53","outcome":"return","value":{"name":"n27","body":"offline note n27"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_54","outcome":"return","value":{"recorded":true,"label":"round-27","value":27}}
+tool_responses	{"incarnation":1,"call_id":"toolu_55","outcome":"return","value":{"name":"n28","body":"offline note n28"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_56","outcome":"return","value":{"recorded":true,"label":"round-28","value":28}}
+tool_responses	{"incarnation":1,"call_id":"toolu_57","outcome":"return","value":{"name":"n29","body":"offline note n29"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_58","outcome":"return","value":{"recorded":true,"label":"round-29","value":29}}
+tool_responses	{"incarnation":1,"call_id":"toolu_59","outcome":"return","value":{"name":"n30","body":"offline note n30"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_60","outcome":"return","value":{"recorded":true,"label":"round-30","value":30}}
+tool_responses	{"incarnation":1,"call_id":"toolu_61","outcome":"return","value":{"name":"n31","body":"offline note n31"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_62","outcome":"return","value":{"recorded":true,"label":"round-31","value":31}}
+tool_responses	{"incarnation":1,"call_id":"toolu_63","outcome":"return","value":{"name":"n32","body":"offline note n32"}}
+tool_responses	{"incarnation":1,"call_id":"toolu_64","outcome":"return","value":{"recorded":true,"label":"round-32","value":32}}
+transport_responses	{"incarnation":1,"reply_id":"reply:1","outcome":"delivered"}

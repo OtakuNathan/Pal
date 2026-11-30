@@ -1,0 +1,9 @@
+#pal-native-corpus/1	{"format":1,"script":"outbox_rejection","wire":"openai_completion","streams":["ingress","tool_schemas","provider_frames","tool_responses","transport_responses","schedule"]}
+ingress	{"message_id":"msg:1","text":"Say hello.","binding":"binding:1"}
+tool_schemas	{"name":"note_read","description":"Read one stored note by name.","input_schema":{"type":"object","properties":{"name":{"type":"string","description":"Note name."}},"required":["name"],"additionalProperties":false}}
+tool_schemas	{"name":"note_list","description":"List the stored note names in order.","input_schema":{"type":"object","properties":{},"additionalProperties":false}}
+tool_schemas	{"name":"metric_record","description":"Record one labeled measurement.","input_schema":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"number"}},"required":["label","value"],"additionalProperties":false}}
+provider_frames	{"incarnation":1,"request":1,"frame":1,"payload":{"kind":"json","value":{"id":"chatcmpl-1-1","object":"chat.completion.chunk","created":1790000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":2,"payload":{"kind":"json","value":{"id":"chatcmpl-1-1","object":"chat.completion.chunk","created":1790000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Hello from the offline replay."},"finish_reason":null}]}},"last":false}
+provider_frames	{"incarnation":1,"request":1,"frame":3,"payload":{"kind":"json","value":{"id":"chatcmpl-1-1","object":"chat.completion.chunk","created":1790000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}},"last":true}
+schedule	{"incarnation":1,"boundary":"delivery_pending","occurrence":1,"stimulus":"outbox_rejection","fault":"outbox_rejected","site":"outbox_before_accept","visit":1}
