@@ -326,7 +326,7 @@ class ProducedDependencyGateTests(unittest.TestCase):
         for provider in providers:
             self.assertEqual(node.payload["dependency_outputs"][provider.aggregate_id]["candidate_ref"], provider.payload["candidate_ref"])
         workspace = self.workspaces["inventory"]
-        commits = self._git(workspace, "log", "--format=%s", f"{self.base}..HEAD").splitlines()
+        commits = self._git(workspace, "log", "--no-merges", "--format=%s", f"{self.base}..HEAD").splitlines()
         self.assertEqual(sorted(commits), ["implement archive_verify", "implement inventory", "implement manifest_model"])
         self._probe("inventory", 4)
         head = self._git(workspace, "rev-parse", "HEAD")
@@ -353,7 +353,7 @@ class ProducedDependencyGateTests(unittest.TestCase):
         sink = self._node("backup_cli")
         self.assertEqual(set(sink.payload["dependency_outputs"]), {self.node_ids[name] for name in self.graph.nodes if name != self.graph.sink})
         self._probe("backup_cli", 4)
-        commits = self._git(self.workspaces["backup_cli"], "log", "--format=%s", f"{self.base}..HEAD").splitlines()
+        commits = self._git(self.workspaces["backup_cli"], "log", "--no-merges", "--format=%s", f"{self.base}..HEAD").splitlines()
         self.assertEqual(len(commits), len(self.graph.nodes))
         self.assertEqual(len(set(commits)), len(commits))
 

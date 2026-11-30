@@ -89,6 +89,22 @@ REQUIRED_ORCHESTRATION_ROLES = frozenset(role.value for role in OrchestrationRol
 FAMILY_BINDING_SCHEMA_VERSION = "7"
 
 
+def role_endpoint_bindings(value: Mapping[str, Any]) -> dict[str, str | None]:
+    """Project the active participants' pinned endpoints; None means inherit.
+
+    Skipped roles are absent, and a missing pin does not imply a fixed model.
+    """
+    roles = validate_family_binding_payload(value)
+    result: dict[str, str | None] = {}
+    for role, binding in roles.items():
+        if binding["participant"] == "profile":
+            profile = binding["role_profile"]
+            metadata = profile.get("metadata")
+            inherited = metadata.get("preferred_endpoint_id") if isinstance(metadata, Mapping) else None
+            result[role] = str(profile.get("preferred_endpoint_id") or inherited or "").strip() or None
+    return result
+
+
 def family_execution_adapter(value: Any) -> str:
     """Validate the Family-selected backend for the stable DAG access model."""
 

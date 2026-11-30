@@ -46,6 +46,7 @@ from pal.bunshin.paths import inferred_project_name
 from pal.bunshin.replan import compile_architecture_finding_markdown
 from pal.bunshin.role_contracts import (
     family_execution_adapter,
+    role_endpoint_bindings,
     validate_family_binding_payload,
 )
 from pal.bunshin.skeleton import (
@@ -397,6 +398,8 @@ class BunshinWorkflowService:
             frozen_execution_source = self._workflow_snapshot(replacing_workflow_id)
             if frozen_execution_source.payload.get("task_id") != task_id:
                 raise ValueError("execution restart belongs to another Task")
+            if data.get("role_endpoints"):
+                raise ValueError("execution restart reuses the original workflow role endpoints")
             for field in ("scheduled_run_id", "scheduled_task_name", "scheduled_request_fingerprint",
                           "frozen_delivery_binding", "channel_delivery_requested", "discard_output"):
                 if field in frozen_execution_source.payload:
@@ -434,6 +437,10 @@ class BunshinWorkflowService:
             ).to_dict()
         elif data.get("role_overrides") and frozen_execution_source is None:
             family_binding_ref = self.catalog.bind_planned(family_binding_ref, dict(data["role_overrides"]), operation=operation).to_dict()
+        if data.get("role_endpoints") and frozen_execution_source is None:
+            family_binding_ref = self.catalog.bind_role_endpoints(
+                family_binding_ref, dict(data["role_endpoints"]),
+            ).to_dict()
         effective_binding = self.artifacts.read_json(family_binding_ref)
         if workspace.get("managed_git") and execution_mode != "direct":
             raise ValueError("managed Git tasks require direct execution; planned artifact tasks retain their existing workspace adapter")
@@ -557,6 +564,10 @@ class BunshinWorkflowService:
             "task_id": task_id,
             "task_revision_ref": task_revision_ref,
             "family_binding_ref": family_binding_ref,
+            # Original request intent is only used when creating fresh
+            # planning after cancellation. The resolved binding is the sole
+            # endpoint authority for this workflow and execution replacement.
+            **({"role_endpoints": dict(data["role_endpoints"])} if data.get("role_endpoints") and frozen_execution_source is None else {}),
             "operation": operation,
             "execution_mode": execution_mode,
             "memory_policy": memory_policy,
@@ -681,6 +692,7 @@ class BunshinWorkflowService:
             "workflow_name": workflow_name,
             "state": result.snapshot.state,
             "result_recipient": "channel" if channel_delivery_requested else "resident",
+            "role_endpoints": role_endpoint_bindings(effective_binding),
             "request_ref": request_ref.to_dict(),
             "next_action": "manager_outbox_tick",
         }
@@ -721,6 +733,8 @@ class BunshinWorkflowService:
             raise ValueError("cancelled plan has no recoverable task ledger")
         return source.workflow_id, {
             **{name: original.get(name) for name in (*inherited_fields, "research_mode")},
+            **({"role_endpoints": original["role_endpoints"]}
+               if data.get("role_endpoints") is None and original.get("role_endpoints") else {}),
             "requirements_ref": ledger,
             "input_binding_ref": source.payload.get("input_binding_ref") or original.get("input_binding_ref"),
         }
@@ -1879,6 +1893,13 @@ def _validate_start_workflow_shape(data: Mapping[str, Any]) -> None:
     workspace = data.get("workspace")
     if workspace is not None and not isinstance(workspace, Mapping):
         raise ValueError("workflow workspace must be an object")
+    endpoints = data.get("role_endpoints")
+    if endpoints is not None and (
+        not isinstance(endpoints, Mapping)
+        or any(not isinstance(role, str) or not isinstance(endpoint, str) or not endpoint.strip()
+               for role, endpoint in endpoints.items())
+    ):
+        raise ValueError("workflow role_endpoints must be an object mapping roles to non-empty LLM endpoint IDs")
     for field_name in (
         "constraints",
         "approved_evidence",

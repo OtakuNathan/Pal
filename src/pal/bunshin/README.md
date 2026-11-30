@@ -61,6 +61,17 @@ Package layout:
 
 All built-in roles, including Architect, run through the Pal worker and use
 Pal's configured LLM endpoints and tool surface.
+`start_bunshin_workflow.role_endpoints` optionally chooses an enabled LLM
+endpoint for each bound role (`architect`, `reviewer`, `implementation`,
+`verifier`) in planned or direct mode. These choices override the role's
+Profile default in the workflow's immutable FamilyBindingArtifact, without
+editing the catalog or resident model. Unspecified roles keep their Profile
+default (or inherit the active resident endpoint if no default is set).
+Skipped/external roles cannot have endpoint overrides. Replan, role recovery
+and execution replacement consume the existing binding. Start and workflow
+status report bound roles' pinned endpoints; null denotes resident inheritance.
+Fresh planning from a cancelled, unapproved plan reuses its explicit endpoint
+choices unless the caller supplies a new map (an empty map clears them).
 At the Manager boundary, `llm_admission` checks the role's pinned endpoint,
 output budget and endpoint fingerprint before constructing Pal's
 `EncodedTransportRequest`. The host-side `LLMProxy` streams it through
@@ -168,6 +179,18 @@ Owns:
   of the one authored terminal sink
 - Bunshin v3 semantic work-checkpoint policy
 - fresh runtime schema cutover and archive policy
+
+Software dependency assembly merges the complete accepted Candidate commit
+into the consumer's own worktree in dependency order. The producer's
+assignment `base_sha` is a delta-validation boundary, not a dependency
+transport baseline. Replan can preserve different implementation histories
+on top of the same Architecture. Merge ancestry makes replay idempotent;
+legacy cherry-picked predecessors can be reconnected only by a content-neutral
+merge. For compiled path policies, the assembled tree must match the accepted
+products' owned paths, including verifier corpora, without modifying paths
+outside their closure. This comparison starts at the durable consumer
+checkpoint even if a merge has committed before the Manager restarts.
+Conflicts roll back to that checkpoint and retain the existing triage path.
 
 Does not own:
 - a second prompt compiler, turn executor, memory recall implementation, or
@@ -427,6 +450,16 @@ acknowledges each accepted part before settling the event. Failed channel or
 manager acknowledgements preserve the pending event and accepted-part ledger.
 Manager startup reads prompt logging from the Core snapshot; subsequent changes
 arrive through the declared observer. Wakeups use Core's public interface.
+
+The worker's Manager-proxied LLM transport carries an explicit operation
+(`generate`, `input_tokens`, or `compact`). Admission binds it to the same
+authorized endpoint, validates auxiliary-operation schemas independently, and
+rejects absent or unsupported operations before provider submission. Token
+counting never becomes generation; native compaction has its own usage
+receipt and is not counted as a successful logical generation. Full-replay
+official Responses generation stays stateless at the Manager boundary.
+The stream RPC is versioned so an older Manager cannot silently turn a new
+worker's auxiliary request into generation. Upgrade both generations together.
 
 
 ## General background tasks and managed Git

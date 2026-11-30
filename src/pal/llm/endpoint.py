@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -36,6 +37,7 @@ from pal.llm.response_hook_contracts import ProviderResponseHookContext
 from pal.llm.response_blocks import decode_response_blocks, materialize_replay
 from pal.llm.request_hooks import apply_provider_request_hooks
 from pal.llm.shapes.base import EncodedRequest, ShapeDecodeError
+from pal.llm.transport_contracts import LLMTransportAttemptReporter
 from pal.llm.transport import (
     DirectEndpointTransport,
     RequestSubmission,
@@ -50,6 +52,31 @@ from pal.shared import LLMFinishReason
 
 CredentialResolver = Callable[[LLMEndpointSpec], str | None]
 logger = logging.getLogger(__name__)
+
+
+def _log_input_transformations(
+    evidence: WireResponseEvidence, *, endpoint: LLMEndpointSpec,
+    request_id: str, operation: str, status: str, turn_id: str = "",
+    round_index: int | None = None, prefix_diagnostics: dict[str, Any] | None = None,
+) -> None:
+    if evidence.wire_shape != WireShape.OPENAI_RESPONSE:
+        return
+    if endpoint.provider != "openai" and evidence.input_transformations is None:
+        return
+    # Record only the provider's diagnostic fields; never input/output text
+    # or opaque reasoning ciphertext. Empty and unreported are distinct.
+    differences = prefix_diagnostics or {}
+    logger.info("llm_input_transformations %s", json.dumps({
+        "endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
+        "request_id": request_id, "response_id": evidence.provider_generation_id,
+        "operation": operation, "status": status, "turn_id": turn_id,
+        "round_index": round_index, "reasoning_context": evidence.reasoning_context,
+        "input_transformations": evidence.input_transformations,
+        "output_reasoning_ids": evidence.output_reasoning_ids,
+        "prefix_comparison": {key: differences[key] for key in (
+            "change_reason", "prefix_preserved", "first_different_item", "first_different_component"
+        ) if key in differences},
+    }, ensure_ascii=True))
 
 
 @dataclass
@@ -187,8 +214,18 @@ class ShapeEndpointInvoker:
             error = type(exc).__name__
             accepted = False
         finally:
+            reasoning_removed = any(item.get("action") == "removed" and (
+                item.get("type") == "reasoning" or item.get("reason") == "prefix_mismatch"
+            ) for item in evidence.input_transformations or ())
+            _log_input_transformations(evidence, endpoint=binding.spec, request_id=attempt_id,
+                operation="keepalive", status="success" if accepted else "failed",
+                turn_id=anchor.turn_id)
             renewed = self.keepalive.settle(anchor, evidence.usage, started_at=started,
-                accepted=accepted, provider=evidence.actual_provider)
+                accepted=accepted, provider=evidence.actual_provider,
+                rejection_reason="reasoning_removed" if reasoning_removed else "")
+            logger.info("keepalive_settlement endpoint=%s epoch=%s renewed=%s read=%s write=%s reason=%s",
+                binding.spec.endpoint_id, anchor.epoch, renewed, evidence.usage.cached_input_tokens,
+                evidence.usage.cache_write_input_tokens, anchor.stopped or ("renewed" if renewed else "stale_anchor"))
             if renewed:
                 self.prompt_cache.renew_keepalive(anchor.epoch, anchor.scope_key, plan_sequence=anchor.plan_sequence, started_at=started)
             attempt = LLMAttemptResult(attempt_id, binding.spec.endpoint_id, binding.spec.model_id,
@@ -272,6 +309,7 @@ class ShapeEndpointInvoker:
             operation=operation, stream_control=stream_control,
         )
         started = time.monotonic()
+        evidence = WireResponseEvidence(binding.context.wire_shape)
         result: dict[str, Any] = {}
         status, error_type = "failed", ""
         try:
@@ -279,6 +317,7 @@ class ShapeEndpointInvoker:
                       else self.transport.frames(binding.spec, request))
             with contextlib.closing(frames):
                 for frame in frames:
+                    evidence.observe(frame)
                     result = dict(frame.payload)
             if not result or result.get("error"):
                 raise ValueError(f"{operation} returned no successful result")
@@ -289,6 +328,8 @@ class ShapeEndpointInvoker:
             raise
         finally:
             if operation == "compact":
+                _log_input_transformations(evidence, endpoint=binding.spec, request_id=request_id,
+                    operation=operation, status=status)
                 usage = usage_from_mapping(result.get("usage") or None, input_accounting="inclusive_cache", final=True)
                 from pal.llm.cache_wire import protocol_nodes
                 marker_count = sum("prompt_cache_breakpoint" in node for _, node in protocol_nodes(payload))
@@ -297,14 +338,22 @@ class ShapeEndpointInvoker:
                             usage.cached_input_tokens if usage.has("cached_input_tokens") else None,
                             usage.cache_write_input_tokens if usage.has("cache_write_input_tokens") else None,
                             time.monotonic() - started)
-            if self.attempt_sink is not None and operation == "compact":
+            if operation == "compact":
                 raw = result.get("usage") or {}
-                self.attempt_sink(LLMAttemptResult(
+                attempt = LLMAttemptResult(
                     attempt_id=request_id, endpoint_id=binding.spec.endpoint_id,
                     model_id=binding.spec.model_id, provider=binding.spec.provider,
                     status=status, usage=usage_from_mapping(raw or None, input_accounting="inclusive_cache", final=True),
                     elapsed_seconds=time.monotonic() - started, error_type=error_type,
-                ))
+                    provider_generation_id=evidence.provider_generation_id,
+                    returned_model=evidence.returned_model, actual_provider=evidence.actual_provider,
+                    service_tier=evidence.service_tier, operation="compact",
+                )
+                if self.attempt_sink is not None:
+                    self.attempt_sink(attempt)
+                transport = self._transport()
+                if isinstance(transport, LLMTransportAttemptReporter):
+                    transport.report_attempt(endpoint, attempt)
 
     def configure_attempt_sink(self, sink: Callable[[LLMAttemptResult], Any]) -> None:
         self.attempt_sink = sink
@@ -568,11 +617,17 @@ class ShapeEndpointInvoker:
                 reasoning_context=evidence.reasoning_context, wire_sends=wire_sends,
                 first_frame_seconds=first_frame_seconds,
                 prompt_cache_diagnostics=evidence.prompt_cache_diagnostics,
+                input_transformations=evidence.input_transformations,
+                output_reasoning_ids=evidence.output_reasoning_ids,
             )
             first_settlement = self.attempt_sink(attempt) if self.attempt_sink is not None else True
             if first_settlement is False:
                 self.prompt_cache.discard_accounted_attempt(plan, request_id)
             else:
+                _log_input_transformations(evidence, endpoint=endpoint, request_id=request_id,
+                    operation=str(diagnostics.get("operation") or "generate"), status=status,
+                    turn_id=str(diagnostics.get("turn_id") or ""),
+                    round_index=diagnostics.get("round_index"), prefix_diagnostics=diagnostics)
                 if status == "success":
                     self.prompt_cache.record_success(plan, usage,
                         applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids, **diag)
@@ -595,9 +650,9 @@ class ShapeEndpointInvoker:
                     self.prompt_cache.record_attempt(plan, status=status, usage=usage,
                         applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids,
                         error=error_type, **diag)
-                report_attempt = getattr(self._transport(), "report_attempt", None)
-                if callable(report_attempt):
-                    report_attempt(endpoint, attempt)
+                transport = self._transport()
+                if isinstance(transport, LLMTransportAttemptReporter):
+                    transport.report_attempt(endpoint, attempt)
                 else:
                     report_usage = getattr(self._transport(), "report_usage", None)
                     if callable(report_usage):

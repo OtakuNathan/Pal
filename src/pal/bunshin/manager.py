@@ -30,6 +30,7 @@ from pal.bunshin.config import effective_bunshin_runtime_config
 from pal.bunshin.event_delivery import BunshinEventDelivery
 from pal.bunshin.event_contracts import channel_result_requested, terminal_has_user_actions
 from pal.bunshin.ipc import (
+    LLM_TRANSPORT_STREAM_METHOD,
     cleanup_manager_endpoint,
     cleanup_role_gateway_endpoint,
     start_manager_server,
@@ -529,7 +530,7 @@ class BunshinManager:
     ) -> None:
         async def open_stream() -> AsyncGenerator[dict[str, Any], None]:
             method = request.get("method")
-            if method != "llm_transport_stream":
+            if method != LLM_TRANSPORT_STREAM_METHOD:
                 raise ValueError(f"sidecar method is not streamable: {method}")
             params = dict(request.get("params") or {})
             if worker:

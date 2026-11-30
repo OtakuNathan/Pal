@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping
+from uuid import uuid4
 
 from pal.llm.settings_contracts import RuntimeSettingsPort
 from pal.foundation.diagnostics import exception_reason
@@ -27,6 +28,8 @@ class CacheWarmDeadlineNotice:
     prefix_tokens: int
     expires_at: datetime
     estimated: bool = False
+    notice_id: str = ""
+    fallback_reason: str = ""
 
 
 CacheSnapshotProvider = Callable[[], Mapping[str, Any]]
@@ -54,6 +57,7 @@ class CacheWarmDeadlineManager:
     _scheduled_epoch: str = ""
     _scheduled_turn_id: str = ""
     _scheduled_route: ControlRoute | None = None
+    _scheduled_action: str = ""
     _scheduled_deadline_at: datetime | None = None
     _cache_expires_at: datetime | None = None
     _notified_epoch: str = ""
@@ -103,8 +107,19 @@ class CacheWarmDeadlineManager:
         if self.settings().mode != "keep-alive" or self.keepalive_step is None:
             return {}
         state = dict(self.keepalive_snapshot() or {})
-        return state if (state.get("eligible") and state.get("anchor_epoch") == epoch
+        return state if (state.get("eligible") and state.get("decision") in {"keepalive", "compact"}
+                         and state.get("anchor_epoch") == epoch
                          and state.get("turn_id") == turn_id) else {}
+
+    def _fallback_reason(self, notice: CacheWarmDeadlineNotice, *, failed: bool = False) -> str:
+        if self.settings().mode != "keep-alive":
+            return ""
+        state = dict(self.keepalive_snapshot() or {})
+        if state.get("anchor_epoch") == notice.epoch and state.get("turn_id") == notice.turn_id:
+            reason = str(state.get("reason") or "")
+            if reason and reason not in {"keepalive", "compact"}:
+                return reason
+        return "renewal_not_confirmed" if failed else "no_eligible_keepalive_anchor"
 
     def schedule_after_turn_commit(
         self,
@@ -137,7 +152,9 @@ class CacheWarmDeadlineManager:
         lifetime = float(remaining_ttl) if estimated and remaining_ttl is not None else ttl_seconds
         keep = self._keepalive_for(epoch, turn_id)
         lead = settings.lead_seconds
-        if keep and int(keep.get("prefix_tokens") or 0) >= settings.min_prefix_tokens:
+        if not keep or int(keep.get("prefix_tokens") or 0) < settings.min_prefix_tokens:
+            keep = {}
+        if keep:
             ttl_seconds = int(keep["anchor_ttl_seconds"])
             lifetime = float(keep["anchor_remaining_ttl_seconds"])
             lead = min(lead, ttl_seconds // 5)
@@ -147,6 +164,8 @@ class CacheWarmDeadlineManager:
         self._scheduled_epoch = epoch
         self._scheduled_turn_id = str(turn_id or "")
         self._scheduled_route = route
+        self._scheduled_action = str(keep["decision"]) if keep else (
+            "fallback_reminder" if settings.mode == "keep-alive" else "reminder")
         scheduled_at = datetime.now(timezone.utc)
         self._scheduled_deadline_at = scheduled_at + timedelta(
             seconds=delay_seconds
@@ -155,7 +174,7 @@ class CacheWarmDeadlineManager:
         notice = CacheWarmDeadlineNotice(
             route=route, epoch=epoch, turn_id=turn_id, ttl_seconds=ttl_seconds,
             lead_seconds=lead, prefix_tokens=prefix_tokens,
-            expires_at=self._cache_expires_at, estimated=estimated,
+            expires_at=self._cache_expires_at, estimated=estimated, notice_id=uuid4().hex,
         )
 
         async def notify() -> None:
@@ -213,19 +232,25 @@ class CacheWarmDeadlineManager:
             except Exception as exc:
                 self._last_error = exception_reason(exc)
 
-    def ignore(self, epoch: str) -> bool:
+    def ignore(self, epoch: str, notice_id: str = "") -> bool:
         normalized = str(epoch or "").strip()
-        if not normalized or normalized != self._scheduled_epoch:
+        if (not normalized or normalized != self._scheduled_epoch or
+                (notice_id and (self._active_notice is None or self._active_notice.notice_id != notice_id))):
             return False
         self._ignored_epoch = normalized
         self.cancel()
         return True
 
-    def is_estimated_notice(self, epoch: str) -> bool:
+    def is_estimated_notice(self, epoch: str, notice_id: str = "") -> bool:
         notice = self._active_notice
-        return bool(notice and notice.epoch == epoch and notice.estimated)
+        return bool(notice and notice.epoch == epoch and notice.estimated
+                    and (not notice_id or notice.notice_id == notice_id))
 
-    def claim_compaction(self, epoch: str) -> bool:
+    def is_current_notice(self, epoch: str, notice_id: str) -> bool:
+        notice = self._active_notice
+        return bool(notice and notice.epoch == epoch and notice.notice_id == notice_id)
+
+    def claim_compaction(self, epoch: str, notice_id: str = "") -> bool:
         """Atomically consume the currently visible compact reminder."""
 
         normalized = str(epoch or "").strip()
@@ -234,6 +259,7 @@ class CacheWarmDeadlineManager:
             not normalized
             or notice is None
             or notice.epoch != normalized
+            or (notice_id and notice.notice_id != notice_id)
             or self._consumed_epoch == normalized
         ):
             return False
@@ -294,6 +320,8 @@ class CacheWarmDeadlineManager:
             "min_prefix_tokens": settings.min_prefix_tokens,
             "timer_scheduled": scheduled,
             "scheduled_turn_id": self._scheduled_turn_id,
+            "scheduled_action": self._scheduled_action or None,
+            "action_in_flight": bool(self._keepalive_task and not self._keepalive_task.done()),
             "scheduled_epoch": self._scheduled_epoch,
             "scheduled_deadline_at": deadline.isoformat() if deadline else None,
             "cache_expires_at": (
@@ -303,6 +331,7 @@ class CacheWarmDeadlineManager:
             ),
             "seconds_until_notice": remaining,
             "last_notified_epoch": self._notified_epoch,
+            "active_notice_reason": self._active_notice.fallback_reason if self._active_notice else None,
             "ignored_epoch": self._ignored_epoch,
             "consumed_epoch": self._consumed_epoch,
             "last_error": self._last_error,
@@ -337,14 +366,10 @@ class CacheWarmDeadlineManager:
                 return
             keep = self._keepalive_for(notice.epoch, notice.turn_id)
             if keep and int(keep.get("prefix_tokens") or 0) >= settings.min_prefix_tokens:
-                self._keepalive_task = asyncio.create_task(self._run_keepalive(notice, generation, str(keep["decision"])))
+                self._scheduled_action = str(keep["decision"])
+                self._keepalive_task = asyncio.create_task(self._run_keepalive(notice, generation, self._scheduled_action))
                 return
-            if await self.deliver_notice(notice):
-                if generation != self._generation:
-                    await self._expire_active_notice(notice)
-                    return
-                self._notified_epoch = notice.epoch
-                self._active_notice = notice
+            await self._show_notice(replace(notice, fallback_reason=self._fallback_reason(notice)), generation)
         except Exception as exc:
             self._last_error = exception_reason(exc)
 
@@ -362,12 +387,7 @@ class CacheWarmDeadlineManager:
                 if self._keepalive_task is asyncio.current_task():
                     self._keepalive_task = None
                 # A failed probe must not be retried.
-                if await self.deliver_notice(notice):
-                    if generation != self._generation:
-                        await self._expire_active_notice(notice)
-                        return
-                    self._notified_epoch = notice.epoch
-                    self._active_notice = notice
+                await self._show_notice(replace(notice, fallback_reason=self._fallback_reason(notice, failed=True)), generation)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -376,10 +396,24 @@ class CacheWarmDeadlineManager:
             if self._keepalive_task is asyncio.current_task():
                 self._keepalive_task = None
 
+    async def _show_notice(self, notice: CacheWarmDeadlineNotice, generation: int) -> None:
+        if generation != self._generation:
+            return
+        self._scheduled_action = "fallback_reminder" if notice.fallback_reason else "reminder"
+        if await self.deliver_notice(notice):
+            if generation != self._generation:
+                # The old generation owns a distinct card even when the new
+                # policy is operating on the same cache epoch.
+                await self._expire_active_notice(notice)
+                return
+            self._notified_epoch = notice.epoch
+            self._active_notice = notice
+
     def _clear_schedule(self) -> None:
         self._scheduled_epoch = ""
         self._scheduled_turn_id = ""
         self._scheduled_route = None
+        self._scheduled_action = ""
         self._scheduled_deadline_at = None
         self._cache_expires_at = None
 

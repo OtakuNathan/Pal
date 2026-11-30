@@ -132,7 +132,11 @@ Encrypted resident persistence restores that same window. Memory schema 5 reads
 legacy schemas 1–4; the version bump prevents older code from silently discarding
 a replay-only seed. Ordinary requests,
 recompaction, and semantic handoff use the same canonical codec path. Covered
-preamble is not prepended again. Native windows use that codec directly instead
+preamble is not prepended again. Coverage describes the logical compiler
+preamble rather than every leading item echoed by an earlier native window.
+Retiring the fixed date does not cause a second preamble to be inserted;
+previously accepted windows remain unchanged until their generation is
+compacted. Native windows use that codec directly instead
 of the incremental derived projection cache.
 
 Native input budgets use the

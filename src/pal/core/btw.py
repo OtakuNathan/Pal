@@ -21,9 +21,8 @@ from pal.foundation.diagnostics import exception_reason
 from pal.llm.contracts import LLMGenerationResult, LLMPreflightRequest
 from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
-from pal.memory.prompt_context import prompt_date_pin
+from pal.memory.prompt_context import legacy_dated_preamble
 from pal.memory.effort_pin import pinned_think_levels
-from pal.shared.prompt_dates import today_for_timezone
 from pal.shared import EventKind, LLMFinishReason, LLMPreflightStatus, RuntimeStatus, TurnDeliveryBinding
 from pal.shared.ports import PortRegistry
 
@@ -44,6 +43,7 @@ class BtwTurnExecutor(TurnExecutor):
     """Use ordinary generation/tool handling with a temporary history port."""
 
     include_live_execution_context = False
+    borrows_history = True
     failed = False
 
     def build_turn_prompt(self, *args, **kwargs):
@@ -161,8 +161,7 @@ def prepare_btw_services(core: Any, action: ControlAction) -> BtwServices:
             handle_llm_provider_errors=False, executor_type=BtwTurnExecutor,
         )
         runtime.executor._scope_id = turn_id
-        pin = prompt_date_pin(source)
-        runtime.executor.borrowed_prompt_date = pin["date"] if pin else today_for_timezone("UTC")
+        runtime.executor.borrowed_stable_prompt = legacy_dated_preamble(source)
         output_budget = core.resolve_turn_output_budget(preferred_endpoint_id=endpoint_id)
     except BaseException:
         try:

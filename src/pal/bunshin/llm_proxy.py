@@ -62,6 +62,7 @@ class _LLMTransportRequestState:
     endpoint_id: str
     model_id: str
     provider: str
+    operation: str = "generate"
     created_at: float = field(default_factory=time.monotonic)
     provider_started: bool = False
     transport_terminal: bool = False
@@ -191,8 +192,13 @@ class LLMProxy:
             endpoint_id=str(endpoint.endpoint_id),
             model_id=str(endpoint.model_id),
             provider=str(endpoint.provider),
+            operation=request.operation,
         )
         self.requests[request_id] = record
+        store = request.extra_body.get("store", request.payload.get("store"))
+        logging.getLogger(__name__).info("bunshin_llm_transport operation=%s endpoint=%s request=%s run=%s store=%s",
+                    request.operation, record.endpoint_id, request_id, run_id,
+                    store if isinstance(store, bool) else None)
         control = LLMStreamControl()
         try:
             transport = self._endpoint_transport()
@@ -311,6 +317,8 @@ class LLMProxy:
             raise KeyError(f"unknown LLM transport request receipt: {request_id}")
         if not record.transport_terminal:
             raise RuntimeError("LLM usage receipt arrived before transport terminal")
+        if record.operation == "input_tokens":
+            raise ValueError("token counting does not produce a generation usage receipt")
         endpoint_id = str(params.get("endpoint_id") or "").strip()
         if endpoint_id != record.endpoint_id:
             raise PermissionError("LLM usage receipt changed endpoint identity")
@@ -339,6 +347,7 @@ class LLMProxy:
             provider_generation_id=str(params.get("provider_generation_id") or ""),
             returned_model=str(params.get("returned_model") or ""), actual_provider=str(params.get("actual_provider") or ""),
             service_tier=str(params.get("service_tier") or ""),
+            operation=record.operation,
         )
         receipt_payload = {
             "status": attempt.status, "provider_generation_id": attempt.provider_generation_id,
@@ -365,7 +374,7 @@ class LLMProxy:
             raise ValueError("LLM usage receipt changed provider identity")
         if "status" in params:
             self.usage.record_attempt(attempt)
-        if status == "success":
+        if status == "success" and record.operation == "generate":
             self.usage.record_success(
                 endpoint_id=record.endpoint_id, model_id=record.model_id, provider=record.provider,
                 usage=attempt.usage, provider_response_count=provider_response_count,
@@ -439,7 +448,8 @@ class LLMProxy:
             "llm_transport_request_count": len(self.requests),
             "llm_transport_worker_count": len(self.workers),
             "llm_usage_unreported_count": sum(
-                item.transport_terminal and not item.usage_received for item in self.requests.values()
+                item.transport_terminal and not item.usage_received and item.operation != "input_tokens"
+                for item in self.requests.values()
             ),
             "llm_usage": self.usage.snapshot(),
         }

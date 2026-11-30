@@ -213,9 +213,13 @@ public:
         bool const is_user = std::holds_alternative<UserInput>(event);
         auto held = std::make_unique<Event>(std::move(event));
         std::string user_id;
+        // A concurrent duplicate may only observe a transferred identity.
+        // Keep the short identity claim through FF queue admission; if event
+        // capacity rejects it, another producer can still transfer that ID.
+        std::unique_lock<std::mutex> identity_lock;
         if (is_user) {
             user_id = std::get<UserInput>(*held).message_id;
-            std::lock_guard identity_lock(user_identity_mutex_);
+            identity_lock = std::unique_lock(user_identity_mutex_);
             if (user_identities_.contains(user_id)) return Enqueue::duplicate;
             std::size_t queued = queued_users_.load(std::memory_order_acquire);
             for (;;) {
@@ -234,7 +238,7 @@ public:
         for (;;) {
             if (in_flight >= limits_.queued_events) {
                 release_user_quota(is_user);
-                if (is_user) release_user_identity(user_id);
+                if (is_user) user_identities_.erase(user_id);
                 return Enqueue::full;
             }
             if (events_in_flight_.compare_exchange_weak(in_flight, in_flight + 1,
@@ -257,7 +261,7 @@ public:
         if (!accepted) {
             (void)events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
             release_user_quota(is_user);
-            if (is_user) release_user_identity(user_id);
+            if (is_user) user_identities_.erase(user_id);
             return closing_.load(std::memory_order_acquire) ? Enqueue::closed : Enqueue::full;
         }
         return Enqueue::queued;

@@ -21,6 +21,7 @@ from pal.llm.transport_contracts import (
     LLMTransportError,
 )
 from pal.bunshin.ipc import (
+    LLM_TRANSPORT_STREAM_METHOD,
     ROLE_GATEWAY_TOKEN_ENV,
     BunshinManagerClient,
     BunshinRoleGatewayClient,
@@ -81,6 +82,7 @@ class ManagerProxyTransport:
             "endpoint_id": str(endpoint.endpoint_id),
             "endpoint_spec_fingerprint": endpoint_spec_fingerprint(endpoint),
             "wire_shape": request.wire_shape.value,
+            "operation": request.operation,
             "timeout_seconds": float(request.timeout_seconds),
             "stream": bool(request.stream),
             "payload": thaw_json(request.payload),
@@ -252,7 +254,7 @@ def _open_proxy_stream(
 ) -> None:
     if resource.stream is not None:
         raise RuntimeError("manager proxy stream is already open")
-    resource.stream = client.stream_sync("llm_transport_stream", params)
+    resource.stream = client.stream_sync(LLM_TRANSPORT_STREAM_METHOD, params)
 
 
 def _next_proxy_stream_item(resource: _ProxyStreamResource) -> dict[str, Any]:

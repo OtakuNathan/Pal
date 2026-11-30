@@ -466,6 +466,25 @@ class PalLLMNoFallbackTests(unittest.TestCase):
         self.assertEqual(events[1]["phase"], "llm_endpoint_exhausted")
         self.assertEqual(events[1]["reason"], "bad_request")
 
+    def test_item_conflict_does_not_retry_the_same_history(self) -> None:
+        class Invoker:
+            calls = 0
+
+            def invoke(self, endpoint, request, **kwargs):
+                self.calls += 1
+                raise RuntimeError("Error code: 409 - invalid_request_error / item_conflict")
+
+        invoker = Invoker()
+        endpoint = _fake_endpoint("conflict", "gpt-6.2-sol")
+        runtime = LLMRuntime(EndpointResolver(endpoints=(endpoint,)), _MemorySettingsRepository("conflict"),
+                             endpoint_invoker=invoker, endpoint_retry_attempts=3)
+        outcome = runtime._generate_response(request_ir_from_prompt(
+            messages=[{"role": "user", "content": "hi"}], max_output_tokens=64))
+        self.assertEqual(invoker.calls, 1)
+        self.assertEqual(outcome.finish_reason, LLMFinishReason.ERROR)
+        self.assertEqual(outcome.response.message.metadata["failure_kind"], "item_conflict")
+        self.assertIn("409 item_conflict", outcome.text)
+
     def test_generation_timeout_never_switches_endpoint(self) -> None:
         class _BlockingInvoker:
             def __init__(self) -> None:

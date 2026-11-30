@@ -466,14 +466,14 @@ def test_delete_only_provider_delta_still_assembles_and_replays(case):
         assert set(assembled["changed_paths"]) == {"archive_verify.py", str(case.obsolete_test)}
         assert bound.payload["dependency_outputs"][provider.aggregate_id]["candidate_ref"] == provider.payload["candidate_ref"]
         head = case.git(workspace, "rev-parse", "HEAD")
-        assert case.git(workspace, "rev-list", "--count", f"{case.base}..HEAD") == "2"
+        assert case.git(workspace, "rev-list", "--count", "--no-merges", f"{case.base}..HEAD") == "2"
         # Both a crash before publishing bindings and durable replay preserve
         # the one real deletion commit and its immutable assembly checkpoint.
         replay = prepare_node_verification_baseline(original, case.nodes(), artifacts=case.artifacts)
         assert replay["candidate_ref"] == bound.payload["candidate_ref"]
         prepare_node_verification_baseline(bound, case.nodes(), artifacts=case.artifacts)
         assert case.git(workspace, "rev-parse", "HEAD") == head
-        assert case.git(workspace, "rev-list", "--count", f"{case.base}..HEAD") == "2"
+        assert case.git(workspace, "rev-list", "--count", "--no-merges", f"{case.base}..HEAD") == "2"
         assert case.git(workspace, "status", "--porcelain") == ""
         case.probe("archive_verify", "run() == 2")
         await case.process(bound.aggregate_id, "admit_verifier_role")

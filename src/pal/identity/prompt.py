@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 
 from pal.identity.service import IdentityService
 from pal.shared import PromptAssemblyContext, PromptFragment, PromptFragmentProvider
-from pal.shared.prompt_dates import today_for_timezone
 
 
 @dataclass
@@ -61,14 +60,4 @@ class IdentityPromptFragmentProvider(PromptFragmentProvider):
                 priority=11,
                 metadata={"prompt_target": "developer"},
             ))
-        fragments.append(PromptFragment(
-            section="current_date",
-            title="Current Date",
-            content=f"UTC context date: {context.metadata.get('prompt_utc_date') or today_for_timezone('UTC')}",
-            priority=10,
-            metadata={
-                "prompt_target": "developer",
-                "block_id": "current_date",
-            },
-        ))
         return fragments

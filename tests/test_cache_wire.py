@@ -68,6 +68,34 @@ def test_provider_diagnostics_remain_serializable_auxiliary_data():
     assert json.loads(json.dumps(evidence.prompt_cache_diagnostics))["reason"]["code"] == "example"
     assert not evidence.usage.reported
 
+
+def test_responses_input_transformations_are_terminal_and_distinguish_unreported():
+    from pal.llm.response_evidence import WireResponseEvidence
+    from pal.llm.shapes.base import _JSONFrame
+    item = {"id": "rs_fixture", "type": "reasoning", "action": "removed",
+            "reason": "prefix_mismatch", "encrypted_content": "not diagnostic data"}
+    expected = {k: item[k] for k in ("id", "type", "action", "reason")}
+    evidence = WireResponseEvidence(WireShape.OPENAI_RESPONSE)
+    evidence.observe(_JSONFrame(0, {"type": "response.created", "response": {
+        "input_transformations": []}}))
+    assert evidence.input_transformations is None
+    evidence.observe(_JSONFrame(1, {"type": "response.in_progress", "response": {
+        "input_transformations": [item]}}))
+    assert evidence.input_transformations == [expected]
+    evidence.observe(_JSONFrame(2, {"type": "response.completed", "response": {
+        "id": "resp_fixture", "input_transformations": [item],
+        "output": [{"type": "reasoning", "id": "rs_new",
+                    "encrypted_content": "not diagnostic data"}]}}))
+    assert evidence.input_transformations == [expected]
+    assert evidence.output_reasoning_ids == ("rs_new",)
+    assert evidence.provider_generation_id == "resp_fixture"
+    empty = WireResponseEvidence(WireShape.OPENAI_RESPONSE)
+    empty.observe(_JSONFrame(0, {"status": "completed", "output": [], "input_transformations": []}))
+    assert empty.input_transformations == []
+    missing = WireResponseEvidence(WireShape.OPENAI_RESPONSE)
+    missing.observe(_JSONFrame(0, {"status": "completed", "output": []}))
+    assert missing.input_transformations is None
+
 @pytest.mark.parametrize("shape", [WireShape.OPENAI_RESPONSE, WireShape.OPENAI_COMPLETION])
 @pytest.mark.parametrize("provider", ["openai", "openrouter"])
 def test_compact_anchor_is_exact_interior_block_and_remains_next_turn(shape, provider):

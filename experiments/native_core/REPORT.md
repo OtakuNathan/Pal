@@ -23,6 +23,10 @@ services and were not changed. A private `pal run --native-core`/`pal client`
 smoke returned the offline stub response, stopped normally and yielded a
 readable encrypted checkpoint. The actual bootstrap tests also exercised
 `CORE_CONTROL`, background package completion, reset and `/btw`.
+The installed candidate was additionally restarted across Python -> native ->
+Python in the same private runtime directory using the existing `pal client`;
+all three processes exited normally and the final encrypted checkpoint retained
+all three settled turns, in order (`live/check_roundtrip.py`).
 
 ### Initial local performance measurement
 

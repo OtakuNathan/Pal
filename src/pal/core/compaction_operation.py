@@ -13,7 +13,6 @@ from pal.llm.compaction_engine import CompactionClockKind, CompactionRunResult
 from pal.llm.compaction_contracts import CompactionService
 from pal.llm.conversions import tool_definition_ir_from_dict
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
-from pal.memory.prompt_context import prompt_date_pin
 from pal.memory.effort_pin import pinned_think_levels
 from pal.shared.tool_protocol import ToolResultIR
 
@@ -244,9 +243,6 @@ class CompactionOperation:
         def build_compaction_request(endpoint_id, model_id):
             from pal.shared import PromptAssemblyContext
             context = assembly_context or PromptAssemblyContext(metadata={"typed_l1_projection": True})
-            pin = prompt_date_pin(memory_service)
-            if pin is not None:
-                context = replace(context, metadata={**context.metadata, "prompt_utc_date": pin["date"]})
             shell = self._build_canonical_prompt(
                 context,
                 max_output_tokens=max(512, reserved_output_tokens), model_hint=model_id)

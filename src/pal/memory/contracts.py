@@ -337,7 +337,6 @@ class MemoryServicePort(Protocol):
 
     def prepare_l1_prompt_context(self, turn_id: str, stable: list[LLMMessageIR],
         candidates: list[dict[str, Any]], *, boundary: str,
-        date_pin: dict[str, Any] | None = None, today: str = "",
         checklist: dict[str, Any] | None = None,
         settled_turns: Sequence[L1TurnIR] = ()) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR]: ...
 

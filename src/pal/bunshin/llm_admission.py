@@ -8,6 +8,8 @@ from typing import Any
 from pal.bunshin.llm_output_budget import with_role_output_budget
 from pal.bunshin.llm_proxy import LLMProxyError
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
+from pal.llm.context_budget import counting_shape, count_payload
+from pal.llm.model_adapter import supports_native_compaction
 from pal.llm.ir import WireShape
 from pal.llm.models import LLMEndpointModel
 from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
@@ -81,6 +83,37 @@ def _validate_transport_payload_authority(
             )
 
 
+def _validate_auxiliary_operation(endpoint: LLMEndpointSpec, operation: str,
+                                  payload: Mapping[str, Any], extra_body: Mapping[str, Any]) -> None:
+    """Auxiliary requests have an independent schema and no generation fallback."""
+    if operation == "input_tokens":
+        shape = counting_shape(endpoint)
+        if shape is None or extra_body:
+            raise LLMProxyError("endpoint does not support this token-count request")
+        if shape == WireShape.GEMINI_INTERACTIONS:
+            nested = payload.get("generateContentRequest")
+            if (set(payload) != {"generateContentRequest"} or not isinstance(nested, Mapping)
+                    or nested.get("model") != "models/" + endpoint.model_id
+                    or not isinstance(nested.get("contents"), (list, tuple))
+                    or set(nested) - {"model", "contents", "systemInstruction", "tools", "toolConfig"}):
+                raise LLMProxyError("invalid Gemini token-count payload")
+            return
+        _validate_transport_payload_authority(endpoint, payload, extra_body)
+        if count_payload(shape, payload) != dict(payload):
+            raise LLMProxyError("invalid token-count payload")
+        return
+    if operation == "compact":
+        if (not supports_native_compaction(endpoint)
+                or endpoint.capabilities_blob.get("compaction_strategy") == "semantic_checkpoint"):
+            raise LLMProxyError("endpoint does not support native compaction")
+        _validate_transport_payload_authority(endpoint, payload, extra_body)
+        if (set(payload) != {"model", "input"} or not isinstance(payload["input"], (list, tuple))
+                or set(extra_body) - {"prompt_cache_key", "prompt_cache_options"}):
+            raise LLMProxyError("invalid native compact payload")
+        return
+    raise LLMProxyError("unsupported LLM transport operation")
+
+
 def authorize_role_request(
     pack_metadata: Mapping[str, Any],
     params: Mapping[str, Any],
@@ -134,12 +167,26 @@ def authorize_role_request(
     extra_body = params.get("extra_body")
     if not isinstance(payload, Mapping) or not isinstance(extra_body, Mapping):
         raise LLMProxyError("encoded LLM transport payload must be an object")
-    _validate_transport_payload_authority(endpoint, payload, extra_body)
-    if endpoint.wire_shape == WireShape.GEMINI_INTERACTIONS.value:
+    operation = str(params.get("operation") or "")
+    if operation not in {"generate", "input_tokens", "compact"}:
+        raise LLMProxyError("missing or unsupported LLM transport operation")
+    stream = bool(params.get("stream", True))
+    if operation == "generate":
+        _validate_transport_payload_authority(endpoint, payload, extra_body)
+        if counting_shape(endpoint) == WireShape.OPENAI_RESPONSE and "max_output_tokens" not in payload:
+            raise LLMProxyError("Responses generation requires its authorized output budget")
+    else:
+        if stream:
+            raise LLMProxyError("auxiliary LLM operations must not stream")
+        _validate_auxiliary_operation(endpoint, operation, payload, extra_body)
+    if operation == "generate" and (
+        endpoint.wire_shape == WireShape.GEMINI_INTERACTIONS.value
+        or counting_shape(endpoint) == WireShape.OPENAI_RESPONSE
+    ):
         # The broker receives full assignment-local history and owns no accepted parent ID.
         payload = {**payload, "store": False}
         extra_body = {k: v for k, v in extra_body.items() if k != "store"}
     return configured_endpoint, EncodedTransportRequest(
         request_id=request_id, wire_shape=WireShape(str(endpoint.wire_shape)), timeout_seconds=timeout_seconds,
-        payload=dict(payload), extra_body=dict(extra_body), stream=bool(params.get("stream", True)),
+        payload=dict(payload), extra_body=dict(extra_body), stream=stream, operation=operation,
     )

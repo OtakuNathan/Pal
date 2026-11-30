@@ -1971,6 +1971,32 @@ private:
 };
 
 // Concurrent ingress is thread-safe and cannot keep a quiesced session alive.
+void test_concurrent_duplicate_user_transfers_once() {
+    Port port;
+    Recorder recorder;
+    Resident resident{Limits{1, 32, 2}, port, recorder};
+    CHECK(resident.post(Barrier{"hold", true}) == Enqueue::queued);
+    CHECK(wait_until([&] { return resident.snapshot().barriers.contains("hold"); }));
+    std::atomic<bool> start{false};
+    std::atomic<int> queued{0}, duplicate{0}, other{0};
+    std::vector<std::thread> producers;
+    for (int i = 0; i < 8; ++i) {
+        producers.emplace_back([&] {
+            while (!start.load()) std::this_thread::yield();
+            auto result = resident.post(UserInput{"same", "text", "route"});
+            if (result == Enqueue::queued) ++queued;
+            else if (result == Enqueue::duplicate) ++duplicate;
+            else ++other;
+        });
+    }
+    start.store(true);
+    for (auto& producer : producers) producer.join();
+    CHECK(queued == 1 && duplicate == 7 && other == 0);
+    CHECK(wait_until([&] { return resident.snapshot().pending_users == 1; }));
+    CHECK(resident.post(UserInput{"different", "text", "route"}) == Enqueue::full);
+    CHECK(resident.stop_and_join().clean);
+}
+
 void test_concurrent_ingress_during_stop() {
     std::atomic<bool> finished{false};
     std::thread watchdog{[&] {
@@ -2167,6 +2193,7 @@ int main() {
     CASE(test_unconfirmed_close_is_terminal);
     CASE(test_second_turn_advances_generation);
     CASE(test_stop_and_join_is_idempotent);
+    CASE(test_concurrent_duplicate_user_transfers_once);
     CASE(test_concurrent_ingress_during_stop);
     CASE(test_native_timer_one_terminal_per_transfer);
     CASE(test_concurrent_timer_cancel_and_shutdown);

@@ -17,6 +17,8 @@ from pal.bunshin.execution_models import DependencyIntegrationConflict
 from pal.bunshin.execution_graph_facts import _ordered_dependency_closure
 from pal.bunshin.execution_graph_facts import dependency_fingerprint
 from pal.bunshin.execution_values import workspace_content_fingerprint
+from pal.bunshin.skeleton import compiled_module_write_scopes
+from pal.bunshin.workspace_paths import path_scope_matches
 
 
 def prepare_node_dependency_baseline(
@@ -34,6 +36,10 @@ def prepare_node_dependency_baseline(
         raise ValueError(
             "node dependency baseline has no supported bound execution adapter"
         )
+    if adapter == SOFTWARE_GIT_ADAPTER and apply_candidates:
+        # A process can die during Git integration, before publishing the
+        # assembled checkpoint. Restart from the last completed commit.
+        _abort_dependency_integration(workspace)
     if (
         adapter == SOFTWARE_GIT_ADAPTER
         and apply_candidates
@@ -43,7 +49,6 @@ def prepare_node_dependency_baseline(
         declared_base = str(node.payload.get("base_sha") or "")
         if not declared_base:
             raise ValueError("blocked node has no declared Git baseline")
-        _abort_cherry_pick(workspace)
         _git(workspace, "reset", "--hard", declared_base)
         _git(workspace, "clean", "-fd")
     starting_head = (
@@ -51,6 +56,20 @@ def prepare_node_dependency_baseline(
         if adapter == SOFTWARE_GIT_ADAPTER and apply_candidates
         else ""
     )
+    # The durable consumer checkpoint, not the observed HEAD, bounds this
+    # integration. A crash may leave completed but unpublished merge commits.
+    # Their changes must still be checked, and a failed replay must discard
+    # them rather than preserve an unverified intermediate tree.
+    integration_base = starting_head
+    if starting_head:
+        pinned = node.payload.get("candidate_digest")
+        if node.state == "BLOCKED_BY_DEPS" or (node.state == "STALE" and not pinned):
+            pinned = node.payload.get("base_sha")
+        pinned = str(pinned or "")
+        if pinned:
+            if not _git_is_ancestor(workspace, pinned, starting_head):
+                raise ValueError("consumer workspace no longer contains its durable integration baseline")
+            integration_base = pinned
     recorded_applied_digests = _recorded_applied_dependency_digests(
         node,
         workspace=workspace,
@@ -59,8 +78,9 @@ def prepare_node_dependency_baseline(
     accepted_digests: list[str] = []
     output_hashes: dict[str, str] = {}
     dependency_outputs: dict[str, Any] = {}
+    dependencies = _ordered_dependency_closure(node, node_by_id)
     try:
-        for dependency in _ordered_dependency_closure(node, node_by_id):
+        for dependency in dependencies:
             dependency_id = dependency.aggregate_id
             if dependency.state != "ACCEPTED":
                 raise ValueError(f"dependency is not accepted: {dependency_id}")
@@ -68,15 +88,10 @@ def prepare_node_dependency_baseline(
             if not candidate_digest:
                 raise ValueError(f"accepted dependency has no candidate digest: {dependency_id}")
             if adapter == SOFTWARE_GIT_ADAPTER:
-                if apply_candidates and candidate_digest == str(dependency.payload.get("base_sha") or ""):
-                    # Revalidate even on replay: a cached digest cannot excuse
-                    # a missing or changed immutable checkpoint reference.
-                    _validate_unchanged_dependency_candidate(
+                if apply_candidates:
+                    _merge_dependency_candidate(
                         workspace, dependency, consumer=node, artifacts=artifacts,
-                    )
-                elif apply_candidates and recorded_applied_digests.get(dependency_id) != candidate_digest:
-                    _apply_dependency_candidate_delta(
-                        workspace, dependency, consumer=node, artifacts=artifacts,
+                        previously_applied=recorded_applied_digests.get(dependency_id, ""),
                     )
             elif adapter != ARTIFACT_BUNDLE_ADAPTER:
                 raise ValueError(f"unsupported execution adapter: {adapter}")
@@ -89,11 +104,11 @@ def prepare_node_dependency_baseline(
             output_hashes[dependency_id] = hashlib.sha256(
                 json.dumps(dict(dependency.payload.get("output_hashes") or {}), sort_keys=True).encode("utf-8")
             ).hexdigest()
+        if integration_base:
+            _verify_dependency_products(workspace, integration_base, dependencies)
     except BaseException:
-        if starting_head:
-            _abort_cherry_pick(workspace)
-            _git(workspace, "reset", "--hard", starting_head)
-            _git(workspace, "clean", "-fd")
+        if integration_base:
+            _rollback_dependency_integration(workspace, integration_base)
         raise
     base_digest = (
         _git(workspace, "rev-parse", "HEAD").strip()
@@ -119,7 +134,7 @@ def prepare_node_verification_baseline(
     """Assemble accepted dependency products after the producer submits.
 
     Software producers work from contracts in parallel.  The Manager applies
-    accepted dependency deltas only at the checker boundary and publishes a
+    accepted dependency products at the checker boundary and publishes a
     new immutable checkpoint describing the assembled worktree.  The original
     implementation checkpoint remains linked for module-local diff review.
     """
@@ -228,9 +243,7 @@ def prepare_node_verification_baseline(
             child_refs=tuple(child_refs),
         )
     except BaseException:
-        _abort_cherry_pick(workspace)
-        _git(workspace, "reset", "--hard", candidate_digest)
-        _git(workspace, "clean", "-fd")
+        _rollback_dependency_integration(workspace, candidate_digest)
         raise
     result.update(
         {
@@ -246,12 +259,31 @@ def prepare_node_verification_baseline(
     return result
 
 
-def _apply_dependency_candidate_delta(
+def _abort_dependency_integration(workspace: Path) -> None:
+    if _git_ref_exists(workspace, "MERGE_HEAD"):
+        _git(workspace, "merge", "--abort")
+    _abort_cherry_pick(workspace)
+
+
+def _rollback_dependency_integration(workspace: Path, head: str) -> None:
+    _abort_dependency_integration(workspace)
+    _git(workspace, "reset", "--hard", head)
+    _git(workspace, "clean", "-fd")
+
+
+def _merge_commit(workspace: Path, commit: str) -> None:
+    _git(workspace, "-c", "user.name=Pal Bunshin", "-c", "user.email=bunshin@localhost",
+         "-c", "rerere.enabled=false", "-c", "core.hooksPath=/dev/null",
+         "merge", "--no-ff", "--no-edit", "--no-gpg-sign", "--no-autostash", commit)
+
+
+def _merge_dependency_candidate(
     workspace: Path,
     dependency: AggregateSnapshot,
     *,
     consumer: AggregateSnapshot,
     artifacts: ContentAddressedArtifactStore | None,
+    previously_applied: str,
 ) -> None:
     candidate_digest = str(dependency.payload.get("candidate_digest") or "")
     candidate_base = str(dependency.payload.get("base_sha") or "")
@@ -263,58 +295,117 @@ def _apply_dependency_candidate_delta(
         raise ValueError(
             f"accepted dependency Candidate is not based on its declared baseline: {dependency.aggregate_id}"
         )
-    commits = [
-        line.strip()
-        for line in _git(
-            workspace,
-            "rev-list",
-            "--reverse",
-            "--topo-order",
-            candidate_digest,
-            f"^{candidate_base}",
-        ).splitlines()
-        if line.strip()
-    ]
-    if not commits:
+    if candidate_digest == candidate_base:
         _validate_unchanged_dependency_candidate(
             workspace, dependency, consumer=consumer, artifacts=artifacts,
         )
+    if _git_is_ancestor(workspace, candidate_digest, "HEAD"):
         return
-    patch_equivalence = {
-        parts[1]: parts[0]
-        for line in _git(
-            workspace,
-            "cherry",
-            "HEAD",
-            candidate_digest,
-            candidate_base,
-        ).splitlines()
-        if len(parts := line.split()) >= 2 and parts[0] in {"+", "-"}
-    }
-    for commit in commits:
-        if _git_is_ancestor(workspace, commit, "HEAD"):
-            continue
-        if patch_equivalence.get(commit) == "-":
+    # Candidate.base_sha describes the producer's assignment, not the
+    # consumer's history. Merge the complete accepted product, including
+    # implementation retained from earlier architecture generations.
+    head = _git(workspace, "rev-parse", "HEAD").strip()
+    try:
+        _git(workspace, "merge-base", head, candidate_digest)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("accepted dependency has no common Git history with the consumer") from exc
+    try:
+        _merge_commit(workspace, candidate_digest)
+        return
+    except subprocess.CalledProcessError as exc:
+        if not _git_ref_exists(workspace, "MERGE_HEAD"):
+            raise
+        conflict = exc
+    _rollback_dependency_integration(workspace, head)
+    # Legacy consumers may contain an older product as a cherry-picked tree
+    # with different commit identities. Reconnect that history only if Git
+    # can merge the known predecessor without changing *any* tracked bytes.
+    # Never use an ours/theirs strategy to make a real conflict disappear.
+    tree = _git(workspace, "rev-parse", f"{head}^{{tree}}").strip()
+    for predecessor in dict.fromkeys((candidate_base, previously_applied)):
+        if (not predecessor or predecessor == candidate_digest
+                or not _git_is_ancestor(workspace, predecessor, candidate_digest)
+                or _git_is_ancestor(workspace, predecessor, head)):
             continue
         try:
-            _git(workspace, "cherry-pick", commit)
-        except subprocess.CalledProcessError as exc:
-            if _git_ref_exists(workspace, "CHERRY_PICK_HEAD"):
-                raise DependencyIntegrationConflict(
-                    "accepted dependency Candidate conflicts with the current "
-                    f"workspace: {dependency.aggregate_id}"
-                ) from exc
-            raise
+            _merge_commit(workspace, predecessor)
+            if _git(workspace, "rev-parse", "HEAD^{tree}").strip() == tree:
+                _merge_commit(workspace, candidate_digest)
+                return
+        except subprocess.CalledProcessError:
+            if not _git_ref_exists(workspace, "MERGE_HEAD"):
+                raise
+        _rollback_dependency_integration(workspace, head)
+    raise DependencyIntegrationConflict(
+        "accepted dependency Candidate conflicts with the current "
+        f"workspace: {dependency.aggregate_id}"
+    ) from conflict
+
+
+def _product_path_policy(dependency: AggregateSnapshot) -> tuple[tuple[dict[str, str], ...], frozenset[str]]:
+    policy = dict(dependency.payload.get("path_policy") or {})
+    scopes = compiled_module_write_scopes(policy)
+    corpus = dict(policy.get("verification_corpus") or {})
+    if corpus.get("kind") and corpus.get("path"):
+        scopes += ({"kind": str(corpus["kind"]), "path": str(corpus["path"])},)
+    protected = list(policy.get("reference_only") or [])
+    if str(policy.get("contract_mode") or "file_frozen") == "file_frozen":
+        protected.extend(policy.get("contract_paths") or [])
+    return scopes, frozenset(str(path).replace("\\", "/").strip("/") for path in protected)
+
+
+def _product_owns_path(path: str, scopes: tuple[dict[str, str], ...], protected: frozenset[str]) -> bool:
+    path = path.replace("\\", "/")
+    return (not any(path == item or path.startswith(item + "/") for item in protected)
+            and any(path_scope_matches(path, scope) for scope in scopes))
+
+
+def _changed_paths(workspace: Path, left: str, right: str) -> list[str]:
+    return [path.decode("utf-8", errors="surrogateescape") for path in _git_bytes(
+        workspace, "diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", left, right, "--",
+    ).split(b"\0") if path]
+
+
+def _verify_dependency_products(
+    workspace: Path, integration_base: str, dependencies: tuple[AggregateSnapshot, ...],
+) -> None:
+    if not dependencies:
+        if _git(workspace, "rev-parse", "HEAD").strip() != integration_base:
+            raise DependencyIntegrationConflict("consumer HEAD moved without any accepted dependencies")
+        return
+    # A successful Git merge (or ancestry alone) does not prove that the
+    # consumer contains the exact accepted product. Verify owned paths after
+    # the entire closure, since a later merge could also change an earlier
+    # dependency. Include the independent verifier's durable corpus.
+    products = [(dependency, *_product_path_policy(dependency)) for dependency in dependencies]
+    for dependency, scopes, protected in products:
+        if not scopes:
+            continue
+        mismatches = [path for path in _changed_paths(workspace, str(dependency.payload["candidate_digest"]), "HEAD")
+                      if _product_owns_path(path, scopes, protected)]
+        if mismatches:
+            raise DependencyIntegrationConflict(
+                f"assembled dependency product differs from acceptance: {dependency.aggregate_id}: {mismatches[:10]}"
+            )
+    # Legacy records without a compiled path policy cannot prove the closure's
+    # complete scope. For current compiled graphs, preserve all other paths.
+    if all(scopes for _, scopes, _ in products):
+        unexpected = [path for path in _changed_paths(workspace, integration_base, "HEAD")
+                      if not any(_product_owns_path(path, scopes, protected) for _, scopes, protected in products)]
+        if unexpected:
+            raise DependencyIntegrationConflict(
+                f"dependency integration changed paths outside the accepted closure: {unexpected[:10]}"
+            )
 
 
 def _validate_unchanged_dependency_candidate(
     workspace: Path, dependency: AggregateSnapshot, *, consumer: AggregateSnapshot,
     artifacts: ContentAddressedArtifactStore | None,
 ) -> None:
-    """Accept a proven existing product, without manufacturing a content commit.
+    """Validate an accepted product whose last assignment made no changes.
 
-    An empty rev-list alone is insufficient: the accepted checkpoint must be
-    durable, describe this exact unchanged baseline, and belong to this epoch.
+    An empty assignment delta alone is insufficient: the accepted checkpoint
+    must be durable, describe this exact baseline, and belong to this epoch.
     delta_patch_sha is a checksum of Git diff bytes, never an artifact reference.
     """
     if artifacts is None:
@@ -351,8 +442,9 @@ def _validate_unchanged_dependency_candidate(
     # The checkpoint describes the producer boundary. An unchanged verifier
     # assembly keeps that checkpoint and stores newly accepted dependency
     # bindings on the node; those two hash maps need not be identical.
-    if not _git_is_ancestor(workspace, baseline, "HEAD"):
-        raise ValueError("unchanged dependency baseline is not present in the consumer history")
+    # An unchanged assignment may still represent a complete module retained
+    # from a previous generation. Its commit is merged just like any other
+    # accepted product; it need not already be present in the consumer.
     tree = _git(workspace, "rev-parse", f"{baseline}^{{tree}}").strip()
     delta = _git_bytes(workspace, "diff", "--binary", baseline, digest, "--")
     if (candidate.get("baseline_tree_sha") != tree or candidate.get("candidate_tree_sha") != tree
@@ -369,8 +461,8 @@ def _recorded_applied_dependency_digests(
     """Return durable dependency applications inherited by the current Candidate.
 
     A repair Candidate starts from the previous assembled verification checkpoint.
-    The source dependency SHAs are not ancestors after cherry-pick, so replay must
-    use the Manager-owned dependency provenance rather than raw SHA ancestry.
+    Legacy cherry-picked products may need a history-only merge of a proven
+    predecessor before merging a newer accepted commit.
     """
 
     verification_base = str(node.payload.get("verification_base_sha") or "")

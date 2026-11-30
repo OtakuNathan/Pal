@@ -265,6 +265,24 @@ def test_provider_metadata_survives_worker_retry_or_evidence_fallback(tmp_path, 
         assert_diagnostic(str(caught.value))
 
 
+def test_item_conflict_blocks_role_with_provider_reason(tmp_path, monkeypatch):
+    runner = make_runner(tmp_path, output=tmp_path / "checkpoint")
+    rounds = runner.components.llm_rounds
+    monkeypatch.setattr(rounds.completion, "completion_evidence_present", lambda: False)
+    # An unrelated artifact must not disguise the deterministic provider error.
+    monkeypatch.setattr(rounds.completion, "artifact_completion_evidence_present", lambda: True)
+    response = generation_result_from_values(text="Provider rejected input (409 item_conflict)",
+                                             finish_reason="error").response
+    response = replace(response, message=replace(response.message,
+        metadata={"failure_kind": "item_conflict"}))
+    outcome = SimpleNamespace(response=response, finish_reason="error", text=response.text)
+    result = asyncio.run(rounds.postprocess_bunshin_llm_round(
+        SimpleNamespace(llm_round_count=1), EffectResult(status="ok", payload=outcome)))
+    assert result.payload.finish_reason == "error"
+    assert runner.components.status.blocked_kind == "provider_item_conflict"
+    assert "409 item_conflict" in runner.components.status.blocked_summary
+
+
 def test_failure_artifact_preserves_nested_cause():
     service = MagicMock()
     service.repository.snapshots.read_snapshot.return_value = SimpleNamespace(

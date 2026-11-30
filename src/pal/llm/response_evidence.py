@@ -1,4 +1,4 @@
-"""Observe only provider identity and usage, including undecodable responses."""
+"""Observe provider identity, usage and response diagnostics before decoding."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -19,6 +19,9 @@ class WireResponseEvidence:
     service_tier: str = ""
     reasoning_context: str = ""
     prompt_cache_diagnostics: dict = field(default_factory=dict)
+    # None is unreported, not evidence that all reasoning was retained.
+    input_transformations: list[dict[str, str]] | None = None
+    output_reasoning_ids: tuple[str, ...] = ()
     last_sequence: int = -1
     last_provider_sequence: int = -1
 
@@ -52,6 +55,22 @@ class WireResponseEvidence:
                 mode = reasoning.get("context") if isinstance(reasoning, Mapping) else None
                 if isinstance(mode, str) and mode.strip():
                     self.reasoning_context = mode.strip()
+                transformations = source.get("input_transformations")
+                # A created/in-progress response may already report removals.
+                # Preserve positive evidence, but an initial empty array is
+                # not a terminal assertion that no items were removed.
+                if isinstance(transformations, (list, tuple)) and (final or transformations):
+                    self.input_transformations = [
+                        {key: item[key] for key in ("id", "action", "reason", "type")
+                         if isinstance(item.get(key), str)}
+                        for item in transformations if isinstance(item, Mapping)
+                    ]
+                output = source.get("output")
+                if final and isinstance(output, (list, tuple)):
+                    self.output_reasoning_ids = tuple(
+                        item["id"] for item in output if isinstance(item, Mapping)
+                        and item.get("type") == "reasoning" and isinstance(item.get("id"), str)
+                    )
             diagnostics = source.get("prompt_cache_diagnostics")
             if isinstance(diagnostics, Mapping):
                 # Best-effort request diagnostics, never a per-marker receipt.

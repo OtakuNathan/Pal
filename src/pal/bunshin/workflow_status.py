@@ -8,6 +8,7 @@ from pal.bunshin.artifacts import ContentAddressedArtifactStore
 from pal.bunshin.contracts import AggregateSnapshot, AggregateType
 from pal.bunshin.human_review import human_review_card_is_current
 from pal.bunshin.repository import BunshinRepository
+from pal.bunshin.role_contracts import role_endpoint_bindings
 
 
 @dataclass
@@ -135,6 +136,16 @@ class WorkflowStatusReader:
             result["waiting_for_external_product"] = external_waits
             result["next_legal_action"] = ["submit_bunshin_external_product", "control_workflow:cancel"]
         result_ref = dict((workflow.payload if workflow is not None else {}).get("result_artifact_ref") or {})
+        family_ref = dict((workflow.payload if workflow is not None else {}).get("family_binding_ref") or {})
+        if family_ref.get("sha256"):
+            record = self.repository.artifacts.read_artifact_record(str(family_ref["sha256"]))
+            if record and record.get("artifact_type") == "FamilyBindingArtifact":
+                try:
+                    result["role_endpoints"] = role_endpoint_bindings(self.artifacts.read_json(family_ref))
+                except (OSError, ValueError, TypeError, KeyError):
+                    # Optional projection must not hide triage/progress for a
+                    # historical or damaged binding. Never invent a model.
+                    result["role_endpoints_unavailable"] = True
         if result_ref.get("sha256"):
             record = self.repository.artifacts.read_artifact_record(str(result_ref["sha256"]))
             if record and str(record.get("artifact_type") or "") == "DeliveryReceiptArtifact":

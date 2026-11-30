@@ -82,6 +82,17 @@ registration. Windows is not currently supported.
 [What Pal is](docs/what_is_pal.md) ·
 [Documentation index](docs/README.md)
 
+### Native resident candidate
+
+An explicit native wheel builds the resident scheduling kernel in C++20 on
+Flux Foundry, with the Jacquard state topology and Portal business-effect
+contracts. It uses the same services and persisted runtime state, with sidecars
+remaining separate RPC processes. In a native wheel, `pal run` selects the
+native resident and `--python-core` selects the portable rollback path. See the
+[native build and verification guide](experiments/native_core/live/README.md)
+and [migration evidence](experiments/native_core/MIGRATION.md) before using it
+with a real runtime.
+
 ## Explore the Documentation
 
 | Topic | Guide |

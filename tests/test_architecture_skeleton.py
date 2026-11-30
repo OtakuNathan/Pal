@@ -93,7 +93,6 @@ from pal.plugins.l3 import MockL3Plugin
 from pal.proactive import ProactiveDefinition, ProactiveManager, ProactiveRepository, ProactiveTriggerEvent, register_with_core as register_proactive_with_core
 from pal.proactive.scheduling import compute_next_proactive_run_at_utc, utc_now_dt
 from pal.shared import ChannelStreamUpdate, ChannelStreamUpdateKind, EventKind, OPERATION_NAMESPACE, PromptAssemblyContext, RuntimeStatus, SINGLETON_TARGET, TurnDeliveryBinding, capability_action, capability_node, default_tool_result_text
-from pal.shared.prompt_dates import today_for_timezone
 from pal.wizard import WizardService
 from pal.bunshin import register_with_core as register_bunshin_with_core
 
@@ -1714,7 +1713,6 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                 sections,
                 [
                     "identity",
-                    "current_date",
                     "persona",
                     "memory_guide",
                     "system_map",
@@ -1767,7 +1765,6 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                     "tool_efficiency",
                     "memory_guide",
                     "knowledge_storage_boundary",
-                    "current_date",
                 ),
             )
             self.assertEqual(
@@ -1792,7 +1789,6 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                     "tool_efficiency",
                     "memory_guide",
                     "knowledge_storage_boundary",
-                    "current_date",
                 ),
             )
             self.assertEqual(prompt.metadata["reminder_sections"], ())
@@ -1822,7 +1818,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             self.assertIn("<tool_routing>", developer_text)
             self.assertIn("<tool_efficiency>", developer_text)
             self.assertNotIn("Today's date is", system_text)
-            self.assertRegex(developer_text, r"UTC context date: \d{4}-\d{2}-\d{2}$")
+            self.assertNotIn("UTC context date:", developer_text)
             self.assertEqual(prompt.metadata["runtime_reminder_text"], "")
             self.assertIn("<mutation_policy>", system_text)
             self.assertIn("<memory_guide>", developer_text)
@@ -1878,7 +1874,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             database.close()
             shutil.rmtree(runtime_root, ignore_errors=True)
 
-    def test_identity_prompt_includes_current_date(self) -> None:
+    def test_identity_prompt_retains_timezone_without_current_date(self) -> None:
         service = SimpleNamespace(
             get_persona=lambda: SimpleNamespace(
                 display_name="Pal",
@@ -1896,14 +1892,13 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         fragments = IdentityPromptFragmentProvider(service=service).build_prompt_fragments(PromptAssemblyContext())
         identity_fragment = next(item for item in fragments if item.section == "identity")
         persona_fragment = next(item for item in fragments if item.section == "persona")
-        date_fragment = next(item for item in fragments if item.metadata.get("block_id") == "current_date")
 
         self.assertNotIn("Timezone: Asia/Shanghai", identity_fragment.content)
         self.assertIn("Timezone: Asia/Shanghai", persona_fragment.content)
         self.assertEqual(persona_fragment.metadata["prompt_target"], "developer")
         self.assertNotIn("Today's date is", identity_fragment.content)
-        self.assertEqual(date_fragment.metadata["prompt_target"], "developer")
-        self.assertRegex(date_fragment.content, r"UTC context date: \d{4}-\d{2}-\d{2}")
+        self.assertFalse(any(item.section == "current_date" or "UTC context date:" in item.content
+                             for item in fragments))
 
     def test_identity_prompt_uses_startup_projection_until_explicit_refresh(self) -> None:
         runtime_root, database = self._create_database()
@@ -1959,12 +1954,6 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertIn("degraded", fragment.content)
         self.assertNotIn("Mounted=", fragment.content)
         self.assertNotIn("deterministic", fragment.content)
-
-    def test_today_for_timezone_uses_configured_timezone(self) -> None:
-        fixed_utc = datetime(2026, 7, 2, 16, 30, tzinfo=timezone.utc)
-
-        self.assertEqual(today_for_timezone("Asia/Shanghai", now_utc=fixed_utc), "2026-07-03")
-        self.assertEqual(today_for_timezone("UTC", now_utc=fixed_utc), "2026-07-02")
 
     def test_schedule_engine_collects_due_scheduled_trigger(self) -> None:
         manager = ProactiveManager()

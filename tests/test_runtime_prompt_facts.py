@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from dataclasses import replace
 
 import pytest
 
@@ -8,7 +9,6 @@ from pal.checklist.service import ChecklistService
 from pal.core.turns import TurnContinuation
 from pal.execution.contracts import CapabilityCall
 from pal.identity.prompt import IdentityPromptFragmentProvider
-from pal.llm.cache_reminder import prefix_refresh_likely_cold
 from pal.llm.contracts import LLMMetadata
 from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR, WireShape
 from pal.llm.shapes import codec_for_shape
@@ -16,7 +16,9 @@ from pal.llm.shapes.base import ShapeContext
 from pal.memory.capabilities import register_with_core as register_memory
 from pal.memory.context_view import projected_messages
 from pal.memory.contracts import L2Entry
-from pal.memory.prompt_context import prepare_context, prompt_date_pin, select_prompt_date_pin
+from pal.memory.prompt_context import prepare_context, legacy_dated_preamble
+from pal.llm.serde import message_from_payload, message_to_payload
+from pal.shared.json_values import thaw_json
 from pal.memory.runtime_state import MemoryRuntimeStatePort
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR
@@ -71,106 +73,83 @@ def test_checklist_real_tool_results_and_missing_plan_recovery():
     assert not added
 
 
-def test_date_pin_survives_turns_and_refreshes_only_on_allowed_boundary():
-    memory = MemoryService()
-    turn = memory.begin_l1_turn("a", user_text="work")
-    pin = select_prompt_date_pin(memory, turn, "2026-11-26")
-    _, turn = memory.prepare_l1_prompt_context("a", [], [], boundary="a", date_pin=pin, today="2026-11-26")
-    assert prompt_date_pin(memory) == pin
-    assert select_prompt_date_pin(memory, turn, "2026-11-27", cold=True) == pin
-    _, turn = memory.prepare_l1_prompt_context("a", [], [], boundary="a", date_pin=pin, today="2026-11-27")
-    fact = turn.messages[-1]
-    assert fact.text.endswith("2026-11-27")
-    memory.settle_l1_turn("a")
-    turn = memory.begin_l1_turn("b", user_text="next")
-    assert select_prompt_date_pin(memory, turn, "2026-11-27") == pin
-    _, turn = memory.prepare_l1_prompt_context("b", [], [], boundary="b", date_pin=pin,
-        today="2026-11-27", settled_turns=memory.history.turns[:1])
-    assert len(turn.messages) == 1
-    assert fact in projected_messages(memory.history.turns[0], settled=True)
-    memory.settle_l1_turn("b")
-    saved = MemoryRuntimeStatePort(memory).snapshot_state()
-    memory = MemoryService()
-    restore = MemoryRuntimeStatePort(memory)
-    restore.install_prepared_state(restore.prepare_restore_state(saved))
-    assert prompt_date_pin(memory) == pin
-    turn = memory.begin_l1_turn("c", user_text="cold")
-    refreshed = select_prompt_date_pin(memory, turn, "2026-11-27", cold=True)
-    assert refreshed["date"] == "2026-11-27" and refreshed["epoch"] == pin["epoch"]
+def add_legacy_date_pin(memory, turn_id, date="2026-11-26"):
+    """Model a persisted pre-upgrade prompt without reintroducing its renderer."""
+    active = memory.active_l1_turn(turn_id)
+    state = thaw_json(active.metadata["prompt_context_state"])
+    stable = [message_from_payload(message) for message in state["stable"]]
+    indexes = [i for i, message in enumerate(stable) if message.role == MessageRole.DEVELOPER]
+    date_text = f"UTC context date: {date}"
+    if indexes:
+        i = indexes[-1]
+        stable[i] = replace(stable[i], parts=(*stable[i].parts, TextPartIR("\n\n" + date_text)))
+    else:
+        stable.append(LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR(date_text),)))
+    state["stable"] = [message_to_payload(message) for message in stable]
+    state["date_pin"] = {"epoch": [memory.history_root.incarnation, memory.history_root.left_generation],
+                         "date": date}
+    memory.append_l1_prompt_contexts(turn_id, (), state, expected_revision=active.revision)
+    return tuple(stable)
 
 
-def test_compact_commit_retires_date_pin_but_cancel_keeps_it():
+def test_legacy_preamble_survives_restore_and_cancel_but_retires_on_compact():
     memory = MemoryService()
-    turn = memory.begin_l1_turn("old", user_text="long task")
-    pin = select_prompt_date_pin(memory, turn, "2026-11-26")
-    memory.prepare_l1_prompt_context("old", [], [], boundary="old", date_pin=pin, today="2026-11-26")
+    memory.begin_l1_turn("old", user_text="long task")
+    memory.prepare_l1_prompt_context("old", [], [], boundary="old")
+    dated = add_legacy_date_pin(memory, "old")
     memory.upsert_l1_assistant("old", LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("done"),)))
     memory.settle_l1_turn("old")
     memory.history_root.promote()
-    memory.begin_left_compaction("cancel", reason="manual")
-    memory.history_root.cancel("cancel", reason="cancelled")
-    assert prompt_date_pin(memory) == pin
-    memory.begin_left_compaction("commit", reason="manual")
-    assert prompt_date_pin(memory) == pin
-    memory.compact_left("commit", L2Entry(entry_id="seed", kind="summary", scope="session",
-                                          title="Summary", summary="done", rendered="done"))
-    assert prompt_date_pin(memory) is None
-    new = memory.begin_l1_turn("new", user_text="resume")
-    new_pin = select_prompt_date_pin(memory, new, "2026-11-27")
-    assert new_pin["date"] == "2026-11-27"
-    assert new_pin["epoch"] != pin["epoch"]
+    saved = MemoryRuntimeStatePort(memory).snapshot_state()
+    restored = MemoryService()
+    restore = MemoryRuntimeStatePort(restored)
+    restore.install_prepared_state(restore.prepare_restore_state(saved))
+    assert legacy_dated_preamble(restored) == dated
+    restored.begin_left_compaction("cancel", reason="manual")
+    restored.history_root.cancel("cancel", reason="cancelled")
+    assert legacy_dated_preamble(restored) == dated
+    restored.begin_left_compaction("commit", reason="manual")
+    restored.compact_left("commit", L2Entry(entry_id="seed", kind="summary", scope="session",
+                                            title="Summary", summary="done", rendered="done"))
+    assert not legacy_dated_preamble(restored)
 
 
-@pytest.mark.parametrize("provider,model,source,expected", [
-    ("openai", "gpt-6.2-sol", "request_cache_ttl", True),
-    ("anthropic", "claude", "provider_policy", True),
-    ("deepseek", "deepseek-v4", "provider_policy", False),
-    ("openrouter", "deepseek/deepseek-v4", "provider_policy", False),
-    ("google", "gemini", "fallback_policy", False),
-])
-def test_expiry_is_a_matching_local_estimate(provider, model, source, expected):
-    snapshot = {"endpoint_id": "ep", "model_id": model, "provider_id": provider,
-                "ttl_source": source, "reason": "estimated_lifetime_elapsed", "anchor_remaining_ttl_seconds": 0}
-    assert prefix_refresh_likely_cold(snapshot, endpoint_id="ep", model_id=model) is expected
-    assert not prefix_refresh_likely_cold(snapshot, endpoint_id="other", model_id=model)
-    assert not prefix_refresh_likely_cold({}, endpoint_id="ep", model_id=model)
-
-
-def test_expired_route_refreshes_the_next_turn_not_a_busy_turn(monkeypatch):
+def test_date_retirement_leaves_live_prefix_unchanged_and_creates_no_new_date():
     core = build_core()
     memory = MemoryService()
     register_memory(core.context, memory)
     core.context.prompt_fragment_registry.register(IdentityPromptFragmentProvider(
         SimpleNamespace(get_persona=lambda: None, get_preferences=lambda: None)))
     facts = LLMMetadata(endpoint_id="sol", model_id="gpt-6.2-sol", supports_suffix_instructions=True)
-    snapshot = {"endpoint_id": "sol", "model_id": "gpt-6.2-sol", "provider_id": "openai",
-                "ttl_source": "request_cache_ttl", "reason": "estimated_lifetime_elapsed",
-                "anchor_remaining_ttl_seconds": 0}
-    core.context.port_registry["llm:llm"] = scripted_llm(
-        metadata=lambda **_: facts, prompt_cache_reminder_snapshot=lambda: snapshot)
-    today = ["2026-11-26"]
-    monkeypatch.setattr("pal.core.turn_executor.today_for_timezone", lambda _: today[0])
+    core.context.port_registry["llm:llm"] = scripted_llm(metadata=lambda **_: facts)
     def build(turn_id):
         return core.turn_executor.build_turn_prompt(TurnContinuation(turn_id, iter(()), "request"),
-            PromptAssemblyContext(), max_output_tokens=128)
+            PromptAssemblyContext(metadata={"prompt_utc_date": "2026-11-29"}), max_output_tokens=128)
     memory.begin_l1_turn("old", user_text="work")
     first = build("old")
-    today[0] = "2026-11-27"
-    busy = build("old")
-    assert busy.messages[0].text == first.messages[0].text
-    assert "UTC date update: 2026-11-27" in busy.messages[-1].text
+    assert not any("UTC context date:" in message.text for message in first.messages)
+    dated = add_legacy_date_pin(memory, "old")
+    legacy = build("old")
+    assert [(m.role, m.text) for m in legacy.messages[:len(dated)]] == [(m.role, m.text) for m in dated]
+    assert not any("UTC date update:" in message.text for message in legacy.messages)
+    memory.upsert_l1_assistant("old", LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("done"),)))
     memory.settle_l1_turn("old")
     memory.history_root.promote()
-    source_pin = prompt_date_pin(memory)
-    branch = memory.borrow_context()
-    branch_turn = branch.begin_l1_turn("side", user_text="side question")
-    assert select_prompt_date_pin(branch, branch_turn, today[0], cold=True,
-                                  borrowed_date=source_pin["date"])["date"] == "2026-11-26"
-    assert prompt_date_pin(memory) == source_pin
     memory.begin_l1_turn("fresh", user_text="next")
     refreshed = build("fresh")
-    assert "UTC context date: 2026-11-27" in refreshed.messages[0].text
-    assert prompt_date_pin(memory)["date"] == "2026-11-27"
+    assert [(m.role, m.text) for m in refreshed.messages[:len(dated)]] == [(m.role, m.text) for m in dated]
+    assert not any("UTC date update:" in message.text for message in refreshed.messages)
+    assert "date_pin" not in memory.active_l1_turn("fresh").metadata["prompt_context_state"]
+    memory.upsert_l1_assistant("fresh", LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("done"),)))
+    memory.settle_l1_turn("fresh")
+    memory.history_root.promote()
+    memory.begin_left_compaction("commit", reason="manual")
+    memory.compact_left("commit", L2Entry(entry_id="seed", kind="summary", scope="session",
+                                          title="Summary", summary="done", rendered="done"))
+    memory.begin_l1_turn("new", user_text="after compact")
+    rebuilt = build("new")
+    assert not any("UTC context date:" in message.text for message in rebuilt.messages)
+    core.close()
 
 
 @pytest.mark.parametrize("shape", [WireShape.OPENAI_COMPLETION, WireShape.ANTHROPIC_MESSAGES, WireShape.GEMINI_INTERACTIONS])
@@ -198,7 +177,7 @@ def test_compatible_route_temporary_control_does_not_enter_l1(shape):
 
 
 @pytest.mark.parametrize("shape", ["openai", "anthropic", "gemini", "legacy"])
-def test_compiler_resident_50_rounds_and_midnight(monkeypatch, shape):
+def test_compiler_resident_50_rounds_without_clock_dependent_prefix(shape):
     core = build_core()
     memory = MemoryService()
     register_memory(core.context, memory)
@@ -215,25 +194,25 @@ def test_compiler_resident_50_rounds_and_midnight(monkeypatch, shape):
         supports_interaction_instructions=shape == "gemini")
     core.context.port_registry["llm:llm"] = scripted_llm(metadata=lambda **_: facts)
     today = ["2026-11-26"]
-    monkeypatch.setattr("pal.core.turn_executor.today_for_timezone", lambda _: today[0])
     cont = TurnContinuation("turn", iter(()), "request")
     memory.begin_l1_turn("turn", user_text="hi")
     codec = codec_for_shape(ctx.wire_shape)
     def build():
-        request = core.turn_executor.build_turn_prompt(cont, PromptAssemblyContext(), max_output_tokens=128)
+        request = core.turn_executor.build_turn_prompt(cont, PromptAssemblyContext(metadata={"prompt_utc_date": today[0]}), max_output_tokens=128)
         assert request.request_instructions == ""
         payload = codec.encode(request, ctx).payload
         assert "instructions" not in payload
         assert "clear_at" not in str(payload)
         return request.messages, payload
     first = build()
-    assert "UTC context date: 2026-11-26" in str(first[1])
+    assert "UTC context date:" not in str(first[1])
     for _ in range(50):
         assert build()[1] == first[1]
     today[0] = "2026-11-27"
     second = build()
     assert [(m.role, m.text) for m in second[0][:len(first[0])]] == [(m.role, m.text) for m in first[0]]
-    assert "UTC date update: 2026-11-27" in second[0][-1].text
+    assert second[1] == first[1]
+    assert "UTC date update:" not in str(second[1])
     assert build()[1] == second[1]
     checklist.upsert([{"step": "unfinished task"}])
     third = build()

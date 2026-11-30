@@ -179,7 +179,7 @@ def _carry_verified_module_acceptance(
             "output_hashes": dict(source.payload.get("output_hashes") or {}),
             "carried_forward_from_epoch_id": source.payload["epoch_id"],
             "carried_forward_from_node_run_id": source.aggregate_id,
-            # Keep the verified product's original integration delta.
+            # Keep the verified product's original assignment baseline.
             "base_sha": source.payload["base_sha"],
             "base_digest": source.payload.get("base_digest") or source.payload["base_sha"],
             "accepted_dependency_candidate_digests": list(source.payload.get("accepted_dependency_candidate_digests") or []),

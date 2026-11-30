@@ -45,11 +45,12 @@ class CacheReminder:
         return await self._host.current.deliver(cache_warm_deadline_delivery(
             notice.route, epoch=notice.epoch, prefix_tokens=notice.prefix_tokens,
             lead_seconds=notice.lead_seconds, expires_at=notice.expires_at.isoformat(),
-            estimated=notice.estimated), require_provider=True)
+            estimated=notice.estimated, notice_id=notice.notice_id,
+            fallback_reason=notice.fallback_reason), require_provider=True)
 
     async def expire_notice(self, notice: CacheWarmDeadlineNotice) -> bool:
         return await self._host.current.deliver(cache_warm_deadline_expire_delivery(
-            notice.route, epoch=notice.epoch), require_provider=True)
+            notice.route, epoch=notice.epoch, notice_id=notice.notice_id), require_provider=True)
 
     async def turn_settled(self, payload: dict[str, Any]) -> None:
         if payload["event_kind"] == EventKind.USER_MESSAGE and payload["source_kind"] == SourceKind.CHANNEL:
@@ -110,11 +111,16 @@ class CacheReminder:
         await self._host.current.deliver(cache_policy_panel_delivery(action.route, state))
 
     async def ignore(self, action: ControlAction) -> None:
-        ignored = self.manager.ignore(str(action.args.get("cache_epoch") or ""))
+        ignored = self.manager.ignore(str(action.args.get("cache_epoch") or ""),
+                                      str(action.args.get("notice_id") or ""))
         await self._host.current.reply(action, "Dismissed this warm cache compaction reminder."
                                        if ignored else "This warm cache reminder has expired.")
 
     async def disable(self, action: ControlAction) -> None:
+        notice_id = str(action.args.get("notice_id") or "")
+        if notice_id and not self.manager.is_current_notice(str(action.args.get("cache_epoch") or ""), notice_id):
+            await self._host.current.reply(action, "This warm cache reminder has expired.")
+            return
         try:
             self.manager.configure(enabled=False)
             message = "Compaction reminders before cache expiry are disabled."
@@ -124,11 +130,13 @@ class CacheReminder:
 
     async def compact(self, action: ControlAction) -> None:
         epoch = str(action.args.get("cache_epoch") or "")
-        estimated = self.manager.is_estimated_notice(epoch)
+        notice_id = str(action.args.get("notice_id") or "")
+        estimated = self.manager.is_estimated_notice(epoch, notice_id)
         host = self._host.current
 
         def claim() -> None:
-            if self.manager.is_estimated_notice(epoch) != estimated or not self.manager.claim_compaction(epoch):
+            if (self.manager.is_estimated_notice(epoch, notice_id) != estimated
+                    or not self.manager.claim_compaction(epoch, notice_id)):
                 raise ValueError("This cache compaction reminder has already been handled or has expired.")
 
         try:

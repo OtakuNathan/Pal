@@ -5,13 +5,16 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from pal.foundation.fd_lease import FdCancellationControl, FdCapability, FdLeaseCancelledError
 from pal.llm.ir import WireShape
 from pal.llm.response_lineage import ResponsePrefix
 from pal.llm.models import LLMEndpointModel
 from pal.llm.shapes.base import _JSONFrame
+
+if TYPE_CHECKING:
+    from pal.llm.attempts import LLMAttemptResult
 
 
 class LLMTransportError(RuntimeError):
@@ -128,6 +131,12 @@ class EncodedTransportRequest:
 
 class LLMJSONTransportPort(Protocol):
     def frames(self, endpoint: LLMEndpointModel, request: EncodedTransportRequest) -> Iterator[_JSONFrame]:
+        ...
+
+
+@runtime_checkable
+class LLMTransportAttemptReporter(Protocol):
+    def report_attempt(self, endpoint: LLMEndpointModel, attempt: LLMAttemptResult) -> None:
         ...
 
 

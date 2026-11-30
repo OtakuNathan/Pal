@@ -346,7 +346,6 @@ class PromptCompiler:
             "mutation_policy",
         }
         developer_sections = {
-            "current_date",
             "persona",
             "operating_guidance",
             "tool_routing",
@@ -466,7 +465,6 @@ class PromptCompiler:
         }
         lowered = aliases.get(lowered, lowered)
         if lowered in {
-            "current_date",
             "identity",
             "persona",
             "memory",
@@ -618,7 +616,6 @@ class PromptCompiler:
             "task_acceptance": 140,
             "task_acceptance_policy": 150,
             "output_contract": 160,
-            "current_date": 10000,
         }
         return sorted(
             blocks,
@@ -829,12 +826,6 @@ class PromptCompiler:
         current_tag: str | None = None
         current_parts: list[str] = []
         for block in blocks:
-            if block.block_id == "current_date":
-                if current_tag is not None and current_parts:
-                    rendered_sections.append(self._render_system_section(current_tag, current_parts))
-                current_tag, current_parts = None, []
-                rendered_sections.append(self._project_llm_text(block.content.strip()))
-                continue
             tag = self._system_block_tag(block)
             if current_tag != tag:
                 if current_tag is not None and current_parts:

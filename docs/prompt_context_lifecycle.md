@@ -50,10 +50,9 @@ and counters from decision context. No new polling is introduced.
 - A valid checklist tool echo can cover the current checklist state, avoiding a second
   synchronous copy of the same snapshot.
 
-The resident date and checklist are facts, not transient developer controls.
-The date is pinned at the end of the stable preamble until a committed compact
-or a cross-day new-turn boundary with an elapsed matching cache estimate.
-Cross-day activity otherwise appends one UTC date update. Checklist state is
+The current date is no longer injected. A pre-upgrade dated preamble remains
+unchanged until its L1 generation is compacted; historical records are not
+rewritten. Checklist state is
 reconstructed from visible accepted tool calls/results and previous recovery
 facts; new turns receive a brief count, and lost detail is restored using only
 unfinished steps. These Pal-authored chronological records remain visible after

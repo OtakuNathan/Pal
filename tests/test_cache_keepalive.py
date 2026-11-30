@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -33,20 +35,74 @@ def test_budget(read, write, expected):
     assert action_budget(KeepaliveProfile(read, write, 5., 1800, 16, 2.)) == expected
 
 
-def test_codec_only_changes_output_budget_and_suffix():
+def test_codec_only_changes_output_budget_and_appends_unmarked_ping():
     ctx = ShapeContext(WireShape.OPENAI_RESPONSE, "ep", "gpt-6.2-sol", base_url="https://api.openai.com/v1")
     original = EncodedRequest({"input": [{"role": "user", "content": [{"type": "input_text", "text": "x", "prompt_cache_breakpoint": {"mode": "explicit"}}]}],
         "reasoning": {"effort": "max"}, "max_output_tokens": 999, "store": False}, extra_body={"prompt_cache_key": "a"}, instructions_are_suffix=True)
-    ping = OpenAIResponseCodec().prepare_keepalive(original, ctx)
-    assert ping is not None
-    assert ping.payload["input"] == original.payload["input"]
-    assert ping.payload["reasoning"] == original.payload["reasoning"]
-    assert ping.extra_body == original.extra_body
-    assert ping.payload["max_output_tokens"] == 16
-    assert "PING" in ping.payload["instructions"]
-    assert "instructions" not in original.payload
-    older = OpenAIResponseCodec().prepare_keepalive(replace(original, instructions_are_suffix=False), ctx)
-    assert older is not None and older.payload["input"][:-1] == original.payload["input"]
+    for suffix in (True, False):
+        for instructions in ({}, {"instructions": "Existing dynamic instruction."}):
+            source = replace(original, instructions_are_suffix=suffix, payload={**original.payload, **instructions})
+            ping = OpenAIResponseCodec().prepare_keepalive(source, ctx)
+            assert ping is not None
+            assert ping.payload["input"][:-1] == source.payload["input"]
+            tail = ping.payload["input"][-1]
+            assert tail["role"] == "user" and "PING" in tail["content"][0]["text"]
+            assert "prompt_cache_breakpoint" not in tail["content"][0]
+            assert {k: v for k, v in ping.payload.items() if k not in {"input", "max_output_tokens"}} == {
+                k: v for k, v in source.payload.items() if k not in {"input", "max_output_tokens"}}
+            assert ping.extra_body == source.extra_body
+            assert ping.payload["max_output_tokens"] == 16
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.2-sol"])
+@pytest.mark.parametrize("compacted", [False, True])
+def test_frozen_replay_keeps_all_checkpoint_positions_and_opaque_items(model, compacted):
+    def marked(role, text):
+        return {"role": role, "content": [{"type": "input_text", "text": text,
+            "prompt_cache_breakpoint": {"mode": "explicit"}}]}
+
+    # Exercise the full chase-tail lookup budget, not a text-only seed. Native
+    # windows, reasoning IDs and tool results are opaque replay material.
+    history = [marked("developer", "fixed preamble")]
+    if compacted:
+        history.append({"type": "compaction", "encrypted_content": "opaque-window"})
+    history.extend(marked("user", f"round {i}") for i in range(50))
+    history.extend([
+        {"type": "reasoning", "id": "rs_fixture", "encrypted_content": "opaque-reasoning", "summary": []},
+        {"type": "function_call", "id": "fc_fixture", "call_id": "call_fixture", "name": "lookup_number", "arguments": '{"index":1}'},
+        {"type": "function_call_output", "call_id": "call_fixture", "output": [
+            {"type": "input_text", "text": "17", "prompt_cache_breakpoint": {"mode": "explicit"}}]},
+    ])
+    body = {"model": model, "input": history, "store": False,
+        "include": ["reasoning.encrypted_content"], "instructions": "Existing turn guidance.",
+        "reasoning": {"effort": "high", "context": "all_turns"}, "max_output_tokens": 65535,
+        "tools": [{"type": "function", "name": "lookup_number", "parameters": {"type": "object"}}],
+        "tool_choice": "auto"}
+    extra = {"prompt_cache_key": "fixture", "prompt_cache_options": {"mode": "explicit", "ttl": "30m"}}
+    encoded = EncodedRequest(body, extra_body=extra, instructions_are_suffix=model == "gpt-6.2-sol")
+    wire = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+    cache = CacheKeepalive()
+    cache.capture(epoch="e", endpoint_id="ep", binding="b", scope_key="resident", turn_id="t",
+        encoded=encoded, profile=KeepaliveProfile(.05, 1.25, 5., 1800, 16, 2.),
+        usage=usage(0, 40000), started_at=time.monotonic(), provider="")
+    anchor = cache.begin("e", "b")
+    assert anchor is not None
+    # A later mutable projection must not alter the already captured request.
+    body["input"][0]["content"][0].pop("prompt_cache_breakpoint")
+    body["input"].append(marked("user", "later round"))
+    ctx = ShapeContext(WireShape.OPENAI_RESPONSE, "ep", model, base_url="https://api.openai.com/v1")
+    for _ in range(2):
+        heartbeat = OpenAIResponseCodec().prepare_keepalive(anchor.encoded, ctx)
+        assert heartbeat is not None
+        outgoing = thaw_json(heartbeat.payload)
+        assert len(outgoing["input"]) == len(json.loads(wire)["input"]) + 1
+        assert outgoing["max_output_tokens"] == 16
+        assert json.dumps(outgoing["input"]).count('"prompt_cache_breakpoint"') == 52
+        outgoing["input"].pop()
+        outgoing["max_output_tokens"] = 65535
+        assert json.dumps(outgoing, separators=(",", ":"), ensure_ascii=False) == wire
+        assert thaw_json(heartbeat.extra_body) == extra
+    assert json.dumps(thaw_json(anchor.encoded.payload), separators=(",", ":"), ensure_ascii=False) == wire
 
 
 def test_claude_gateway_one_token_and_direct_zero():
@@ -102,12 +158,61 @@ def test_invoker_keeps_exact_request_and_separates_usage():
     assert before["input_tokens"] == after["input_tokens"]
     assert after["keepalive"]["cached_input_tokens"] == 40_000
     first, ping = transport.requests
-    assert thaw_json(first.payload)["input"] == thaw_json(ping.payload)["input"]
+    assert thaw_json(first.payload)["input"] == thaw_json(ping.payload)["input"][:-1]
     assert thaw_json(first.extra_body) == thaw_json(ping.extra_body)
     assert not invoker.invoke_keepalive(ep, epoch, LLMStreamControl())
     assert not invoker.keepalive_snapshot(ep)["eligible"]
     assert not invoker.invoke_keepalive(ep, epoch, LLMStreamControl())
     assert len(transport.requests) == 3
+
+
+def test_generate_and_keepalive_record_separate_input_transformations(caplog):
+    import json
+    import logging
+    item = {"id": "rs_previous", "action": "removed", "type": "reasoning",
+            "reason": "prefix_mismatch"}
+    class TransformTransport(Transport):
+        def frames(self, endpoint, request):
+            for frame in super().frames(endpoint, request):
+                yield _JSONFrame(frame.sequence, {**thaw_json(frame.payload),
+                    "input_transformations": [item] if len(self.requests) == 1 else []})
+    ep = endpoint()
+    ep.model_id = "openai/gpt-6.2-sol"
+    ep.capabilities_blob = {"prompt_cache": {"mode": "explicit"}}
+    invoker = ShapeEndpointInvoker(transport=TransformTransport())
+    caplog.set_level(logging.INFO, logger="pal.llm.endpoint")
+    invoker.invoke(ep, replace(_request(), metadata={"turn_id": "diagnostic-turn"}))
+    epoch = invoker.keepalive_snapshot(ep)["anchor_epoch"]
+    assert invoker.invoke_keepalive(ep, epoch, LLMStreamControl())
+    records = [json.loads(record.message.split(" ", 1)[1]) for record in caplog.records
+               if record.message.startswith("llm_input_transformations ")]
+    assert [record["operation"] for record in records] == ["generate", "keepalive"]
+    assert records[0]["response_id"] == "generation-1"
+    assert records[0]["turn_id"] == "diagnostic-turn"
+    assert records[0]["input_transformations"] == [item]
+    assert records[0]["prefix_comparison"]["change_reason"] == "first_request"
+    assert records[1]["input_transformations"] == []
+    assert invoker.prompt_cache.snapshot()["recent_attempts"][-1]["input_transformations"] == [item]
+
+
+def test_cache_read_does_not_confirm_renewal_when_provider_removes_reasoning():
+    class RemovingTransport(Transport):
+        def frames(self, endpoint, request):
+            for frame in super().frames(endpoint, request):
+                yield _JSONFrame(frame.sequence, {**thaw_json(frame.payload), "input_transformations": [
+                    {"type": "reasoning", "action": "removed", "reason": "prefix_mismatch", "id": "rs_x"}
+                ] if len(self.requests) == 2 else []})
+    ep = endpoint()
+    ep.model_id = "openai/gpt-6.2-sol"
+    ep.capabilities_blob = {"prompt_cache": {"mode": "explicit"}}
+    invoker = ShapeEndpointInvoker(transport=RemovingTransport())
+    invoker.invoke(ep, replace(_request(), metadata={"turn_id": "turn"}))
+    epoch = invoker.keepalive_snapshot(ep)["anchor_epoch"]
+    assert not invoker.invoke_keepalive(ep, epoch, LLMStreamControl())
+    state = invoker.keepalive_snapshot(ep)
+    assert state["reason"] == "reasoning_removed"
+    assert state["renewals"] == 0 and not state["eligible"]
+    assert not invoker.invoke_keepalive(ep, epoch, LLMStreamControl())
 
 
 def test_provider_and_mode_binding():
@@ -154,6 +259,85 @@ def test_timer_rearms_on_renewal_but_user_activity_cancels():
         await manager.clear_for_user_activity()
         await timers.release(2)
         assert steps == ["keepalive"]
+    asyncio.run(run())
+
+
+def test_switch_reminder_to_keepalive_invalidates_old_timer_and_visible_card():
+    async def run():
+        settings, timers, notices, expired, steps = _Settings(), _ControlledTimers(), [], [], []
+        state = {"eligible": True, "estimated": True, "anchor_epoch": "epoch", "turn_id": "turn",
+                 "anchor_ttl_seconds": 300, "anchor_remaining_ttl_seconds": 300,
+                 "prefix_tokens": 40_000, "decision": "keepalive"}
+        async def step(notice, decision):
+            steps.append(decision)
+            return True
+        manager = CacheWarmDeadlineManager(lambda: state, lambda: settings, lambda: False,
+            lambda n: _capture(notices, n), lambda n: _capture(expired, n), timers,
+            keepalive_snapshot=lambda: state, keepalive_step=step)
+        assert manager.schedule_after_turn_commit(route=_route(), turn_id="turn")
+        assert manager.inspect()["scheduled_action"] == "reminder"
+        await timers.release(0)
+        old = notices[0]
+        switched = manager.configure(mode="keep-alive")
+        assert switched["scheduled_action"] == "keepalive"
+        assert not timers.handles[1].pending
+        assert not manager.claim_compaction(old.epoch, old.notice_id)
+        # A callback already queued under the prior mode cannot open a card.
+        await timers.handles[0].callback()
+        assert notices == [old]
+        await timers.release(2)  # old card expiration
+        assert expired == [old]
+        await timers.release(3)  # new keep-alive deadline
+        await asyncio.sleep(0)
+        assert steps == ["keepalive"] and notices == [old]
+        assert manager.inspect()["scheduled_action"] == "keepalive"
+        manager.close()
+    asyncio.run(run())
+
+
+def test_stale_delivery_expires_its_own_card_and_fallback_explains_failed_renewal():
+    from pal.cache_reminder.presentation import cache_warm_deadline_delivery, cache_warm_deadline_expire_delivery
+    async def run():
+        settings, timers, notices, expired = _Settings(), _ControlledTimers(), [], []
+        state = {"eligible": True, "estimated": True, "anchor_epoch": "epoch", "turn_id": "turn",
+                 "anchor_ttl_seconds": 300, "anchor_remaining_ttl_seconds": 300,
+                 "prefix_tokens": 40_000, "decision": "keepalive"}
+        delivering, release = asyncio.Event(), asyncio.Event()
+        async def deliver(notice):
+            notices.append(notice)
+            if len(notices) == 1:
+                delivering.set()
+                await release.wait()
+            return True
+        async def step(notice, decision):
+            state.update(eligible=False, reason="reasoning_removed", decision="stop")
+            return False
+        manager = CacheWarmDeadlineManager(lambda: {**state, "eligible": True}, lambda: settings, lambda: False,
+            deliver, lambda n: _capture(expired, n), timers, keepalive_snapshot=lambda: state, keepalive_step=step)
+        manager.schedule_after_turn_commit(route=_route(), turn_id="turn")
+        pending = asyncio.create_task(timers.release(0))
+        await delivering.wait()
+        manager.configure(mode="keep-alive")
+        await timers.release(2)
+        await asyncio.sleep(0)
+        old, new = notices
+        assert old.epoch == new.epoch and old.notice_id != new.notice_id
+        assert new.fallback_reason == "reasoning_removed"
+        assert manager.inspect()["scheduled_action"] == "fallback_reminder"
+        assert manager.inspect()["active_notice_reason"] == "reasoning_removed"
+        release.set()
+        await pending
+        assert expired == [old] and manager._active_notice == new
+        assert not manager.ignore(old.epoch, old.notice_id)
+        assert not manager.claim_compaction(old.epoch, old.notice_id)
+        card = cache_warm_deadline_delivery(new.route, epoch=new.epoch, notice_id=new.notice_id,
+            prefix_tokens=new.prefix_tokens, lead_seconds=new.lead_seconds, expires_at=new.expires_at.isoformat(),
+            estimated=True, fallback_reason=new.fallback_reason)
+        deleted = cache_warm_deadline_expire_delivery(old.route, epoch=old.epoch, notice_id=old.notice_id)
+        assert card.interaction.interaction_id != deleted.interaction.interaction_id
+        assert "Keep-alive stopped" in card.interaction.text and "removed replayed reasoning" in card.interaction.text
+        assert manager.ignore(new.epoch, new.notice_id)
+        manager.close()
     asyncio.run(run())
 
 
@@ -241,7 +425,7 @@ def test_final_compaction_uses_real_memory_and_generation_path(tmp_path):
     asyncio.run(run())
 
 
-def test_renewal_keeps_date_pin_warm_beyond_original_expiry(monkeypatch):
+def test_renewal_keeps_anchor_warm_beyond_original_expiry(monkeypatch):
     from pal.llm import cache_reminder
     clock = [100.]
     monkeypatch.setattr(cache_reminder, "time", SimpleNamespace(monotonic=lambda: clock[0]))
@@ -254,10 +438,11 @@ def test_renewal_keeps_date_pin_warm_beyond_original_expiry(monkeypatch):
     clock[0] = 1901.
     snap = tracker.snapshot(logical_scope_id="pal:resident", binding="binding")
     assert snap["anchor_epoch"] == "epoch" and snap["eligible"]
-    assert not cache_reminder.prefix_refresh_likely_cold(snap, endpoint_id="ep", model_id="gpt-6.2-sol")
+    assert snap["anchor_remaining_ttl_seconds"] > 0
     clock[0] = 3401.
     snap = tracker.snapshot(logical_scope_id="pal:resident", binding="binding")
-    assert cache_reminder.prefix_refresh_likely_cold(snap, endpoint_id="ep", model_id="gpt-6.2-sol")
+    assert snap["reason"] == "estimated_lifetime_elapsed"
+    assert snap["anchor_remaining_ttl_seconds"] == 0
 
 
 def test_omitted_write_counter_does_not_prove_zero_writes():

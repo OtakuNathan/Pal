@@ -3,12 +3,37 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any, Mapping
 
 from pal.llm.ir import LLMMessageIR, ReplayEnvelope, WireShape
 from pal.shared.json_values import thaw_json
 
 NATIVE_WINDOW_KEY = "_pal_compaction"
+
+
+def compact_covered_preamble(source: list[dict[str, Any]],
+                            successor: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Match the logical preamble, not leading items echoed by older windows.
+
+    During retirement of the dated preamble, dropping its trailing date is
+    not a substantive instruction change. The existing native output remains
+    opaque and unchanged; suppress the regenerated successor preamble.
+    """
+    without_date = []
+    for item in source:
+        content = item.get("content")
+        if item.get("role") == "developer" and isinstance(content, list) and len(content) == 1:
+            block = content[0]
+            if isinstance(block, Mapping) and block.get("type") == "input_text" and isinstance(block.get("text"), str):
+                original = block.get("text", "")
+                text = re.sub(r"(?:\n\n|^)UTC context date: \d{4}-\d{2}-\d{2}$", "", original)
+                if text != original:
+                    if text:
+                        without_date.append({**item, "content": [{**block, "text": text}]})
+                    continue
+        without_date.append(item)
+    return successor if source == successor or without_date == successor else source
 
 
 class PremiumCompactionError(RuntimeError):

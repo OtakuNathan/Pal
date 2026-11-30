@@ -61,10 +61,10 @@ class OpenAIResponseCodec(ShapeCodecBase):
             return None
         payload["max_output_tokens"] = 16
         ping = "Reply only with PING. Do not call tools."
-        if encoded.instructions_are_suffix:
-            payload["instructions"] = ping
-        else:
-            payload["input"].append({"role": "user", "content": [{"type": "input_text", "text": ping}]})
+        # A suffix-capable instructions field can still change the provider's
+        # reasoning replay context. Retain it (including absence) verbatim and
+        # append an unmarked, disposable user item after the last cache cut.
+        payload["input"].append({"role": "user", "content": [{"type": "input_text", "text": ping}]})
         return replace(encoded, payload=payload, extra_body=extra)
 
     def encode(self, request: LLMRequestIR, context: ShapeContext) -> EncodedRequest:

@@ -152,6 +152,33 @@ def test_native_output_is_canonical_not_executable_and_counted_exactly():
         rt._compile_request(rt.endpoint_resolver.endpoints[1], request(seed))
 
 
+def test_native_compact_reports_input_transformations_without_touching_window(caplog):
+    import json
+    import logging
+    item = {"id": "rs_previous", "action": "removed", "type": "reasoning",
+            "reason": "prefix_mismatch"}
+    class TransformTransport(OperationTransport):
+        def frames(self, endpoint, request):
+            for frame in super().frames(endpoint, request):
+                if request.operation == "compact":
+                    yield _JSONFrame(frame.sequence, {**thaw_json(frame.payload),
+                        "id": "cmp_fixture", "input_transformations": [item]})
+                else:
+                    yield frame
+    ep = endpoint(model="gpt-6.2-sol", transport="http")
+    invoker = ShapeEndpointInvoker(transport=TransformTransport())
+    rt = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings(), endpoint_invoker=invoker)
+    caplog.set_level(logging.INFO, logger="pal.llm.endpoint")
+    replay, _, _ = asyncio.run(rt.acompact_native(request(user(), assistant())))
+    records = [json.loads(record.message.split(" ", 1)[1]) for record in caplog.records
+               if record.message.startswith("llm_input_transformations ")]
+    assert len(records) == 1
+    assert records[0]["operation"] == "compact"
+    assert records[0]["response_id"] == "cmp_fixture"
+    assert records[0]["input_transformations"] == [item]
+    assert thaw_json(replay.payload["output"]) == native_output()
+
+
 def test_native_compact_uses_chase_tail_on_its_own_schema():
     from pal.llm.cache_wire import protocol_nodes
     from pal.llm.ir import PromptRegionIR
@@ -187,6 +214,50 @@ def test_canonical_prefix_is_not_duplicated_on_replay_or_recompact():
     asyncio.run(rt.acompact_native(request(preamble, seed, user("next"), assistant())))
     compact = [r for r in transport.requests if r.operation == "compact"][-1]
     assert thaw_json(compact.payload["input"][:len(native_output())]) == native_output()
+
+
+def test_native_compact_replaces_logical_preamble_when_retiring_legacy_date():
+    rt, ep, transport = runtime(model="gpt-6.2-sol")
+    system = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("stable system"),))
+    developer = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("stable developer"),))
+    dated = replace(developer, parts=(TextPartIR("stable developer\n\nUTC context date: 2026-11-28"),))
+    retained = [
+        {"type": "message", "id": f"msg_{i}", "role": role,
+         "status": "completed", "content": [{"type": "input_text", "text": text}]}
+        for i, (role, text) in enumerate(((system.role.value, system.text), (dated.role.value, dated.text)) * 2)
+    ] + native_output()
+    original_frames = transport.frames
+    def frames(endpoint, request):
+        for frame in original_frames(endpoint, request):
+            if request.operation == "compact":
+                yield _JSONFrame(frame.sequence, {**thaw_json(frame.payload), "output": retained})
+            else:
+                yield frame
+    transport.frames = frames
+    pending = user("next")
+    replay, _, _ = asyncio.run(rt.acompact_native(request(system, dated, user(), assistant()),
+        next_request=request(system, developer, pending)))
+    seed = LLMMessageIR(MessageRole.ASSISTANT, replay=replay)
+    successor = rt.endpoint_invoker.encode_request(ep, request(system, developer, seed, pending)).payload
+    assert thaw_json(successor["input"][:-1]) == retained
+    # Server-normalized old instruction items may remain inside the opaque
+    # window. A second compaction still covers only the logical preamble.
+    replay, _, _ = asyncio.run(rt.acompact_native(request(system, developer, seed, pending, assistant()),
+        next_request=request(system, developer, user("again"))))
+    seed = LLMMessageIR(MessageRole.ASSISTANT, replay=replay)
+    successor = rt.endpoint_invoker.encode_request(ep, request(system, developer, seed, user("again"))).payload
+    assert thaw_json(successor["input"][:-1]) == retained
+    compact = [item for item in transport.requests if item.operation == "compact"][-1]
+    assert thaw_json(compact.payload["input"][:len(retained)]) == retained
+
+
+def test_native_compact_does_not_treat_changed_instructions_as_retired_date():
+    from pal.llm.compaction import compact_covered_preamble
+    source = [{"role": "developer", "content": [{"type": "input_text",
+              "text": "old instructions\n\nUTC context date: 2026-11-28"}]}]
+    successor = [{"role": "developer", "content": [{"type": "input_text",
+                 "text": "new instructions"}]}]
+    assert compact_covered_preamble(source, successor) == source
 
 
 def source_memory():

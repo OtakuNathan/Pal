@@ -22,28 +22,22 @@ _CHECKLIST_TOOLS = frozenset({
     "close_checklist", "op_checklist_clear",
 })
 
-def prompt_date_pin(memory: Any) -> dict[str, Any] | None:
-    """Find the latest durable date pin in the current compact generation."""
+def legacy_dated_preamble(memory: Any) -> tuple[LLMMessageIR, ...]:
+    """Keep a pre-upgrade wire preamble intact until its L1 epoch is compacted.
+
+    Date injection is retired. Older persisted turns can still own a dated
+    preamble; dropping it on a new turn would invalidate surviving reasoning.
+    Never generate or refresh a date pin.
+    """
     root = memory.history_root
     epoch = (root.incarnation, root.left_generation)
     for turn in reversed(memory.history.turns):
-        pin = turn.metadata.get(STATE_KEY, {}).get("date_pin", {})
-        if tuple(pin.get("epoch", ())) == epoch and pin.get("date"):
-            return thaw_json(pin)
-    return None
-
-
-def select_prompt_date_pin(memory: Any, turn: "L1TurnIR", today: str, *,
-                           cold: bool = False, borrowed_date: str | None = None) -> dict[str, Any]:
-    root = memory.history_root
-    epoch = [root.incarnation, root.left_generation]
-    state = turn.metadata.get(STATE_KEY, {})
-    own = state.get("date_pin", {})
-    if tuple(own.get("epoch", ())) == tuple(epoch) and "date" in own:
-        return thaw_json(own)
-    previous = prompt_date_pin(memory)
-    date = borrowed_date or (previous["date"] if previous and not cold else today)
-    return {"epoch": epoch, "date": date}
+        state = turn.metadata.get(STATE_KEY, {})
+        pin = state.get("date_pin", {})
+        stable = state.get("stable", ())
+        if tuple(pin.get("epoch", ())) == epoch and stable:
+            return tuple(message_from_payload(message) for message in stable)
+    return ()
 
 
 def _remaining(plan: Any) -> tuple[str, ...] | None:
@@ -127,8 +121,7 @@ def _checklist_view(messages: Sequence[LLMMessageIR]) -> tuple[tuple[str, ...] |
 
 def _append_history_facts(turn: "L1TurnIR", state: dict[str, Any],
                           messages: Sequence[LLMMessageIR], additions: list[LLMMessageIR],
-                          *, date_pin: Mapping[str, Any] | None, today: str,
-                          checklist: Mapping[str, Any] | None) -> None:
+                          *, checklist: Mapping[str, Any] | None) -> None:
     def fact(kind: str, text: str, **metadata: Any) -> None:
         sequence = int(state.get("delivery_sequence", 0)) + 1
         state["delivery_sequence"] = sequence
@@ -140,12 +133,6 @@ def _append_history_facts(turn: "L1TurnIR", state: dict[str, Any],
                       "context_kind": "fact", **metadata},
         ))
 
-    if date_pin is not None:
-        state["date_pin"] = thaw_json(date_pin)
-        last_date = next((m.metadata.get("utc_date") for m in reversed(messages)
-                          if m.metadata.get("history_fact") == "date"), None)
-        if today and today != date_pin["date"] and last_date != today:
-            fact("date", f"UTC date update: {today}", utc_date=today)
     if checklist is None:
         return
     remaining = tuple(checklist.get("remaining", ()))
@@ -170,7 +157,6 @@ def _append_history_facts(turn: "L1TurnIR", state: dict[str, Any],
 def prepare_context(
     turn: "L1TurnIR", stable_messages: Sequence[LLMMessageIR],
     candidates: Sequence[Mapping[str, Any]], *, boundary: str = "",
-    date_pin: Mapping[str, Any] | None = None, today: str = "",
     checklist: Mapping[str, Any] | None = None,
     settled_history: Sequence[LLMMessageIR] = (),
 ) -> tuple[tuple[LLMMessageIR, ...], tuple[LLMMessageIR, ...], dict[str, Any]]:
@@ -185,12 +171,10 @@ def prepare_context(
                  "sources": {}, "events": {}}
     if state.get("version") != 1:
         raise ValueError("unsupported prompt context state version")
-    previous_pin = state.get("date_pin")
-    rebuild = (state.get("boundary", boundary) != boundary
-               or (date_pin is not None and previous_pin is not None
-                   and tuple(previous_pin["epoch"]) != tuple(date_pin["epoch"])))
+    rebuild = state.get("boundary", boundary) != boundary
     state["boundary"] = boundary
     if rebuild:
+        state.pop("date_pin", None)
         state["stable"] = [message_to_payload(m) for m in stable_messages]
     frozen = tuple(message_from_payload(m) for m in state["stable"])
     visible = {m.message_id for m in projected_context(turn)}
@@ -313,14 +297,10 @@ def prepare_context(
             if m.semantic_kind == CONTEXT_KIND and m.message_id not in retained
             and not m.metadata.get("history_fact")
             and m.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE})
-    if date_pin is not None or checklist is not None:
-        if (date_pin is not None and state.get("initialized") and not rebuild
-                and "date_pin" not in state):
-            # A live legacy snapshot never acquires an invented preamble.
-            date_pin = {**date_pin, "date": ""}
+    if checklist is not None:
         _append_history_facts(turn, state, (*settled_history, *(
             m for m in projected_context(turn) if m.message_id not in state.get("excluded", ())
-        )), additions, date_pin=date_pin, today=today, checklist=checklist)
+        )), additions, checklist=checklist)
     state["initialized"] = True
     return frozen, tuple(additions), state
 

@@ -17,13 +17,13 @@ from pal.core.control_requests import ControlRequests
 from pal.core.scheduling import ResidentTurnKind
 from pal.foundation.diagnostics import exception_reason, exception_report
 from pal.llm.conversions import tool_definition_ir_from_dict
-from pal.llm.ir import LLMMessageIR, LLMRequestIR, PromptRegionIR
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, MessageRole, PromptRegionIR
 from pal.llm.contracts import LLM_RUNTIME, collect_generation
 from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER
 from pal.shared.tool_protocol import ToolExecutionResult
 from pal.core.core_events import TURN_TOOL_CALL_BEFORE, TURN_TOOL_CALL_AFTER, TURN_TOOL_CALL_FAILED
 from pal.memory.context_view import projected_messages
-from pal.memory.prompt_context import prompt_date_pin
+from pal.memory.prompt_context import legacy_dated_preamble
 from pal.memory.contracts import MEMORY, MemoryCompactResult
 from pal.shared import EventKind, PromptAssemblyContext, TurnDeliveryBinding
 
@@ -180,11 +180,13 @@ class ResidentControlRuntimeBusiness:
     def capture_prompt(self) -> LLMRequestIR:
         core = self._core
         memory = core.context.require_port(MEMORY)
-        pin = prompt_date_pin(memory)
         prompt = core.prompt_compiler.build_canonical_prompt(
-            PromptAssemblyContext(metadata={"typed_l1_projection": True,
-                                            **({"prompt_utc_date": pin["date"]} if pin else {})}),
+            PromptAssemblyContext(metadata={"typed_l1_projection": True}),
             max_output_tokens=core.config.fallback_max_output_tokens)
+        legacy = legacy_dated_preamble(memory)
+        if legacy:
+            prompt = replace(prompt, messages=(*legacy, *(m for m in prompt.messages
+                if m.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER})))
         history = memory.project_continuity([
             message for turn in memory.history.turns for message in projected_messages(turn, settled=True)])
         return replace(prompt,

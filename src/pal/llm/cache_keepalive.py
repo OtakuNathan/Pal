@@ -121,7 +121,7 @@ class CacheKeepalive:
             return a
 
     def settle(self, a: KeepaliveAnchor, usage: LLMUsageIR, *, started_at: float,
-               accepted: bool, provider: str) -> bool:
+               accepted: bool, provider: str, rejection_reason: str = "") -> bool:
         with self.lock:
             a.in_flight = False
             previous_spend = a.spent
@@ -136,11 +136,11 @@ class CacheKeepalive:
             a.last_cost = a.spent - previous_spend
             if self.anchor is not a:
                 return False
-            if (not accepted or not complete_usage(usage) or usage.cache_write_input_tokens
+            if (rejection_reason or not accepted or not complete_usage(usage) or usage.cache_write_input_tokens
                     or usage.cached_input_tokens < a.target or usage.output_tokens > a.profile.output_limit
                     or (a.provider and provider != a.provider)
                     or started_at + a.profile.ttl_seconds <= time.monotonic()):
-                a.stopped = "renewal_not_confirmed"
+                a.stopped = rejection_reason or "renewal_not_confirmed"
                 return False
             a.renewals += 1
             a.expires_at = started_at + a.profile.ttl_seconds

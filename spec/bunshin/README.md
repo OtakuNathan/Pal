@@ -73,7 +73,11 @@ not a second DAG scheduler or semantic lifecycle owner.
   `test_bunshin_node_handoff.py`. Resize and crash recovery are outside this
   fixed-capacity transition comparison.
 - `DagLifecycle.tla` models dependency readiness, graph-wide pause/cancel, and
-  architecture-defect freeze/replan propagation.
+  architecture-defect freeze/replan propagation. The Git assembly behind that
+  readiness boundary consumes complete accepted commits, not assignment
+  deltas. The model abstracts Git trees; `test_bunshin_dependency_products.py`
+  exercises the actual merge, replan, legacy history and interrupted-merge
+  recovery boundary with real worktrees.
 - `ArchitectureLifecycle.tla` models Architect/Reviewer sessions that survive
   immutable correction revisions and close only on the human terminal
   decision, plus control requests and restart recovery.

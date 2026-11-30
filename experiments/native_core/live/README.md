@@ -136,5 +136,7 @@ as well as controlled asynchronous owner boundaries, actual host bootstrap,
 package observations and joined shutdown. The Linux `benchmark_runtime.py`
 script runs private, separate Python and native installed-wheel residents using
 the same offline stub and checks responses and durable points. It reports
-resident-process metrics only. The strict isolated differential harness remains
+resident-process metrics only. `check_roundtrip.py` verifies startup, native
+client delivery, joined stop and durable history across Python -> native ->
+Python in one newly provisioned private runtime. The strict isolated differential harness remains
 separate and still reports mismatches; see [MIGRATION.md](../MIGRATION.md).

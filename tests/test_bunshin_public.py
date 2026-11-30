@@ -5817,23 +5817,26 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             },
             artifact_type="ContractArtifact",
         ).to_dict()
-        service.start_workflow(
-            {
-                "delivery_binding": {
-                    "channel_id": "socket_test",
-                    "channel_kind": "socket",
-                    "reply_target": {"session_id": "test-session", "request_id": "test-request"},
-                    "control_scope_key": "socket:socket_test:test-session",
-                },
-                "task_id": task_id,
-                "workflow_id": "wf_restart_source",
-                "operation": "new_requirement",
-                "goal": "Implement the platform backend.",
-                "requirements_ref": requirements_ref,
-                "actor": "nathan",
-                "source_channel": "socket:test",
-            }
-        )
+        with patch("pal.bunshin.workflow_catalog.LLMEndpointRepository.list_enabled",
+                   return_value=[SimpleNamespace(endpoint_id="openai-restart-coder")]):
+            service.start_workflow(
+                {
+                    "delivery_binding": {
+                        "channel_id": "socket_test",
+                        "channel_kind": "socket",
+                        "reply_target": {"session_id": "test-session", "request_id": "test-request"},
+                        "control_scope_key": "socket:socket_test:test-session",
+                    },
+                    "task_id": task_id,
+                    "workflow_id": "wf_restart_source",
+                    "operation": "new_requirement",
+                    "goal": "Implement the platform backend.",
+                    "requirements_ref": requirements_ref,
+                    "role_endpoints": {"implementation": "openai-restart-coder"},
+                    "actor": "nathan",
+                    "source_channel": "socket:test",
+                }
+            )
         workflow = repository.snapshots.read_snapshot(AggregateType.WORKFLOW, "wf_restart_source")
         repository.transitions.dispatch(
             ActionEnvelope(
@@ -5971,7 +5974,9 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
         self.assertEqual(replacement.state, "CREATED")
         self.assertEqual(replacement.payload["task_id"], task_id)
         task = repository.snapshots.read_snapshot(AggregateType.TASK, task_id)
-        self.assertEqual(replacement.payload["family_binding_ref"], task.payload["family_binding_ref"])
+        self.assertNotEqual(source.payload["family_binding_ref"], task.payload["family_binding_ref"])
+        self.assertEqual(replacement.payload["family_binding_ref"], source.payload["family_binding_ref"])
+        self.assertEqual(service.workflow_status(replacement_id)["role_endpoints"]["implementation"], "openai-restart-coder")
         self.assertEqual(replacement_request["operation"], "review_then_execute")
         self.assertEqual(replacement_request["input_artifact_ref"], manifest_ref)
         self.assertNotIn("reuse_candidates", replacement_request)
