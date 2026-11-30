@@ -169,6 +169,18 @@ Owns:
 - Bunshin v3 semantic work-checkpoint policy
 - fresh runtime schema cutover and archive policy
 
+Software dependency assembly merges the complete accepted Candidate commit
+into the consumer's own worktree in dependency order. The producer's
+assignment `base_sha` is a delta-validation boundary, not a dependency
+transport baseline. Replan can preserve different implementation histories
+on top of the same Architecture. Merge ancestry makes replay idempotent;
+legacy cherry-picked predecessors can be reconnected only by a content-neutral
+merge. For compiled path policies, the assembled tree must match the accepted
+products' owned paths, including verifier corpora, without modifying paths
+outside their closure. This comparison starts at the durable consumer
+checkpoint even if a merge has committed before the Manager restarts.
+Conflicts roll back to that checkpoint and retain the existing triage path.
+
 Does not own:
 - a second prompt compiler, turn executor, memory recall implementation, or
   tool facade

@@ -24,7 +24,7 @@ def _snapshot_module_workspace_for_replan(
     source_node: AggregateSnapshot,
     target_node: AggregateSnapshot,
 ) -> tuple[dict[str, Any], str]:
-    """Commit in-flight Module assets without changing its linear history."""
+    """Commit in-flight Module assets without rewriting its history."""
 
     worktree = Path(str(source_node.payload.get("workspace_path") or ""))
     if not worktree.is_dir():
@@ -143,7 +143,7 @@ def _checkpoint_preserved_module_head(
     if module_head != source_candidate_digest:
         raise ValueError("replan cannot carry verification onto another Git commit")
     # Rebind provenance to the new node without changing the verified product
-    # or its original integration delta. In particular an unchanged-product
+    # or its original checkpoint evidence. In particular an unchanged-product
     # checkpoint retains its tree and empty-delta evidence.
     source = dict(contracts.artifacts.read_json(source_candidate_ref))
     if str(source.get("candidate_digest") or "") != source_candidate_digest:

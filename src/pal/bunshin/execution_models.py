@@ -13,7 +13,7 @@ class ExecutionCompilation:
 
 
 class DependencyIntegrationConflict(PermanentEffectError):
-    """A dependency delta conflicts with the current immutable Candidate."""
+    """An accepted dependency product cannot be assembled safely."""
 
 
 @dataclass(frozen=True)

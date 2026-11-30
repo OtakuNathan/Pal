@@ -537,7 +537,7 @@ class BunshinExecutionTests(unittest.TestCase):
         )
         self.assertTrue((worktree / "module_test.cpp").is_file())
 
-    def test_dependency_baseline_replay_recognizes_cherry_picked_candidate(self) -> None:
+    def test_dependency_baseline_replay_recognizes_merged_candidate(self) -> None:
         worktree = self.runtime_root / "dependency_replay_repo"
         worktree.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=worktree, check=True)
@@ -603,8 +603,12 @@ class BunshinExecutionTests(unittest.TestCase):
             ["git", "rev-parse", "HEAD"], cwd=worktree, text=True
         ).strip()
 
-        # A replay without persisted provenance uses Git patch equivalence. The
-        # source SHA is not an ancestor because cherry-pick created a new SHA.
+        # A replay without persisted provenance uses the actual accepted SHA
+        # in the consumer's ancestry, not equivalence of individual patches.
+        self.assertEqual(subprocess.run(
+            ["git", "merge-base", "--is-ancestor", dependency_sha, assembled_head],
+            cwd=worktree, check=False,
+        ).returncode, 0)
         prepare_node_dependency_baseline(
             consumer,
             {dependency.aggregate_id: dependency, consumer.aggregate_id: consumer},
@@ -616,8 +620,8 @@ class BunshinExecutionTests(unittest.TestCase):
             assembled_head,
         )
 
-        # A repair Candidate inherits the previous assembled checkpoint and its
-        # durable dependency provenance, so normal replay skips Git integration.
+        # A repair Candidate inherits the assembled checkpoint and its ancestry,
+        # so normal replay skips Git integration.
         (worktree / "CMakeLists.txt").write_text("# repaired\n", encoding="utf-8")
         subprocess.run(["git", "add", "CMakeLists.txt"], cwd=worktree, check=True)
         subprocess.run(["git", "commit", "-qm", "repair"], cwd=worktree, check=True)

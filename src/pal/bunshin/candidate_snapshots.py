@@ -62,7 +62,7 @@ class CandidateSnapshotService:
                 raise RuntimeError("worktree changed after quiescing")
             if not candidate_baseline_sha:
                 raise ValueError("candidate requires the accepted Architecture baseline")
-            # A Module branch is a normal linear history.  Validate only the
+            # A Module branch retains its own history. Validate only the
             # current role's delta; prior Coder and Verifier commits are
             # already durable ancestors of ``base_sha``.
             changed_paths = git_changed_paths(worktree, base_sha)
