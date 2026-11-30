@@ -74,6 +74,8 @@ BUNSHIN_START_WORKFLOW_GUIDANCE = ToolGuidance(
         "manuals without approval, ask whether to provide them and wait; pass only explicitly approved names in "
         "skill_refs. Supply the profile, goal, workspace, and complete task specification as described by their fields. "
         "The short goal and title are routing metadata only and cannot substitute for the full task specification. "
+        "When the user specifies models for this workflow, set role_endpoints to the enabled endpoint IDs from inspect_llm. "
+        "Do not temporarily edit shared Profile defaults or switch the resident endpoint to select workflow models. "
         "To recover an unapproved plan after its cancellation settles, supply the same task and restart_cancelled_plan=true."
     ),
     do_not_use_when=(
@@ -145,7 +147,7 @@ class BunshinCapabilitiesBunshinPublicProviderStartWorkflowInput(StrictToolModel
     )
     restart_cancelled_plan: bool = Field(
         default=False,
-        description="With the same Task title, start fresh planning from its cancelled, unapproved plan. Reuse its goal and durable task ledger, including recorded Architect answers. Omit other workflow inputs.",
+        description="With the same Task title, start fresh planning from its cancelled, unapproved plan. Reuse its goal, durable task ledger and explicit role_endpoints. Optionally supply a new role_endpoints map ({} clears overrides); omit other workflow inputs.",
     )
     title: str | None = None
     profile: str | None = Field(
@@ -165,6 +167,10 @@ class BunshinCapabilitiesBunshinPublicProviderStartWorkflowInput(StrictToolModel
     )
     memory_policy: Literal["enabled", "disabled"] | None = None
     role_overrides: dict[str, str | None] | None = Field(default=None, description="Override role profiles; null verifier/reviewer skips independent verification/review. Null executor requires an external product.")
+    role_endpoints: dict[str, str] | None = Field(
+        default=None,
+        description="Workflow-local LLM endpoint IDs from inspect_llm, keyed by architect, reviewer, implementation (Coder/Executor), or verifier. Overrides only the selected role's model, not its Profile. Omitted roles retain their Profile default or inherit the active resident endpoint. Planned and Direct are supported; a null/unbound role cannot have an endpoint.",
+    )
     operation: Literal[
         "new_requirement",
         "execute_trusted",

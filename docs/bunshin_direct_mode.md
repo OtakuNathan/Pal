@@ -5,16 +5,20 @@ change, a plan already settled with Pal, or a delegated investigation. Pal choos
 the mode explicitly and follows the user's preference. Omitting the field retains
 `planned`, including architecture design, review, and approval.
 
-Direct mode currently accepts `operation: "new_requirement"` in the
-`software_engineering` family. Both `existing_repo` and `new_project` workspaces
-are supported. Existing tasks keep their pinned profiles; tasks pinned before
-direct-mode support must be recreated with current profiles. A normal direct
-invocation looks like:
+Direct mode accepts `operation: "new_requirement"` in the
+`software_engineering` and `general` families. Software supports `existing_repo`
+and `new_project`; general background work can use a managed Git workspace.
+An existing Task keeps its profile identity. A normal software direct invocation
+looks like:
 
 ```json
 {
   "profile": "software_engineering.v2_coder",
   "execution_mode": "direct",
+  "role_endpoints": {
+    "implementation": "deepseek-deepseek-flash",
+    "verifier": "openai-gpt-6.2-sol"
+  },
   "operation": "new_requirement",
   "goal": "Investigate the reconnect failure",
   "workspace": {
@@ -31,6 +35,11 @@ invocation looks like:
 
 For an existing Task use `task` instead of supplying profile/workspace. Existing
 `task_spec_file` and approved skill inputs retain their normal semantics.
+The optional `role_endpoints` map uses enabled endpoint IDs from `inspect_llm`.
+It changes only this workflow, not the catalog or resident endpoint. Omitted
+roles keep their Profile defaults. Direct has no Architect or plan Reviewer;
+General Direct defaults to no independent Verifier, so a Verifier endpoint
+requires an explicit Verifier profile in `role_overrides`.
 Repository-relative file references use the existing immutable input binder;
 absolute external file references are captured once and supplied read-only to both
 roles. Include repository directories through the workspace, rather than as
@@ -71,7 +80,7 @@ updated ledger is supplied to both roles.
 
 Normal pause, resume, cancellation, and process recovery use the existing engine.
 Execution restart preserves direct mode and the original source snapshot, task
-ledger, and captured input bytes. It creates a replacement workflow with fresh
+ledger, pinned role endpoints, and captured input bytes. It creates a replacement workflow with fresh
 execution worktrees rather than reusing candidates. No architecture review is
 introduced on restart. No database migration is required.
 

@@ -61,6 +61,17 @@ Package layout:
 
 All built-in roles, including Architect, run through the Pal worker and use
 Pal's configured LLM endpoints and tool surface.
+`start_bunshin_workflow.role_endpoints` optionally chooses an enabled LLM
+endpoint for each bound role (`architect`, `reviewer`, `implementation`,
+`verifier`) in planned or direct mode. These choices override the role's
+Profile default in the workflow's immutable FamilyBindingArtifact, without
+editing the catalog or resident model. Unspecified roles keep their Profile
+default (or inherit the active resident endpoint if no default is set).
+Skipped/external roles cannot have endpoint overrides. Replan, role recovery
+and execution replacement consume the existing binding. Start and workflow
+status report bound roles' pinned endpoints; null denotes resident inheritance.
+Fresh planning from a cancelled, unapproved plan reuses its explicit endpoint
+choices unless the caller supplies a new map (an empty map clears them).
 At the Manager boundary, `llm_admission` checks the role's pinned endpoint,
 output budget and endpoint fingerprint before constructing Pal's
 `EncodedTransportRequest`. The host-side `LLMProxy` streams it through

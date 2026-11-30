@@ -11,8 +11,10 @@ from pal.bunshin.architecture_compilation import ArchitectureTemplateCompiler
 from pal.bunshin.role_contracts import (
     TASK_PROFILE_BINDING,
     family_execution_adapter,
+    validate_family_binding_payload,
     validate_role_bindings,
 )
+from pal.llm.repository import LLMEndpointRepository
 
 
 REGISTERED_ADAPTERS = frozenset({"software_git.v2", "artifact_bundle.v2"})
@@ -103,7 +105,6 @@ class BunshinWorkflowCatalog:
 
     def bind_planned(self, base: Mapping[str, Any], overrides: Mapping[str, Any],
                      *, operation: str) -> ArtifactRef:
-        from pal.bunshin.role_contracts import validate_family_binding_payload
         payload = dict(self.artifacts.read_json(base))
         family = str(payload["family_id"])
         roles = dict(payload["role_bindings"])
@@ -152,12 +153,41 @@ class BunshinWorkflowCatalog:
                 raise ValueError("role override must select a compatible family role profile")
             bindings[role] = ResolvedRoleBinding("profile", str(selector), profile.to_dict()).to_dict()
         payload.update(schema_version="8", role_bindings=bindings, execution_adapter="software_git.v2")
-        from pal.bunshin.role_contracts import validate_family_binding_payload
         from pal.bunshin.direct_contract import validate_direct_binding
         validate_family_binding_payload(payload)
         validate_direct_binding(payload)
         return self.artifacts.put_json(payload, artifact_type="FamilyBindingArtifact",
                                       schema_version="8", child_refs=((str(base["sha256"]), "family_defaults"),))
+
+    def bind_role_endpoints(
+        self, base: Mapping[str, Any], overrides: Mapping[str, str],
+    ) -> ArtifactRef:
+        """Freeze workflow-local endpoint choices after role selection."""
+        payload = dict(self.artifacts.read_json(base))
+        roles = validate_family_binding_payload(payload)
+        for role, endpoint_id in overrides.items():
+            if role not in roles:
+                raise ValueError(f"unknown role endpoint override: {role}")
+            if roles[role]["participant"] != "profile":
+                raise ValueError(f"role {role} has no bound participant for an LLM endpoint")
+            if not isinstance(endpoint_id, str) or not endpoint_id.strip():
+                raise ValueError(f"role {role} requires a non-empty LLM endpoint ID")
+        enabled = {endpoint.endpoint_id for endpoint in LLMEndpointRepository().list_enabled()}
+        for role, endpoint_id in overrides.items():
+            endpoint_id = endpoint_id.strip()
+            if endpoint_id not in enabled:
+                raise ValueError(f"role {role} LLM endpoint is unknown or disabled: {endpoint_id}")
+            binding = roles[role]
+            roles[role] = {
+                **binding,
+                "role_profile": {**binding["role_profile"], "preferred_endpoint_id": endpoint_id},
+            }
+        payload["role_bindings"] = roles
+        validate_family_binding_payload(payload)
+        return self.artifacts.put_json(
+            payload, artifact_type="FamilyBindingArtifact", schema_version=str(payload["schema_version"]),
+            child_refs=((str(base["sha256"]), "family_defaults"),),
+        )
 
     def publish_family_binding(self, primary_profile_id: str) -> ArtifactRef:
         profile_registry = BunshinProfileRegistry(runtime_root=Path(self.runtime_root))
