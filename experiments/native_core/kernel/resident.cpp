@@ -1,23 +1,37 @@
 // Native resident kernel: one owner loop, bounded queues, phase reducer and the
 // turn program for a joined resident session.
 //
-// The deployed composition runs this reduction on the Flux Foundry/libuv executor
-// and renders the phase relation from the Jacquard spec. The public header
-// (pal_native/resident.hpp) names no executor type, so the same single-owner
-// reduction is kept here with the standard library and no extra dependency: the
-// loop thread below is the only writer of turn state, exactly as the FF task is.
-// The phase relation mirrors src/pal/core/scheduling.py (PHASE_TRANSITIONS), the
-// checked production table; keep both in step.
+// The single-owner reduction runs on the Flux Foundry bounded libuv executor: every
+// event, completion and shutdown tick is a task on one caller-owned uv loop, so the
+// loop thread stays the only writer of turn state. Admission is bounded twice: by the
+// kernel's own quota counters and by the executor's fixed-capacity ring, which is sized
+// with headroom so a receipt can never be starved behind a full user queue. No mutex and
+// no condition variable is involved; producers never block. The public header
+// (pal_native/resident.hpp) names no executor type, so the seam stays private.
+//
+// The phase relation is rendered from the Jacquard spec through the generated DSL; keep
+// it out of this file rather than hand-copying scheduling.py.
 
 #include "pal_native/resident.hpp"
 
+#include "resident_phase.hpp"
+
+#include <uv.h>
+
+#if __has_include(<flux_foundry/executor/uv_executor.h>)
+#include <flux_foundry/executor/uv_executor.h>
+#elif __has_include(<executor/uv_executor.h>)
+#include <executor/uv_executor.h>
+#else
+#error "Flux Foundry headers are required: set PAL_NATIVE_FF_INCLUDE_DIR to the pinned build tree"
+#endif
+
 #include <algorithm>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <limits>
-#include <mutex>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -28,6 +42,9 @@
 namespace pal::native_v1 {
 
 namespace {
+
+// How many queued tasks one executor callback drains before yielding to libuv.
+constexpr std::size_t kDrainBudget = 32;
 
 using PreflightResult = std::variant<Prepared, NeedsCompaction>;
 using AcceptResult = std::variant<Batch, Answer>;
@@ -45,26 +62,41 @@ ObservedPhase observed_phase(Phase const& phase) {
     }, phase);
 }
 
-// PHASE_TRANSITIONS of src/pal/core/scheduling.py; the generated TLA+ relation is
-// rendered from that table, so a change here belongs there too.
-std::optional<ObservedPhase> transition(ObservedPhase from, Reduction event) {
-    switch (from) {
-    case ObservedPhase::idle:
-        if (event == Reduction::admit) return ObservedPhase::running;
-        return std::nullopt;
-    case ObservedPhase::running:
-        if (event == Reduction::program_finished || event == Reduction::cancel) {
-            return ObservedPhase::finalizing;
-        }
-        return std::nullopt;
-    case ObservedPhase::finalizing:
-        if (event == Reduction::program_finished || event == Reduction::cancel) {
-            return ObservedPhase::finalizing;
-        }
-        if (event == Reduction::task_finished) return ObservedPhase::idle;
-        return std::nullopt;
+// The phase relation is not written here: resident_phase.inc declares it in the Jacquard
+// DSL, and this translation unit only maps the kernel's vocabulary onto the generated
+// states and events. An undeclared pair has no successor by construction.
+constexpr phase_relation::State generated_state(ObservedPhase phase) noexcept {
+    switch (phase) {
+    case ObservedPhase::idle: return phase_relation::State::Idle;
+    case ObservedPhase::running: return phase_relation::State::Running;
+    case ObservedPhase::finalizing: return phase_relation::State::Finalizing;
+    }
+    return phase_relation::State::COUNT;
+}
+
+constexpr phase_relation::Event generated_event(Reduction event) noexcept {
+    switch (event) {
+    case Reduction::admit: return phase_relation::Event::Admit;
+    case Reduction::program_finished: return phase_relation::Event::ProgramFinished;
+    case Reduction::cancel: return phase_relation::Event::Cancel;
+    case Reduction::task_finished: return phase_relation::Event::TaskFinished;
+    case Reduction::effect_completion: return phase_relation::Event::EffectCompletion;
+    }
+    return phase_relation::Event::COUNT;
+}
+
+constexpr std::optional<ObservedPhase> observed_phase_of(phase_relation::State state) noexcept {
+    switch (state) {
+    case phase_relation::State::Idle: return ObservedPhase::idle;
+    case phase_relation::State::Running: return ObservedPhase::running;
+    case phase_relation::State::Finalizing: return ObservedPhase::finalizing;
+    case phase_relation::State::COUNT: break;
     }
     return std::nullopt;
+}
+
+std::optional<ObservedPhase> transition(ObservedPhase from, Reduction event) {
+    return observed_phase_of(phase_relation::successor(generated_state(from), generated_event(event)));
 }
 
 bool same_lease(Lease const& left, Lease const& right) {
@@ -168,40 +200,81 @@ public:
 
     Enqueue post(Event event) {
         if (!valid(event)) return Enqueue::invalid;
-        std::lock_guard<std::mutex> lock{mu_};
-        if (closing_) return Enqueue::closed;
-        if (queued_events_ >= limits_.queued_events) return Enqueue::full;
-        if (std::holds_alternative<UserInput>(event)) {
-            if (users_.size() + queued_user_inputs_ >= limits_.queued_users) return Enqueue::full;
-            ++queued_user_inputs_;
+        if (closing_.load(std::memory_order_acquire)) return Enqueue::closed;
+        bool const is_user = std::holds_alternative<UserInput>(event);
+        if (is_user) {
+            std::size_t queued = queued_users_.load(std::memory_order_acquire);
+            for (;;) {
+                if (staged_users_.load(std::memory_order_acquire) + queued >= limits_.queued_users) {
+                    return Enqueue::full;
+                }
+                if (queued_users_.compare_exchange_weak(queued, queued + 1,
+                        std::memory_order_acq_rel, std::memory_order_acquire)) {
+                    break;
+                }
+            }
         }
-        work_.push_back(std::move(event));
-        ++queued_events_;
-        cv_.notify_one();
+        std::size_t in_flight = events_in_flight_.load(std::memory_order_acquire);
+        for (;;) {
+            if (in_flight >= limits_.queued_events) {
+                release_user_quota(is_user);
+                return Enqueue::full;
+            }
+            if (events_in_flight_.compare_exchange_weak(in_flight, in_flight + 1,
+                    std::memory_order_acq_rel, std::memory_order_acquire)) {
+                break;
+            }
+        }
+        // Wait for the loop's executor to exist; it is constructed once, immediately.
+        while (!executor_ready_.load(std::memory_order_acquire)
+            && !loop_done_.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        auto held = std::make_unique<Event>(std::move(event));
+        flux_foundry::task_wrapper_sbo task{[this, held = std::move(held)]() noexcept {
+            ingest(std::move(*held));
+        }};
+        bool const accepted = !loop_done_.load(std::memory_order_acquire)
+            && executor_ && executor_->try_dispatch(std::move(task));
+        if (!accepted) {
+            (void)events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
+            release_user_quota(is_user);
+            return closing_.load(std::memory_order_acquire) ? Enqueue::closed : Enqueue::full;
+        }
         return Enqueue::queued;
     }
 
     View view() const {
-        std::lock_guard<std::mutex> lock{mu_};
-        return view_cache_;
+        auto const held = view_.load(std::memory_order_acquire);
+        return held ? *held : View{};
     }
 
     // Idempotent quiescence: stop ingress, finish or abort the owned turn, join the
     // loop and report what stayed unresolved.
     Drain join() {
-        {
-            std::lock_guard<std::mutex> lock{mu_};
-            closing_ = true;
-            shutdown_tick_ = true;
-            cv_.notify_all();
-        }
+        closing_.store(true, std::memory_order_release);
+        if (worker_.get_id() == std::this_thread::get_id()) return drain();
         if (worker_.joinable()) {
-            if (worker_.get_id() == std::this_thread::get_id()) return drain();
+            while (!executor_ready_.load(std::memory_order_acquire)
+                && !loop_done_.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            // One tick so an idle loop observes the close and can finish; the close
+            // itself stays on the loop thread and is idempotent.
+            while (!loop_done_.load(std::memory_order_acquire)) {
+                flux_foundry::task_wrapper_sbo tick{[this]() noexcept { after_item(); }};
+                if (executor_ && executor_->try_dispatch(std::move(tick))) break;
+                std::this_thread::yield();
+            }
             worker_.join();
         }
-        std::lock_guard<std::mutex> lock{mu_};
-        retired_ = true; // no later callback may mutate a joined session
+        retired_.store(true, std::memory_order_release); // no later callback may mutate a joined session
+        if (final_drain_) return *final_drain_;
         return drain();
+    }
+
+    void release_user_quota(bool is_user) {
+        if (is_user) (void)queued_users_.fetch_sub(1, std::memory_order_acq_rel);
     }
 
 private:
@@ -253,26 +326,33 @@ private:
         std::string exit_reason;
     };
 
-    // ---- ingress and completion capacity (shared with post/join) ----
-    mutable std::mutex mu_;
-    std::condition_variable cv_;
-    // One arrival-ordered queue: events and effect receipts are reduced in the order
-    // they became ready, so a receipt never overtakes an earlier event.
-    std::deque<std::variant<Event, Completion>> work_;
-    std::deque<UserInput> users_;
-    std::size_t queued_events_ = 0;
-    std::size_t queued_user_inputs_ = 0;
-    View view_cache_{};
-    // Written by join() under mu_ and read by the owner loop after it releases the
-    // lock, so it carries its own synchronisation: publishing it unlocked would race.
-    std::atomic<bool> closing_{false};
-    bool shutdown_tick_ = false;
-    bool retired_ = false;
+    // ---- ingress shared with producers: atomics only, never a lock ----
+    mutable std::atomic<bool> closing_{false};
+    std::atomic<bool> retired_{false};
+    std::atomic<bool> executor_ready_{false};
+    std::atomic<bool> loop_done_{false};
+    // Posted events not yet reduced; their own quota, so the executor ring never has to
+    // reject an event for a reason the caller cannot see.
+    std::atomic<std::size_t> events_in_flight_{0};
+    std::atomic<std::size_t> queued_users_{0};
+    std::atomic<std::size_t> staged_users_{0};
+    std::atomic<std::shared_ptr<View const>> view_{};
 
     Limits const limits_;
     EffectPort& port_;
     Observer& observer_;
     std::thread worker_;
+
+    // Owner-loop input; staged_users_ mirrors its size for producers.
+    std::deque<UserInput> users_;
+
+    // One caller-owned libuv loop; uv_run and the executor live on worker_ only. The
+    // executor is engaged on that thread and never reset: after the loop closed its
+    // handle a destructor close() is already a no-op, while resetting it earlier would
+    // race a producer's dispatch.
+    uv_loop_t loop_{};
+    std::optional<flux_foundry::uv_executor> executor_;
+    std::optional<Drain> final_drain_;
 
     // ---- owner-loop state: written only by run() ----
     Phase phase_ = Idle{};
@@ -380,41 +460,39 @@ private:
         return std::monostate{};
     }
 
-    // ---- bounded queues ----
+    // ---- bounded queues (owner loop only; staged_users_ mirrors the size) ----
     void push_user(UserInput const& input) {
-        std::lock_guard<std::mutex> lock{mu_};
         users_.push_back(input);
+        staged_users_.store(users_.size(), std::memory_order_release);
     }
 
     std::size_t user_count() const {
-        std::lock_guard<std::mutex> lock{mu_};
-        return users_.size() + queued_user_inputs_;
+        return staged_users_.load(std::memory_order_acquire)
+            + queued_users_.load(std::memory_order_acquire);
     }
 
     // Only normalized users can open a turn or be folded into a prefix; one still
     // sitting in the arrival queue is admitted after its own reduction.
     std::size_t ready_user_count() const {
-        std::lock_guard<std::mutex> lock{mu_};
-        return users_.size();
+        return staged_users_.load(std::memory_order_acquire);
     }
 
     UserInput pop_user() {
-        std::lock_guard<std::mutex> lock{mu_};
         UserInput input = std::move(users_.front());
         users_.pop_front();
+        staged_users_.store(users_.size(), std::memory_order_release);
         return input;
     }
 
     std::vector<UserInput> user_prefix(std::size_t limit) {
-        std::lock_guard<std::mutex> lock{mu_};
         std::size_t const count = std::min(limit, users_.size());
         return std::vector<UserInput>(users_.begin(), users_.begin() + static_cast<std::ptrdiff_t>(count));
     }
 
     void drop_users(std::size_t count) {
-        std::lock_guard<std::mutex> lock{mu_};
         count = std::min(count, users_.size());
         users_.erase(users_.begin(), users_.begin() + static_cast<std::ptrdiff_t>(count));
+        staged_users_.store(users_.size(), std::memory_order_release);
     }
 
     View current_view() {
@@ -429,9 +507,7 @@ private:
     bool other_work() const { return pending_close_.has_value() || fence_.has_value(); }
 
     void publish_view() {
-        View view = current_view();
-        std::lock_guard<std::mutex> lock{mu_};
-        view_cache_ = std::move(view);
+        view_.store(std::make_shared<View const>(current_view()), std::memory_order_release);
     }
 
     // ---- reductions ----
@@ -900,47 +976,69 @@ private:
         } else {
             done.value = std::move(std::get<typename Op::Result>(terminal));
         }
-        std::lock_guard<std::mutex> lock{mu_};
-        if (retired_) return;
-        work_.push_back(std::move(done));
-        cv_.notify_one();
+        if (retired_.load(std::memory_order_acquire) || loop_done_.load(std::memory_order_acquire)
+            || !executor_) {
+            // The joined or joining session reports residue in its drain; it never
+            // mutates turn state from a late receipt.
+            return;
+        }
+        auto held = std::make_unique<Completion>(std::move(done));
+        flux_foundry::task_wrapper_sbo task{[this, held = std::move(held)]() noexcept {
+            ingest_completion(std::move(*held));
+        }};
+        // Receipts have their own ring headroom, so rejection here would be a caller
+        // contract violation; FF terminates instead of dropping a receipt.
+        executor_->dispatch(std::move(task));
+    }
+
+    // ---- owner-loop entry points ----
+    void ingest(Event event) {
+        bool const is_user = std::holds_alternative<UserInput>(event);
+        if (is_user) (void)queued_users_.fetch_sub(1, std::memory_order_acq_rel);
+        (void)events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
+        // Ingress is quiesced at stop; a receipt still has to settle.
+        if (!closing_.load(std::memory_order_acquire)) reduce_event(event);
+        after_item();
+    }
+
+    void ingest_completion(Completion done) {
+        reduce_completion(std::move(done));
+        after_item();
+    }
+
+    void after_item() {
+        // Shutdown drives the owned program to its close; it never admits.
+        if (closing_.load(std::memory_order_acquire)) drive_shutdown();
+        pump();
+        publish_view();
+        if (closing_.load(std::memory_order_acquire) && ready_to_join()) {
+            // Idempotent: the close gate rejects a second request. Closing on the loop
+            // thread releases the async handle once the accepted tasks drained.
+            if (executor_) executor_->close();
+        }
     }
 
     void run() {
-        for (;;) {
-            {
-                std::unique_lock<std::mutex> lock{mu_};
-                cv_.wait(lock, [this] { return shutdown_tick_ || !work_.empty(); });
-                shutdown_tick_ = false;
-            }
-            std::optional<std::variant<Event, Completion>> item;
-            {
-                std::lock_guard<std::mutex> lock{mu_};
-                if (!work_.empty()) {
-                    item = std::move(work_.front());
-                    work_.pop_front();
-                    if (auto const* event = std::get_if<Event>(&*item)) {
-                        if (queued_events_ > 0) --queued_events_;
-                        if (std::holds_alternative<UserInput>(*event) && queued_user_inputs_ > 0) {
-                            --queued_user_inputs_;
-                        }
-                    }
-                }
-            }
-            if (item) {
-                if (auto* completion = std::get_if<Completion>(&*item)) {
-                    reduce_completion(std::move(*completion));
-                } else if (auto* event = std::get_if<Event>(&*item)) {
-                    // Ingress is quiesced at stop; a receipt still has to settle.
-                    if (!closing_) reduce_event(*event);
-                }
-            }
-            // Shutdown drives the owned program to its close; it never admits.
-            if (closing_) drive_shutdown();
-            pump();
-            publish_view();
-            if (closing_ && ready_to_join()) return;
+        if (uv_loop_init(&loop_) != 0) {
+            loop_done_.store(true, std::memory_order_release);
+            return;
         }
+        // Receipts must never wait behind a full event queue: the ring carries the event
+        // quota plus one slot per outstanding effect plus one drain budget.
+        std::size_t const capacity = limits_.queued_events + limits_.outstanding_effects + kDrainBudget;
+        executor_.emplace(std::nothrow, &loop_, capacity, kDrainBudget);
+        if (!executor_ || executor_->error() != 0) {
+            executor_.reset();
+            (void)uv_loop_close(&loop_);
+            loop_done_.store(true, std::memory_order_release);
+            return;
+        }
+        publish_view();
+        executor_ready_.store(true, std::memory_order_release);
+        uv_run(&loop_, UV_RUN_DEFAULT);
+        final_drain_ = drain();
+        (void)uv_loop_close(&loop_);
+        loop_done_.store(true, std::memory_order_release);
     }
 };
 

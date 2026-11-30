@@ -21,6 +21,22 @@ cxx=${CXX:-g++}
 include="$workspace/experiments/native_core/include"
 kernel="$workspace/experiments/native_core/kernel/resident.cpp"
 corpus="$here/resident_verifier_test.cpp"
+ff=${PAL_NATIVE_FF_INCLUDE_DIR:-}
+if [ -z "$ff" ]; then
+    printf '%s\n' \
+        'input blocker: PAL_NATIVE_FF_INCLUDE_DIR is empty.' \
+        'The kernel reduces on the pinned Flux Foundry uv_executor (af454029...); point this' \
+        'at that pinned tree. The corpus never substitutes another executor.' >&2
+    exit 2
+fi
+jj=${PAL_NATIVE_JACQUARD_INCLUDE_DIR:-}
+if [ -z "$jj" ]; then
+    printf '%s\n' \
+        'input blocker: PAL_NATIVE_JACQUARD_INCLUDE_DIR is empty.' \
+        'The phase relation is rendered from the Jacquard DSL (d5296bb...); point this at' \
+        'that pinned include tree. The corpus never substitutes a hand-written table.' >&2
+    exit 2
+fi
 scratch=${VERIFIER_SCRATCH:-${TMPDIR:-/tmp}/pal_native_resident_verifier.$$}
 cache_root=${VERIFIER_CACHE:-${TMPDIR:-/tmp}/pal_native_resident_verifier_cache}
 
@@ -52,7 +68,13 @@ cache_key() {
         printf 'flags:%s\n' "$1"
         "$cxx" --version 2>/dev/null | head -1
         cat "$include/pal_native/resident.hpp" "$include/pal_native/effects.hpp" \
-            "$kernel" "$corpus"
+            "$kernel" "$corpus" "$here/../../experiments/native_core/kernel/resident_phase.inc" \
+            "$here/../../experiments/native_core/kernel/resident_phase.hpp"
+        # The executor headers are inputs too: a changed pin must miss the cache.
+        for header in flux_foundry/executor/uv_executor.h executor/uv_executor.h \
+            flux_foundry/utility/close_gate.h utility/close_gate.h; do
+            [ -f "$ff/$header" ] && cat "$ff/$header"
+        done
     } | sha256sum | cut -d' ' -f1
 }
 
@@ -69,8 +91,9 @@ build_cached() {
         fi
     fi
     # shellcheck disable=SC2086
-    "$cxx" -std=c++20 $flags -pthread -I "$include" "$kernel" "$corpus" \
-        -o "$output" || return 1
+    "$cxx" -std=c++20 $flags -pthread -I "$include" -I "$ff" -I "$jj" \
+        -I "$(dirname "$kernel")" "$kernel" "$corpus" \
+        -luv -o "$output" || return 1
     if [ "$use_cache" = 1 ]; then
         mkdir -p "$cache_root"
         cp "$output" "$entry.tmp.$$" && mv "$entry.tmp.$$" "$entry"
