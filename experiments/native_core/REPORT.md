@@ -53,6 +53,59 @@ isolated strict comparison corpus remains a separate test and has not achieved
 full evidence equality. No measurement or smoke test authorizes switching a
 live runtime; deployment remains a separate action.
 
+### Final integrated candidate
+
+The native branch reconciled the main branch's committed business changes
+through `27874658` (including the newer cached-reasoning/prompt semantics)
+without modifying that checkout or its uncommitted Bunshin work. The resulting
+native package source is `f86d5d50`. Its Linux CPython 3.13 AArch64 wheel was
+installed into an independent interpreter; installed module paths and contract
+version were verified. Plain `pal run` selected native there. The same-root
+Python -> native -> Python check passed again on this wheel, preserving three
+settled turns. Both the initial and integrated candidate use the existing
+sidecar RPC processes; the only resident-facing Bunshin change is bounded
+capacity forwarding through the existing `BunshinEventPort`.
+
+Final selected validation:
+
+* Native/architecture, prompt, Btw, cache and compaction regression selection:
+  240 passed, 7 skipped, 13 subtests passed. Additional focused lock/view
+  regressions: 2 passed.
+* Legacy module registration, channel, control, package, typing, checkpoint
+  and CLI selection: 362 passed, 2 subtests passed.
+* Python boundary edge contract: C++ port checks passed, 19 Python checks passed.
+* Resident kernel verifier: warning-clean behavioral build, UBSan and TSan
+  corpora passed, including concurrent duplicate ingress and joined teardown.
+  ASan was unavailable because this host could not allocate its shadow region.
+* Selected mypy contracts: 83 files passed. Formal model inventory and all
+  generated implementation relations checked successfully; this is not a
+  full TLC verification run.
+* Final standalone strict differential/measure matrix: 13 scenario/wire
+  executions, 13 valid native/reference evidence pairs, 0 MATCH, 13 DIFFERENCE,
+  no timeouts or omitted cases. The report includes differences in causality,
+  resident records, history snapshots, provider payloads and output/closure
+  observations. The comparator continues to compare exact evidence; the
+  implemented native resident is not proof of complete production behavioral
+  equality. The run artifacts are under `/tmp/pal-native-merged-wire.q3acdoox`.
+
+The benchmark was repeated on the integrated installed wheel after the other
+test jobs had completed, again with one warmup and five messages per backend.
+The checkpoint comparison asserted all six settled turns' roles, semantic
+kinds and IR parts were equal on both paths.
+
+| Metric | Python | Native |
+| --- | ---: | ---: |
+| Median socket response latency | 259.41 ms | 276.39 ms |
+| Resident CPU during five requests and final settle | 1.31 s | 1.43 s |
+| Warm idle PSS | 176,759 KiB | 176,123 KiB |
+| Sampled peak PSS | 177,111 KiB | 177,219 KiB |
+
+This second measurement also provides no evidence of a speedup or material
+whole-process PSS reduction. The result is synchronous-reply latency measured
+over the real socket; it includes the existing business pipeline and does not
+isolate FF scheduler micro-latency. Private benchmark roots are under
+`/tmp/pal-native-benchmark.8vf7cn30`.
+
 ## Native exclusive control transactions
 
 The typed `control_work.hpp` claim/release contract adds a separate exact

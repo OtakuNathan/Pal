@@ -256,7 +256,7 @@ bool resident_decision_ok(std::string_view mark, JsonValue const& decision) {
         return json_named(decision, {"queued"});
     }
     if (mark == "effect_rejected") {
-        return json_named(decision, {"queued", "full", "closed", "invalid"});
+        return json_named(decision, {"queued", "full", "closed", "invalid", "duplicate"});
     }
     if (mark == "effect_completed") {
         if (json_named(decision, {"ok"})) {

@@ -223,6 +223,7 @@ std::string_view enqueue_name(Enqueue enqueue) noexcept {
     case Enqueue::full: return "full";
     case Enqueue::closed: return "closed";
     case Enqueue::invalid: return "invalid";
+    case Enqueue::duplicate: return "duplicate";
     }
     return {};
 }

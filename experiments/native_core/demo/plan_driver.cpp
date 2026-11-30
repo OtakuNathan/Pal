@@ -148,7 +148,8 @@ DriveOutcome drive(Resident& resident, PythonEdge& edge, TraceForwarder const& t
                 outcome.dispatch_ns += to_nanoseconds(Clock::now() - started);
                 if (enqueued != Enqueue::queued) {
                     return fail("ingress rejected envelope " + std::to_string(next_input) + " (" +
-                        (enqueued == Enqueue::full ? "full" : enqueued == Enqueue::closed ? "closed" : "invalid") +
+                        (enqueued == Enqueue::full ? "full" : enqueued == Enqueue::closed ? "closed" :
+                            enqueued == Enqueue::duplicate ? "duplicate" : "invalid") +
                         "); the resident never accepted the queued user");
                 }
                 ++next_input;
