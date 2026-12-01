@@ -56,10 +56,17 @@ model host now build in a separate consistent exception-disabled ABI mode
 (`PAL_NATIVE_MODEL_NOEXCEPT`, strict Portal closure checks and optional Lease
 checking). Request encoding and wire storage refusal return typed outcomes;
 wire JSON validates UTF-8, finite values and bounded depth before serializing.
-The normal Python-linked resident still uses the exception-enabled ABI mode,
-and allocation exhaustion, the remaining Python bridge, generic transport
-bridges and other native owners still need a bounded-allocation and
-exception-disabled dependency/build audit. Do not enable `JSON_NOEXCEPTION`
+The actual `kernel/resident.cpp` translation unit now compiles with
+`-fno-exceptions` in the normal Python-linked extension and standalone
+drivers. Its typed factory settles worker/loop admission before publication;
+owner receipt sinks return explicit delivery outcomes. The legacy throwing
+C++ constructor/receiver adapters exist only in exception-enabled
+compatibility builds. The core object has no C++ exception-dispatch imports;
+STL allocation/length/system-error helpers remain a dependency/OOM audit,
+not a claim that every allocation is recoverable. The normal Python-linked
+model service still uses the exception-enabled ABI mode, and the Python
+bridge, other native owners and generic transport bridges still need a
+bounded-allocation and exception-disabled dependency/build audit. Do not enable `JSON_NOEXCEPTION`
 merely to replace invalid-input exceptions with process aborts.
 
 The generated `ResidentPhase`, `WebSocketPhase`, `HistoryCutTxn` and
@@ -75,7 +82,16 @@ events through generated `TurnProgramPhase`, including the terminal release
 edge; its guarded TLC model verifies accepted-before-execution, draft and call
 inventory, joined receipt, stop and release authority. The four native shape
 decoders' nested block/item transitions have separate generated models.
-Other unconverted lifecycle obligations remain production admission gates. Separate stateless value transformations and payload guards
+Deadline transfers now also own a generated `TimerTransferPhase`; a
+shutdown settles every admitted registry record, including accepted arm
+commands not yet reduced by FF. Late arm commands are inert after the exact
+receipt, and owner callbacks retain separate due authority. Positive TLC and
+six ownership mutants verify this relation. A previously reproducible
+concurrent timer-receipt deficit (15 missing in the focused TSan stress)
+no longer reproduced over 1,000 stress rounds; a deterministic blocked-owner
+test exercises shutdown of all transferred, unarmed records in the actual
+exception-disabled kernel. Other unconverted lifecycle obligations remain
+production admission gates. Separate stateless value transformations and payload guards
 from transition authority. This list identifies known debt, not an exhaustive
 machine inventory. The optional immutable native Execution dispatch
 index does not introduce a state machine. Its optional FF-owned native

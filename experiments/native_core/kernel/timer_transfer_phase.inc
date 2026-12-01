@@ -1,0 +1,21 @@
+// One transferred deadline, including a possible separate business callback.
+// Producer cancellation is a payload fact; only the FF owner dispatches.
+BEGIN_MACHINE(TimerTransferPhase)
+  STATE(Transferred)
+  STATE(Armed)
+  STATE(Due)
+  STATE(Settled)
+  EVENT(Arm)
+  EVENT(ReportTerminal)
+  EVENT(ReportDue)
+  EVENT(TransferCallback)
+  EVENT(DiscardCallback)
+  INIT(Transferred)
+  TERMINAL(Settled)
+  ON(Transferred, Arm, Armed)
+  ON(Transferred, ReportTerminal, Settled)
+  ON(Armed, ReportTerminal, Settled)
+  ON(Armed, ReportDue, Due)
+  ON(Due, TransferCallback, Settled)
+  ON(Due, DiscardCallback, Settled)
+END_MACHINE

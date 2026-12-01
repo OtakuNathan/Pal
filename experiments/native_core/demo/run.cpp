@@ -268,7 +268,10 @@ Report run_single(DemoInput const& input, Layout const& layout, FixtureCorpus co
     Drain drain{};
     {
       demo::TraceForwarder forwarder{*edge};
-      Resident resident{input.limits, *edge, forwarder};
+      auto created = Resident::create(input.limits, *edge, forwarder);
+      if(auto* failure = std::get_if<ResidentCreateFailure>(&created))
+        throw std::runtime_error("resident initialization refused: " + std::to_string(static_cast<unsigned>(failure->code)));
+      auto& resident = *std::get<std::unique_ptr<Resident>>(created);
       verification.check("started Resident with finite capacities and forwarded every native Trace to the edge");
       auto const started = Clock::now();
       outcome = demo::drive(resident, *edge, forwarder, demo::plan_for(input.replay.script), options);

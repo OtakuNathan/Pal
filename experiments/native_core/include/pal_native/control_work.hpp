@@ -1,6 +1,7 @@
 #pragma once
 
 #include "effects.hpp"
+#include "receipt_sink.hpp"
 
 #include <functional>
 #include <variant>
@@ -29,12 +30,12 @@ struct ControlOffer {
   // Zero for a caller outside the serial owner-work lane; otherwise the
   // exact current attempt is the invoking handler, not competing work.
   std::uint64_t origin_owner_attempt;
-  std::function<void(ControlClaimReceipt)> receive;
+  ReceiptSink<ControlClaimReceipt> receive;
 };
 enum class ControlReleaseDisposition { released, stale };
 struct ControlRelease {
   ControlLease owner;
-  std::function<void(ControlReleaseDisposition)> receive;
+  ReceiptSink<ControlReleaseDisposition> receive;
   // Only a successful authoritative Memory reset can discard a known
   // pending/unconfirmed L1 close; a failed reset releases only its hold.
   bool reset_committed = false;

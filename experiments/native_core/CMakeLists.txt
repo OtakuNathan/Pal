@@ -23,6 +23,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
 
+# The actual resident reducer has a typed startup and receipt contract.
+# The CPython/Portal edge remains a separately compiled exception boundary.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(kernel/resident.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-exceptions"
+        COMPILE_DEFINITIONS PAL_NATIVE_REQUIRE_RESIDENT_NOEXCEPT=1)
+endif()
+
 # Revisions this project was verified against. Documented here instead of fetched, so
 # a mismatch is a visible input blocker rather than a silent substitution.
 set(PAL_NATIVE_FLUX_FOUNDRY_PIN "af454029d77a6d641652cd74674b91b0e5cfc326" CACHE STRING
@@ -375,6 +383,19 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
         target_compile_definitions(native_ws_phase_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
     endif()
     add_test(NAME native_ws_phase_test COMMAND native_ws_phase_driver)
+endif()
+
+if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR AND PAL_NATIVE_LIBUV_LIBRARY
+        AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(native_resident_noexcept_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/resident_noexcept_driver.cpp
+        kernel/resident.cpp)
+    target_include_directories(native_resident_noexcept_driver PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/kernel
+        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+    target_compile_options(native_resident_noexcept_driver PRIVATE -fno-exceptions)
+    target_link_libraries(native_resident_noexcept_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+    add_test(NAME native_resident_noexcept_test COMMAND native_resident_noexcept_driver)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)

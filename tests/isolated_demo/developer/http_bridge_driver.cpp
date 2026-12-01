@@ -20,7 +20,9 @@ int main(int argc, char** argv) {
   h::Bridge bridge(2, 2);
   Port port;
   TraceSink trace;
-  Resident resident({2, 8, 1}, port, trace, nullptr, &bridge);
+  auto created = Resident::create({2, 8, 1}, port, trace, nullptr, &bridge);
+  check(std::holds_alternative<std::unique_ptr<Resident>>(created));
+  auto& resident = *std::get<std::unique_ptr<Resident>>(created);
   check(bridge.await_ready());
   auto pool = bridge.open_pool(h::ProxyPolicy::direct);
   check(pool.has_value());

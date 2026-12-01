@@ -14,9 +14,14 @@
 // it out of this file rather than hand-copying scheduling.py.
 
 #include "pal_native/resident.hpp"
+#if defined(PAL_NATIVE_REQUIRE_RESIDENT_NOEXCEPT) && defined(__cpp_exceptions)
+#error "resident kernel must compile with exceptions disabled"
+#endif
 
 #include "resident_phase.hpp"
 #define SM_DEF "turn_program_phase.inc"
+#include "jacquard/machine.hpp"
+#define SM_DEF "timer_transfer_phase.inc"
 #include "jacquard/machine.hpp"
 
 #include <uv.h>
@@ -34,11 +39,16 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <latch>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <new>
+#include <pthread.h>
+#if defined(__cpp_exceptions)
 #include <stdexcept>
+#endif
 #include <string>
 #include <thread>
 #include <utility>
@@ -239,25 +249,38 @@ Admission admission(View const& view, TurnKind kind) {
 class Resident::State {
 public:
   State(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service)
-      : limits_(limits), port_(port), observer_(observer), owner_work_port_(owner_work), loop_service_(service) {
-    if(limits_.queued_users == 0 || limits_.queued_events == 0 || limits_.outstanding_effects == 0 ||
-       limits_.outstanding_effects > std::numeric_limits<std::size_t>::max() - kDrainBudget - 8 ||
-       limits_.queued_events > (std::numeric_limits<std::size_t>::max() - kDrainBudget - 8 - limits_.outstanding_effects) / 3) {
-      throw std::invalid_argument("resident limits must be positive and finite");
-    }
+      : limits_(limits), port_(port), observer_(observer), owner_work_port_(owner_work), loop_service_(service) {}
+  static bool valid_limits(Limits limits) noexcept {
+    return limits.queued_users && limits.queued_events && limits.outstanding_effects &&
+           limits.outstanding_effects <= std::numeric_limits<std::size_t>::max() - kDrainBudget - 8 &&
+           limits.queued_events <= (std::numeric_limits<std::size_t>::max() - kDrainBudget - 8 - limits.outstanding_effects) / 3;
   }
-
   ~State() { (void)join(); }
 
-  void start() {
-    worker_ = std::thread([this] { run(); });
+  int start() noexcept {
+    auto code = pthread_create(
+        &worker_, nullptr,
+        [](void* opaque) -> void* {
+          static_cast<State*>(opaque)->run();
+          return nullptr;
+        },
+        this);
+    worker_started_ = code == 0;
+    return code;
+  }
+  std::optional<ResidentCreateFailure> startup_failure() const noexcept {
+    startup_.wait();
+    if(executor_ready_.load(std::memory_order_acquire)) return {};
+    if(!startup_failure_) std::terminate();
+    return startup_failure_;
   }
 
   Enqueue post(Event event) {
     if(!valid(event)) return Enqueue::invalid;
     if(closing_.load(std::memory_order_acquire)) return Enqueue::closed;
     bool const is_user = std::holds_alternative<UserInput>(event);
-    auto held = std::make_unique<Event>(std::move(event));
+    auto held = std::unique_ptr<Event>(new(std::nothrow) Event(std::move(event)));
+    if(!held) return Enqueue::full;
     std::string user_id;
     // A concurrent duplicate may only observe a transferred identity.
     // Keep the short identity claim through FF queue admission; if event
@@ -266,17 +289,15 @@ public:
     if(is_user) {
       user_id = std::get<UserInput>(*held).message_id;
       identity_lock = std::unique_lock(user_identity_mutex_);
-      if(user_identities_.contains(user_id)) return Enqueue::duplicate;
+      auto [identity, inserted] = user_identities_.insert(user_id);
+      if(!inserted) return Enqueue::duplicate;
       std::size_t queued = queued_users_.load(std::memory_order_acquire);
       for(;;) {
-        if(staged_users_.load(std::memory_order_acquire) + queued >= limits_.queued_users) { return Enqueue::full; }
+        if(queued >= limits_.queued_users - std::min(limits_.queued_users, staged_users_.load(std::memory_order_acquire))) {
+          user_identities_.erase(identity);
+          return Enqueue::full;
+        }
         if(queued_users_.compare_exchange_weak(queued, queued + 1, std::memory_order_acq_rel, std::memory_order_acquire)) { break; }
-      }
-      try {
-        user_identities_.insert(user_id);
-      } catch(...) {
-        release_user_quota(true);
-        throw;
       }
     }
     std::size_t in_flight = events_in_flight_.load(std::memory_order_acquire);
@@ -445,7 +466,7 @@ public:
   // loop and report what stayed unresolved.
   void request_stop() {
     if(closing_.exchange(true, std::memory_order_acq_rel)) return;
-    if(worker_.joinable()) {
+    if(worker_started_) {
       while(!executor_ready_.load(std::memory_order_acquire) && !loop_done_.load(std::memory_order_acquire)) { std::this_thread::yield(); }
       // One tick so an idle loop observes the close and can finish; the close
       // itself stays on the loop thread and is idempotent.
@@ -459,8 +480,11 @@ public:
 
   Drain join() {
     request_stop();
-    if(worker_.get_id() == std::this_thread::get_id()) return drain();
-    if(worker_.joinable()) { worker_.join(); }
+    if(worker_started_ && pthread_equal(worker_, pthread_self())) return drain();
+    if(worker_started_ && !worker_joined_) {
+      if(pthread_join(worker_, nullptr) != 0) std::terminate();
+      worker_joined_ = true;
+    }
     retired_.store(true, std::memory_order_release); // no later callback may mutate a joined session
     if(final_drain_) return *final_drain_;
     return drain();
@@ -476,10 +500,25 @@ public:
   }
 
 private:
+  struct TimerPhase final : jacquard::TimerTransferPhase::Machine<TimerPhase> {
+    struct Rulebook {
+      template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, TimerPhase&) const noexcept { return true; }
+    };
+    using Hooks = jacquard::overload<Rulebook, jacquard::allow_all, jacquard::ignore_illegal>;
+  };
+  static_assert(TimerPhase::validate_rulebook());
+  using TimerState = TimerPhase::State;
+  using TimerEvent = TimerPhase::Event;
   struct Deadline {
     TimerOffer offer;
     std::uint64_t expires;
     std::atomic<bool> cancelled{false};
+    // The producer may publish/cancel this stable record; only the FF
+    // owner reads or advances the generated receipt phase.
+    TimerPhase phase;
+    template <TimerEvent E> void advance() noexcept {
+      if(!phase.template dispatch<E>()) std::terminate();
+    }
     Deadline(TimerOffer request, std::uint64_t time) : offer(std::move(request)), expires(time) {}
   };
 
@@ -522,7 +561,7 @@ private:
   struct Program {
     Lease lease;
     std::variant<UserInput, BackgroundInput> opening;
-    std::function<void(BackgroundReceipt)> background_receipt;
+    ReceiptSink<BackgroundReceipt> background_receipt;
     std::uint64_t round = 1;
     ProgramPhase stage;
     template <ProgramEvent E> void advance() noexcept {
@@ -582,7 +621,10 @@ private:
   OwnerWorkPort* const owner_work_port_;
   LoopService* const loop_service_;
   bool service_shutdown_ = false;
-  std::thread worker_;
+  pthread_t worker_{};
+  std::latch startup_{1};
+  std::optional<ResidentCreateFailure> startup_failure_; // published by startup latch
+  bool worker_started_ = false, worker_joined_ = false;  // external lifetime owner
 
   // Owner-loop input; staged_users_ mirrors its size for producers.
   std::deque<UserInput> users_;
@@ -847,7 +889,7 @@ private:
     start_program(lease, std::move(opening));
   }
 
-  void start_program(Lease const& lease, std::variant<UserInput, BackgroundInput> opening, std::function<void(BackgroundReceipt)> receive = {}) {
+  void start_program(Lease const& lease, std::variant<UserInput, BackgroundInput> opening, ReceiptSink<BackgroundReceipt> receive = {}) {
     if(!apply(Reduction::admit, lease)) {
       if(lease.kind == TurnKind::chat) release_user_identity(lease.turn_id);
       emit_failure(std::monostate{}, FaultKind::unavailable, Extent::not_applied, std::nullopt, "admission_transition_rejected");
@@ -863,10 +905,8 @@ private:
     if(program_->background_receipt) { notify_background(program_->background_receipt, BackgroundAdmitted{lease}, lease); }
   }
 
-  void notify_background(std::function<void(BackgroundReceipt)> const& receive, BackgroundReceipt receipt, TraceIdentity owner = std::monostate{}) {
-    try {
-      receive(std::move(receipt));
-    } catch(...) {
+  void notify_background(ReceiptSink<BackgroundReceipt> const& receive, BackgroundReceipt receipt, TraceIdentity owner = std::monostate{}) {
+    if(receive(std::move(receipt)) != ReceiptDelivery::delivered) {
       // A source violating its notification contract cannot interrupt
       // the reducer or silently release another lease.
       Fault fault{FaultKind::transport, Extent::uncertain, "background receipt receiver failed"};
@@ -1388,10 +1428,13 @@ private:
     }
   }
 
-  bool ready_to_join() const {
+  bool ready_to_join() {
     if(program_ || outstanding_ || owner_active_ || control_hold_ || temporary_hold_) return false;
     if(pending_close_ && !close_retry_done_) return false;
-    return true;
+    // Accepted timer receipts are a resident obligation, not an assumption
+    // about a queued arm surviving a lower executor close.
+    std::lock_guard lock{timer_mutex_};
+    return timers_.empty();
   }
 
   static std::string_view control_name(ControlWorkKind kind) {
@@ -1411,9 +1454,7 @@ private:
   }
 
   void send_control_claim(ControlOffer const& offer, ControlClaimReceipt receipt) {
-    try {
-      offer.receive(std::move(receipt));
-    } catch(...) {
+    if(offer.receive(std::move(receipt)) != ReceiptDelivery::delivered) {
       // A lost admission receipt cannot silently strand a hold.
       if(control_hold_ && control_hold_->reference == offer.owner.reference) {
         control_hold_.reset();
@@ -1499,9 +1540,8 @@ private:
       }
       publish_view();
     }
-    try {
-      release.receive(current ? ControlReleaseDisposition::released : ControlReleaseDisposition::stale);
-    } catch(...) { owner_fault({FaultKind::transport, Extent::uncertain, "control release receipt receiver failed"}); }
+    if(release.receive(current ? ControlReleaseDisposition::released : ControlReleaseDisposition::stale) != ReceiptDelivery::delivered)
+      owner_fault({FaultKind::transport, Extent::uncertain, "control release receipt receiver failed"});
   }
 
   void refuse_pending_reset(ControlUnavailable reason) {
@@ -1693,6 +1733,7 @@ private:
     {
       std::lock_guard lock{timer_mutex_};
       if(timers_.erase(record->offer.identity) != 1) std::terminate();
+      record->advance<TimerEvent::DiscardCallback>();
     }
     owner_work_port_->discard_timer_callback(record->offer.identity);
   }
@@ -1741,6 +1782,7 @@ private:
       auto it = timers_.find(record->offer.identity);
       if(it == timers_.end()) std::terminate();
       if(record->cancelled.load(std::memory_order_acquire)) {
+        record->advance<TimerEvent::DiscardCallback>();
         timers_.erase(it);
         owner_queue_.erase(next);
         owner_work_port_->discard_timer_callback(record->offer.identity);
@@ -1748,6 +1790,7 @@ private:
         continue;
       }
       if(issue_owner_work(RunTimerCallback{record->offer.identity}, 0)) {
+        record->advance<TimerEvent::TransferCallback>();
         timers_.erase(it);
         owner_queue_.erase(next);
       }
@@ -1774,11 +1817,13 @@ private:
       if(it == timers_.end() || it->second != record) std::terminate();
       if(record->cancelled.load(std::memory_order_acquire)) disposition = TimerDisposition::cancelled;
       else if(disposition == TimerDisposition::due && closing_.load(std::memory_order_acquire)) disposition = TimerDisposition::shutdown;
-      if(disposition != TimerDisposition::due || !owner_work_port_) timers_.erase(it); // native owner callbacks retain the slot until transfer
+      if(disposition == TimerDisposition::due && owner_work_port_) record->advance<TimerEvent::ReportDue>();
+      else {
+        record->advance<TimerEvent::ReportTerminal>();
+        timers_.erase(it);
+      } // native owner callbacks retain the slot until transfer
     }
-    try {
-      record->offer.receive(TimerReceipt{record->offer.identity, disposition});
-    } catch(...) {
+    if(record->offer.receive(TimerReceipt{record->offer.identity, disposition}) != ReceiptDelivery::delivered) {
       unresolved_.push_back({FaultKind::transport, Extent::uncertain, "timer receipt receiver failed"});
       if(disposition == TimerDisposition::due && owner_work_port_) {
         retire_due_callback(record);
@@ -1789,6 +1834,10 @@ private:
   }
 
   void arm_timer(std::shared_ptr<Deadline> const& record) {
+    // Shutdown can settle a transferred record before this queued arm
+    // reduces. Its original receipt is already delivered exactly once.
+    if(record->phase.state() == TimerState::Settled) return;
+    if(record->phase.state() != TimerState::Transferred) std::terminate();
     if(closing_.load(std::memory_order_acquire) || timer_shutdown_) {
       finish_timer(record, TimerDisposition::shutdown);
       return;
@@ -1797,7 +1846,8 @@ private:
       finish_timer(record, TimerDisposition::cancelled);
       return;
     }
-    deadlines_.emplace(std::pair{record->expires, record->offer.identity}, record);
+    if(!deadlines_.emplace(std::pair{record->expires, record->offer.identity}, record).second) std::terminate();
+    record->advance<TimerEvent::Arm>();
     rearm_timer();
   }
 
@@ -1881,8 +1931,21 @@ private:
       deadlines_.erase(deadlines_.begin());
       finish_timer(record, TimerDisposition::shutdown);
     }
-    // An accepted arm command already in the FF ring will observe
-    // timer_shutdown_ and emit its own terminal, even during drain.
+    // The registry, not the queued arm, owns the receipt. Its producer
+    // holds this mutex until the actual FF transfer succeeds or rolls back.
+    // Closing has fenced new transfers. Settle unarmed records now, then
+    // late arm commands observe Settled and are inert. Due callbacks have
+    // already reported their timer receipt and are retired separately.
+    for(;;) {
+      std::shared_ptr<Deadline> pending;
+      {
+        std::lock_guard lock{timer_mutex_};
+        auto found = std::find_if(timers_.begin(), timers_.end(), [](auto const& item) { return item.second->phase.state() == TimerState::Transferred; });
+        if(found == timers_.end()) break;
+        pending = found->second;
+      }
+      finish_timer(pending, TimerDisposition::shutdown);
+    }
   }
 
   Drain drain() const {
@@ -1986,7 +2049,8 @@ private:
   }
 
   void run() {
-    if(uv_loop_init(&loop_) != 0) {
+    if(auto status = uv_loop_init(&loop_); status != 0) {
+      startup_failure_ = ResidentCreateFailure{ResidentCreateCode::loop_init, status};
       unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident loop"});
       mark_stopped();
       return;
@@ -1997,13 +2061,15 @@ private:
     std::size_t const capacity = 3 * limits_.queued_events + limits_.outstanding_effects + kDrainBudget + 8;
     executor_.emplace(std::nothrow, &loop_, capacity, kDrainBudget);
     if(!executor_ || executor_->error() != 0) {
+      startup_failure_ = ResidentCreateFailure{ResidentCreateCode::executor_init, executor_ ? executor_->error() : 0};
       executor_.reset();
       (void)uv_loop_close(&loop_);
       unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident executor"});
       mark_stopped();
       return;
     }
-    if(uv_timer_init(&loop_, &deadline_timer_) != 0) {
+    if(auto status = uv_timer_init(&loop_, &deadline_timer_); status != 0) {
+      startup_failure_ = ResidentCreateFailure{ResidentCreateCode::timer_init, status};
       unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident deadline timer"});
       executor_->close();
       uv_run(&loop_, UV_RUN_DEFAULT);
@@ -2014,6 +2080,7 @@ private:
     deadline_timer_.data = this;
     timer_initialized_ = true;
     if(loop_service_ && !loop_service_->attach(loop_)) {
+      startup_failure_ = ResidentCreateFailure{ResidentCreateCode::service_attach};
       unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident I/O service"});
       service_shutdown_ = true;
       loop_service_->shutdown();
@@ -2026,24 +2093,50 @@ private:
     }
     publish_view();
     executor_ready_.store(true, std::memory_order_release);
+    startup_.count_down();
     uv_run(&loop_, UV_RUN_DEFAULT);
     (void)uv_loop_close(&loop_);
     mark_stopped();
   }
 
   void mark_stopped() {
+    {
+      std::lock_guard lock{timer_mutex_};
+      if(!timers_.empty()) unresolved_.push_back({FaultKind::transport, Extent::uncertain, "unsettled deadline registry at owner join"});
+    }
     final_drain_ = drain();
     loop_done_.store(true, std::memory_order_release);
     observer_.stopped();
+    if(!executor_ready_.load(std::memory_order_acquire)) startup_.count_down();
   }
 };
 
-Resident::Resident(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service)
-    : state_(std::make_unique<State>(limits, port, observer, owner_work, service)) {
-  state_->start();
+Resident::Resident(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {}
+Resident::Creation Resident::create(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service) noexcept {
+  if(!State::valid_limits(limits)) return ResidentCreateFailure{ResidentCreateCode::invalid_limits};
+  auto state = std::unique_ptr<State>(new(std::nothrow) State(limits, port, observer, owner_work, service));
+  if(!state) return ResidentCreateFailure{ResidentCreateCode::allocation};
+  auto resident = std::unique_ptr<Resident>(new(std::nothrow) Resident(std::move(state)));
+  if(!resident) return ResidentCreateFailure{ResidentCreateCode::allocation};
+  auto code = resident->state_->start();
+  if(code) return ResidentCreateFailure{ResidentCreateCode::worker_start, code};
+  if(auto refused = resident->state_->startup_failure()) return *refused;
+  return resident;
 }
-
-Resident::~Resident() { (void)state_->join(); }
+#if defined(__cpp_exceptions)
+// Compatibility only; never linked into the exception-disabled live kernel.
+Resident::Resident(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service) {
+  auto created = create(limits, port, observer, owner_work, service);
+  if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {
+    if(failure->code == ResidentCreateCode::invalid_limits) throw std::invalid_argument("resident limits must be positive and finite");
+    throw std::runtime_error("resident initialization failed");
+  }
+  state_ = std::move(std::get<std::unique_ptr<Resident>>(created)->state_);
+}
+#endif
+Resident::~Resident() {
+  if(state_) (void)state_->join();
+}
 
 Enqueue Resident::post(Event event) { return state_->post(std::move(event)); }
 

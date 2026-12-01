@@ -21,8 +21,8 @@ using Phase = std::variant<Idle, Running, Finalizing>;
 struct View {
   Phase phase;
   std::set<std::string> barriers;
-  std::size_t pending_users;
-  bool other_work;
+  std::size_t pending_users = 0;
+  bool other_work = false;
   std::size_t pending_owner_events = 0;
   bool owner_work_active = false;
   bool source_scan_pending = false;
@@ -70,7 +70,7 @@ struct TimerReceipt {
 struct TimerOffer {
   std::uint64_t identity;
   std::uint64_t delay_ms;
-  std::function<void(TimerReceipt)> receive;
+  ReceiptSink<TimerReceipt> receive;
 };
 
 enum class Mark {
@@ -145,7 +145,7 @@ struct BackgroundEnded {
 using BackgroundReceipt = std::variant<BackgroundAdmitted, BackgroundRefused, BackgroundEnded>;
 struct BackgroundOffer {
   BackgroundInput input;
-  std::function<void(BackgroundReceipt)> receive;
+  ReceiptSink<BackgroundReceipt> receive;
 };
 using Event = std::variant<UserInput, Interrupt, Barrier, TaskFinished, BackgroundOffer, ControlOffer, SetServing>;
 
@@ -288,10 +288,19 @@ public:
   virtual ~LoopService() = default;
 };
 
+enum class ResidentCreateCode { invalid_limits, allocation, worker_start, loop_init, executor_init, timer_init, service_attach };
+struct ResidentCreateFailure {
+  ResidentCreateCode code;
+  int system = 0;
+};
 class Resident final {
 public:
-  // Positive capacities; borrowed port must already be restored/ready. Throws
-  // on invalid limits or setup failure; no admission, worker or callback leaks.
+  using Creation = std::variant<std::unique_ptr<Resident>, ResidentCreateFailure>;
+  // Ports are stable, already-restored owners; they outlive stop_and_join.
+  // No failure publishes an admission-capable resident.
+  [[nodiscard]] static Creation create(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr, LoopService* = nullptr) noexcept;
+  // Only the legacy exception-enabled C++ compatibility build exposes this
+  // adapter. The live core and exception-disabled drivers use create().
   Resident(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr, LoopService* = nullptr);
   Resident(Resident const&) = delete;
   Resident& operator=(Resident const&) = delete;
@@ -328,6 +337,7 @@ public:
 
 private:
   class State;
+  explicit Resident(std::unique_ptr<State>) noexcept;
   std::unique_ptr<State> state_;
 };
 

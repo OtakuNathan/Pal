@@ -63,7 +63,9 @@ int main(int argc, char** argv) {
   auto service = std::make_shared<Service>(argv[1], std::string_view(argv[2]) == "shutdown");
   Port port;
   TraceSink trace;
-  Resident resident({2, 8, 1}, port, trace, nullptr, service.get());
+  auto created = Resident::create({2, 8, 1}, port, trace, nullptr, service.get());
+  check(std::holds_alternative<std::unique_ptr<Resident>>(created));
+  auto& resident = *std::get<std::unique_ptr<Resident>>(created);
   {
     std::unique_lock lock(service->mutex);
     check(service->cv.wait_for(lock, std::chrono::seconds(4), [&] { return service->attached; }));

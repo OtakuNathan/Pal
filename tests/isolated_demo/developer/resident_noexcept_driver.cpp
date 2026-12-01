@@ -1,0 +1,108 @@
+#include "pal_native/resident.hpp"
+#include <atomic>
+#include <array>
+#include <chrono>
+#include <cstdlib>
+#include <source_location>
+#include <thread>
+#include <cstdio>
+
+#if defined(__cpp_exceptions)
+#error "exercise the actual exception-disabled resident"
+#endif
+using namespace pal::native_v1;
+void check(bool value, std::source_location where = std::source_location::current()) {
+  if(!value) {
+    std::fprintf(stderr, "resident noexception check %u\n", where.line());
+    std::abort();
+  }
+}
+struct Port final : EffectPort {
+  Enqueue submit(Effect) noexcept override { return Enqueue::closed; }
+  void cancel_generation(Ticket const&) noexcept override {}
+};
+struct TraceSink final : Observer {
+  std::atomic<unsigned> stopped_count{0};
+  std::atomic<bool> hold{false}, entered{false}, resume{false};
+  void observe(Trace const&) noexcept override {}
+  void view_changed() noexcept override {
+    if(!hold.exchange(false)) return;
+    entered.store(true);
+    while(!resume.load()) std::this_thread::yield();
+  }
+  void stopped() noexcept override { ++stopped_count; }
+};
+struct BadService final : LoopService {
+  bool attached = false, closed = false;
+  bool attach(uv_loop_s&) noexcept override {
+    attached = true;
+    return false;
+  }
+  void shutdown() noexcept override { closed = true; }
+};
+template <class Predicate> void wait(Predicate ready) {
+  auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while(!ready() && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  check(ready());
+}
+int main() {
+  Port port;
+  TraceSink trace;
+  auto invalid = Resident::create({0, 2, 1}, port, trace);
+  check(std::get<ResidentCreateFailure>(invalid).code == ResidentCreateCode::invalid_limits);
+  check(trace.stopped_count == 0);
+  BadService bad;
+  auto refused = Resident::create({2, 4, 1}, port, trace, nullptr, &bad);
+  check(std::get<ResidentCreateFailure>(refused).code == ResidentCreateCode::service_attach);
+  check(bad.attached && bad.closed && trace.stopped_count == 1);
+  auto created = Resident::create({2, 4, 1}, port, trace);
+  auto* owner = std::get_if<std::unique_ptr<Resident>>(&created);
+  check(owner && bool(*owner));
+  auto& resident = **owner;
+  auto view = resident.snapshot();
+  check(admission(view, TurnKind::chat) == Admission::eligible);
+  std::atomic<unsigned> received{0};
+  check(resident.schedule_timer({1, 0, [&](TimerReceipt receipt) noexcept {
+                                   if(receipt.identity != 1 || receipt.disposition != TimerDisposition::due) return ReceiptDelivery::refused;
+                                   ++received;
+                                   return ReceiptDelivery::delivered;
+                                 }}) == Enqueue::queued);
+  wait([&] { return received == 1; });
+  auto drained = resident.stop_and_join();
+  check(drained.clean && trace.stopped_count == 2);
+  check(resident.stop_and_join().clean && trace.stopped_count == 2);
+  owner->reset();
+
+  auto second = Resident::create({2, 4, 1}, port, trace);
+  auto& failing = *std::get<std::unique_ptr<Resident>>(second);
+  check(failing.post(ControlOffer{{1, ControlWorkKind::idle_operation}, 0, [](ControlClaimReceipt) noexcept { return ReceiptDelivery::refused; }}) ==
+        Enqueue::queued);
+  wait([&] { return failing.snapshot().other_work; });
+  check(!failing.snapshot().control_hold);
+  auto failure = failing.stop_and_join();
+  check(!failure.clean && !failure.unresolved.empty());
+  check(trace.stopped_count == 3);
+  // Keep the FF owner paused after an item, transfer all timer records
+  // first, then close. The registry must settle every accepted arm once,
+  // including commands that reduce only *after* their receipt.
+  auto third = Resident::create({2, 16, 1}, port, trace);
+  auto& staged = *std::get<std::unique_ptr<Resident>>(third);
+  trace.hold = true;
+  check(staged.post(SetServing{true}) == Enqueue::queued);
+  wait([&] { return trace.entered.load(); });
+  std::array<std::atomic<unsigned>, 16> receipts{};
+  for(std::uint64_t id = 1; id <= receipts.size(); ++id) {
+    check(staged.schedule_timer({id, 60000, [&, id](TimerReceipt receipt) noexcept {
+                                   if(receipt.identity != id || receipt.disposition != (id % 2 ? TimerDisposition::cancelled : TimerDisposition::shutdown))
+                                     return ReceiptDelivery::refused;
+                                   ++receipts[id - 1];
+                                   return ReceiptDelivery::delivered;
+                                 }}) == Enqueue::queued);
+    if(id % 2) check(staged.cancel_timer(id));
+  }
+  staged.request_stop();
+  trace.resume = true;
+  check(staged.stop_and_join().clean);
+  for(auto const& count : receipts) check(count == 1);
+  check(trace.stopped_count == 4);
+}

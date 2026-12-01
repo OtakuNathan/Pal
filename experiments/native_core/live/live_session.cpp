@@ -378,10 +378,14 @@ public:
     queue_.reserve(background_capacity_ + 4 * timer_capacity_ + 12);
 #ifdef PAL_NATIVE_HTTP
     transport_ = std::make_unique<TransportServices>();
-    resident_ = std::make_unique<Resident>(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, transport_.get());
+    auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, transport_.get());
 #else
-    resident_ = std::make_unique<Resident>(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr);
+    auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr);
 #endif
+    if(auto* failure = std::get_if<ResidentCreateFailure>(&created))
+      throw std::runtime_error("resident initialization refused: " + std::to_string(static_cast<unsigned>(failure->code)) + "/" +
+                               std::to_string(failure->system));
+    resident_ = std::move(std::get<std::unique_ptr<Resident>>(created));
   }
   ~State() override {
     // Explicit shutdown is the normal path. If an owner disappears, never
