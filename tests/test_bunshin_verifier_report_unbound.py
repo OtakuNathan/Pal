@@ -793,8 +793,8 @@ def test_verdict_accepts_one_fresh_complete_suite_without_report_or_checklist(tm
         subprocess.run(["git", "-C", str(repo), "commit", "-qam", "add CLI"], check=True)
         workspace["verification_candidate_digest"] = subprocess.check_output(
             ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
-        script.write_text('set -eu\ntest "$(printf hello | python src/router.py)" = HELLO\n'
-                          'test "$(python src/router.py </dev/null)" = ""\n')
+        script.write_text('set -eu\ntest "$(printf hello | python3 src/router.py)" = HELLO\n'
+                          'test "$(python3 src/router.py </dev/null)" = ""\n')
         command = suite_command(corpus, [runner])
 
         def run(command, call_id):

@@ -319,22 +319,31 @@ def test_runtime_shutdown_keeps_database_until_children_finish(failure):
         plugin.shutdown_async, manager.stop_async = stop_plugin, stop_channel
         resident = ModuleHandle(module_id='resident', tier=MODULE_TIER_CORE_FOUNDATION,
                                 shutdown_async=stop_resident)
-        runtime = SimpleNamespace(
-            configuration_service=None,
+        async def quiesce_resident():
+            events.append("quiesce")
+        resident.quiesce_async = quiesce_resident
+        gate = SimpleNamespace(close=lambda: events.append("gate"))
+        runtime = StubRuntimeHandle(
+            wizard=None, registration=None, channel_runtime=None,
+            identity_service=None, llm_runtime=None, memory_service=None,
+            control_plane=None, failure_runtime=None,
             plugin_host=plugin, channel_provider_manager=manager,
             database=SimpleNamespace(close=lambda: events.append("database")),
             core=SimpleNamespace(context=SimpleNamespace(port_registry=PortRegistry({}),
-                module_registry=SimpleNamespace(modules={"resident": resident}))),
+                module_registry=SimpleNamespace(modules={"resident": resident}),
+                execution_runtime=SimpleNamespace(lifecycle_gate=gate))),
         )
         with pytest.raises(RuntimeError):
-            await StubRuntimeHandle.stop_async(runtime)
+            await runtime.stop_async()
         assert "database" not in events
+        assert "gate" not in events
         if failure != "resident":
             assert "resident" not in events
         if failure == "plugin":
             assert "channel" not in events
         blocked = False
-        await StubRuntimeHandle.stop_async(runtime)
-        assert events[-3:] == ["channel", "resident", "database"]
+        await runtime.stop_async()
+        assert events[-4:] == ["channel", "resident", "gate", "database"]
+        assert events.count("quiesce") == 1
         assert resident.shutdown_async is None
     asyncio.run(scenario())

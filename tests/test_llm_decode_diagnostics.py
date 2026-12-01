@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 
@@ -50,6 +51,13 @@ def test_capture_retention_and_disk_failure(tmp_path, monkeypatch):
     monkeypatch.setenv("PAL_LOG_ROOT", str(tmp_path))
     monkeypatch.setattr("pal.llm.decode_diagnostics.MAX_CAPTURES", 2)
     capture = DecodeFailureCapture()
+    replace = os.replace
+
+    def replace_with_tied_mtime(source, target):
+        replace(source, target)
+        os.utime(target, ns=(1, 1))
+
+    monkeypatch.setattr("pal.llm.decode_diagnostics.os.replace", replace_with_tied_mtime)
     for attempt in range(4):
         assert capture.save(ShapeDecodeError("test"), attempt_id=attempt)
     files = list((tmp_path / "llm-decode-failures").glob("*.json"))

@@ -8,7 +8,7 @@ uncertainty without a duplicate invocation or a fabricated success.
 """
 from __future__ import annotations
 
-from conftest import marks, run_child, stages
+from .conftest import marks, run_child, stages
 
 
 def test_revoked_tool_is_refused_at_the_authority_check(tmp_path):

@@ -11,7 +11,7 @@ import shutil
 
 import pytest
 
-from conftest import (
+from .conftest import (
     DIAGNOSTIC_PREFIX,
     EXIT_INPUT_ERROR,
     committed,

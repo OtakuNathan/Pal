@@ -8,7 +8,7 @@ must drive the resident and finalize reference evidence instead of refusing.
 """
 from __future__ import annotations
 
-from conftest import marks, run_child, stages
+from .conftest import marks, run_child, stages
 
 
 def test_long_history_replays_every_round(tmp_path):

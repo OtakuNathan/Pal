@@ -9,7 +9,7 @@ queued reply is a divergence, not a lenient pass.
 """
 from __future__ import annotations
 
-from conftest import run_child, stages
+from .conftest import run_child, stages
 
 
 def test_stop_before_accept_discards_the_unaccepted_draft(tmp_path):

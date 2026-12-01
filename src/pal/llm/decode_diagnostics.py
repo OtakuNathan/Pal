@@ -12,6 +12,7 @@ import logging
 import os
 import tempfile
 import threading
+import time
 import traceback
 from collections import deque
 from datetime import datetime, timezone
@@ -92,13 +93,17 @@ class DecodeFailureCapture:
             with _WRITE_LOCK:
                 root.mkdir(parents=True, exist_ok=True, mode=0o700)
                 root.chmod(0o700)
-                fd, temporary = tempfile.mkstemp(prefix="decode-", suffix=".tmp", dir=root)
+                # Filesystem mtimes may tie even for sequential writes. Include
+                # the wall-clock creation timestamp for deterministic retention.
+                fd, temporary = tempfile.mkstemp(
+                    prefix=f"decode-{time.time_ns():020d}-", suffix=".tmp", dir=root,
+                )
                 with os.fdopen(fd, "w", encoding="utf-8") as output:
                     json.dump(document, output, ensure_ascii=False)
                 target = Path(temporary).with_suffix(".json")
                 os.replace(temporary, target)
                 temporary = None
-                captures = sorted(root.glob("decode-*.json"), key=lambda p: p.stat().st_mtime_ns)
+                captures = sorted(root.glob("decode-*.json"), key=_capture_order)
                 for expired in captures[:-MAX_CAPTURES]:
                     expired.unlink(missing_ok=True)
             return target
@@ -111,6 +116,14 @@ class DecodeFailureCapture:
                     Path(temporary).unlink(missing_ok=True)
                 except OSError:
                     pass
+
+
+def _capture_order(path: Path) -> tuple[int, str]:
+    timestamp = path.name.split("-", 2)[1]
+    # Older captures used random-only filenames; retain their filesystem time.
+    if len(timestamp) == 20 and timestamp.isascii() and timestamp.isdecimal():
+        return int(timestamp), path.name
+    return path.stat().st_mtime_ns, path.name
 
 
 def _bounded_context(context: Any) -> dict[str, Any] | None:

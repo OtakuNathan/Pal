@@ -12,7 +12,7 @@ import signal
 import subprocess
 import sys
 
-from conftest import (
+from .conftest import (
     CHILD,
     CUT_NAME,
     WORKSPACE,

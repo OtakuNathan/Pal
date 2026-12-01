@@ -336,9 +336,8 @@ def test_outbox_fault_arms_before_acceptance_and_never_creates_delivery() -> Non
     draft = call(session, "generate", "turn:1", 1, 1, 1)["draft"]
     text = call(session, "accept", "turn:1", 1, 2, 1, draft)["text"]
     result = call(session, "reply", "turn:1", 1, 3, 1, text, "terminal")
-    assert (result["status"], result["kind"], result["extent"]) == (
-        "fault", "outbox_rejected", "not_applied",
-    )
+    assert result == {"status": "ok", "delivery_rejected": "local outbox rejected the reply"}
+    assert session._reply_seq == 0
     assert not ports.replies and not ports.deliveries and not gates.hits
     assert writer.lane_records("delivery") == []
     outbox, = writer.lane_records("outbox")

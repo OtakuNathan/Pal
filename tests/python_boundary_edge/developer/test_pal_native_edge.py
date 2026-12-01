@@ -538,17 +538,14 @@ class GateAndFaultTest(unittest.TestCase):
         drafted = call(session, "generate", "turn:1", 1, 1, 1)
         call(session, "accept", "turn:1", 1, 1, 1, drafted["draft"])
         first = call(session, "invoke", "turn:1", 1, 1, 1, "100", "call:1")
-        self.assertEqual(first["kind"], "revoked")
-        # A revoked call was never issued, so it is still the batch's next call and
-        # no later call may jump the queue.
-        out_of_order = call(session, "invoke", "turn:1", 1, 1, 2, "100", "call:2")
-        self.assertEqual(out_of_order["kind"], "stale")
-        retried = call(session, "invoke", "turn:1", 1, 1, 3, "100", "call:1")
-        self.assertEqual(retried["status"], "ok")
-        self.assertTrue(retried["tool_ok"])
-        second = call(session, "invoke", "turn:1", 1, 1, 4, "100", "call:2")
-        self.assertEqual(second["status"], "ok")
-        self.assertEqual(ports.results, [("call:1", True), ("call:2", True)])
+        # The accepted call has a paired domain refusal, not a lost Invoke receipt.
+        self.assertEqual(first, {"status": "ok", "call_id": "call:1", "tool_ok": False})
+        retried = call(session, "invoke", "turn:1", 1, 1, 2, "100", "call:1")
+        self.assertEqual(retried["kind"], "stale")
+        second = call(session, "invoke", "turn:1", 1, 1, 3, "100", "call:2")
+        self.assertEqual(second, {"status": "ok", "call_id": "call:2", "tool_ok": True})
+        self.assertEqual(ports.results, [("call:1", False), ("call:2", True)])
+        self.assertEqual(set(session._tool_index), {"call:1"})
 
 
 class CloseTest(unittest.TestCase):

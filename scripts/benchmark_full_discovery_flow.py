@@ -27,6 +27,7 @@ from scripts.benchmark_discovery_flow import prompt_messages
 from scripts.replay_purpose_discovery import load_matcher
 from pal.core.runtime import PalCore
 from pal.execution.runtime import ExecutionRuntime
+from pal.execution.dispatch import PythonDispatch
 from pal.execution.tool_facade import InvocationMode, RejectedResult
 from pal.execution.tool_presentation import compact_input_contract
 from pal.shared.tool_protocol import new_tool_call
@@ -116,9 +117,13 @@ def build_flow_catalog():
     for group in ('resident_union','role_union'):
         selected = {c['alias']:records[c['alias']] for c in cases if c['group']==group}
         modes = {alias:SimpleNamespace(alias=alias,execution=SimpleNamespace(invocation_mode=InvocationMode(r['invocation_mode']))) for alias,r in selected.items()}
+        direct = {a:r for a,r in modes.items() if r.execution.invocation_mode==InvocationMode.DIRECT}
+        indirect = {a:r for a,r in modes.items() if r.execution.invocation_mode==InvocationMode.INDIRECT}
+        # Evaluation-only catalog: satisfy the production immutable dispatch
+        # port without installing any real binding or business handler.
         generations[group] = SimpleNamespace(search_records=selected,
-            direct_aliases={a:r for a,r in modes.items() if r.execution.invocation_mode==InvocationMode.DIRECT},
-            indirect_aliases={a:r for a,r in modes.items() if r.execution.invocation_mode==InvocationMode.INDIRECT})
+            direct_aliases=direct, indirect_aliases=indirect,
+            dispatch=PythonDispatch(0, direct, indirect, {}, {}))
     for c in cases:
         c['category']='catalog'
     extras = [dict(alias=expected,case_id=key,task=task,group='resident_union',category=category)

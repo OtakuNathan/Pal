@@ -70,12 +70,15 @@ jobs:
       - name: Install shell test dependencies
         shell: bash
         run: |
-          if ! command -v rg >/dev/null 2>&1; then
+          packages=()
+          command -v rg >/dev/null 2>&1 || packages+=(ripgrep)
+          command -v tree >/dev/null 2>&1 || packages+=(tree)
+          if (( ${#packages[@]} > 0 )); then
             if [[ "$RUNNER_OS" == "macOS" ]]; then
-              brew install ripgrep
+              brew install "${packages[@]}"
             else
               sudo apt-get update
-              sudo apt-get install -y ripgrep
+              sudo apt-get install -y "${packages[@]}"
             fi
           fi
 

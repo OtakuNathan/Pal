@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import committed_tool_call_ids, marks, run_child, stages
+from .conftest import committed_tool_call_ids, marks, run_child, stages
 
 WIRES = ("openai_completion", "anthropic_messages")
 
