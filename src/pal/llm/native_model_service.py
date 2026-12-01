@@ -47,6 +47,16 @@ class LeftCode(IntEnum):
     EXHAUSTED = 7
 
 
+class NativeAuxKind(IntEnum):
+    COUNT = 0
+    COMPACT = 1
+
+
+class NativeCountMode(IntEnum):
+    GENERATION = 0
+    COMPACT_SOURCE = 1
+
+
 class BudgetCode(IntEnum):
     OK = 0
     INVALID = 1
@@ -163,6 +173,11 @@ class NativeEndpointConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeCounted:
+    input_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
 class NativeCompactionProposal:
     output: tuple[Mapping[str, Any], ...]
     usage: Mapping[str, Any]
@@ -214,7 +229,7 @@ class NativeCancelled:
     pass
 
 
-NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure
+NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeCompactionProposal
 
 RequestValue = tuple[str, str, int]
 Tagged = tuple[int, Any]
@@ -229,6 +244,7 @@ class NativeModelBinding(Protocol):
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
+    def prepare_aux(self, value: tuple[RequestValue, int, int, int, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
@@ -410,12 +426,38 @@ class NativeModelHost:
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native model mount refusal")
-        result = _tagged(tagged)
-        number, wire_bytes, fd = result
+        return self._stream_receipt(_tagged(tagged), poll)
+
+    @staticmethod
+    def _stream_receipt(value: tuple[int, int, int], poll: bool) -> NativeStreamReceipt:
+        number, wire_bytes, fd = value
         if (type(number) is not int or number <= 0 or type(wire_bytes) is not int or wire_bytes < 0
                 or type(fd) is not int or (poll and fd < 0) or (not poll and fd != -1)):
             raise LLMTransportError("invalid native model stream receipt")
         return NativeStreamReceipt(number, wire_bytes, fd if poll else None)
+
+    def prepare_auxiliary(self, endpoint: str, request: LLMRequestIR, *, kind: NativeAuxKind,
+                          mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
+                          timeout_ms: int, config: NativeEndpointConfig | None = None, poll: bool = False,
+                          left: NativeLeftToken | None = None) -> NativeStreamReceipt | NativeCounted:
+        mount = None if config is None else self._mount_value(config)
+        tagged = self._require().prepare_aux((self._request(endpoint, request, timeout_ms),
+            int(kind), int(mode), target, mount, poll, left.access if left is not None else None))
+        if tagged[0] == 2:
+            self._mount_receipt(tagged[1])
+            raise LLMTransportError("invalid native auxiliary mount refusal")
+        if tagged[0] == 3:
+            if kind is not NativeAuxKind.COUNT:
+                raise LLMTransportError("unexpected cached auxiliary receipt")
+            return NativeCounted(int(tagged[1]))
+        return self._stream_receipt(_tagged(tagged), poll)
+
+    @staticmethod
+    def _compact_proposal(value: str) -> NativeCompactionProposal:
+        from pal.shared.json_values import freeze_json_mapping
+        payload = json.loads(value)
+        return NativeCompactionProposal(tuple(freeze_json_mapping(item) for item in payload["output"]),
+                                        freeze_json_mapping(payload["usage"]))
 
     @staticmethod
     def _observation(value: Tagged) -> NativeObservation:
@@ -437,6 +479,10 @@ class NativeModelHost:
             return NativeCancelled()
         if kind == 7:
             return _failure(payload)
+        if kind == 8:
+            return NativeCounted(int(payload))
+        if kind == 9:
+            return NativeModelHost._compact_proposal(payload)
         raise LLMTransportError("invalid native model observation tag")
 
     def next(self, stream: int) -> NativeObservation:
@@ -473,10 +519,7 @@ class NativeModelHost:
         return int(_tagged(self._require().count(self._request(endpoint, request, timeout_ms))))
 
     def compact(self, endpoint: str, request: LLMRequestIR, *, target: int, timeout_ms: int) -> NativeCompactionProposal:
-        from pal.shared.json_values import freeze_json_mapping
-        payload = json.loads(_tagged(self._require().compact((self._request(endpoint, request, timeout_ms), target))))
-        return NativeCompactionProposal(tuple(freeze_json_mapping(item) for item in payload["output"]),
-                                        freeze_json_mapping(payload["usage"]))
+        return self._compact_proposal(_tagged(self._require().compact((self._request(endpoint, request, timeout_ms), target))))
 
     def shutdown(self) -> bool:
         code, system, joined = self._require().shutdown()

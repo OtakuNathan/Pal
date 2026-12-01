@@ -392,8 +392,21 @@ The existing JSON exchange phase owns physical join for both operations.
 Responses now also implements the standalone model/input-only compact
 request behind an explicit model option, including compact-source Count.
 Its typed proposal carries validated opaque output and provider usage, not
-history installation authority. The common module ABI base is now 9
+history installation authority. The common module ABI base is now 10
 (with the existing exception-mode bit). Actual loopback tests compare
 full and split payloads with Python, verify Count cache reuse and reject
-malformed or provider-failed compact responses. Runtime auxiliary
-admission/cancellation and full native-window policy remain separate gates.
+malformed or provider-failed compact responses. The common `prepare_aux` Portal method stages uncached Count/Compact in
+the very same generated stream lifecycle and FF one-credit observation
+channel as Generate. Count/Compact terminal types are distinct, and
+`AuxStreamSafety` checks operation identity and physical join. A cache hit
+returns a typed Counted receipt without creating a lower stream. Cancel,
+Close and abandonment use the existing owning stream pin.
+
+The direct runtime Count preflight now executes on the existing FF
+effect program, not a Python worker or Python wire encoder. Synchronous
+callers use the same program without poll effects. Auxiliary cancellation
+shares the parent's cancellation gate but not generation submission
+evidence. Tests drive actual Count→Generate, cached Count, pre-submission
+cancel and repeated post-submission cancel on a local provider, including
+an exception-disabled shape build. Full native-window policy and the
+resident compact orchestration still remain migration gates.

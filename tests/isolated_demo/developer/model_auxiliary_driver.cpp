@@ -48,6 +48,21 @@ template <class R> R run(uv_loop_t& loop, m::BoundInvocation<R> invocation) {
   check(bool(result));
   return std::move(*result);
 }
+m::Observation finish_aux(uv_loop_t& loop, m::BoundService const& service, m::AuxPrepareResult prepared) {
+  if(auto* cached = std::get_if<m::Counted>(&prepared)) return *cached;
+  auto* opened = std::get_if<m::StreamOpened>(&prepared);
+  check(opened != nullptr);
+  for(unsigned i = 0; i < 1000; ++i) {
+    auto observed = run(loop, service.next({opened->id}));
+    if(std::holds_alternative<m::Activity>(observed)) continue;
+    check(std::holds_alternative<m::Counted>(observed) || std::holds_alternative<m::CompactionProposal>(observed) ||
+          std::holds_alternative<m::Failure>(observed));
+    check(std::holds_alternative<m::Joined>(run(loop, service.close({opened->id}))));
+    return observed;
+  }
+  check(false);
+  std::abort();
+}
 int main(int argc, char** argv) {
   check(argc == 5);
   auto raw = std::string(std::istreambuf_iterator<char>(std::cin), {});
@@ -75,7 +90,7 @@ int main(int argc, char** argv) {
     m::Registry registry;
     check(bool(registry.publish(argv[1], config, {io, nullptr, storage})));
     auto service = registry.bind("endpoint");
-    auto count = run(loop, service.count({selected, 3000, m::CountMode::generation, true}));
+    auto count = finish_aux(loop, service, run(loop, service.prepare_aux({selected, m::AuxKind::count, m::CountMode::generation, 0, 3000, true})));
     check(std::holds_alternative<m::Counted>(count));
     out["count"] = std::get<m::Counted>(count).input_tokens;
     auto repeated = run(loop, service.count({request, 3000, m::CountMode::generation, true}));
@@ -85,7 +100,7 @@ int main(int argc, char** argv) {
       auto source = run(loop, service.count({selected, 3000, m::CountMode::compact_source, true}));
       check(std::holds_alternative<m::Counted>(source));
       out["compact_count"] = std::get<m::Counted>(source).input_tokens;
-      auto compact = run(loop, service.compact({selected, 2000, 3000, true}));
+      auto compact = finish_aux(loop, service, run(loop, service.prepare_aux({selected, m::AuxKind::compact, m::CountMode::generation, 2000, 3000, true})));
       if(auto* proposal = std::get_if<m::CompactionProposal>(&compact)) {
         out["output"] = std::move(proposal->output);
         out["usage"] = std::move(proposal->usage);

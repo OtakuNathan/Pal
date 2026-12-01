@@ -59,6 +59,16 @@ struct HostGenerate {
   bool poll = false;
   std::optional<LeftAccess> left{};
 };
+struct HostAux {
+  HostRequest input;
+  AuxKind kind;
+  CountMode mode = CountMode::generation;
+  std::uint64_t target = 0;
+  std::optional<MountInput> mount;
+  bool poll = false;
+  std::optional<LeftAccess> left;
+};
+using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply>;
 struct HostCompact {
   HostRequest input;
   std::uint64_t target = 0;
@@ -411,6 +421,28 @@ public:
   LeftReceipt forget_left(LeftAccess input) {
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.forget(std::move(input)); });
   }
+  std::variant<ir::RequestRef, Failure> decode_projection(std::string encoded, std::optional<LeftAccess> left_access) {
+    auto decoded = decode_host_request(std::move(encoded));
+    if(auto* error = std::get_if<Failure>(&decoded)) return std::move(*error);
+    auto request = std::move(std::get<ir::RequestRef>(decoded));
+    if(left_access) {
+      if(request->logical_scope_id != left_access->key.scope)
+        return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left scope mismatch");
+      auto left = lefts_.read([left = std::move(*left_access), right = request->messages](LeftTable const& table) mutable {
+        return table.resolve(std::move(left), std::move(right));
+      });
+      if(auto* failed = std::get_if<LeftReceipt>(&left)) {
+        auto kind = failed->code == LeftCode::stale ? FailureKind::unavailable : FailureKind::invalid_request;
+        return host_failure(kind, Extent::not_submitted, std::string(failed->diagnostic));
+      }
+      auto split = *request;
+      split.left = std::move(std::get<ir::FrozenLeftRef>(left));
+      auto sealed = ir::NativeValues::seal_request(std::move(split));
+      if(auto* error = std::get_if<ir::Error>(&sealed)) return request_failure(*error);
+      request = std::move(std::get<ir::RequestRef>(sealed));
+    }
+    return request;
+  }
   template <class Done> void generate(HostGenerate input, Done done) {
     // Mount and pin the resulting generation in one FF owner command.
     // Neither a replacement nor a credential change can enter this window.
@@ -434,34 +466,12 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::closed)));
       return;
     }
-    auto decoded = decode_host_request(std::move(input.input.request));
+    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostGenerateResult(std::move(*error)));
       return;
     }
     auto request = std::move(std::get<ir::RequestRef>(decoded));
-    if(input.left) {
-      if(request->logical_scope_id != input.left->key.scope) {
-        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left scope mismatch")));
-        return;
-      }
-      auto left = lefts_.read([left = std::move(*input.left), right = request->messages](LeftTable const& table) mutable {
-        return table.resolve(std::move(left), std::move(right));
-      });
-      if(auto* failed = std::get_if<LeftReceipt>(&left)) {
-        auto kind = failed->code == LeftCode::stale ? FailureKind::unavailable : FailureKind::invalid_request;
-        done(HostGenerateResult(host_failure(kind, Extent::not_submitted, std::string(failed->diagnostic))));
-        return;
-      }
-      auto split = *request;
-      split.left = std::move(std::get<ir::FrozenLeftRef>(left));
-      auto sealed = ir::NativeValues::seal_request(std::move(split));
-      if(auto* error = std::get_if<ir::Error>(&sealed)) {
-        done(HostGenerateResult(request_failure(*error)));
-        return;
-      }
-      request = std::move(std::get<ir::RequestRef>(sealed));
-    }
     std::optional<ir::Json> expected;
     if(!input.expected_wire.empty()) {
       auto parsed = ir::parse_json(input.expected_wire);
@@ -493,6 +503,50 @@ public:
       } else {
         streams_.write([number](HostStreams& streams) { streams.refuse(number); });
         done(HostGenerateResult(std::move(std::get<Failure>(result))));
+      }
+    });
+  }
+  template <class Done> void prepare_aux(HostAux input, Done done) {
+    if(input.mount) {
+      if(input.mount->endpoint_id != input.input.endpoint) {
+        done(HostAuxResult(host_failure(FailureKind::invalid_request)));
+        return;
+      }
+      auto mounted = mount(std::move(*input.mount));
+      if(!mounted.status || !mounted.pool) {
+        done(HostAuxResult(std::move(mounted)));
+        return;
+      }
+    }
+    if(input.left && input.left->key.endpoint != input.input.endpoint) {
+      done(HostAuxResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left endpoint mismatch")));
+      return;
+    }
+    auto service = registry_.bind(std::move(input.input.endpoint));
+    if(!service) {
+      done(HostAuxResult(host_failure(FailureKind::closed)));
+      return;
+    }
+    bool split = bool(input.left);
+    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left));
+    if(auto* error = std::get_if<Failure>(&decoded)) {
+      done(HostAuxResult(std::move(*error)));
+      return;
+    }
+    auto number = streams_.write([service, poll = input.poll](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll); });
+    if(!number) {
+      done(HostAuxResult(host_failure(FailureKind::unavailable)));
+      return;
+    }
+    auto operation = service.prepare_aux({std::move(std::get<ir::RequestRef>(decoded)), input.kind, input.mode, input.target, input.input.timeout_ms, split});
+    invoke(std::move(operation), Extent::not_submitted, [this, number = *number, done = std::move(done)](AuxPrepareResult result) mutable noexcept {
+      if(auto* opened = std::get_if<StreamOpened>(&result)) {
+        streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
+        done(HostAuxResult(HostOpened{number, opened->wire_bytes}));
+      } else {
+        streams_.write([number](HostStreams& streams) { streams.refuse(number); });
+        if(auto* counted = std::get_if<Counted>(&result)) done(HostAuxResult(*counted));
+        else done(HostAuxResult(std::move(std::get<Failure>(result))));
       }
     });
   }
@@ -753,7 +807,7 @@ public:
                         Result(host_failure(FailureKind::closed, Extent::FailureExtent)),                                                                      \
                         Result(host_failure(FailureKind::unavailable, Extent::FailureExtent)));                                                                \
   }
-  HostGenerateResult generate(HostGenerate value) noexcept {
+  template <class Result, class Input, class Function> Result open_stream(Input value, Function function) noexcept {
     std::shared_ptr<AsyncObservation> channel;
     PollIndex staged;
     if(value.poll) {
@@ -767,9 +821,9 @@ public:
                             "native poll descriptor initialization: " + std::to_string(poll_opened.status.system));
       staged.emplace(0, channel);
     }
-    auto result =
-        wait<HostGenerateResult>([value = std::move(value)](ModelHostState& state, auto done) mutable { state.generate(std::move(value), std::move(done)); },
-                                 HostGenerateResult(host_failure(FailureKind::closed)), HostGenerateResult(host_failure(FailureKind::unavailable)));
+    auto result = wait<Result>([value = std::move(value), function = std::move(function)](
+                                   ModelHostState& state, auto done) mutable { function(state, std::move(value), std::move(done)); },
+                               Result(host_failure(FailureKind::closed)), Result(host_failure(FailureKind::unavailable)));
     if(channel) {
       if(auto* opened = std::get_if<HostOpened>(&result)) {
         opened->poll_fd = channel->opened().fd;
@@ -782,6 +836,14 @@ public:
       }
     }
     return result;
+  }
+  HostGenerateResult generate(HostGenerate value) noexcept {
+    return open_stream<HostGenerateResult>(std::move(value),
+                                           [](ModelHostState& state, HostGenerate input, auto done) { state.generate(std::move(input), std::move(done)); });
+  }
+  HostAuxResult prepare_aux(HostAux value) noexcept {
+    return open_stream<HostAuxResult>(std::move(value),
+                                      [](ModelHostState& state, HostAux input, auto done) { state.prepare_aux(std::move(input), std::move(done)); });
   }
   HOST_OPERATION(next, HostNumber, Observation, unknown)
   HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)

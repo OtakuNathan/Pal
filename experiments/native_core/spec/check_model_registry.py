@@ -491,6 +491,25 @@ def main() -> int:
             (path / "CountCacheSafety.cfg").write_text(
                 f"SPECIFICATION Spec\nCONSTANT MaxGeneration=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant)
+        aux = SPEC / "AuxStreamSafety.tla"
+        shape_phase = SPEC / "ShapeStreamPhase.tla"
+        check(aux, aux.stem, extra_support=shape_phase)
+        for name, before, after, invariant in (
+            ("aux_join_before_physical", r"/\ (~submitted \/ physical)", r"/\ TRUE", "SuccessJoined"),
+            ("aux_wrong_operation", '{operation,"failure","cancelled"}', r'Operations \cup {"failure","cancelled"}', "SuccessExact"),
+            ("aux_success_before_submission", r"IF submitted /\ state#", "IF state#", "SuccessJoined"),
+            ("aux_success_after_staged_failure", r'/\ (~staged \/ operation="generate")', r"/\ TRUE", "AuxSuccessNotStaged"),
+        ):
+            path = work / name
+            path.mkdir()
+            source = aux.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / aux.name
+            module.write_text(source.replace(before, after, 1))
+            (path / "AuxStreamSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=shape_phase)
     return 0
 
 

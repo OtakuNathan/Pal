@@ -57,6 +57,10 @@ public:
     Unlock unlock;
     return lane_->generate(std::move(value));
   }
+  auto prepare_aux(::pal::native_v1::model::HostAux value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_aux(std::move(value));
+  }
   auto begin_poll(::pal::native_v1::model::HostNumber number) noexcept {
     Unlock unlock;
     return lane_->begin_poll(number);

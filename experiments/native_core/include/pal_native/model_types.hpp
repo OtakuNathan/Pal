@@ -41,6 +41,15 @@ struct Count {
   CountMode mode = CountMode::generation;
   bool full_projection = false;
 };
+enum class AuxKind { count, compact };
+struct PrepareAux {
+  ir::RequestRef request;
+  AuxKind kind;
+  CountMode mode = CountMode::generation;
+  std::uint64_t target_input_tokens = 0;
+  std::uint32_t timeout_ms = 30000;
+  bool full_projection = false;
+};
 enum class FailureKind { invalid_request, unsupported, unavailable, closed, transport, provider, protocol };
 enum class Extent { not_submitted, unknown, submitted };
 struct Failure {
@@ -85,11 +94,6 @@ struct Completed {
   ir::ResponseRef response;
 };
 struct Cancelled {};
-using Observation = std::variant<Activity, TextDelta, ReasoningDelta, ToolDelta, ItemCommitted, Completed, Cancelled, Failure>;
-struct CancelSignalled {};
-using CancelResult = std::variant<CancelSignalled, Failure>;
-struct Joined {};
-using CloseResult = std::variant<Joined, Failure>;
 // A compact proposal is a value, not L1 installation authority.
 struct CompactionProposal {
   // Opaque provider-owned output; the history owner still decides whether
@@ -102,6 +106,12 @@ struct Counted {
   std::uint64_t input_tokens;
 };
 using CountResult = std::variant<Counted, Failure>;
+using AuxPrepareResult = std::variant<StreamOpened, Counted, Failure>;
+using Observation = std::variant<Activity, TextDelta, ReasoningDelta, ToolDelta, ItemCommitted, Completed, Cancelled, Failure, Counted, CompactionProposal>;
+struct CancelSignalled {};
+using CancelResult = std::variant<CancelSignalled, Failure>;
+struct Joined {};
+using CloseResult = std::variant<Joined, Failure>;
 struct EndpointConfig {
   std::string endpoint_id, model_id, base_url;
   ir::ShapeId shape;

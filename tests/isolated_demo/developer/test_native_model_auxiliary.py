@@ -150,3 +150,201 @@ def test_portal_native_compact_proposal_is_opaque_value(native_module):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
+    import asyncio
+    from pal.llm.native_model_invocation import _Stream
+    from pal.llm.native_model_service import (
+        NativeActivity, NativeAuxKind, NativeCompactionProposal, NativeCounted,
+        NativeEndpointConfig, NativeModelHost, NativeStreamReceipt,
+    )
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    seen = []
+    delayed = threading.Event()
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, body))
+            if self.path.endswith("/compact"):
+                delayed.set()
+                release.wait(5)
+                payload = {"output": [{"type": "compaction", "encrypted_content": "opaque"}]}
+            else:
+                payload = {"input_tokens": 42}
+            raw = json.dumps(payload).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                  "openai_response", "aux-poll", options={"count_input": True, "compact": True}, direct=True)
+    req = request()
+
+    def prepare(kind):
+        receipt = host.prepare_auxiliary("endpoint", req, kind=kind, target=2000,
+                                         timeout_ms=5000, config=config, poll=True)
+        assert isinstance(receipt, NativeStreamReceipt)
+        return _Stream(host, receipt.stream_id, receipt.poll_fd)
+
+    async def run():
+        abandoned = prepare(NativeAuxKind.COUNT)
+        assert not seen
+        abandoned.cancel()
+        assert abandoned.close().is_detached
+        assert not seen
+        counted = prepare(NativeAuxKind.COUNT)
+        assert not seen
+        while True:
+            receipt = await counted.pull_async()
+            if not isinstance(receipt, NativeActivity):
+                break
+        assert isinstance(receipt, NativeCounted) and receipt.input_tokens == 42
+        assert counted.close().is_detached
+        cached = host.prepare_auxiliary("endpoint", req, kind=NativeAuxKind.COUNT,
+                                        timeout_ms=3000, config=config, poll=True)
+        assert isinstance(cached, NativeCounted) and cached.input_tokens == 42
+        assert len(seen) == 1
+        compact = prepare(NativeAuxKind.COMPACT)
+        pull = asyncio.create_task(compact.pull_async())
+        async with asyncio.timeout(3):
+            while not delayed.is_set():
+                await asyncio.sleep(.001)
+        pull.cancel()
+        pull.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pull
+        assert compact.close().is_detached
+        release.set()
+        result = prepare(NativeAuxKind.COMPACT)
+        while True:
+            receipt = await result.pull_async()
+            if not isinstance(receipt, NativeActivity):
+                break
+        assert isinstance(receipt, NativeCompactionProposal)
+        assert result.close().is_detached
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatch):
+    import asyncio
+    from pal.llm import model_adapter
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_invocation import NativeProjectionBridge, NativePull
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.runtime import EndpointResolver, LLMRuntime, _run_native_async
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.llm.transport_contracts import LLMStreamControl
+    from tests.test_model_switch import endpoint, Settings
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            if self.path.endswith("/input_tokens"):
+                raw = b'{"input_tokens":12}'
+            else:
+                raw = json.dumps({"id": "local", "status": "completed",
+                    "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}],
+                    "usage": {"input_tokens": 12, "output_tokens": 2}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    ep = endpoint("endpoint", "offline", base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                  provider="test", transport="http", capabilities_blob={}, context_window=256,
+                  max_output_tokens=64, thinking_levels_blob=["off"], default_thinking_level="off",
+                  supports_streaming=False, supports_response_continuation=False)
+    original_counter = model_adapter.counting_shape
+    monkeypatch.setattr(model_adapter, "counting_shape",
+                        lambda spec: WireShape.OPENAI_RESPONSE if spec.endpoint_id == "endpoint" else original_counter(spec))
+    host = NativeModelHost(native_module)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+        native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"), endpoint_invoker=invoker, safety_margin_tokens=32)
+    req = replace(request(), logical_scope_id="scope", tools=(ToolDefinitionIR("read", "offline", {"type": "object"}),))
+    control = LLMStreamControl()
+    effects = []
+    original_execute = NativePull.execute
+
+    async def observe(effect):
+        effects.append(effect)
+        await original_execute(effect)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("direct native Count entered Python wire/worker path")
+
+    monkeypatch.setattr(NativePull, "execute", observe)
+    monkeypatch.setattr(invoker, "encode_request", forbidden)
+    monkeypatch.setattr(invoker, "invoke_operation", forbidden)
+    monkeypatch.setattr(runtime, "_count_native_input_legacy", forbidden)
+    monkeypatch.setattr(asyncio, "to_thread", forbidden)
+    budget_receipts = []
+    original_budget = runtime._budget_program
+    def record_budget(*args, **kwargs):
+        result = yield from original_budget(*args, **kwargs)
+        budget_receipts.append(result)
+        return result
+    monkeypatch.setattr(runtime, "_budget_program", record_budget)
+
+    async def run():
+        result = await _run_native_async(runtime._compile_request_program(ep, req, stream_control=control, poll_native=True))
+        assert result.estimated_input_tokens == 12
+        assert result.budget_details["budget_source"] == "provider"
+        assert not control.provider_started
+        assert effects and len(seen) == 1
+        again = await _run_native_async(runtime._compile_request_program(ep, req, stream_control=control, poll_native=True))
+        assert again.estimated_input_tokens == 12 and len(seen) == 1
+        expected = count_payload(WireShape.OPENAI_RESPONSE, codec_for_shape(WireShape.OPENAI_RESPONSE).encode(
+            result.request, ShapeContext(WireShape.OPENAI_RESPONSE, "endpoint", "offline")).payload)
+        assert seen[0] == ("/v1/responses/input_tokens", expected)
+        from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+        changed = replace(req, messages=(*req.messages, LLMMessageIR(MessageRole.USER, (TextPartIR("new input"),))))
+        submissions = []
+        updates = [update async for update in runtime.generate(changed, on_submitted=submissions.append)]
+        assert updates[-1].response.text == "ok", (seen, [(v.estimated_input_tokens, v.target_input_budget, v.budget_details) for v in budget_receipts])
+        assert [path for path, _ in seen] == ["/v1/responses/input_tokens", "/v1/responses/input_tokens", "/v1/responses"]
+        assert len(submissions) == 1
+
+    try:
+        asyncio.run(run())
+    finally:
+        runtime.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

@@ -93,8 +93,9 @@ value transforms add no state machines.
 Python callback execution, authored validation, raw payload ownership and
 full history selection remain migration gates. Direct native history recipes
 now also feed the FF-owned budget and usage-boundary cache without Python
-settled-content serialization or fingerprint scans. Provider count/compact
-and remaining replay admission still need native integration. Keep the existing rollout/rollback path intact while
+settled-content serialization or fingerprint scans. Provider Count on the direct route now uses joined FF auxiliary receipts
+and native wire projection. Full native compact orchestration/window
+policy and remaining replay admission are still migration gates. Keep the existing rollout/rollback path intact while
 retiring it.
 
 ## Cutover sequence and evidence

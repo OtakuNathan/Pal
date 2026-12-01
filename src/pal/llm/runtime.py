@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from pal.llm.contracts import (
     LLMGenerationResult,
@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import FailureKind, LeftCode, NativeBudgetError, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -268,6 +268,23 @@ class LLMRuntime:
         return adapter.compaction_strategy if adapter is not None else "semantic_checkpoint"
 
     def _count_native_input(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False) -> int:
+        return _run_native_sync(self._count_native_program(endpoint, request, control=control,
+                                                          compact_source=compact_source, poll_native=False))
+
+    def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
+                              poll_native: bool) -> Generator[NativePull, None, int]:
+        invoker = self.endpoint_invoker
+        if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_projection:
+            count_control = control.for_auxiliary_request() if control is not None else None
+            result = yield from invoker.native_auxiliary_program(endpoint, request, kind=NativeAuxKind.COUNT,
+                mode=NativeCountMode.COMPACT_SOURCE if compact_source else NativeCountMode.GENERATION,
+                stream_control=count_control, poll_native=poll_native)
+            if not isinstance(result, NativeCounted):
+                raise LLMRequestPreparationError("Native Count returned an invalid receipt")
+            return result.input_tokens
+        return self._count_native_input_legacy(endpoint, request, control=control, compact_source=compact_source)
+
+    def _count_native_input_legacy(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False) -> int:
         invoker = self.endpoint_invoker
         if not isinstance(invoker, ModelAdapterInvokerPort):
             raise LLMRequestPreparationError("Native history requires an endpoint with exact token counting")
@@ -306,6 +323,14 @@ class LLMRuntime:
             return False
         control = LLMStreamControl()
 
+        if self._native_budget_host() is not None:
+            def program():
+                prepared = yield from self._compile_request_program(endpoint, request, count_native=False, poll_native=True)
+                count = yield from self._count_native_program(endpoint, prepared.request, compact_source=True,
+                                                              control=control, poll_native=True)
+                return count > limit
+            return await _run_native_async(program())
+
         def check():
             prepared = self._compile_request(endpoint, request, count_native=False)
             return self._count_native_input(endpoint, prepared.request, compact_source=True, control=control) > limit
@@ -332,7 +357,7 @@ class LLMRuntime:
         def perform():
             nonlocal premium_submitted
             prepared = self._compile_request(endpoint, request, count_native=False)
-            source_tokens = self._count_native_input(endpoint, prepared.request, control=control, compact_source=True)
+            source_tokens = self._count_native_input_legacy(endpoint, prepared.request, control=control, compact_source=True)
             if (source_tokens > (provider_input_maximum(endpoint) or physical_window(endpoint))
                     or source_tokens >= physical_window(endpoint)):
                 raise LLMRequestPreparationError("Native compact source exceeds the model context window")
@@ -340,7 +365,7 @@ class LLMRuntime:
             if next_request is not None:
                 pending = self._compile_request(endpoint, next_request, count_native=False)
                 if (pending.compact_required and
-                        self._count_native_input(endpoint, pending.request, control=control) >= pending.target_input_budget):
+                        self._count_native_input_legacy(endpoint, pending.request, control=control) >= pending.target_input_budget):
                     raise LLMRequestPreparationError("Pending input already fills the next request budget")
             price = standard_input_limit(endpoint)
             above_tier = price is not None and source_tokens > price
@@ -395,7 +420,7 @@ class LLMRuntime:
                 messages.insert(insertion, seed)
                 successor = replace(next_request, messages=tuple(messages))
             next_prepared = self._compile_request(endpoint, successor, count_native=False)
-            tokens = self._count_native_input(endpoint, next_prepared.request, control=control)
+            tokens = self._count_native_input_legacy(endpoint, next_prepared.request, control=control)
             if next_prepared.target_input_budget and tokens > next_prepared.target_input_budget:
                 raise LLMRequestPreparationError("Native compact output exceeds the next request budget")
             if self.model_adapters.get(endpoint.endpoint_id) is not adapter:
@@ -1335,7 +1360,8 @@ class LLMRuntime:
                 prepared = generation_plan.prepared
             else:
                 try:
-                    prepared = self._compile_request(endpoint, request, stream_control=stream_control)
+                    prepared = yield from self._compile_request_program(endpoint, request, stream_control=stream_control,
+                                                                        poll_native=poll_native)
                 except CacheProfileError as exc:
                     self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)
                     yield LLMResponseUpdate(_failure_result(_public_failure_text(exc), exc=exc).response, delta_kind=LLMResponseDeltaKind.STATE)
@@ -1969,6 +1995,14 @@ class LLMRuntime:
         count_native: bool = True,
         stream_control: LLMStreamControl | None = None,
     ) -> PreparedLLMRequest:
+        return _run_native_sync(self._compile_request_program(
+            endpoint, request, check_replay=check_replay, count_native=count_native,
+            stream_control=stream_control, poll_native=False))
+
+    def _compile_request_program(
+        self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, check_replay: bool = True,
+        count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool,
+    ) -> Generator[NativePull, None, PreparedLLMRequest]:
         endpoint = LLMEndpointSpec.from_value(endpoint)
         endpoint_request = replace(request, model_hint=endpoint.model_id)
         hooked = (
@@ -2083,7 +2117,8 @@ class LLMRuntime:
         for message in prepared.messages:
             if message.replay is not None and has_opaque_continuation(message):
                 validate_native_for_send(message)
-        return self._budget_request(endpoint, prepared, verify=check_replay and count_native, control=stream_control)
+        return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
+                                               control=stream_control, poll_native=poll_native))
 
     def _boundary_key(self, endpoint, request):
         scope = (request.metadata.get("projection_scope_id") or request.logical_scope_id
@@ -2131,6 +2166,10 @@ class LLMRuntime:
                                                      usage.input_tokens + usage.output_tokens, request.request_instructions)
 
     def _budget_request(self, endpoint, request, *, verify, control=None):
+        return _run_native_sync(self._budget_program(endpoint, request, verify=verify, control=control, poll_native=False))
+
+    def _budget_program(self, endpoint, request, *, verify, control=None,
+                        poll_native: bool) -> Generator[NativePull, None, PreparedLLMRequest]:
         physical = self._physical_input_budget(endpoint, request.policy.max_output_tokens)
         price = standard_input_limit(endpoint)
         target = min((cap for cap in (physical, price, endpoint.context_window) if cap), default=0)
@@ -2163,7 +2202,7 @@ class LLMRuntime:
         counter = self.model_adapters[endpoint.endpoint_id].input_counter
         if verify and counter and (near or uncertain or (native and not matched)):
             try:
-                estimate = self._count_native_input(endpoint, request, control=control)
+                estimate = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native)
                 details["budget_source"] = "provider"
             except Exception as exc:
                 if (native and not matched) or (control and control.cancelled):
@@ -2734,6 +2773,32 @@ def _public_failure_text(exc: Exception | None) -> str:
     if _classify_retry_error(exc) == "item_conflict":
         return "Provider rejected the replayed input (409 item_conflict). Repeating the unchanged request cannot resolve it."
     return "LLM invocation failed."
+
+
+_NativeResult = TypeVar("_NativeResult")
+
+
+def _run_native_sync(program: Generator[NativePull, None, _NativeResult]) -> _NativeResult:
+    try:
+        try:
+            next(program)
+        except StopIteration as result:
+            return result.value
+        raise RuntimeError("synchronous native program yielded an asynchronous effect")
+    finally:
+        program.close()
+
+
+async def _run_native_async(program: Generator[NativePull, None, _NativeResult]) -> _NativeResult:
+    try:
+        while True:
+            try:
+                effect = next(program)
+            except StopIteration as result:
+                return result.value
+            await effect.execute()
+    finally:
+        program.close()
 
 
 def _estimate_request_tokens(request: LLMRequestIR) -> int:

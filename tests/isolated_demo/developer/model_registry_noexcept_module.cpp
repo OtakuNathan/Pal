@@ -25,6 +25,9 @@ public:
       return m::StreamOpened{{1}};
     });
   }
+  portal::invocation<m::AuxPrepareResult> prepare_aux(m::PrepareAux) override {
+    return call<m::AuxPrepareResult>(context_, [](Context&) -> m::AuxPrepareResult { return invalid(); });
+  }
   portal::invocation<m::Observation> next(m::Next arg) override {
     return call<m::Observation>(context_, [arg](Context& c) -> m::Observation {
       if(!c.open || arg.id.value != 1) return invalid();

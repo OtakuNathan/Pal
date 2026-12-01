@@ -56,8 +56,15 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     explicit Pull(std::function<void(http::Observation&&)> c) : callback(std::move(c)) {}
     void resume(http::Observation&& value) noexcept override { callback(std::move(value)); }
   };
+  struct GenerateOp {};
+  struct CountOp {
+    CountDigest digest;
+  };
+  struct CompactOp {};
+  using Operation = std::variant<GenerateOp, CountOp, CompactOp>;
   struct Stream {
     ShapeStreamMachine phase;
+    Operation operation;
     std::optional<http::Request> prepared;
     http::RequestId lower{0};
     std::string response_message_id;
@@ -72,6 +79,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     Stream(http::Request request, std::string message_id, bool streaming) : prepared(std::move(request)), response_message_id(std::move(message_id)) {
       if(streaming) decoder.emplace(response_message_id);
     }
+    Stream(http::Request request, Operation op) : operation(std::move(op)), prepared(std::move(request)) {}
     Stream(Stream const&) = delete;
     Stream& operator=(Stream const&) = delete;
   };
@@ -116,6 +124,34 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       else return SemanticFeatures{};
     }();
     bool quiescent() const noexcept { return streams.empty() && auxiliaries.empty(); }
+    static ShapeResult<std::uint64_t> wire_size(http::Request const& request) {
+      if(bool(request.body) == bool(request.chunk_body)) return invalid_shape_request("invalid model wire body");
+      std::uint64_t bytes = request.body ? request.body->size() : 0;
+      if(request.chunk_body) {
+        for(auto const& chunk : request.chunk_body->chunks) {
+          if(!chunk || chunk.bytes().size() > std::numeric_limits<std::uint64_t>::max() - bytes) return invalid_shape_request("invalid wire extent");
+          bytes += chunk.bytes().size();
+        }
+      }
+      return bytes;
+    }
+    Observation decode_body(Stream& stream, ir::Json value) {
+      if(std::holds_alternative<CountOp>(stream.operation)) {
+        if constexpr(supports_count) {
+          auto counted = Converter::decode_count(std::move(value));
+          if(auto* result = std::get_if<Counted>(&counted)) return *result;
+          return std::move(std::get<Failure>(counted));
+        } else shape_stream_invariant();
+      }
+      if(std::holds_alternative<CompactOp>(stream.operation)) {
+        if constexpr(supports_compact) {
+          auto compact = Converter::decode_compact(std::move(value));
+          if(auto* proposal = std::get_if<CompactionProposal>(&compact)) return std::move(*proposal);
+          return std::move(std::get<Failure>(compact));
+        } else shape_stream_invariant();
+      }
+      return Converter::decode(config, std::move(value), std::move(stream.response_message_id));
+    }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
       if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
       if(auto failed = validate_basic(config, cmd.request, features)) return complete<GenerateResult>(done, std::move(*failed));
@@ -130,14 +166,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto request = std::move(std::get<http::Request>(prepared));
       request.timeout_ms = cmd.timeout_ms;
-      std::uint64_t wire_bytes = request.body ? request.body->size() : 0;
-      if(request.chunk_body) {
-        for(auto const& chunk : request.chunk_body->chunks) {
-          if(!chunk || chunk.bytes().size() > std::numeric_limits<std::uint64_t>::max() - wire_bytes)
-            return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
-          wire_bytes += chunk.bytes().size();
-        }
-      }
+      auto measured = wire_size(request);
+      if(auto* error = std::get_if<Failure>(&measured)) return complete<GenerateResult>(done, std::move(*error));
+      auto wire_bytes = std::get<0>(measured);
       if(cmd.expected_wire) {
         // The transitional compatibility proof is explicitly optional;
         // it may materialize the chunk manifest for exact semantic parity.
@@ -236,7 +267,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           } else {
             auto parsed = ir::parse_json(s.body);
             if(auto* error = std::get_if<ir::Error>(&parsed)) result = ir_protocol_failure(*error);
-            else result = Converter::decode(config, std::get<0>(std::move(parsed)), std::move(s.response_message_id));
+            else result = decode_body(s, std::get<0>(std::move(parsed)));
           }
         } else if(auto* event = std::get_if<http::SseEvent>(&value)) {
           if(!s.status || !s.decoder) stage(failure(FailureKind::protocol, Extent::submitted));
@@ -269,6 +300,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         }
         if(terminal) {
           if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
+          if(auto* counted = std::get_if<Counted>(&result)) {
+            auto* operation = std::get_if<CountOp>(&s.operation);
+            if(!operation) shape_stream_invariant();
+            count_cache.remember(operation->digest, *counted);
+          }
           streams.erase(it);
         }
         (void)complete<Observation>(done, std::move(result));
@@ -360,33 +396,37 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       exchange->start(std::get<http::RequestId>(admitted));
       return portal::async_submission::accept();
     }
-    template <class Done> portal::async_submission execute(Compact cmd, Done done) {
-      if constexpr(!supports_compact) return complete<CompactResult>(done, failure(FailureKind::unsupported));
+    ShapeResult<http::Request> prepare_compact(Compact cmd) {
+      if constexpr(!supports_compact) return failure(FailureKind::unsupported);
       else {
-        if(!policy.compact) return complete<CompactResult>(done, failure(FailureKind::unsupported));
-        if(!cmd.timeout_ms || !cmd.target_input_tokens) return complete<CompactResult>(done, invalid_shape_request("invalid compact admission"));
-        if(auto error = validate_basic(config, cmd.request, features)) return complete<CompactResult>(done, std::move(*error));
-        if(cmd.request->left && !cmd.full_projection) return complete<CompactResult>(done, unsupported_request("compact requires exact full projection"));
-        if(!next_aux || streams.size() + auxiliaries.size() >= 8) return complete<CompactResult>(done, failure(FailureKind::unavailable));
+        if(!policy.compact) return failure(FailureKind::unsupported);
+        if(!cmd.timeout_ms || !cmd.target_input_tokens) return invalid_shape_request("invalid compact admission");
+        if(auto error = validate_basic(config, cmd.request, features)) return std::move(*error);
+        if(cmd.request->left && !cmd.full_projection) return unsupported_request("compact requires exact full projection");
         ShapeResult<http::Request> prepared;
         if(cmd.request->left && wire_storage)
           prepared = projection.encode_with(
               config, *cmd.request, *wire_storage, [&](ir::MessageBatch const& segment) { return validate_messages(config, segment, features); },
               Converter::prepare_compact_http);
         else prepared = Converter::encode_compact(config, *cmd.request);
-        if(auto* error = std::get_if<Failure>(&prepared)) return complete<CompactResult>(done, std::move(*error));
+        if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
         auto request = std::move(std::get<0>(prepared));
         request.timeout_ms = cmd.timeout_ms;
-        return start_exchange<CompactResult, Converter::decode_compact>(std::move(request), std::move(done), [](CompactResult const&) noexcept {});
+        return request;
       }
     }
-    template <class Done> portal::async_submission execute(Count cmd, Done done) {
-      if constexpr(!supports_count) return complete<CountResult>(done, failure(FailureKind::unsupported));
+    struct PreparedCount {
+      http::Request request;
+      CountDigest key;
+    };
+    using CountPreparation = std::variant<PreparedCount, Counted, Failure>;
+    CountPreparation prepare_count(Count cmd) {
+      if constexpr(!supports_count) return failure(FailureKind::unsupported);
       else {
-        if(!policy.count) return complete<CountResult>(done, failure(FailureKind::unsupported));
-        if(!cmd.timeout_ms) return complete<CountResult>(done, invalid_shape_request("invalid count timeout"));
-        if(auto error = validate_basic(config, cmd.request, features)) return complete<CountResult>(done, std::move(*error));
-        if(cmd.request->left && !cmd.full_projection) return complete<CountResult>(done, unsupported_request("count requires exact full projection"));
+        if(!policy.count) return failure(FailureKind::unsupported);
+        if(!cmd.timeout_ms) return invalid_shape_request("invalid count timeout");
+        if(auto error = validate_basic(config, cmd.request, features)) return std::move(*error);
+        if(cmd.request->left && !cmd.full_projection) return unsupported_request("count requires exact full projection");
         ShapeResult<http::Request> prepared;
         if constexpr(requires(EndpointConfig const& c, ir::Json& root) { Converter::prepare_count_http(c, root, cmd.mode); }) {
           if(cmd.request->left && wire_storage)
@@ -395,18 +435,64 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
                 [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); });
           else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
         } else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
-        if(auto* error = std::get_if<Failure>(&prepared)) return complete<CountResult>(done, std::move(*error));
+        if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
         auto request = std::move(std::get<0>(prepared));
         auto digest = count_digest(request);
-        if(auto* error = std::get_if<Failure>(&digest)) return complete<CountResult>(done, std::move(*error));
+        if(auto* error = std::get_if<Failure>(&digest)) return std::move(*error);
         auto key = std::get<0>(digest);
-        if(auto counted = count_cache.get(key)) return complete<CountResult>(done, *counted);
+        if(auto counted = count_cache.get(key)) return *counted;
         request.timeout_ms = cmd.timeout_ms;
         request.max_response_bytes = 1024 * 1024;
-        return start_exchange<CountResult, Converter::decode_count>(std::move(request), std::move(done), [this, key](CountResult const& result) noexcept {
-          if(auto* counted = std::get_if<Counted>(&result)) count_cache.remember(key, *counted);
-        });
+        return PreparedCount{std::move(request), key};
       }
+    }
+    template <class Done> portal::async_submission execute(Compact cmd, Done done) {
+      if constexpr(!supports_compact) return complete<CompactResult>(done, failure(FailureKind::unsupported));
+      else {
+        auto prepared = prepare_compact(std::move(cmd));
+        if(auto* error = std::get_if<Failure>(&prepared)) return complete<CompactResult>(done, std::move(*error));
+        return start_exchange<CompactResult, Converter::decode_compact>(std::move(std::get<0>(prepared)), std::move(done),
+                                                                        [](CompactResult const&) noexcept {});
+      }
+    }
+    template <class Done> portal::async_submission execute(Count cmd, Done done) {
+      if constexpr(!supports_count) return complete<CountResult>(done, failure(FailureKind::unsupported));
+      else {
+        auto prepared = prepare_count(std::move(cmd));
+        if(auto* error = std::get_if<Failure>(&prepared)) return complete<CountResult>(done, std::move(*error));
+        if(auto* cached = std::get_if<Counted>(&prepared)) return complete<CountResult>(done, *cached);
+        auto value = std::move(std::get<PreparedCount>(prepared));
+        return start_exchange<CountResult, Converter::decode_count>(std::move(value.request), std::move(done),
+                                                                    [this, key = value.key](CountResult const& result) noexcept {
+                                                                      if(auto* counted = std::get_if<Counted>(&result)) count_cache.remember(key, *counted);
+                                                                    });
+      }
+    }
+    template <class Done> portal::async_submission execute(PrepareAux cmd, Done done) {
+      http::Request request;
+      Operation operation;
+      if(cmd.kind == AuxKind::count) {
+        auto prepared = prepare_count({std::move(cmd.request), cmd.timeout_ms, cmd.mode, cmd.full_projection});
+        if(auto* error = std::get_if<Failure>(&prepared)) return complete<AuxPrepareResult>(done, std::move(*error));
+        if(auto* cached = std::get_if<Counted>(&prepared)) return complete<AuxPrepareResult>(done, *cached);
+        auto value = std::move(std::get<PreparedCount>(prepared));
+        request = std::move(value.request);
+        operation = CountOp{value.key};
+      } else if(cmd.kind == AuxKind::compact) {
+        auto prepared = prepare_compact({std::move(cmd.request), cmd.target_input_tokens, cmd.timeout_ms, cmd.full_projection});
+        if(auto* error = std::get_if<Failure>(&prepared)) return complete<AuxPrepareResult>(done, std::move(*error));
+        request = std::move(std::get<0>(prepared));
+        operation = CompactOp{};
+      } else return complete<AuxPrepareResult>(done, invalid_shape_request("invalid auxiliary operation"));
+      if(!next_id || streams.size() + auxiliaries.size() >= 8) return complete<AuxPrepareResult>(done, failure(FailureKind::unavailable));
+      auto measured = wire_size(request);
+      if(auto* error = std::get_if<Failure>(&measured)) return complete<AuxPrepareResult>(done, std::move(*error));
+      auto id = next_id;
+      auto [where, inserted] = streams.try_emplace(id, std::move(request), std::move(operation));
+      (void)where;
+      if(!inserted) return complete<AuxPrepareResult>(done, failure(FailureKind::unavailable));
+      ++next_id;
+      return complete<AuxPrepareResult>(done, StreamOpened{{id}, std::get<0>(measured)});
     }
   };
   template <class C, class D> struct object_t {};

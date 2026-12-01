@@ -5,7 +5,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from threading import RLock
@@ -29,8 +29,8 @@ from pal.llm.decode_diagnostics import DecodeFailureCapture
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeModelHost
-from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeUpdate, iterate_native_model
+from pal.llm.native_model_service import NativeAuxKind, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeModelHost
+from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeUpdate, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -436,6 +436,21 @@ class ShapeEndpointInvoker:
             projection=projection, native_sink=native_sink, submission_sink=submission_sink,
             poll_native=True,
         )
+
+    def native_auxiliary_program(
+        self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, kind: NativeAuxKind,
+        mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
+        timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None,
+        poll_native: bool,
+    ) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal]:
+        if self.native_model_host is None or not self.native_direct_projection:
+            raise RuntimeError("native auxiliary program requires the direct model host")
+        binding = self._binding(endpoint)
+        return (yield from iterate_native_auxiliary(
+            self.native_model_host, binding, request, kind=kind, mode=mode, target=target,
+            timeout_seconds=timeout_seconds, control=stream_control, admission=self._native_admission,
+            poll=poll_native, projection_bridge=self.native_projection_bridge,
+        ))
 
     def native_response_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, timeout_seconds: float,

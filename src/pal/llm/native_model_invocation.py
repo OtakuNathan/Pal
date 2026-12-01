@@ -13,7 +13,7 @@ import hashlib
 import json
 import sys
 import weakref
-from typing import Any, ContextManager
+from typing import Any, ContextManager, Generator
 
 from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
@@ -23,7 +23,7 @@ from pal.llm.ir import (
     ReasoningPartIR, TextPartIR, WireShape,
 )
 from pal.llm.native_model_service import (
-    FailureKind, NativeActivity, NativeCancelled, NativeComplete, NativeEndpointConfig, NativeLeftToken,
+    FailureKind, NativeActivity, NativeAuxKind, NativeCancelled, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
     NativeFailure, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent,
 )
@@ -350,6 +350,116 @@ def _failure(value: NativeFailure) -> BaseException:
     return native
 
 
+def _native_config(bound: LLMEndpoint) -> NativeEndpointConfig:
+    key = bound.auth.resolve()
+    spec = bound.spec
+    header, prefix = _AUTH[bound.context.wire_shape]
+    scope = hashlib.sha256(
+        b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))
+    ).hexdigest()
+    options: dict[str, bool] = {}
+    if bound.adapter is not None:
+        if bound.adapter.input_counter is not None:
+            options["count_input"] = True
+        if bound.adapter.compaction_strategy == "openai_responses":
+            options["compact"] = True
+    return NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
+                                scope, ((header, prefix + key),), options=options)
+
+
+def iterate_native_auxiliary(
+    host: NativeModelHost, binding: EndpointCodec, request: LLMRequestIR, *,
+    kind: NativeAuxKind, mode: NativeCountMode = NativeCountMode.GENERATION,
+    target: int = 0, timeout_seconds: float = 180.0, control: LLMStreamControl | None,
+    admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool,
+    projection_bridge: NativeProjectionBridge | None,
+) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal]:
+    if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
+        raise _unsupported("unbound native auxiliary endpoint")
+    spec = binding.spec
+    if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or spec.capabilities_blob
+            or binding.response_hooks.provider or binding.response_hooks.endpoint):
+        raise _unsupported("native auxiliary endpoint-specific policy")
+    if (kind is NativeAuxKind.COUNT and binding.adapter.input_counter is None
+            or kind is NativeAuxKind.COMPACT and binding.adapter.compaction_strategy != "openai_responses"):
+        raise _unsupported("native auxiliary operation")
+    auxiliary_local = _LOCAL_REQUEST | {
+        "purpose", "compaction_policy", "compact_includes_right_tail", "model_hooks_already_applied",
+        "single_compaction_attempt", "preferred_endpoint_source", "endpoint_fallback_policy",
+    }
+    if request.request_instructions or set(request.metadata) - auxiliary_local:
+        raise _unsupported("native auxiliary request instruction or metadata")
+    if control is not None:
+        control.raise_if_cancelled()
+    with admission(binding):
+        native_request = replace(request, metadata={})
+        left = None
+        if projection_bridge is not None:
+            native_request, left = projection_bridge.prepare(spec.endpoint_id, native_request)
+        else:
+            native_request = replace(native_request, messages=tuple(_sanitize_message(m) for m in native_request.messages),
+                                     native_history_projection=None)
+        receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
+            timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding), poll=poll, left=left)
+    if isinstance(receipt, NativeCounted):
+        if control is not None:
+            control.raise_if_cancelled()
+        return receipt
+    try:
+        resource = _Stream(host, receipt.stream_id, receipt.poll_fd)
+        owner = FdLease(resource_kind="llm.native.auxiliary", _resource=resource,
+                        closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())
+        capability = owner.acquire(operation_id="llm.auxiliary", interrupt=lambda x, reason: x.cancel())
+    except BaseException:
+        if receipt.poll_fd is not None:
+            host.close_poll(receipt.stream_id)
+        host.close_stream(receipt.stream_id)
+        raise
+    is_bound = False
+    try:
+        if control is not None:
+            control.bind(capability)
+            is_bound = True
+        while True:
+            if control is not None:
+                control.raise_if_cancelled()
+            if poll:
+                effect = NativePull(capability)
+                yield effect
+                value = effect.result()
+            else:
+                value = capability.call_sync(lambda x: x.pull())
+            if control is not None:
+                control.raise_if_cancelled()
+            if isinstance(value, NativeActivity):
+                if control is not None:
+                    if value.http_status is not None and 200 <= value.http_status < 300:
+                        control.mark_provider_started()
+                    elif value.http_status is None and control.provider_started:
+                        control.touch_network()
+            elif isinstance(value, NativeCounted) and kind is NativeAuxKind.COUNT:
+                return value
+            elif isinstance(value, NativeCompactionProposal) and kind is NativeAuxKind.COMPACT:
+                return value
+            elif isinstance(value, NativeCancelled):
+                raise LLMStreamCancelledError("native auxiliary cancelled")
+            elif isinstance(value, NativeFailure):
+                raise _failure(value)
+            else:
+                raise LLMProviderStartedError("invalid native auxiliary observation")
+    finally:
+        try:
+            primary = sys.exc_info()[1]
+            outcome = capability.release_sync(reuse=False)
+            if outcome is not None and not outcome.is_detached:
+                if primary is None:
+                    raise LLMProviderStartedError("native auxiliary stream close unconfirmed")
+                primary.add_note("native auxiliary stream close unconfirmed")
+        finally:
+            if is_bound and control is not None:
+                control.unbind(capability)
+
+
 def iterate_native_model(
     host: NativeModelHost, binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None,
     *, stream: bool, timeout_seconds: float, response_id: str, chain: bool,
@@ -368,16 +478,8 @@ def iterate_native_model(
         if projection_bridge is not None:
             native_request, left = projection_bridge.prepare(bound.spec.endpoint_id, native_request)
             source = projection_bridge.source_kind(left)
-        key = bound.auth.resolve()
         spec = bound.spec
-        header, prefix = _AUTH[bound.context.wire_shape]
-        scope = hashlib.sha256(
-            b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))
-        ).hexdigest()
-        config = NativeEndpointConfig(
-            spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape, scope,
-            ((header, prefix + key),),
-        )
+        config = _native_config(bound)
         receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream,
                                 timeout_ms=int(timeout_seconds * 1000), expected_wire=proof, config=config, poll=poll, left=left)
     try:
