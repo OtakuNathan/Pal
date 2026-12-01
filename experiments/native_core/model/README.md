@@ -327,6 +327,13 @@ The Responses decoder also uses typed outcomes and the generated
 `ResponsesItemPhase` for item admission, nested block text completion,
 argument completion, close and terminal settlement. Exact indices, validated
 final content and terminal evidence are separately modeled and tested.
-The remaining Gemini decoder body, encoders and wire storage
-still retain explicit exception migration debt; the complete shape images
-themselves are not yet exception-disabled.
+Gemini's generated `InteractionStepPhase` similarly guards start, exact
+step index, delta kind, commitment and terminal evidence. Its signature
+must remain unchanged once present; empty-length settlement preserves its
+explicit meaning. All four actual decoder bodies now compile and execute
+together with exceptions disabled, and the shape receive callback returns
+typed failures rather than translating decoder exceptions. The unused
+throwing semantic, observation, usage and item helpers have been removed.
+
+Request encoding and wire storage still retain explicit exception migration
+debt; the complete shape images themselves are not yet exception-disabled.

@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/model_service.hpp"
-#include "semantic_stream.hpp"
+#include "codec_values.hpp"
+#include "legacy_ir_adapter.hpp"
 #include "shape_validation.hpp"
 #include "frozen_projection.hpp"
 #include "json_exchange.hpp"
@@ -26,15 +27,6 @@ template <class Result, class Done, class Value> portal::async_submission comple
 inline std::string trim_slash(std::string value) {
   while(!value.empty() && value.back() == '/') value.pop_back();
   return value;
-}
-// Temporary decoder adapter for the remaining legacy shape bodies.
-inline std::int64_t counter(ir::Json const& j, char const* key) {
-  auto value = counter_result(j, key);
-  if(auto* failed = std::get_if<Failure>(&value)) throw ir::SchemaError(failed->diagnostic);
-  return std::get<std::int64_t>(value);
-}
-inline void require_basic_fields(ir::Json const& v, std::initializer_list<std::string_view> supported) {
-  if(auto error = require_fields_result(v, supported)) throw ir::SchemaError(*error);
 }
 // JSON object key order is not provider semantics. Array order and
 // string-valued wire fields (including raw tool arguments) remain exact.
@@ -225,78 +217,61 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           s.terminal_candidate.emplace(std::move(value));
           if(!io->cancel(s.lower)) s.terminal_candidate.emplace(failure(FailureKind::transport, Extent::unknown));
         };
-        try {
-          if(auto* f = std::get_if<http::Failure>(&value)) result = lower_failure(*f);
-          else if(terminal && s.phase.state() == ShapeStreamMachine::State::Cancelling) result = Cancelled{};
-          else if(terminal && s.phase.state() == ShapeStreamMachine::State::TerminalStaged) {
-            if(!s.terminal_candidate) shape_stream_invariant();
-            result = std::move(*s.terminal_candidate);
-          } else if(std::holds_alternative<http::Cancelled>(value)) result = Cancelled{};
-          else if(s.phase.state() == ShapeStreamMachine::State::Cancelling || s.phase.state() == ShapeStreamMachine::State::TerminalStaged) result = Activity{};
-          else if(auto* h = std::get_if<http::Head>(&value)) {
-            s.status = h->status;
-            s.framing = h->framing;
-            result = Activity{h->status, std::move(h->headers)};
-          } else if(auto* c = std::get_if<http::Chunk>(&value)) s.body.append(c->bytes);
-          else if(std::holds_alternative<http::End>(value)) {
-            if(!s.status) result = failure(FailureKind::protocol, Extent::unknown);
-            else if(*s.status < 200 || *s.status >= 300) {
-              auto f = failure(FailureKind::provider, Extent::submitted);
-              f.http_status = s.status;
-              attach_provider_detail(f, ir::parse_json(s.body));
-              result = std::move(f);
-            } else if(s.framing == http::ReceivedFraming::sse) {
-              if(!s.decoder) result = failure(FailureKind::protocol, Extent::submitted);
-              else {
-                auto decoded = std::move(*s.decoder).finish(config);
-                if constexpr(std::same_as<decltype(decoded), Observation>) result = std::move(decoded);
-                else result = Completed{std::move(decoded)};
-              }
+        if(auto* f = std::get_if<http::Failure>(&value)) result = lower_failure(*f);
+        else if(terminal && s.phase.state() == ShapeStreamMachine::State::Cancelling) result = Cancelled{};
+        else if(terminal && s.phase.state() == ShapeStreamMachine::State::TerminalStaged) {
+          if(!s.terminal_candidate) shape_stream_invariant();
+          result = std::move(*s.terminal_candidate);
+        } else if(std::holds_alternative<http::Cancelled>(value)) result = Cancelled{};
+        else if(s.phase.state() == ShapeStreamMachine::State::Cancelling || s.phase.state() == ShapeStreamMachine::State::TerminalStaged) result = Activity{};
+        else if(auto* h = std::get_if<http::Head>(&value)) {
+          s.status = h->status;
+          s.framing = h->framing;
+          result = Activity{h->status, std::move(h->headers)};
+        } else if(auto* c = std::get_if<http::Chunk>(&value)) s.body.append(c->bytes);
+        else if(std::holds_alternative<http::End>(value)) {
+          if(!s.status) result = failure(FailureKind::protocol, Extent::unknown);
+          else if(*s.status < 200 || *s.status >= 300) {
+            auto f = failure(FailureKind::provider, Extent::submitted);
+            f.http_status = s.status;
+            attach_provider_detail(f, ir::parse_json(s.body));
+            result = std::move(f);
+          } else if(s.framing == http::ReceivedFraming::sse) {
+            if(!s.decoder) result = failure(FailureKind::protocol, Extent::submitted);
+            else result = std::move(*s.decoder).finish(config);
+          } else {
+            auto parsed = ir::parse_json(s.body);
+            if(auto* error = std::get_if<ir::Error>(&parsed)) result = ir_protocol_failure(*error);
+            else result = Converter::decode(config, std::get<0>(std::move(parsed)), std::move(s.response_message_id));
+          }
+        } else if(auto* event = std::get_if<http::SseEvent>(&value)) {
+          if(!s.status || !s.decoder) stage(failure(FailureKind::protocol, Extent::submitted));
+          else if(*s.status < 200 || *s.status >= 300) {
+            auto f = failure(FailureKind::provider, Extent::submitted);
+            f.http_status = s.status;
+            attach_provider_detail(f, ir::parse_json(event->data));
+            stage(std::move(f));
+          } else {
+            auto decoded = s.decoder->feed(config, *event);
+            if(semantic_terminal(decoded.first)) {
+              if(!decoded.tail.empty()) stage(invalid_shape_response("observations after terminal"));
+              else stage(std::move(decoded.first));
             } else {
-              auto parsed = ir::parse_json(s.body);
-              if(auto* error = std::get_if<ir::Error>(&parsed)) result = ir_protocol_failure(*error);
+              auto end = decoded.tail.end();
+              bool last_terminal = !decoded.tail.empty() && semantic_terminal(decoded.tail.back());
+              if(last_terminal) --end;
+              if(std::any_of(decoded.tail.begin(), end, semantic_terminal)) stage(invalid_shape_response("terminal inside observation batch"));
               else {
-                auto decoded = Converter::decode(config, std::get<0>(std::move(parsed)), std::move(s.response_message_id));
-                if constexpr(std::same_as<decltype(decoded), Observation>) result = std::move(decoded);
-                else result = Completed{std::move(decoded)};
-              }
-            }
-          } else if(auto* event = std::get_if<http::SseEvent>(&value)) {
-            if(!s.status || !s.decoder) stage(failure(FailureKind::protocol, Extent::submitted));
-            else if(*s.status < 200 || *s.status >= 300) {
-              auto f = failure(FailureKind::provider, Extent::submitted);
-              f.http_status = s.status;
-              attach_provider_detail(f, ir::parse_json(event->data));
-              stage(std::move(f));
-            } else {
-              auto decoded = s.decoder->feed(config, *event);
-              if(semantic_terminal(decoded.first)) {
-                if(!decoded.tail.empty()) throw ir::SchemaError("observations after terminal");
-                stage(std::move(decoded.first));
-              } else {
-                if(!decoded.tail.empty() && semantic_terminal(decoded.tail.back())) {
+                if(last_terminal) {
                   stage(std::move(decoded.tail.back()));
                   decoded.tail.pop_back();
                 }
-                if(std::any_of(decoded.tail.begin(), decoded.tail.end(), semantic_terminal)) throw ir::SchemaError("terminal inside observation batch");
                 result = std::move(decoded.first);
                 s.pending = std::move(decoded.tail);
                 s.pending_index = 0;
               }
             }
           }
-        } catch(ProviderRejected& rejected) {
-          if(terminal) result = std::move(rejected.outcome);
-          else stage(std::move(rejected.outcome));
-        } catch(ir::SchemaError const& e) {
-          auto failed = failure(FailureKind::protocol, s.status ? Extent::submitted : Extent::unknown, e.what());
-          failed.ir_error = e.ir_kind;
-          if(terminal) result = std::move(failed);
-          else stage(std::move(failed));
-        } catch(...) {
-          auto failed = failure(FailureKind::protocol, s.status ? Extent::submitted : Extent::unknown, "legacy decoder failed without typed IR evidence");
-          if(terminal) result = std::move(failed);
-          else stage(std::move(failed));
         }
         if(terminal) {
           if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();

@@ -25,9 +25,6 @@ inline Failure provider_failure(ir::Json detail) {
   result.provider_detail = std::move(detail);
   return result;
 }
-struct ProviderRejected {
-  Failure outcome;
-};
 inline Extent extent(http::SubmissionExtent e) noexcept {
   switch(e) {
   case http::SubmissionExtent::not_connected:

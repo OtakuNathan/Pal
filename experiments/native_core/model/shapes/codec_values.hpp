@@ -83,6 +83,12 @@ inline std::string merge_name(std::string current, std::string_view fragment) {
   if(!current.ends_with(fragment)) current.append(fragment);
   return current;
 }
+inline std::string message_text(ir::Message const& m) {
+  std::string out;
+  for(auto const& part : m.parts)
+    if(auto* text = std::get_if<ir::Text>(&part)) out += text->text;
+  return out;
+}
 // Partial usage snapshots must merge by field rather than treating a missing
 // counter as zero. The shape assigns the accounting convention and exact wire
 // names; there is no provider switch in this accumulator.

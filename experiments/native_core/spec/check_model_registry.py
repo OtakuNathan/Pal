@@ -417,6 +417,36 @@ def main() -> int:
             (path / "ResponsesItemSafety.cfg").write_text(
                 f"SPECIFICATION SafetySpec\nCONSTANT Limit=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=item)
+        step = SPEC / "InteractionStepPhase.tla"
+        step_safety = SPEC / "InteractionStepSafety.tla"
+        step_emitter = work / step.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="interaction_step_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", step_emitter)
+        run(sys.executable, tool, "generate", "--emitter", step_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Settled"}')
+        check(step, step.stem)
+        check(step_safety, step_safety.stem, extra_support=step)
+        for name, before, after, invariant, marker in (
+            ("interaction_wrong_open_index", r"/\ i=committed+1", r"/\ TRUE", "ActiveExact", "Open =="),
+            ("interaction_wrong_delta_index", r"/\ i=active", r"/\ TRUE", "DeltaExact", "Delta =="),
+            ("interaction_wrong_delta_kind", r"/\ k=kind", r"/\ TRUE", "DeltaExact", "Delta =="),
+            ("interaction_signature_changes", r"/\ signature \in {0,s}", r"/\ TRUE", "SignatureStable", "Sign =="),
+            ("interaction_wrong_close_index", r"/\ i=active", r"/\ TRUE", "CloseExact", "Close =="),
+            ("interaction_invalid_close", r"consistent'=TRUE", r"consistent' \in BOOLEAN", "CloseExact", "Close =="),
+            ("interaction_invalid_final", r"consistent'=TRUE", r"consistent' \in BOOLEAN", "SettledExact", "Settle =="),
+        ):
+            path = work / name
+            path.mkdir()
+            source = step_safety.read_text()
+            cut = source.index(marker)
+            body = source[cut:]
+            if before not in body:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / step_safety.name
+            module.write_text(source[:cut] + body.replace(before, after, 1))
+            (path / "InteractionStepSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nCONSTANT Limit=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=step)
     return 0
 
 

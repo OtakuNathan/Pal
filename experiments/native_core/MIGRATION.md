@@ -49,9 +49,10 @@ semantic draft now return typed outcomes; a dedicated exception-disabled
 driver tests these actual implementations. The same driver now exercises
 the actual Completion and Anthropic JSON/SSE decoders, including malformed
 wire values. Anthropic block transitions have generated topology and guarded
-TLC checks. The Responses JSON/SSE decoder now uses typed outcomes and generated item/block
-transitions with guarded TLC checks as well. The remaining Gemini decoder
-and shape encoders
+TLC checks. The Responses and Gemini JSON/SSE decoders now use typed outcomes and
+generated item/block/step transitions with guarded TLC checks as well.
+All four decoder bodies run in an actual exception-disabled test executable;
+the shared receive callback no longer uses exception recovery. Shape encoders
 still use a temporary exception compatibility boundary, and
 regular shared IR/model modules retain one consistent JSON compilation
 mode. Allocation failure, direct native JSON/string producer admission,

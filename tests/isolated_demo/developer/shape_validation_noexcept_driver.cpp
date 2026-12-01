@@ -4,6 +4,7 @@
 #include "completion_decoder.hpp"
 #include "anthropic_decoder.hpp"
 #include "responses_decoder.hpp"
+#include "gemini_decoder.hpp"
 #include <type_traits>
 #include <cstdlib>
 namespace m = pal::native_v1::model;
@@ -250,6 +251,58 @@ int main() {
                     R"({"status":"completed","output":[{"type":"function_call","call_id":"a","name":"b","arguments":false}]})",
                     R"({"status":"completed","output":null})", R"({"status":false})"})
       check(protocol(s::ResponsesDecoder::decode(config2, parse(bad), "assistant")));
+  }
+  {
+    auto config2 = config;
+    config2.shape = ir::ShapeId{"gemini_interactions"};
+    auto created = R"({"event_type":"interaction.created","interaction":{"id":"g","steps":[]}})";
+    auto start = R"({"event_type":"step.start","index":0,"step":{"type":"model_output","content":[]}})";
+    auto delta = R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"hi"}})";
+    auto stop = R"({"event_type":"step.stop","index":0})";
+    auto complete =
+        R"({"event_type":"interaction.completed","interaction":{"id":"g","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hi"}]}]}})";
+    s::GeminiDecoder decoder("assistant");
+    for(auto wire : {created, start}) check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(wire)).first));
+    auto text = decoder.feed(config2, frame(delta));
+    check(std::get<m::TextDelta>(text.first).text == "hi");
+    check(std::holds_alternative<m::ItemCommitted>(decoder.feed(config2, frame(stop)).first));
+    auto result = decoder.feed(config2, frame(complete));
+    auto* done = std::get_if<m::Completed>(&result.first);
+    check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hi");
+    auto length = s::GeminiDecoder::decode(config2, parse(R"({"status":"incomplete","steps":[]})"), "assistant");
+    check(std::get<m::Completed>(length).response->finish_reason == ir::Finish::length);
+    auto provider = s::GeminiDecoder::decode(config2, parse(R"({"status":"failed","error":{"message":"refused"}})"), "assistant");
+    check(std::get<m::Failure>(provider).kind == m::FailureKind::provider);
+    for(auto bad : {start, delta, stop, R"({"event_type":"interaction.created","interaction":null})", R"({"event_type":5})"}) {
+      s::GeminiDecoder invalid("assistant");
+      check(protocol(invalid.feed(config2, frame(bad)).first));
+    }
+    for(auto bad : {R"({"event_type":"step.start","index":1,"step":{"type":"model_output","content":[]}})",
+                    R"({"event_type":"step.start","index":0,"step":{"type":"function_call","id":7,"name":"f"}})",
+                    R"({"event_type":"step.start","index":0,"step":{"type":"thought","summary":7}})",
+                    R"({"event_type":"step.start","index":0,"step":{"type":"thought","signature":false}})"}) {
+      s::GeminiDecoder invalid("assistant");
+      invalid.feed(config2, frame(created));
+      check(protocol(invalid.feed(config2, frame(bad)).first));
+    }
+    for(auto bad : {R"({"event_type":"step.delta","index":1,"delta":{"type":"text","text":"bad"}})",
+                    R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":5}})",
+                    R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"bad"}})", complete}) {
+      s::GeminiDecoder invalid("assistant");
+      for(auto wire : {created, start}) invalid.feed(config2, frame(wire));
+      check(protocol(invalid.feed(config2, frame(bad)).first));
+    }
+    {
+      s::GeminiDecoder invalid("assistant");
+      invalid.feed(config2, frame(created));
+      invalid.feed(config2, frame(R"({"event_type":"step.start","index":0,"step":{"type":"thought","signature":"existing"}})"));
+      check(
+          protocol(invalid.feed(config2, frame(R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"changed"}})")).first));
+    }
+    for(auto bad : {R"({"status":"requires_action","steps":[]})", R"({"status":"completed","steps":[{"type":"model_output","content":false}]})",
+                    R"({"status":"completed","steps":[{"type":"function_call","id":"c","name":"f","arguments":[]} ]})",
+                    R"({"status":"completed","steps":[{"type":"thought","summary":[{"type":"text","text":null}]}]})"})
+      check(protocol(s::GeminiDecoder::decode(config2, parse(bad), "assistant")));
   }
   auto absent = s::validate_basic(config, {});
   check(absent && absent->kind == m::FailureKind::invalid_request && absent->ir_error == ir::ErrorKind::schema);

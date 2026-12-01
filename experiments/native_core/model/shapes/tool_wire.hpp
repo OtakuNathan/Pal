@@ -52,5 +52,4 @@ inline std::string argument_string(ir::Json const& value) {
   write_argument(out, value);
   return out;
 }
-inline ir::Json decode_arguments(ir::Json const& wire) { return legacy_ir_value(decode_arguments_result(wire)); }
 }
