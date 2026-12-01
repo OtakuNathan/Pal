@@ -186,7 +186,8 @@ if(PAL_NATIVE_BUILD_HTTP)
         add_library(pal_native_curl ALIAS CURL::libcurl)
     endif()
     find_library(PAL_NATIVE_LIBUV_LIBRARY uv REQUIRED)
-    add_library(pal_native_http STATIC transport/http.cpp transport/http_bridge.cpp)
+    add_library(pal_native_http STATIC transport/http.cpp transport/http_bridge.cpp
+        transport/websocket.cpp transport/websocket_bridge.cpp)
     set_target_properties(pal_native_http PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_http PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(pal_native_http PUBLIC pal_native_curl ${PAL_NATIVE_LIBUV_LIBRARY})
@@ -198,6 +199,10 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_port_driver.cpp)
     target_include_directories(native_http_port_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
     target_link_libraries(native_http_port_driver PRIVATE pal_native_http pthread)
+    add_executable(native_ws_port_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/websocket_port_driver.cpp)
+    target_include_directories(native_ws_port_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
+    target_link_libraries(native_ws_port_driver PRIVATE pal_native_http pthread)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
@@ -218,6 +223,13 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCL
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
     target_link_libraries(native_http_bridge_driver PRIVATE pal_native_http pthread)
+    add_executable(native_ws_bridge_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/websocket_bridge_driver.cpp
+        kernel/resident.cpp)
+    target_include_directories(native_ws_bridge_driver PRIVATE
+        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
+    target_link_libraries(native_ws_bridge_driver PRIVATE pal_native_http pthread)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_LIVE)

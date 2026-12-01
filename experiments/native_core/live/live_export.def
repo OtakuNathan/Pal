@@ -80,6 +80,18 @@ BEGIN_CLASS(pal_live, LiveSession)
     BEGIN_MEMBER_CALLABLE_GROUP(http_retire)
         DECL_MEMBER_FUNCTION(bool, const std::string&)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(ws_stage)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(ws_perform)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(ws_cancel)
+        DECL_MEMBER_FUNCTION(bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(ws_close)
+        DECL_MEMBER_FUNCTION(bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(request_stop)
         DECL_MEMBER_FUNCTION(void)
     END_MEMBER_CALLABLE_GROUP

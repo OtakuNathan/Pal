@@ -55,6 +55,10 @@ public:
     bool http_cancel(std::string const& request);
     bool http_close(std::string const& request);
     bool http_retire(std::string const& pool);
+    std::string ws_stage(std::string const& config);
+    std::string ws_perform(std::string const& id,std::string const& operation);
+    bool ws_cancel(std::string const& id);
+    bool ws_close(std::string const& id);
 
     // Nonblocking stop; keep draining and settling effects, including close,
     // until the stopped notice. join_json is then safe on the owner loop.

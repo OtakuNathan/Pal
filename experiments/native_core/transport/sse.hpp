@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/http.hpp"
+#include "curl_common.hpp"
 #include <charconv>
 #include <stdexcept>
 #include <string_view>
@@ -32,34 +33,13 @@ private:
     std::string line_, event_, id_, data_;
     std::optional<std::uint64_t> retry_;
 
-    static bool utf8(std::string_view s) noexcept {
-        for(std::size_t i=0;i<s.size();) {
-            unsigned char c=static_cast<unsigned char>(s[i++]);
-            if(c<0x80) continue;
-            unsigned count;
-            std::uint32_t cp;
-            if(c>=0xc2 && c<=0xdf) { count=1; cp=c&31; }
-            else if(c>=0xe0 && c<=0xef) { count=2; cp=c&15; }
-            else if(c>=0xf0 && c<=0xf4) { count=3; cp=c&7; }
-            else return false;
-            if(count>s.size()-i) return false;
-            for(unsigned j=0;j<count;++j) {
-                auto next=static_cast<unsigned char>(s[i++]);
-                if((next&0xc0)!=0x80) return false;
-                cp=(cp<<6)|(next&63);
-            }
-            if((count==2 && cp<0x800) || (count==3 && cp<0x10000) ||
-               (cp>=0xd800 && cp<=0xdfff) || cp>0x10ffff) return false;
-        }
-        return true;
-    }
     std::optional<SseEvent> finish_line() {
         std::string_view line(line_);
         if (first_line_) {
             first_line_ = false;
             if (line.starts_with("\xef\xbb\xbf")) line.remove_prefix(3);
         }
-        if(!utf8(line)) throw std::invalid_argument("invalid SSE UTF-8");
+        if(!transport_detail::utf8(line)) throw std::invalid_argument("invalid SSE UTF-8");
         std::optional<SseEvent> result;
         if (line.empty()) {
             if (has_data_) {

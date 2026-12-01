@@ -149,3 +149,23 @@ assert 'openai' not in sys.modules and 'anthropic' not in sys.modules
                             env={**os.environ, "PYTHONPATH": str(root / "src")},
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
+
+
+def test_websocket_auxiliary_count_uses_bound_generic_http():
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.llm.transport_contracts import EncodedTransportRequest
+
+    endpoint = replace(spec(WireShape.OPENAI_RESPONSE, "gpt-6.2-sol", "wss://api.openai.com/v1"), transport="websocket")
+    port = FakePort()
+    transport = DirectEndpointTransport(lambda _: "dummy", native_http=port)
+    try:
+        binding = transport.bind(endpoint)
+        assert binding.adapter.input_counter == WireShape.OPENAI_RESPONSE
+        frames = list(binding.frames(EncodedTransportRequest("count", WireShape.OPENAI_RESPONSE, 3,
+            {"model": endpoint.model_id, "input": []}, False, operation="input_tokens")))
+        assert frames[0].payload["result"] == "ordinary JSON"
+        wire = port.pools[0].requests[0]
+        assert wire.url == "https://api.openai.com/v1/responses/input_tokens"
+        assert port.pools[0].closed
+    finally:
+        transport.close()

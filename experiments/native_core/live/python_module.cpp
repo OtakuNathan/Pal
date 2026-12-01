@@ -44,6 +44,10 @@ public:
     bool http_cancel(std::string const& request) { return session_.http_cancel(request); }
     bool http_close(std::string const& request) { WithoutGil unlock; return session_.http_close(request); }
     bool http_retire(std::string const& pool) { return session_.http_retire(pool); }
+    std::string ws_stage(std::string const& config) { WithoutGil unlock; return session_.ws_stage(config); }
+    std::string ws_perform(std::string const& id,std::string const& action) { WithoutGil unlock; return session_.ws_perform(id,action); }
+    bool ws_cancel(std::string const& id) { return session_.ws_cancel(id); }
+    bool ws_close(std::string const& id) { WithoutGil unlock; return session_.ws_close(id); }
     void request_stop() { session_.request_stop(); }
     std::string join_json() { return session_.join_json(); }
 private:
@@ -87,6 +91,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
         constexpr int http_enabled = 0;
 #endif
         if (PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 ||
             PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
             Py_DECREF(object); return nullptr;
         }

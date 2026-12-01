@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
+from functools import partial
 from dataclasses import dataclass, field, replace
 from threading import RLock
 from typing import Any
 
 from pal.foundation.http_contracts import HttpPort
+from pal.foundation.native_websocket import WebSocketPort
 from pal.llm.chatgpt import is_chatgpt
 from pal.llm.endpoint_auth import ChatGPTEndpointAuth, EndpointAuth
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
@@ -35,6 +37,7 @@ class DirectEndpointTransport:
     sdk_transport: Any = None
     websocket_transport: AuthenticatedFrameTransport | None = None
     native_http: HttpPort | None = field(default=None, kw_only=True)
+    native_ws: WebSocketPort | None = field(default=None, kw_only=True)
     response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.builtin)
     model_hooks: ModelHookRegistry = field(default_factory=lambda: ModelHookRegistry({}))
     _endpoints: dict[str, LLMEndpoint] = field(default_factory=dict, init=False, repr=False)
@@ -55,8 +58,8 @@ class DirectEndpointTransport:
             http_count_frames = None
             if spec.transport == "websocket":
                 if compiled.adapter is not None and compiled.adapter.input_counter is not None:
-                    http_count_frames = self._http_count_frames
-                port = self.websocket_transport or ResponsesWebSocketTransport()
+                    http_count_frames = partial(self._http_count_frames, compiled=compiled)
+                port = self.websocket_transport or ResponsesWebSocketTransport(native_port=self.native_ws)
             elif (self.native_http is not None and self.sdk_transport is None
                   and ((spec.auth_kind == "api_key_ref" and not spec.capabilities_blob.get("access_profile"))
                        or is_chatgpt(spec))):
@@ -76,10 +79,21 @@ class DirectEndpointTransport:
             previous.retire(close_transport=previous.transport is not bound.transport)
         return bound
 
-    def _http_count_frames(self, request: AuthenticatedTransportRequest) -> Iterator[_JSONFrame]:
-        request = replace(request, base_url="https://api.openai.com/v1")
+    def _http_count_frames(self, request: AuthenticatedTransportRequest, *, compiled: EndpointCodec) -> Iterator[_JSONFrame]:
+        # counting_shape authorized this exact official public TLS counter.
+        address = "https://api.openai.com/v1"
+        request = replace(request, base_url=address)
         if self.sdk_transport is not None:
             yield from self.sdk_transport.frames(request)
+            return
+        if self.native_http is not None:
+            from pal.llm.native_http_codec import bind_http_endpoint
+            count_endpoint = replace(compiled, spec=replace(compiled.spec, base_url=address, transport="http"),
+                                     context=replace(compiled.context, base_url=address))
+            # This auxiliary operation owns its pool independently of the
+            # persistent generation socket. No SDK import on this path.
+            with closing(bind_http_endpoint(count_endpoint, self.native_http)) as http:
+                yield from http.frames(request)
             return
         # An occasional count owns its HTTP client independently of the persistent socket.
         with closing(SDKJSONTransport()) as http:

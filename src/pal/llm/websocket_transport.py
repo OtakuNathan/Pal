@@ -14,10 +14,10 @@ from threading import RLock
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from websockets.exceptions import InvalidStatus
-from websockets.protocol import State
-from websockets.sync.client import connect
 
+from pal.foundation.native_websocket import (
+    WebSocketConnection, WebSocketPort, WebSocketConnect, WebSocketUpgradeRejected,
+)
 from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease, FdLeaseCancelledError
 from pal.llm.ir import WireShape
 from pal.llm.shapes.base import _JSONFrame
@@ -44,7 +44,15 @@ def _websocket_url(base_url: str) -> str:
     return urlunsplit((scheme, parsed.netloc, path, "", ""))
 
 
+def connect(*args: Any, **kwargs: Any) -> Any:
+    # Preserve the existing connector injection point without importing the
+    # Python WebSocket implementation on the native path.
+    from websockets.sync.client import connect as legacy_connect
+    return legacy_connect(*args, **kwargs)
+
+
 def _connect(request: SDKTransportRequest) -> Any:
+    from websockets.exceptions import InvalidStatus
     try:
         return connect(
             _websocket_url(request.base_url),
@@ -67,10 +75,57 @@ def _connect(request: SDKTransportRequest) -> Any:
         ) from exc
 
 
+class _LegacySocket:
+    """Compatibility wrapper for the existing injectable Python connector."""
+    def __init__(self, connection: Any):
+        self.connection = connection
+
+    def open(self) -> None:
+        pass  # The legacy connector performs the handshake itself.
+
+    def is_open(self) -> bool:
+        from websockets.protocol import State
+        return self.connection.state == State.OPEN
+
+    def send(self, message: str | bytes, *, timeout: float) -> None:
+        self.connection.send(message)
+
+    def recv(self, *, timeout: float) -> str | bytes:
+        return self.connection.recv(timeout=min(_POLL_SECONDS, timeout))
+
+    def cancel(self) -> None:
+        pass  # Its existing short read wait observes cancellation.
+
+    def close(self) -> None:
+        self.connection.close()
+
+
 @dataclass
 class _SocketGraph:
+    # Compatibility retains the exact original resource for FdLease's
+    # quarantine evidence. All operations use the typed adapter.
     connection: Any = None
+    io: WebSocketConnection | None = None
     last_response_id: str = ""
+    cancelled: bool = False
+    lock: RLock = field(default_factory=RLock, repr=False)
+
+    def interrupt(self) -> None:
+        with self.lock:
+            self.cancelled = True
+            if self.io is not None:
+                self.io.cancel()
+
+    def is_open(self) -> bool:
+        return self.io is None or self.io.is_open()
+
+    def send(self, message: str, timeout: float) -> None:
+        assert self.io is not None
+        self.io.send(message, timeout=timeout)
+
+    def receive(self, timeout: float) -> str | bytes:
+        assert self.io is not None
+        return self.io.recv(timeout=timeout)
 
 
 @dataclass
@@ -80,13 +135,18 @@ class _SocketEntry:
 
 
 def _close(graph: _SocketGraph) -> FdCloseOutcome:
-    if graph.connection is not None:
-        try:
-            graph.connection.close()
-        except Exception as exc:
-            # Keep the uncertain graph bound to its quarantined fd owner.
-            return FdCloseOutcome.uncertain(f"WebSocket close failed: {type(exc).__name__}")
-        graph.connection = None
+    with graph.lock:
+        if graph.connection is not None:
+            try:
+                if graph.io is not None:
+                    graph.io.close()
+                else:
+                    graph.connection.close()
+            except Exception as exc:
+                # Keep the uncertain graph bound to its quarantined fd owner.
+                return FdCloseOutcome.uncertain(f"WebSocket close failed: {type(exc).__name__}")
+            graph.connection = None
+            graph.io = None
     return FdCloseOutcome.detached()
 
 
@@ -94,6 +154,7 @@ def _close(graph: _SocketGraph) -> FdCloseOutcome:
 class ResponsesWebSocketTransport:
     connector: Callable[[SDKTransportRequest], Any] = _connect
     clock: Callable[[], float] = time.monotonic
+    native_port: WebSocketPort | None = field(default=None, kw_only=True)
     _connections: dict[tuple[str, ...], list[_SocketEntry]] = field(default_factory=dict, init=False, repr=False)
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
 
@@ -136,7 +197,7 @@ class ResponsesWebSocketTransport:
                 control.mark_provider_started()
             if request.on_wire_send:
                 request.on_wire_send(chained, len(message.encode()))
-            capability.call_sync(lambda graph: graph.connection.send(message))
+            capability.call_sync(lambda graph: graph.send(message, request.timeout_seconds))
             if request.on_submitted is not None:
                 request.on_submitted()
             deadline = self.clock() + request.timeout_seconds
@@ -149,7 +210,7 @@ class ResponsesWebSocketTransport:
                     raise TimeoutError("Responses WebSocket response timed out")
                 try:
                     raw = capability.call_sync(
-                        lambda graph: graph.connection.recv(timeout=min(_POLL_SECONDS, remaining))
+                        lambda graph: graph.receive(remaining)
                     )
                 except TimeoutError:
                     continue
@@ -166,7 +227,7 @@ class ResponsesWebSocketTransport:
                         control.raise_if_cancelled()
                     if request.on_wire_send:
                         request.on_wire_send(False, len(full_message.encode()))
-                    capability.call_sync(lambda graph: graph.connection.send(full_message))
+                    capability.call_sync(lambda graph: graph.send(full_message, request.timeout_seconds))
                     continue
                 terminal = event["type"] in _TERMINAL_EVENTS
                 completed = event["type"] == "response.completed"
@@ -197,8 +258,39 @@ class ResponsesWebSocketTransport:
                 self._settle(key, entry)
 
     def _ensure_connection(self, graph: _SocketGraph, request: SDKTransportRequest) -> None:
-        if graph.connection is None:
-            graph.connection = self.connector(request)
+        if graph.connection is not None:
+            return
+        if self.native_port is None:
+            raw = self.connector(request)
+            graph.connection = raw
+            graph.io = _LegacySocket(raw)
+            return
+        # Publish the staged handle before opening: a cancellation during
+        # DNS/upgrade reaches the native operation instead of polling Python.
+        with graph.lock:
+            connection = self.native_port.stage(WebSocketConnect(
+                _websocket_url(request.base_url),
+                (("Authorization", ("Bearer " + request.api_key).encode()),) if request.api_key else (),
+                max(1, round(min(10.0, request.timeout_seconds) * 1000)),
+            ))
+            graph.connection = connection
+            graph.io = connection
+            if graph.cancelled:
+                connection.cancel()
+        try:
+            connection.open()
+        except WebSocketUpgradeRejected as exc:
+            payload: Any = None
+            if exc.body_complete:
+                try:
+                    payload = json.loads(exc.body)
+                except (ValueError, TypeError, UnicodeError):
+                    pass
+            if not isinstance(payload, dict):
+                payload = {"error": {"code": "request_failed", "message": "WebSocket upgrade rejected"}}
+            headers = {name.lower(): value.decode("utf-8", "replace") for name, value in exc.headers}
+            raise LLMHTTPTransportError(payload, status=exc.status,
+                request_id=headers.get("x-request-id") or headers.get("openai-request-id", "")) from exc
 
     def _acquire(self, request: SDKTransportRequest) -> tuple[tuple[str, ...], _SocketEntry, FdCapability[_SocketGraph]]:
         fingerprint = hashlib.sha256(request.api_key.encode()).hexdigest()
@@ -220,8 +312,13 @@ class ResponsesWebSocketTransport:
             for candidate in reversed(entries):
                 if not candidate.owner.reusable:
                     continue
-                lease = candidate.owner.acquire(operation_id=request.request_id)
-                if lease.call_sync(lambda graph: graph.connection is None or graph.connection.state == State.OPEN):
+                lease = candidate.owner.acquire(operation_id=request.request_id, interrupt=(lambda g, _: g.interrupt()) if self.native_port else None)
+                try:
+                    usable = lease.call_sync(lambda graph: graph.is_open())
+                except BaseException:
+                    lease.release_sync(reuse=False)
+                    raise
+                if usable:
                     entry, capability = candidate, lease
                     break
                 lease.release_sync(reuse=False)
@@ -232,7 +329,7 @@ class ResponsesWebSocketTransport:
                     closer_sync=_close, hard_closer_sync=_close,
                 ), self.clock())
                 entries.append(entry)
-                capability = entry.owner.acquire(operation_id=request.request_id)
+                capability = entry.owner.acquire(operation_id=request.request_id, interrupt=(lambda g, _: g.interrupt()) if self.native_port else None)
         for old_entry in closing:
             old_entry.owner.close_sync()
         assert capability is not None

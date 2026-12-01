@@ -711,3 +711,52 @@ those are separate gates. The host is memory-constrained, and the temporary
 JSON/hex compatibility crossing is not the final native data path. The
 WebSocket and unimplemented data-plane phases remain explicit work, not
 implicitly enabled by this result.
+
+
+## Native WebSocket continuation (Linux AArch64, 2026-12-01)
+
+The same optional libcurl/OpenSSL target now includes a generic persistent
+WebSocket connection service. Upgrade, send, receive, probe and joined local
+close execute on the existing Resident/libuv loop. FF's pooled typed
+awaitable resolves one operation. The Portal worker compatibility layer
+releases the GIL; upper Responses code retains credential/model isolation,
+continuation, terminal markers and submission receipts. Legacy websocket
+imports are lazy. Authorized Responses HTTP input counting uses the native
+HTTP port when selected, without SDK replay. No sidecar contract changed.
+The separate `PAL_NATIVE_WS_PILOT=1` switch is opt-in; upgrade status/headers
+are retained, but libcurl may not expose complete refusal bodies. A missing
+body is not synthesized into a provider-specific quota or auth code. Live
+provider/activation parity remains a gate.
+
+Regression evidence: 93 selected native/legacy HTTP, WebSocket, endpoint
+composition and private runtime tests passed (before final staged-cancel,
+idle-close and auxiliary-count additions). The final WebSocket port suite
+passed 18 cases, including fragmented UTF-8/binary, 2 MiB message exchange,
+ping/pong, WSS certificate validation, failure/timeout, staged and in-flight
+cancellation, idle peer close, continuation/credential rotation, and actual
+Resident worker shutdown. The four worker cases used TSan (with the same
+FF atomic-fence instrumentation limitation as before). Seven generic driver
+cases passed under UBSan. The auxiliary count/endpoint suite passed 21
+cases. Contract mypy passed all 87 sources. The rebuilt ABI-v2 native wheel
+with both `HTTP_ENABLED` and `WS_ENABLED` was installed privately and passed
+three runtime HTTP/OAuth/WS cases from outside the checkout. No live provider
+requests.
+
+The isolated benchmark uses identical parsed request JSON (80,000 characters,
+3 independent process pairs, 10 measured requests after warmup, one physical
+socket per process). Median of each run's measurements, with the same native
+Resident instantiated in both modes (`benchmark_ws.py --resident-baseline`):
+
+| Metric | Python WS | Native WS compatibility |
+| --- | ---: | ---: |
+| Warm PSS (KiB) | 43,125 | 44,207 |
+| p50 (ms) | 4.42 | 12.68 |
+| p95 (ms) | 5.43 | 18.90 |
+| CPU per ten requests (s) | 0.0346 | 0.1207 |
+
+The native path did not import `websockets` or `openai`; nevertheless the
+current JSON/hex Portal bridge costs more than the small Python WS library.
+Without a Resident in the legacy child, its warm PSS was 39,904 KiB versus
+44,235 KiB native. This is a measured regression for the compatibility
+slice, not an end-to-end speedup claim. The common typed model-service `.def`
+and native data path are the next step, without an unnecessary wire roundtrip.

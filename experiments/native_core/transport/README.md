@@ -65,16 +65,17 @@ A private native runtime can explicitly select the ordinary native HTTP path
 with `PAL_NATIVE_HTTP_PILOT=1`. The portable/default legacy path is unchanged.
 Unsupported transport/profile combinations remain visibly on their existing
 backend; a native-request failure never silently replays via an SDK. OAuth
-renewal can use the same generic port. The Responses WebSocket path and all
-sidecar RPC contracts still use their original transport.
+renewal can use the same generic port. The separately opt-in Responses
+WebSocket port is described below. All sidecar RPC contracts are unchanged.
 
 ## Gate status
 
-This is the first implementation slice, **not the complete phase 1 or phase 2**.
+HTTP/SSE and WebSocket are implemented as opt-in compatibility slices,
+**not a default native provider replacement**.
 The 13-case offline observable baseline now matches; see [REPORT](../REPORT.md)
 for its scope, regressions and transport-only measurements. Provider parity
-(including WebSocket, live API compatibility, SDK removal across all LLM
-failure/credential paths), dynamic C++ codecs, native IR/projection/Execution,
+(including upgrade body fidelity, live API compatibility, SDK removal across
+all LLM failure/credential paths), dynamic C++ codecs, native IR/projection/Execution,
 and mapped persistence are separate gates. In particular the candidate's
 `timeout_ms` is a whole-exchange deadline rather than the SDK's per-operation
 or inter-frame read timeout, and an ordinary HTTP response-head receipt is
@@ -82,3 +83,30 @@ not proof of the exact instant of wire submission. These distinctions need
 provider/lifecycle tests before selecting this path by default. The prior
 Rust pilot remains historical evidence, not a dependency of this module.
 No online runtime has been activated or changed.
+
+## WebSocket continuation
+
+The same optional libcurl build includes a generic RFC 6455 connection lane
+(`pal_native/websocket.hpp`, `websocket_awaitable.hpp`). `Open`, `Send`, `Receive`
+and `Probe` are typed, one-at-a-time owner-loop operations. libcurl owns the
+actual upgrade and framing (`CURLOPT_CONNECT_ONLY=2`); the easy handle stays
+attached to its multi handle until physical detachment. The native loop has
+one bounded complete-message prefetch and an incremental fragmented-message
+buffer. It handles ping/pong and peer close while idle; it never decodes
+provider JSON. Send/receive have separate deadlines. Closing tries a single
+nonblocking close frame then joins local detachment, without claiming a peer
+acknowledgement. Staged worker handles can be cancelled before connecting;
+FF awaitables receive exactly one operation result. No new I/O thread.
+
+`PAL_NATIVE_WS_PILOT=1` explicitly selects the native WebSocket route on a
+compatible native wheel (`WS_ENABLED`). The existing Responses owner keeps
+endpoint/model/credential isolation, submission and retry policy, continuation
+and terminal recognition, and the FdLease fence. It uses a generic connection
+protocol; the legacy WebSocket client remains injectable and lazily imported.
+When the HTTP pilot is also selected, the existing authorized TLS auxiliary
+input-token count uses the generic bound HTTP port, not an SDK client.
+Upgrade refusals preserve HTTP status and headers. libcurl may not deliver the
+rejection body; incomplete bodies are explicitly marked (no invented quota
+or authentication detail, no second request to recover a missing body).
+Provider-specific upgrade error fidelity is therefore still an activation
+gate. Both pilots remain off by default.

@@ -1,5 +1,6 @@
 #include "pal_native/http.hpp"
 #include "sse.hpp"
+#include "curl_common.hpp"
 #include <curl/curl.h>
 #include <uv.h>
 #include <algorithm>
@@ -12,40 +13,9 @@
 
 namespace pal::native_v1::http {
 namespace {
-bool token(std::string_view s) {
-    return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
-    });
-}
-bool clean(std::string_view s) {
-    return s.find_first_of(std::string_view("\r\n\0", 3)) == s.npos;
-}
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && (s.front()==' ' || s.front()=='\t')) s.remove_prefix(1);
-    while (!s.empty() && (s.back()==' ' || s.back()=='\t' || s.back()=='\r' || s.back()=='\n')) s.remove_suffix(1);
-    return s;
-}
-bool same(std::string_view a, std::string_view b) {
-    return a.size()==b.size() && std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) {
-        return (x>='A' && x<='Z' ? x+32 : x)==(y>='A' && y<='Z' ? y+32 : y);
-    });
-}
-bool valid_url(std::string const& s) {
-    if (!clean(s)) return false;
-    auto u = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>(curl_url(), curl_url_cleanup);
-    if (!u || curl_url_set(u.get(), CURLUPART_URL, s.c_str(), CURLU_DISALLOW_USER)!=CURLUE_OK) return false;
-    char* p = nullptr;
-    if (curl_url_get(u.get(), CURLUPART_SCHEME, &p, 0)!=CURLUE_OK) return false;
-    auto scheme = std::unique_ptr<char, decltype(&curl_free)>(p, curl_free);
-    return (same(scheme.get(),"https") || same(scheme.get(),"http")) && s.find('#')==s.npos;
-}
+using namespace transport_detail;
 bool terminal(Observation const& o) { return std::holds_alternative<End>(o) || std::holds_alternative<Cancelled>(o) || std::holds_alternative<Failure>(o); }
-struct CurlGlobal {
-    CurlGlobal() { if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK) throw std::runtime_error("curl init"); }
-    ~CurlGlobal() { curl_global_cleanup(); }
-};
-void curl_init() { static CurlGlobal global; (void)global; }
+
 }
 
 struct Pool::State : std::enable_shared_from_this<State> {

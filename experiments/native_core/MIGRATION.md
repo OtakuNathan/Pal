@@ -142,9 +142,13 @@ The integration order and gates are:
    variants for semantic parts, explicitly open JSON extension fields.
    nlohmann/json with compile-time adapters; use reserve before introducing
    arenas (context window is a hint, not a byte guarantee). Portal handles
-   pin their native objects. Dynamic endpoint modules implement typed pure
-   virtual codec/model-policy interfaces with a versioned C factory/destroy
-   entry. A trusted, validated replacement publishes a generation through
+   pin their native objects. All shape modules implement one common Portal
+   `.def` model-service contract, with shape-owned backends/converters and
+   model rules. The erased invocation retains its typed result; FF consumes
+   it through Portal's existing invocation awaitable. A versioned C entry
+   exports the bound service. Do not encode a Portal RPC wire frame for an
+   in-process call just to dispatch it: external JSON remains converter-owned.
+   A trusted, validated replacement publishes a generation through
    the existing endpoint refresh path; retire only after every old decoder,
    callback, and object has joined. Stateless module, request-owned decoder
    state, resident-owned history and pools. Open typed codec identity, not a

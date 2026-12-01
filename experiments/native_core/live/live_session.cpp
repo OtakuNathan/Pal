@@ -1,6 +1,7 @@
 #include "live_session.hpp"
 #ifdef PAL_NATIVE_HTTP
 #include "http_bridge.hpp"
+#include "websocket_bridge.hpp"
 #include <nlohmann/json.hpp>
 #endif
 #include "pal_native/resident.hpp"
@@ -233,6 +234,17 @@ OwnerTerminal<Op> decode_owner(Op const& op, std::string_view terminal) {
 
 } // namespace
 
+#ifdef PAL_NATIVE_HTTP
+namespace {
+struct TransportServices final : LoopService {
+    http::Bridge http;
+    ws::Bridge websocket;
+    bool attach(uv_loop_s& loop) noexcept override { return http.attach(loop) && websocket.attach(loop); }
+    void shutdown() noexcept override { websocket.shutdown(); http.shutdown(); }
+};
+}
+#endif
+
 class LiveSession::State final : public EffectPort, public Observer, public OwnerWorkPort {
 public:
     State(unsigned users, unsigned events, bool owner_work, bool persistence_required)
@@ -244,8 +256,8 @@ public:
         // effect, one cancellation and spare room for a racing completion.
         queue_.reserve(background_capacity_ + 4 * timer_capacity_ + 12);
         #ifdef PAL_NATIVE_HTTP
-        http_ = std::make_unique<http::Bridge>();
-        resident_ = std::make_unique<Resident>(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, http_.get());
+        transport_ = std::make_unique<TransportServices>();
+        resident_ = std::make_unique<Resident>(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, transport_.get());
 #else
         resident_ = std::make_unique<Resident>(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr);
 #endif
@@ -280,7 +292,8 @@ public:
     bool supports_compaction() const noexcept override { return true; }
     bool requires_persistence() const noexcept override { return persistence_required_; }
 #ifdef PAL_NATIVE_HTTP
-    http::Bridge& http_bridge() { return *http_; }
+    http::Bridge& http_bridge() { return transport_->http; }
+    ws::Bridge& ws_bridge() { return transport_->websocket; }
 #endif
     Resident& resident() { return *resident_; }
     Resident const& resident() const { return *resident_; }
@@ -604,7 +617,7 @@ private:
     std::uint64_t next_attempt_ = 0, round_ = 1;
     bool changed_ = false, stopped_ = false, stopped_notice_ = false, abandoned_ = false;
 #ifdef PAL_NATIVE_HTTP
-    std::unique_ptr<http::Bridge> http_;
+    std::unique_ptr<TransportServices> transport_;
 #endif
     std::unique_ptr<Resident> resident_; // destroyed before its observer/port state
 };
@@ -803,6 +816,61 @@ std::string LiveSession::http_next(std::string const& id) { return http_observat
 bool LiveSession::http_cancel(std::string const& id) { return state_->http_bridge().cancel({wire::decimal_id(id)}); }
 bool LiveSession::http_close(std::string const& id) { return state_->http_bridge().close_request({wire::decimal_id(id)}); }
 bool LiveSession::http_retire(std::string const& id) { return state_->http_bridge().retire({wire::decimal_id(id)}); }
+namespace {
+J ws_result(ws::Result const& result) {
+    auto headers=[](auto const& items) {
+        J out=J::array(); for(auto const& h:items) out.push_back(J::array({h.name,hex(h.value)})); return out;
+    };
+    return std::visit([&](auto const& v)->J {
+        using T=std::decay_t<decltype(v)>;
+        if constexpr(std::is_same_v<T,ws::Opened>) return {{"kind","opened"},{"headers",headers(v.headers)}};
+        else if constexpr(std::is_same_v<T,ws::Sent>) return {{"kind","sent"}};
+        else if constexpr(std::is_same_v<T,ws::Message>) return {{"kind","message"},{"text",v.kind==ws::MessageKind::text},{"bytes",hex(v.bytes)}};
+        else if constexpr(std::is_same_v<T,ws::Available>) return {{"kind","available"},{"open",v.open}};
+        else if constexpr(std::is_same_v<T,ws::Closed>) return {{"kind","closed"},{"code",v.code?J(*v.code):J(nullptr)},{"reason",v.reason}};
+        else if constexpr(std::is_same_v<T,ws::Rejected>) return {{"kind","rejected"},{"status",v.status},{"headers",headers(v.headers)},{"body",hex(v.body)},{"body_complete",v.body_complete}};
+        else if constexpr(std::is_same_v<T,ws::Failure>) return {{"kind","failure"},{"code",static_cast<int>(v.kind)},{"extent",static_cast<int>(v.extent)},{"transport_code",v.transport_code}};
+        else return {{"kind","cancelled"}};
+    },result);
+}
+std::uint64_t ws_bound(J const& j,char const* name,std::uint64_t limit) {
+    auto const& v=j.at(name);
+    if(!v.is_number_unsigned()) throw std::invalid_argument("invalid WebSocket bound");
+    auto n=v.get<std::uint64_t>(); if(!n || n>limit) throw std::invalid_argument("invalid WebSocket bound"); return n;
+}
+}
+std::string LiveSession::ws_stage(std::string const& config) {
+    auto j=J::parse(config);
+    if(!j.is_object() || j.size()!=6) throw std::invalid_argument("invalid WebSocket config");
+    ws::Connect c; c.url=j.at("url").get<std::string>();
+    if(!j.at("headers").is_array()) throw std::invalid_argument("invalid WebSocket headers");
+    for(auto const& h:j.at("headers")) {
+        if(!h.is_array() || h.size()!=2) throw std::invalid_argument("invalid WebSocket header");
+        c.headers.push_back({h.at(0).get<std::string>(),unhex(h.at(1).get<std::string>())});
+    }
+    c.proxy=j.at("direct").get<bool>()?http::ProxyPolicy::direct:http::ProxyPolicy::environment;
+    if(!j.at("ca").is_null()) c.ca_bundle=j.at("ca").get<std::string>();
+    c.timeout_ms=static_cast<std::uint32_t>(ws_bound(j,"timeout_ms",std::numeric_limits<std::uint32_t>::max()));
+    c.max_message_bytes=static_cast<std::size_t>(ws_bound(j,"max_message_bytes",std::numeric_limits<std::size_t>::max()));
+    auto& bridge=state_->ws_bridge();
+    if(!bridge.await_ready()) throw std::runtime_error("WebSocket service unavailable");
+    auto id=bridge.stage(std::move(c)); if(!id) throw std::runtime_error("WebSocket admission refused");
+    try { return std::to_string(id->value); } catch(...) { (void)bridge.close(*id); throw; }
+}
+std::string LiveSession::ws_perform(std::string const& identity,std::string const& operation) {
+    auto j=J::parse(operation); if(!j.is_object()) throw std::invalid_argument("invalid WebSocket operation");
+    auto kind=j.at("kind").get<std::string>(); ws::Action action;
+    if(kind=="open" && j.size()==1) action=ws::Open{};
+    else if(kind=="probe" && j.size()==1) action=ws::Probe{};
+    else if(kind=="receive" && j.size()==2) action=ws::Receive{static_cast<std::uint32_t>(ws_bound(j,"timeout_ms",std::numeric_limits<std::uint32_t>::max()))};
+    else if(kind=="send" && j.size()==4) action=ws::Send{{j.at("text").get<bool>()?ws::MessageKind::text:ws::MessageKind::binary,unhex(j.at("bytes").get<std::string>())},
+        static_cast<std::uint32_t>(ws_bound(j,"timeout_ms",std::numeric_limits<std::uint32_t>::max()))};
+    else throw std::invalid_argument("invalid WebSocket operation");
+    return ws_result(state_->ws_bridge().perform({wire::decimal_id(identity)},std::move(action))).dump();
+}
+bool LiveSession::ws_cancel(std::string const& id) { return state_->ws_bridge().cancel({wire::decimal_id(id)}); }
+bool LiveSession::ws_close(std::string const& id) { return state_->ws_bridge().close({wire::decimal_id(id)}); }
+
 #else
 std::string LiveSession::http_open_pool(bool,std::string const&) { throw std::runtime_error("native HTTP disabled"); }
 std::string LiveSession::http_submit(std::string const&,std::string const&) { throw std::runtime_error("native HTTP disabled"); }
@@ -810,6 +878,11 @@ std::string LiveSession::http_next(std::string const&) { throw std::runtime_erro
 bool LiveSession::http_cancel(std::string const&) { return false; }
 bool LiveSession::http_close(std::string const&) { return false; }
 bool LiveSession::http_retire(std::string const&) { return false; }
+std::string LiveSession::ws_stage(std::string const&) { throw std::runtime_error("native WebSocket disabled"); }
+std::string LiveSession::ws_perform(std::string const&,std::string const&) { throw std::runtime_error("native WebSocket disabled"); }
+bool LiveSession::ws_cancel(std::string const&) { return false; }
+bool LiveSession::ws_close(std::string const&) { return false; }
+
 #endif
 
 } // namespace pal::native_v1::live

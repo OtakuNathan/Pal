@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pal.foundation.http_contracts import HttpPort
+from pal.foundation.native_websocket import WebSocketPort
 from pal.llm.credentials import LLMCredentialResolver
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.invocation_contracts import ManagedEndpointInvokerPort
@@ -16,12 +17,13 @@ def build_default_endpoint_invoker(
     runtime_root: str | Path | None = None,
     response_hooks: ProviderResponseHookRegistry | None = None,
     native_http: HttpPort | None = None,
+    native_ws: WebSocketPort | None = None,
 ) -> ManagedEndpointInvokerPort:
     resolver = credentials or LLMCredentialResolver()
     hooks = response_hooks if response_hooks is not None else ProviderResponseHookRegistry.load(
         Path(runtime_root or ".")
     )
     return ShapeEndpointInvoker(
-        transport=DirectEndpointTransport(credential_resolver=resolver.resolve_api_key, native_http=native_http),
+        transport=DirectEndpointTransport(credential_resolver=resolver.resolve_api_key, native_http=native_http, native_ws=native_ws),
         response_hooks=hooks,
     )
