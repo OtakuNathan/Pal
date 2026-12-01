@@ -24,6 +24,13 @@ std::string turn(std::string id, std::string state = "active", std::uint64_t rev
       {"turn_id", std::move(id)}, {"state", std::move(state)}, {"revision", revision}, {"metadata", ir::Json::object()}, {"messages", std::move(messages)}}
       .dump();
 }
+std::string fragment(std::string id, std::string text, ir::Role role = ir::Role::assistant) {
+  ir::Message message;
+  message.role = role;
+  message.message_id = std::move(id);
+  message.parts.emplace_back(ir::Text{std::move(text)});
+  return std::get<ir::Json>(ir::encode_message(message)).dump();
+}
 int main() {
   TurnTable table;
   auto a = table.prepare(TableChange::append, {{turn("L", "settled", 0, "original")}});
@@ -64,6 +71,43 @@ int main() {
     check(table.publish({1}).code == TableCode::wrong_owner);
   });
   other.join();
+  auto base = table.prepare(TableChange::replace, {{turn("R", "active", 0, "prefix")}});
+  check(bool(base.outcome) && bool(table.publish(base.ticket)));
+  auto base_token = table.lookup("R").token;
+  auto prefix = std::get<ir::MessageBatch>(table.read_messages("R", base_token));
+  auto one = table.stream_assistant("R", fragment("a", "first"));
+  check(bool(one.outcome) && table.open_round("R").token.value == one.token.value);
+  auto split = std::get<VisibleMessages>(table.project_messages("R", one.token));
+  check(split.base == prefix && split.prefix_count == 1 && split.revision == 1 && split.draft->message_id == "a");
+  auto snapshot = std::get<ir::MessageBatch>(table.read_messages("R", one.token));
+  auto pending = table.prepare(TableChange::replace_all, {{turn("new")}});
+  ir::Message typed;
+  typed.role = ir::Role::assistant;
+  typed.message_id = "a";
+  typed.parts.emplace_back(ir::Text{"second"});
+  auto value = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(typed)}));
+  auto two = table.stream_assistant_value("R", value);
+  check(bool(two.outcome) && table.publish(pending.ticket).code == TableCode::stale);
+  check(bool(table.abort(pending.ticket)));
+  check(table.read_round("R", one.token).outcome.code == TableCode::stale);
+  auto second = std::get<VisibleMessages>(table.project_messages("R", two.token));
+  check(second.base == prefix && second.revision == 2 && std::get<ir::Text>(second.draft->parts[0]).text == "second");
+  check(std::get<ir::Text>(snapshot->back().parts[0]).text == "first");
+  check(table.read_base("R", base_token).payload == turn("R", "active", 0, "prefix"));
+  check(table.stream_assistant("R", fragment("a", "invalid", ir::Role::user)).outcome.code == TableCode::schema);
+  check(table.lookup("R").token.value == two.token.value);
+  auto next_round = table.stream_assistant("R", fragment("b", "third"));
+  check(bool(next_round.outcome));
+  auto advanced = std::get<VisibleMessages>(table.project_messages("R", next_round.token));
+  check(advanced.prefix_count == 2 && advanced.revision == 3 && advanced.base != prefix);
+  check(table.stream_assistant("R", fragment("a", "late")).outcome.code == TableCode::schema);
+  auto settled = table.prepare(TableChange::replace, {{turn("R", "settled", 4)}});
+  check(bool(settled.outcome) && bool(table.publish(settled.ticket)));
+  check(table.open_round("R").token.value == 0);
+  check(table.stream_assistant("R", fragment("c", "late")).outcome.code == TableCode::invalid);
+  auto another = table.prepare(TableChange::append, {{turn("live")}});
+  check(bool(another.outcome) && bool(table.publish(another.ticket)));
+  check(bool(table.stream_assistant("live", fragment("live-a", "pending")).outcome));
   auto reset = table.prepare(TableChange::replace_all, {});
   check(bool(reset.outcome) && bool(table.publish(reset.ticket)));
   check(table.index().keys.empty() && table.lookup("L").outcome.code == TableCode::missing);

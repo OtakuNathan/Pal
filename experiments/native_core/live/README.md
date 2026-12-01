@@ -43,7 +43,8 @@ For the optional native L1 base-record pilot, also set
 is required. This builds and packages the core IR library beside the
 Portal extension. At runtime the separate
 `PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1` selects native cut/run and base-record
-authority together; an unavailable feature refuses explicitly. See the
+and streaming-round authority together; an unavailable declared round
+or payload feature refuses explicitly. See the
 [history migration](../history/README.md) for its limitations.
 
 Install the resulting platform-specific wheel into an isolated interpreter for

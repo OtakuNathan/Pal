@@ -28,9 +28,9 @@ and means expected *messages*, not a context window token/byte guarantee.
 
 See the [model service boundary](../model/README.md) for the first consumers
 of these values, including the derived frozen L/R projection described
-below. The optional native L1 base-record owner consumes these values. Native
-streaming and effective visibility, full provider codec semantics and
-production model-service integration remain subsequent steps. Do not claim a whole-Pal memory saving from an
+below. The optional native L1 base/streaming-round owner consumes these values.
+Production effective visibility, full provider codec semantics and
+model-service integration remain subsequent steps. Do not claim a whole-Pal memory saving from an
 isolated typed value roundtrip.
 
 

@@ -148,6 +148,18 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRead, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(open_round)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_base)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRead, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_round)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRoundRead, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stream_assistant)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TablePrepared, int, ::pal::native_v1::history::TurnInputs)
     END_MEMBER_CALLABLE_GROUP

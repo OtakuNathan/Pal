@@ -1303,3 +1303,63 @@ saved PSS or improved compatibility-read latency. The next gate must
 move effective L/R visibility and model consumption onto sealed native
 batches rather than rescanning/materializing frozen L. The pilot remains
 opt-in pending that work and a matched workload benchmark.
+
+### Native L1 streaming-round ownership
+
+The existing selected TurnTable now owns each streaming assistant draft
+and its base batch, prefix length, cached closed-prefix tool-call IDs,
+visible revision and nonrecycled token. The generated HistoryRoundPhase
+defines Start, Update, Advance and Retire. Starting/advancing validates
+the prefix exactly once. Subsequent fragments validate only the current
+assistant value and the already indexed call identities, move the draft,
+invalidate its derived snapshot, and advance the table epoch. A detached
+candidate prepared before a fragment is stale; reentrant R cannot be
+overwritten. A replace/reset retires old rounds before splicing/swapping
+prepared nodes. A static nothrow check correctly refused assignment of
+a Record containing Jacquard's generated machine, so publication now
+splices the prepared record node instead of assuming machine assignment
+is noexcept. Draft/turn move and record destruction contracts are
+statically checked.
+
+The legacy Python backend retains its own overlay; selected native L1
+does not. Python weak record/prefix/message views preserve held snapshot
+identity, and release of every Python view does not drop the native
+draft. Snapshot/continuity/business guards remain compatibility effects.
+The native project_messages port returns a pinned immutable base batch,
+prefix length, optional current draft and revision without flattening;
+stream_assistant_value accepts a sealed message batch without JSON.
+Explicit full snapshots can still allocate/copy, and the existing
+Python model ingress still serializes only the changing message.
+The new HISTORY_ROUND_ENABLED capability is required together with
+the payload pilot, so an older base-only wheel cannot silently select
+mixed round ownership.
+
+The exact Jacquard-generated phase matched its emitter; actual TLC
+passed HistoryRoundPhase (12 generated / 5 distinct states) and
+HistoryRoundSafety (12 / 5). Generated update-before-start and
+retire-leaves-open mutants produced LegalRoundEvent and DraftCoherence
+counterexamples. The model verifies topology/draft coherence, not
+arbitrary call-ID guards or payload allocations. The Release and
+optimized UBSan/Lease-checking exception-disabled table drivers passed,
+including typed direct fragment admission, split-batch identity,
+immutable old snapshots, re-anchor/settle, stale-candidate refusal,
+reset and late-fragment refusal. The existing native-selected
+conformance suite passed 174 tests. The equivalent legacy run passed
+149 tests with 25 native-only skips; actual private live/Portal/runtime
+suite passed 63 tests. Mypy (89 files), architecture (21 tests) and
+formal inventory passed. A new payload-enabled x86 wheel was extracted
+and its origin-relative IR library verified; 13 tests passed against
+the relocated copy.
+
+Release native_round_benchmark on this 7640HS host, 50,000 small
+typed assistant updates including sealing the incoming one-message
+batch: 100-message prefix 0.166 microseconds/update; 10,000-message
+prefix 0.169 microseconds/update. Both retained the exact same base
+batch. This synthetic short-text workload excludes Python, HTTP/SSE,
+provider latency and growing cumulative responses; it is evidence
+of the intended prefix-size-independent update path, not a whole-Pal
+speed or I-cache claim. The existing 1,000-fragment Python integration
+test observed zero Python historical protocol scans on native selection.
+Next mount effective visibility/projection and the model service on this
+typed base/draft surface so the remaining Python conversion is not on
+the hot path. No installed resident, runtime data or sidecar changed.

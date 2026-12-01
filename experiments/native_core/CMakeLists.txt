@@ -316,6 +316,13 @@ if(PAL_NATIVE_BUILD_IR)
             endif()
             add_test(NAME native_turn_table_test COMMAND native_turn_table_noexcept_driver)
         endif()
+        if(PAL_NATIVE_JACQUARD_INCLUDE_DIR)
+            add_executable(native_round_benchmark
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/round_benchmark.cpp)
+            target_include_directories(native_round_benchmark PRIVATE
+                ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history)
+            target_link_libraries(native_round_benchmark PRIVATE pal_native_ir pthread)
+        endif()
         # Separate all-no-exceptions IR evidence target. Do not mix nlohmann
         # inline exception modes across the existing shape image ABI.
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

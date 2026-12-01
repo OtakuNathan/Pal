@@ -52,7 +52,7 @@ bounded-allocation and exception-disabled dependency/build audit. Do not enable 
 exceptions with process aborts.
 
 The generated `ResidentPhase`, `WebSocketPhase`, `HistoryCutTxn` and
-`CompactRunPhase`, `TurnPublication` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
+`CompactRunPhase`, `TurnPublication`, `HistoryRoundPhase` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
 connection/admission phase is generated and guard-tested; its operation
 reservation, result delivery and libuv close-handle ownership are separate
 lifecycle obligations. The handwritten turn `Stage` transitions in

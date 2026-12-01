@@ -116,3 +116,60 @@ def test_native_direct_protocol_guard(native_module, table_factory):
     assert table.index()[2] == ()
     ready = table.prepare(1, (payload("settled", (call, result)),))
     assert ready[0] == 0 and table.publish(ready[2])[0] == 0
+
+
+def test_native_round_owns_stream_and_only_snapshots_on_read(table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from unittest.mock import patch
+
+    store = L1TurnStore(table_factory=table_factory)
+    base = store.begin("t", user_text="stable prefix")
+    message = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("first"),), message_id="stream")
+    store.stream_assistant("t", message)
+    first = store.get("t")
+    assert store.has_open_round("t") and "_rounds" not in store.__dict__
+    assert first.messages[0] is base.messages[0]
+    with patch.object(NativeTurnTable, "get", side_effect=AssertionError("full turn read")):
+        for i in range(100):
+            fragment = replace(message, parts=(TextPartIR(str(i)),))
+            store.stream_assistant("t", fragment)
+        assert store.message("t", "stream") is fragment
+    latest = store.get("t")
+    assert latest.messages[0] is first.messages[0]
+    assert latest.messages[-1].text == "99" and first.messages[-1].text == "first"
+    assert latest.revision == first.revision + 100
+
+    # Native draft must survive release of every Python snapshot/message view.
+    first_ref, latest_ref = weakref.ref(first), weakref.ref(latest)
+    del first, latest, base, message, fragment
+    gc.collect()
+    assert first_ref() is None and latest_ref() is None
+    assert not store._records._round_views and not store._records._message_views
+    restored = store.get("t")
+    assert restored.messages[-1].text == "99"
+    store.replace(restored.settle())
+    assert not store.has_open_round("t")
+
+
+def test_native_round_update_invalidates_detached_table_candidate(table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+
+    store = L1TurnStore(table_factory=table_factory)
+    store.begin("t", user_text="prefix")
+    message = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("first"),), message_id="draft")
+    store.stream_assistant("t", message)
+    before = store.get("t")
+    with store._records.prepare(TurnChange.REPLACE_ALL, ()) as prepared:
+        store.stream_assistant("t", replace(message, parts=(TextPartIR("second"),)))
+        with pytest.raises(NativeTurnTableError) as error:
+            prepared.publish()
+        assert error.value.code is TableCode.STALE
+    assert store.get("t").messages[-1].text == "second"
+    assert before.messages[-1].text == "first"
+    store.clear()
+    assert not store.has_open_round("t") and store.turns == ()
+
+
+def test_base_only_native_wheel_is_not_accepted():
+    with pytest.raises(RuntimeError, match="payload-enabled"):
+        native_turn_table_factory(SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1))

@@ -78,4 +78,21 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableIndex> 
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableRoundRead> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRoundRead const& r) {
+    py_backend::object_ref value(Py_NewRef(Py_None), py_backend::ref_policy::owned);
+    if(r.round) {
+      auto const& draft = *r.round;
+      py_backend::object_ref tuple(history_py_detail::checked(PyTuple_New(5)), py_backend::ref_policy::owned);
+      PyTuple_SET_ITEM(tuple.get(), 0, table_py_detail::number(draft.base_token));
+      PyTuple_SET_ITEM(tuple.get(), 1, table_py_detail::number(draft.revision));
+      PyTuple_SET_ITEM(tuple.get(), 2, table_py_detail::number(draft.prefix_count));
+      PyTuple_SET_ITEM(tuple.get(), 3, converter<std::string>::to(ctx, draft.message_id));
+      PyTuple_SET_ITEM(tuple.get(), 4, converter<std::string>::to(ctx, draft.payload));
+      value = std::move(tuple);
+    }
+    py_backend::object_ref diagnosis(table_py_detail::diagnostic(ctx, r.outcome), py_backend::ref_policy::owned);
+    return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(r.outcome.code), diagnosis.release(), value.release()));
+  }
+};
 }

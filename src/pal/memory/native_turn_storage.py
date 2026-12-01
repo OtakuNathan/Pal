@@ -6,6 +6,7 @@ from enum import IntEnum
 from typing import Callable, Protocol, cast
 from weakref import WeakValueDictionary
 
+from pal.llm.ir import LLMMessageIR
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
 from pal.memory.turn_storage import L1TurnProtocolError, TurnChange, TurnReservation, TurnTableFactory
@@ -37,6 +38,10 @@ class NativeTableBinding(Protocol):
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def lookup(self, turn_id: str) -> tuple[int, str, int]: ...
     def read(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
+    def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
+    def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
+    def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
+    def stream_assistant(self, turn_id: str, payload: str) -> tuple[int, str, int]: ...
     def prepare(self, kind: int, payloads: tuple[str, ...]) -> tuple[int, str, int, tuple[int, ...]]: ...
     def publish(self, ticket: int) -> tuple[int, str]: ...
     def abort(self, ticket: int) -> tuple[int, str]: ...
@@ -44,6 +49,7 @@ class NativeTableBinding(Protocol):
 
 class NativeTableModule(Protocol):
     HISTORY_PAYLOAD_ENABLED: int
+    HISTORY_ROUND_ENABLED: int
     HistoryTable: Callable[[int], NativeTableBinding]
 
 
@@ -89,6 +95,8 @@ class NativeTurnTable:
     def __init__(self, constructor: Callable[[int], NativeTableBinding]) -> None:
         self._native = constructor(0)
         self._views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
+        self._round_views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
+        self._message_views: WeakValueDictionary[int, LLMMessageIR] = WeakValueDictionary()
 
     def ids(self) -> tuple[str, ...]:
         code, diagnostic, keys = self._native.index()
@@ -102,11 +110,71 @@ class NativeTurnTable:
         _check("lookup", code, diagnostic)
         view = self._views.get(token)
         if view is None:
-            code, diagnostic, payload = self._native.read(turn_id, token)
-            _check("read", code, diagnostic)
-            view = _decode(payload)
+            code, diagnostic, draft = self._native.read_round(turn_id, token)
+            _check("read_round", code, diagnostic)
+            if draft is None:
+                code, diagnostic, payload = self._native.read(turn_id, token)
+                _check("read", code, diagnostic)
+                view = _decode(payload)
+            else:
+                base_token, revision, prefix_count, _, payload = draft
+                old_view = self._round_views.get(base_token)
+                if old_view is not None:
+                    prefix = old_view.messages[:-1]
+                    metadata, state = old_view.metadata, old_view.state
+                else:
+                    base = self._views.get(base_token)
+                    if base is None:
+                        code, diagnostic, base_payload = self._native.read_base(turn_id, base_token)
+                        _check("read_base", code, diagnostic)
+                        base = _decode(base_payload)
+                        self._views[base_token] = base
+                    prefix = base.messages[:prefix_count]
+                    metadata, state = base.metadata, base.state
+                message = self._draft_message(token, payload)
+                view = L1TurnIR(turn_id, (*prefix, message), state, revision, metadata)
+                self._round_views[base_token] = view
             self._views[token] = view
         return view
+
+    def _draft_message(self, token: int, payload: str) -> LLMMessageIR:
+        message = self._message_views.get(token)
+        if message is None:
+            message = message_from_payload(json.loads(payload))
+            self._message_views[token] = message
+        return message
+
+    def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
+        payload = json.dumps(message_to_payload(message), separators=(",", ":"), allow_nan=False)
+        if message_from_payload(json.loads(payload)) != message:
+            raise L1TurnProtocolError("stream message is not a lossless canonical IR value")
+        code, diagnostic, token = self._native.stream_assistant(turn_id, payload)
+        _check("stream_assistant", code, diagnostic)
+        if token <= 0:
+            raise L1TurnProtocolError("invalid native stream token")
+        self._message_views[token] = message
+
+    def has_open_round(self, turn_id: str) -> bool:
+        code, diagnostic, token = self._native.open_round(turn_id)
+        if code == TableCode.MISSING:
+            return False
+        _check("open_round", code, diagnostic)
+        return token > 0
+
+    def message(self, turn_id: str, message_id: str) -> LLMMessageIR | None:
+        code, diagnostic, token = self._native.open_round(turn_id)
+        if code == TableCode.MISSING:
+            return None
+        _check("open_round", code, diagnostic)
+        if token:
+            code, diagnostic, draft = self._native.read_round(turn_id, token)
+            _check("read_round", code, diagnostic)
+            if draft is None:
+                raise L1TurnProtocolError("native round receipt missing draft")
+            if draft[3] == message_id:
+                return self._draft_message(token, draft[4])
+        turn = self.get(turn_id)
+        return next((m for m in turn.messages if m.message_id == message_id), None) if turn else None
 
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation:
         code, diagnostic, ticket, tokens = self._native.prepare(
@@ -138,10 +206,10 @@ class NativeTurnTable:
 def native_turn_table_factory(module: object) -> TurnTableFactory:
     binding = cast(NativeTableModule, module)
     try:
-        enabled = binding.HISTORY_PAYLOAD_ENABLED
+        enabled = binding.HISTORY_PAYLOAD_ENABLED == 1 and binding.HISTORY_ROUND_ENABLED == 1
         constructor = binding.HistoryTable
     except AttributeError as exc:
-        raise RuntimeError("native L1 pilot requires a payload-enabled native extension") from exc
+        raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership") from exc
     if enabled != 1 or not callable(constructor):
-        raise RuntimeError("native L1 pilot requires a payload-enabled native extension")
+        raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
     return lambda: NativeTurnTable(constructor)

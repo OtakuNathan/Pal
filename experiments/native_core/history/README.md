@@ -57,9 +57,9 @@ core IR message batches. Python does not keep a second owning list or
 index of base turns: its compatibility adapter holds only weak immutable
 views keyed by nonrecycled native record tokens. A caller retaining a view
 observes consistent identity; after release, the next read materializes
-from native truth. Scoped streaming-round overlays and continuity/visibility
-business effects still live in Python. A table read of the base batch is
-not a claim that an open streaming overlay has already settled.
+from native truth. The native table also owns the live streaming round (below).
+Continuity/visibility business effects remain Python; the base batch alone
+does not imply that an open streaming draft has settled.
 
 The compatibility boundary serializes canonical IR per turn; malformed,
 lossy, duplicate and orphan/pending-on-closed records refuse explicitly.
@@ -87,9 +87,35 @@ and the other native dependency roots for a wheel. The installed image needs
 the companion core IR library; the Linux wheel resolves it relative to
 the extension, not the build directory.
 
-This is native base-record ownership, not native streaming-round ownership
-or production L/R wire projection. Compatibility reads still materialize
-Python records and are deliberately measured; the pilot is not default.
+### Native streaming-round owner
+
+The selected table owns every live round's draft and its stable base
+batch. Jacquard `HistoryRoundPhase` defines Idle→Open (Start),
+Open→Open (Update/Advance), and Open→Idle (Retire). Starting/advancing a
+round validates the closed prefix and indexes its tool call IDs once;
+subsequent fragments inspect only the changing assistant message and
+that index. Every accepted fragment advances the visible record token,
+turn revision and table epoch; an older detached candidate cannot
+overwrite a newer streamed fragment. Replace/reset explicitly retire
+rounds before splicing or swapping prepared record nodes. Generated
+machine assignment is not assumed noexcept: replacement splices nodes
+instead.
+
+Python L1 no longer retains a round map when this backend is selected.
+Compatibility snapshots reconstruct only on demand, with weak prefix and
+message views preserving identity while callers hold them. The native
+`project_messages` port returns the immutable base batch, prefix length,
+optional current draft and revision without flattening the base.
+`stream_assistant_value` accepts a sealed one-message batch with no
+JSON/Python crossing. The existing Python ingress still serializes its
+current fragment, and explicit flattened snapshots can allocate.
+The new feature `HISTORY_ROUND_ENABLED=1` is required alongside the
+payload capability; older base-only extensions fail explicitly.
+
+This is native physical base and streaming-round ownership, not yet
+production effective L/R visibility or wire projection. Compatibility
+reads still materialize Python records and are deliberately measured;
+the pilot is not default.
 Model-service mounting and mmap persistence remain subsequent gates.
 STL/Portal/CPython allocation failure and an exception-disabled integrated
 extension remain separate design/build obligations; the prepared native
@@ -110,6 +136,9 @@ python experiments/native_core/spec/check_compact_run.py \
 python experiments/native_core/spec/check_turn_publication.py \
   --jacquard <pinned-jacquard-source-root> --jar <approved-tla2tools.jar> \
   --output /tmp/pal-turn-publication-formal
+python experiments/native_core/spec/check_history_round.py \
+  --jacquard <pinned-jacquard-source-root> --jar <approved-tla2tools.jar> \
+  --output /tmp/pal-history-round-formal
 cmake --build build/native-model --target native_turn_table_noexcept_driver -j1
 ctest --test-dir build/native-model -R '^native_turn_table_test$'
 
@@ -149,3 +178,13 @@ PYTHONPATH=<private-native-build>:src python experiments/native_core/history/ben
 
 Use the results to gate the subsequent native projection path, not to
 claim that moving base records by itself accelerates Python callers.
+
+
+The round topology and draft-coherence model are generated/verified
+against the pinned Jacquard relation. The early-update and
+retire-without-closing mutants must produce the corresponding
+counterexamples. Direct runtime tests verify closed-prefix guard checks,
+stale mutation refusal, snapshot lifetime and no Python whole-turn read
+during fragments. Run `native_round_benchmark` in the Release native
+build to measure a small typed-fragment workload with two prefix sizes
+without transport or Python overhead.

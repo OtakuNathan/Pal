@@ -38,9 +38,10 @@ The default legacy owner and native pilot share the same payload/metadata
 publication boundary. Native bootstrap may explicitly select the C++
 authority (`PAL_NATIVE_HISTORY_CUT_PILOT=1`). The optional
 `PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1` selects native cut/run authority and a
-native typed L1 base-record table. Python uses weak immutable record views,
-not a second owning table. Streaming-round overlays, compact candidate
-construction, continuity and visibility guards remain Python. The native owner
+native typed L1 base-record and streaming-round owner. Python uses weak
+immutable record/draft views, not a second owning table or round map.
+Compact candidate construction, continuity and visibility guards remain
+Python. The native owner
 arbitrates run admission, READY candidate identity and terminal phase,
 and publishes the winning run and cut together. The facade reads those
 receipts rather than assigning phases. Borrowed contexts receive an

@@ -81,7 +81,7 @@ def test_coverage_requires_visible_proof_and_survives_restore():
 
 def test_streaming_only_visits_current_round_and_snapshots_are_immutable():
     from unittest.mock import patch
-    from pal.memory.turn_ir import _protocol_ids
+    from pal.memory.turn_storage import _protocol_ids
     store = L1TurnStore()
     turn = store.begin('long', user_text='task')
     for i in range(100):
@@ -95,10 +95,13 @@ def test_streaming_only_visits_current_round_and_snapshots_are_immutable():
     def tracked(messages):
         visited.append(len(messages))
         return _protocol_ids(messages)
-    with patch('pal.memory.turn_ir._protocol_ids', side_effect=tracked):
+    with patch('pal.memory.turn_storage._protocol_ids', side_effect=tracked):
         for i in range(1000):
             store.stream_assistant('long', replace(message, parts=(TextPartIR(str(i)),)))
-    assert visited == [1] * 1000
+    from pal.memory.native_turn_storage import NativeTurnTable
+    # Native updates index the prefix at admission and never call Python's
+    # protocol scan on subsequent fragments. Legacy still visits one message.
+    assert visited == ([] if isinstance(store._records, NativeTurnTable) else [1] * 1000)
     assert before.messages[-1].text == 'a'
     after = store.get('long')
     assert after.messages[-1].text == '999'
@@ -121,7 +124,7 @@ def test_invalid_stream_update_is_atomic_and_cannot_edit_frozen_round():
         store.stream_assistant('turn', old.messages[1])
     assert store.get('turn') is before
     store.replace(before.settle())
-    assert not store._rounds
+    assert not store.has_open_round('turn')
     with pytest.raises(L1TurnProtocolError):
         store.stream_assistant('turn', message)
 
@@ -167,7 +170,12 @@ def test_core_stream_delivery_avoids_snapshots_and_error_discards_only_live_resp
         try:
             with patch.object(executor, 'execute_turn_effect_async', delivered):
                 await executor._handle_ir_stream_update(continuation, update(message))
-                with patch('pal.memory.turn_ir._ActiveRound.snapshot', side_effect=AssertionError('whole turn read')):
+                from pal.memory.native_turn_storage import NativeTurnTable
+                store = memory.l1_store.turns
+                target = ('pal.memory.native_turn_storage.NativeTurnTable.get'
+                          if isinstance(store._records, NativeTurnTable)
+                          else 'pal.memory.turn_storage._ActiveRound.snapshot')
+                with patch(target, side_effect=AssertionError('whole turn read')):
                     for i in range(50):
                         await executor._handle_ir_stream_update(continuation, update(
                             replace(message, parts=(TextPartIR(str(i)),))))

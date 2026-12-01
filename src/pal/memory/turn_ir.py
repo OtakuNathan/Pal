@@ -3,7 +3,7 @@ from __future__ import annotations
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.continuity import ANCHOR_KEY, Continuity
-from pal.memory.turn_storage import L1TurnProtocolError, PythonTurnTable, TurnChange, TurnTableFactory
+from pal.memory.turn_storage import L1TurnProtocolError, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
 
@@ -314,43 +314,6 @@ class L1TurnIR:
             )
 
 
-class _ActiveRound:
-    """L1-owned streaming record; frozen predecessors are never visited by update()."""
-
-    def __init__(self, base: L1TurnIR, message: LLMMessageIR) -> None:
-        base._require_active()
-        matches = [i for i, item in enumerate(base.messages) if item.message_id == message.message_id]
-        if matches and (len(matches) != 1 or matches[0] != len(base.messages) - 1
-                        or base.messages[-1].role != MessageRole.ASSISTANT):
-            raise L1TurnProtocolError("cannot stream into a frozen round or non-assistant record")
-        self.base = base
-        self.prefix = base.messages[:-1] if matches else base.messages
-        self.calls, results = _protocol_ids(self.prefix)
-        if self.calls != results:
-            raise L1TurnProtocolError("cannot start a round with unresolved tool calls")
-        self.message = None
-        self.revision = base.revision
-        self.cached = None
-        self.update(message)
-
-    def update(self, message: LLMMessageIR) -> None:
-        if message.role != MessageRole.ASSISTANT:
-            raise L1TurnProtocolError("only assistant messages can be streamed into L1")
-        if self.message is not None and message.message_id != self.message.message_id:
-            raise L1TurnProtocolError("stream changed round identity")
-        calls, results = _protocol_ids((message,))
-        if calls & self.calls or results:
-            raise L1TurnProtocolError("duplicate tool call or tool result inside assistant stream")
-        self.message = message
-        self.revision += 1
-        self.cached = None
-
-    def snapshot(self) -> L1TurnIR:
-        if self.cached is None:
-            self.cached = replace(self.base, messages=(*self.prefix, self.message), revision=self.revision)
-        return self.cached
-
-
 class L1TurnStore:
     """L1 owns streaming rounds; immutable history is indexed only for a request."""
 
@@ -359,7 +322,6 @@ class L1TurnStore:
         self._records = self._table_factory()
         self._change_listeners = []
         self._change_validators = []
-        self._rounds: dict[str, _ActiveRound] = {}
         self._view_sources = None
         self._view = None
         self.continuity: Continuity | None = None
@@ -455,9 +417,6 @@ class L1TurnStore:
 
     def get(self, turn_id: str) -> L1TurnIR | None:
         key = str(turn_id or "").strip()
-        current = self._rounds.get(key)
-        if current is not None:
-            return current.snapshot()
         return self._records.get(key)
 
     def require_active(self, turn_id: str) -> L1TurnIR:
@@ -469,25 +428,11 @@ class L1TurnStore:
 
     def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
         key = str(turn_id or "").strip()
-        current = self._rounds.get(key)
-        if current is not None and current.message.message_id == message.message_id:
-            current.update(message)
-        else:
-            # Starting a new round is a snapshot boundary, not a per-fragment operation.
-            base = self.require_active(key)
-            replacement = _ActiveRound(base, message)
-            if self._records.get(key) is not base:
-                with self._records.prepare(TurnChange.REPLACE, (base,)) as prepared:
-                    prepared.publish()
-            self._rounds[key] = replacement
+        self._records.stream_assistant(key, message)
         self._invalidate_view()
 
     def message(self, turn_id: str, message_id: str) -> LLMMessageIR | None:
-        current = self._rounds.get(turn_id)
-        if current is not None and current.message.message_id == message_id:
-            return current.message
-        turn = self.get(turn_id)
-        return next((m for m in turn.messages if m.message_id == message_id), None) if turn else None
+        return self._records.message(str(turn_id or "").strip(), message_id)
 
     def replace(self, turn: L1TurnIR, *, before_publish: Callable[[], None] | None = None, after_publish: Callable[[], None] | None = None) -> None:
         current = self.get(turn.turn_id)
@@ -517,7 +462,6 @@ class L1TurnStore:
                 raise L1TurnProtocolError("L1 changed during replacement preparation")
             prepared.publish()
         self.continuity = continuity
-        self._rounds.pop(turn.turn_id, None)
         self._invalidate_view()
         if after_publish is not None:
             after_publish()
@@ -529,7 +473,7 @@ class L1TurnStore:
         Round-safety evidence for compaction admission: an open round means
         the provider stream or its decoder bookkeeping has not closed yet.
         """
-        return turn_id in self._rounds
+        return self._records.has_open_round(turn_id)
 
     def replace_all(self, turns: Iterable[L1TurnIR], *, before_publish: Callable[[], None] | None = None,
                     after_publish: Callable[[], None] | None = None) -> None:
@@ -550,7 +494,6 @@ class L1TurnStore:
                 raise L1TurnProtocolError("L1 changed during replacement preparation")
             prepared.publish()
         self._summary_turn_id, self.continuity = summary_turn_id, continuity
-        self._rounds.clear()
         self._invalidate_view()
         if after_publish is not None:
             after_publish()
@@ -672,22 +615,6 @@ def _ensure_assistant_closure(
             metadata={"pal_authored": True},
         ),
     )
-
-
-def _protocol_ids(messages: tuple[LLMMessageIR, ...]) -> tuple[set[str], set[str]]:
-    calls: set[str] = set()
-    results: set[str] = set()
-    for message in messages:
-        for part in message.parts:
-            if isinstance(part, ToolCallIR):
-                if part.call_id in calls:
-                    raise L1TurnProtocolError(f"duplicate tool call id: {part.call_id}")
-                calls.add(part.call_id)
-            elif isinstance(part, ToolResultIR):
-                if part.call_id in results:
-                    raise L1TurnProtocolError(f"duplicate tool result id: {part.call_id}")
-                results.add(part.call_id)
-    return calls, results
 
 
 def _validate_protocol(messages: tuple[LLMMessageIR, ...], *, allow_pending: bool) -> None:

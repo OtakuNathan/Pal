@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/prompt_ir.hpp"
+#include "round_phase.hpp"
 #include <limits>
 #include <list>
 #include <map>
@@ -47,6 +48,16 @@ struct TableLookup {
 struct TableRead {
   TableOutcome outcome;
   std::string payload;
+};
+struct VisibleMessages {
+  ir::MessageBatch base;
+  std::size_t prefix_count;
+  std::optional<ir::Message> draft;
+  std::uint64_t revision;
+};
+struct TableRoundRead {
+  TableOutcome outcome;
+  std::optional<RoundWire> round;
 };
 struct TablePrepared {
   TableOutcome outcome;
@@ -150,7 +161,13 @@ class TurnTable final {
   struct Record {
     std::uint64_t token;
     Turn turn;
+    RoundMachine phase;
+    std::optional<RoundDraft> draft;
   };
+  static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
+  static_assert(std::is_nothrow_move_assignable_v<Turn>);
+  static_assert(std::is_nothrow_move_assignable_v<RoundDraft>);
+  static_assert(std::is_nothrow_destructible_v<Record>);
   struct Data {
     std::list<Record> records;
     std::map<std::string, std::list<Record>::iterator, std::less<>> index;
@@ -166,6 +183,102 @@ class TurnTable final {
   std::map<std::uint64_t, Candidate> pending_;
   std::uint64_t epoch_ = 0, next_ticket_ = 1, next_token_ = 1;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  using BatchResult = std::variant<ir::MessageBatch, TableOutcome>;
+  [[nodiscard]] static BatchResult visible_batch(Record const& record) {
+    if(!record.draft) return record.turn.messages;
+    auto& round = *record.draft;
+    if(round.snapshot) return round.snapshot;
+    auto const& base = *record.turn.messages;
+    std::vector<ir::Message> messages;
+    messages.reserve(round.prefix_count + 1);
+    messages.insert(messages.end(), base.begin(), base.begin() + round.prefix_count);
+    messages.push_back(round.message);
+    auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return table_error(*error);
+    round.snapshot = std::move(std::get<ir::MessageBatch>(sealed));
+    return round.snapshot;
+  }
+  [[nodiscard]] static TableOutcome check_update(RoundDraft const& round, ir::Message const& message) {
+    if(message.role != ir::Role::assistant) return {TableCode::schema, "only assistant messages can be streamed"};
+    std::set<std::string_view> calls;
+    for(auto const& part : message.parts) {
+      if(std::holds_alternative<ir::ToolResult>(part)) return {TableCode::schema, "tool result inside assistant stream"};
+      if(auto* call = std::get_if<ir::ToolCall>(&part); call && (!calls.insert(call->call_id).second || round.calls.contains(call->call_id)))
+        return {TableCode::schema, "duplicate tool call inside assistant stream"};
+    }
+    return {};
+  }
+  using DraftResult = std::variant<RoundDraft, TableOutcome>;
+  [[nodiscard]] static DraftResult prepare_round(Turn const& base, std::uint64_t base_token, ir::Message message) {
+    if(base.state != TurnState::active) return TableOutcome{TableCode::invalid, "late stream on closed turn"};
+    if(base.revision == std::numeric_limits<std::uint64_t>::max()) return TableOutcome{TableCode::exhausted, "turn revision exhausted"};
+    auto const& messages = *base.messages;
+    std::size_t prefix = messages.size();
+    bool found = false;
+    for(std::size_t i = 0; i < messages.size(); ++i) {
+      if(messages[i].message_id != message.message_id) continue;
+      if(found || i + 1 != messages.size() || messages[i].role != ir::Role::assistant)
+        return TableOutcome{TableCode::schema, "cannot stream into frozen round or non-assistant record"};
+      found = true;
+      prefix = i;
+    }
+    RoundDraft draft{base_token, base.revision + 1, prefix, {}, std::move(message), {}};
+    std::set<std::string_view> results;
+    for(std::size_t i = 0; i < prefix; ++i)
+      for(auto const& part : messages[i].parts) {
+        if(auto* call = std::get_if<ir::ToolCall>(&part); call && !draft.calls.insert(call->call_id).second)
+          return TableOutcome{TableCode::schema, "duplicate call in round prefix"};
+        if(auto* result = std::get_if<ir::ToolResult>(&part); result && !results.insert(result->call_id).second)
+          return TableOutcome{TableCode::schema, "duplicate result in round prefix"};
+      }
+    if(draft.calls.size() != results.size()) return TableOutcome{TableCode::schema, "cannot start round with unresolved calls"};
+    for(auto id : results)
+      if(!draft.calls.contains(id)) return TableOutcome{TableCode::schema, "orphan result in round prefix"};
+    auto checked = check_update(draft, draft.message);
+    if(!checked) return checked;
+    return draft;
+  }
+  [[nodiscard]] static bool retire(Record& record) noexcept {
+    if(!record.phase.open()) return !record.draft;
+    if(!record.phase.dispatch<RoundMachine::Event::Retire>()) return false;
+    record.draft.reset();
+    return true;
+  }
+
+  [[nodiscard]] TableOutcome fragment_admission(Record const& record) const noexcept {
+    if(record.turn.state != TurnState::active) return {TableCode::invalid, "late stream on closed turn"};
+    if(!next_token_ || epoch_ == std::numeric_limits<std::uint64_t>::max()) return {TableCode::exhausted, "turn identity exhausted"};
+    if(record.phase.open() != record.draft.has_value()) return {TableCode::invalid, "incoherent streaming round"};
+    return {};
+  }
+  [[nodiscard]] TableLookup accept_fragment(Record& record, ir::Message message) {
+    if(record.draft && record.draft->message.message_id == message.message_id) {
+      auto& round = *record.draft;
+      auto checked = check_update(round, message);
+      if(!checked) return {checked, {}};
+      if(round.revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}, {}};
+      if(!record.phase.dispatch<RoundMachine::Event::Update>()) return {{TableCode::invalid, "illegal round update"}, {}};
+      round.message = std::move(message);
+      ++round.revision;
+      round.snapshot = {};
+    } else {
+      std::optional<Turn> reanchored;
+      if(record.draft) {
+        auto batch = visible_batch(record);
+        if(auto* e = std::get_if<TableOutcome>(&batch)) return {*e, {}};
+        reanchored.emplace(Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(batch))});
+      }
+      auto prepared = prepare_round(reanchored ? *reanchored : record.turn, record.token, std::move(message));
+      if(auto* e = std::get_if<TableOutcome>(&prepared)) return {*e, {}};
+      bool accepted = reanchored ? record.phase.dispatch<RoundMachine::Event::Advance>() : record.phase.dispatch<RoundMachine::Event::Start>();
+      if(!accepted) return {{TableCode::invalid, "illegal round admission"}, {}};
+      if(reanchored) record.turn = std::move(*reanchored);
+      record.draft = std::move(std::get<RoundDraft>(prepared));
+    }
+    ++epoch_;
+    record.token = next_token_++;
+    return {{}, {record.token}};
+  }
 
 public:
   explicit TurnTable(TableNumber initial = {}) noexcept : epoch_(initial.value) {}
@@ -191,14 +304,75 @@ public:
     auto key = lookup(id);
     if(!key.outcome) return key.outcome;
     if(key.token.value != token.value) return TableOutcome{TableCode::stale, "turn record changed"};
-    return current_.index.find(id)->second->turn.messages;
+    return visible_batch(*current_.index.find(id)->second);
+  }
+  // Native projection can consume the stable base span plus the current R
+  // message by value. No flattened prefix or compatibility JSON is built.
+  [[nodiscard]] std::variant<VisibleMessages, TableOutcome> project_messages(std::string const& id, TableNumber token) const {
+    auto key = lookup(id);
+    if(!key.outcome) return key.outcome;
+    if(key.token.value != token.value) return TableOutcome{TableCode::stale, "turn record changed"};
+    auto const& r = *current_.index.find(id)->second;
+    if(r.draft) return VisibleMessages{r.turn.messages, r.draft->prefix_count, r.draft->message, r.draft->revision};
+    return VisibleMessages{r.turn.messages, r.turn.messages->size(), {}, r.turn.revision};
   }
   [[nodiscard]] TableRead read(std::string const& id, TableNumber token) const {
-    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
-    auto pos = current_.index.find(id);
-    if(pos == current_.index.end()) return {{TableCode::missing, "unknown turn"}, {}};
-    if(pos->second->token != token.value) return {{TableCode::stale, "turn record changed"}, {}};
-    return encode_turn(pos->second->turn);
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome, {}};
+    if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}, {}};
+    auto const& record = *current_.index.find(id)->second;
+    if(!record.draft) return encode_turn(record.turn);
+    auto batch = visible_batch(record);
+    if(auto* e = std::get_if<TableOutcome>(&batch)) return {*e, {}};
+    return encode_turn(Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(batch))});
+  }
+  [[nodiscard]] TableLookup open_round(std::string const& id) const noexcept {
+    auto key = lookup(id);
+    if(!key.outcome) return key;
+    if(!current_.index.find(id)->second->phase.open()) return {{}, {}};
+    return key;
+  }
+  [[nodiscard]] TableRead read_base(std::string const& id, TableNumber token) const {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome, {}};
+    auto const& record = *current_.index.find(id)->second;
+    auto base_token = record.draft ? record.draft->base_token : record.token;
+    if(base_token != token.value) return {{TableCode::stale, "round base changed"}, {}};
+    return encode_turn(record.turn);
+  }
+  [[nodiscard]] TableRoundRead read_round(std::string const& id, TableNumber token) const {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome, {}};
+    if(key.token.value != token.value) return {{TableCode::stale, "round changed"}, {}};
+    auto const& draft = current_.index.find(id)->second->draft;
+    if(!draft) return {{}, {}};
+    auto encoded = ir::encode_message(draft->message);
+    if(auto* e = std::get_if<ir::Error>(&encoded)) return {table_error(*e), {}};
+    return {{}, RoundWire{draft->base_token, draft->revision, draft->prefix_count, draft->message.message_id, std::get<ir::Json>(encoded).dump()}};
+  }
+  [[nodiscard]] TableLookup stream_assistant(std::string const& id, std::string_view payload) {
+    auto key = lookup(id);
+    if(!key.outcome) return key;
+    auto& record = *current_.index.find(id)->second;
+    auto admitted = fragment_admission(record);
+    if(!admitted) return {admitted, {}};
+    auto parsed = ir::parse_json(payload);
+    if(auto* e = std::get_if<ir::Error>(&parsed)) return {table_error(*e), {}};
+    auto decoded = ir::decode_message(std::move(std::get<ir::Json>(parsed)));
+    if(auto* e = std::get_if<ir::Error>(&decoded)) return {table_error(*e), {}};
+    auto message = std::move(std::get<ir::Message>(decoded));
+    return accept_fragment(record, std::move(message));
+  }
+  // Native codecs can pass an already validated, sealed one-message value.
+  // Only the changing draft is copied; no compatibility JSON is involved.
+  [[nodiscard]] TableLookup stream_assistant_value(std::string const& id, ir::MessageBatch const& value) {
+    auto key = lookup(id);
+    if(!key.outcome) return key;
+    auto& record = *current_.index.find(id)->second;
+    auto admitted = fragment_admission(record);
+    if(!admitted) return {admitted, {}};
+    if(!value || value->size() != 1) return {{TableCode::schema, "stream requires one sealed message"}, {}};
+    return accept_fragment(record, value->front());
   }
   [[nodiscard]] TablePrepared prepare(TableChange kind, TurnInputs inputs) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}, {}};
@@ -219,7 +393,7 @@ public:
         return {{TableCode::duplicate, "duplicate turn identity"}, {}, {}};
       if(kind == TableChange::replace && !current_.index.contains(turn.id)) return {{TableCode::missing, "unknown replacement turn"}, {}, {}};
       auto token = next_token_ + tokens.size();
-      data.records.push_back({token, std::move(turn)});
+      data.records.push_back({token, std::move(turn), {}, {}});
       auto node = std::prev(data.records.end());
       data.index.emplace(node->turn.id, node);
       tokens.push_back(token);
@@ -235,14 +409,32 @@ public:
     if(pos == pending_.end()) return {TableCode::wrong_ticket, "unknown turn candidate"};
     auto& p = pos->second;
     if(p.epoch != epoch_) return {TableCode::stale, "turn table changed during preparation"};
+    // Validate every retirement before any state change. The generated
+    // Open -> Idle Retire edge is statically checked and has no runtime guard.
+    auto coherent = [](Record const& r) { return r.phase.open() == r.draft.has_value(); };
+    if(p.kind == TableChange::replace) {
+      if(!coherent(*current_.index.find(p.data.records.front().turn.id)->second)) return {TableCode::invalid, "incoherent round retirement"};
+    } else if(p.kind == TableChange::replace_all) {
+      for(auto const& old : current_.records)
+        if(!coherent(old)) return {TableCode::invalid, "incoherent round retirement"};
+    }
     if(!p.txn.dispatch<TurnTxn::Event::Publish>()) return {TableCode::invalid, "illegal turn publication"};
     if(p.kind == TableChange::append) {
       current_.records.splice(current_.records.end(), p.data.records);
       current_.index.merge(p.data.index);
     } else if(p.kind == TableChange::replace) {
-      auto& record = p.data.records.front();
-      *current_.index.find(record.turn.id)->second = std::move(record);
+      auto replacement = p.data.records.begin();
+      auto index = current_.index.find(replacement->turn.id);
+      auto old = index->second;
+      if(!retire(*old)) return {TableCode::invalid, "illegal round retirement"};
+      // Splice the prepared node instead of move-assigning a generated
+      // machine (its assignment is not declared noexcept by Jacquard).
+      current_.records.splice(old, p.data.records, replacement);
+      index->second = replacement;
+      current_.records.erase(old);
     } else {
+      for(auto& old : current_.records)
+        if(!retire(old)) return {TableCode::invalid, "illegal round retirement"};
       current_.records.swap(p.data.records);
       current_.index.swap(p.data.index);
     }
