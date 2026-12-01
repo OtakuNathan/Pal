@@ -215,14 +215,63 @@ backend never falls back to it. The full 86 valid policy combinations
 and 8,772 source/receipt/retry cases have cross-language parity checks.
 This is a pure finite value relation, not a lifecycle state machine.
 
+## Native output geometry and presentation
+
+`PAL_NATIVE_EXECUTION_OUTPUT_PILOT=1` additionally selects the native
+output rules and requires `EXECUTION_OUTPUT_ENABLED=1`. The captured
+result-rules backend carries its output geometry/presentation port through
+the same immutable registry generation, adoption and scoped views.
+The portable selection has an explicit reference reducer.
+
+The native geometry receives counts, not text: effective character
+limit, actual body length, preview preference, hint length and omission
+marker length. All positions are Unicode code-point offsets, matching
+the compatibility string and existing file-delivery manifests. The
+plan selects full text, head/tail, empty, or the minimum prefix/fact
+envelope. Saturating subtraction and bounded interval arithmetic
+preserve zero/tiny budgets and prevent integer wrap. The adapter applies
+the returned spans with CPython's Unicode slicing, retaining emoji,
+combining marks, BOM and line endings exactly. No UTF-8 encode/decode
+or full-text JSON copy is needed for a geometry decision. The existing
+bounded facts-first JSON block parser remains the owner of that payload;
+the native prefix/fact plan grants no source proof.
+
+For budgeted file deliveries the same native operation projects source
+spans onto the displayed head and tail. The complete proof is validated
+before exposing any projected interval; invalid coordinates, invalid
+line/visible lengths or out-of-domain counters produce a typed refusal
+and no partial grant. Omission markers, headers and snapshot hints do
+not gain source authority. Partial spans preserve their exact line
+fragment coordinates. A truncated manifest always drops complete-file,
+empty-file and inherited authority. A malformed proof preserves the
+operation result and snapshot but reports a delivery error. If preview
+projection itself fails after a successful snapshot, the full text and
+snapshot are retained with an explicit delivery diagnostic; it does
+not silently retry through the Python reducer.
+
+The presentation plan selects the exact metadata fields for complete,
+rejected and failed results, including exceptional known effects,
+delivery errors, recovery and affordances. Metadata values, their
+redaction and structured serialization stay with their current owners.
+The bounded 128-entry cache retains only immutable metadata bitmaps,
+not payloads. A warm identical metadata decision does not cross
+Portal. Ordinary unbudgeted complete output does not send its body
+to native code. Snapshot matching also avoids encoding and hashing
+a body solely to compare an empty reference set.
+
+The physical snapshot store still owns atomic file capture, SHA-256
+receipts, history reference retention, restore and reclamation.
+This slice does not change file permissions, sidecar RPC or source
+edit authorization; it only determines the actual delivered geometry
+and refuses invalid proof. These are stateless value transforms, not
+new lifecycle state machines.
+
 Remaining Execution ownership: arbitrary Python callback payloads,
-search/schema compilation and author-owned Pydantic/custom and MCP
-validation, Python callback execution, true async effects, result
-presentation, redaction, output budgeting/snapshot delivery and L1
-commit still belong to their existing owners. Native result policy
-does not prove that an operation actually applied its effect or that
-a Python validator is correct. Sidecar Portal RPC, permissions and
-sandbox policy are unchanged.
+search/schema compilation, author-owned Pydantic/custom and MCP
+validation, Python callback execution, true async effects, text
+serialization/redaction, snapshot persistence/ownership and L1
+commit. Native result/output plans do not prove physical effects
+or authored validators. Sidecar Portal RPC stays unchanged.
 
 ## Verify
 
@@ -231,6 +280,8 @@ cmake --build build/native-model --target native_execution_dispatch_driver
 ctest --test-dir build/native-model -R '^native_execution_dispatch_test$'
 cmake --build build/native-model --target native_execution_result_driver
 ctest --test-dir build/native-model -R '^native_execution_result_test$'
+cmake --build build/native-model --target native_execution_output_driver
+ctest --test-dir build/native-model -R '^native_execution_output_test$'
 cmake --build <ff-libuv-native-build> --target native_execution_gate_driver
 ctest --test-dir <ff-libuv-native-build> -R '^native_execution_gate_test$'
 python experiments/native_core/spec/check_execution_gate.py \
@@ -247,8 +298,8 @@ build/native-model/native_execution_dispatch_driver --benchmark
 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
   tests/test_native_execution_dispatch.py tests/test_native_execution_gate.py \
   tests/test_native_execution_registry.py tests/test_native_execution_worker.py \
-  tests/test_native_execution_result.py tests/test_native_runtime_http.py
-PAL_TEST_NATIVE_RESULT=1 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
+  tests/test_native_execution_result.py tests/test_native_execution_output.py tests/test_native_runtime_http.py
+PAL_TEST_NATIVE_OUTPUT=1 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
   -p tests.native_execution_gate_plugin tests/test_capability_alias_routing.py \
   tests/test_immutable_tool_facade.py tests/test_execution_extension_admission.py tests/test_execution_cancellation.py
 ```
@@ -262,7 +313,8 @@ publication, atomic mount replacement, private mount exclusion and exact
 grant/refusal after withdrawal, worker reservation, queued cancellation,
 invalid settlement, exact parent pinning and detached close fencing,
 typed result policies, invalid facts, explicit effect preservation and
-failure retry relations.
+failure retry relations, saturating output intervals, exact proof projection
+and metadata inclusion.
 The actual implementation still depends on normal STL/Portal/CPython
 allocation behavior; OOM and whole-extension exception-disabled builds
 are separate obligations. The benchmark measures only native selection

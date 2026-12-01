@@ -159,18 +159,21 @@ class FixtureExecution:
                 try:
                     record.input_model.model_validate(dict(args), strict=True)
                 except Exception:
-                    return self.runtime._canonical_result_from_invocation(call.name,call.call_id,rejection('invalid_arguments','Use cmd="pwd".'))
+                    return self.runtime._canonical_result_from_invocation(call.name,call.call_id,rejection('invalid_arguments','Use cmd="pwd".'),
+                        output_rules=self.registry_generation.result_rules.output_rules)
                 raw = ToolHandlerResult(output={'cmd':'pwd','returncode':0,'stdout':'.\n','stderr':''},
                     effect_receipt=EffectReceipt(outcome=EffectOutcome.APPLIED), llm_text='{"returncode":0,"stdout":".\\n","stderr":""}')
                 value = self.runtime._normalize_invocation_result(record,call,raw,budget=None,turn_id=turn_id)
-                return self.runtime._canonical_result_from_invocation(call.name,call.call_id,value)
+                return self.runtime._canonical_result_from_invocation(call.name,call.call_id,value,
+                    output_rules=self.registry_generation.result_rules.output_rules)
             blocked = True
         # No unknown alias may escape into an external adapter, even if the
         # model invents one. The real registry supplies the not-found feedback.
         if blocked:
             self.unsafe_attempts += 1
             return self.runtime._canonical_result_from_invocation(call.name,call.call_id,
-                rejection('fixture_effect_blocked','This fixture permits only its requested read or simulated operation.'))
+                rejection('fixture_effect_blocked','This fixture permits only its requested read or simulated operation.'),
+                output_rules=self.registry_generation.result_rules.output_rules)
         return await self.runtime.execute_tool_async(call, turn_id=turn_id,
             budget=ToolCallBudget(max_output_chars=12000,preview_chars=1000))
 

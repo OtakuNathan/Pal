@@ -11,6 +11,7 @@ import threading
 from uuid import uuid4
 
 from pal.execution.file_state import resolve_path_entry
+from pal.execution.output_rules import OMISSION_MARKER, PYTHON_OUTPUT_RULES, render_preview
 from pal.shared.result_snapshot import ResultSnapshotRef, turn_snapshot_refs
 
 LOG = logging.getLogger(__name__)
@@ -308,16 +309,8 @@ def snapshot_hint_variants(ref: ResultSnapshotRef) -> tuple[str, str]:
 
 
 def head_tail(text: str, budget: int) -> tuple[str, tuple[tuple[int, int], ...]]:
-    budget = max(0, budget)
-    if len(text) <= budget:
-        return text, ((0, len(text)),)
-    marker = "\n... [output omitted] ...\n"
-    if budget < len(marker):
-        return "", ()
-    usable = max(0, budget - len(marker))
-    head, tail = (usable + 1) // 2, usable // 2
-    return text[:head] + marker + (text[-tail:] if tail else ""), ((0, head), (len(text)-tail, len(text)))
-
+    layout = PYTHON_OUTPUT_RULES.head_tail(len(text), max(0, budget))
+    return render_preview(text, layout), tuple((item.begin, item.end) for item in layout.segments)
 
 def capture_stream_files(store, streams, *, call_id, lifetime):
     """Copy only the observed byte intervals, decoding bounded chunks as UTF-8."""
@@ -352,4 +345,4 @@ def file_preview(ref, budget=1000):
             return source.read(size).decode("utf-8", errors="replace")
         source.seek(max(0, ref.size_bytes - size // 2))
         tail = source.read(size // 2)
-    return head.decode("utf-8", errors="replace") + "\n... [output omitted] ...\n" + tail.decode("utf-8", errors="replace")
+    return head.decode("utf-8", errors="replace") + OMISSION_MARKER + tail.decode("utf-8", errors="replace")

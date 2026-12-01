@@ -73,9 +73,11 @@ Python immutable callback payload is captured under its existing
 publication lock. Native worker claim/cancel/settlement now pins the
 parent lifecycle ticket until the owner accepts actual compatibility
 executor-completion evidence. Native result rules now own the pure
-effect, kind, retry and validation-branch relation; no lifecycle state
-machine is added by this value transform. Python callback execution,
-authored validation and result payload/delivery remain migration gates. Keep the existing rollout/rollback path intact while
+effect, kind, retry and validation-branch relation. Native output rules
+also own the character budget plan, exact visible file-span geometry
+and metadata inclusion. These value transforms add no state machines.
+Python callback execution, authored validation, raw payloads and
+physical snapshot ownership/delivery remain migration gates. Keep the existing rollout/rollback path intact while
 retiring it.
 
 ## Cutover sequence and evidence
@@ -236,9 +238,12 @@ The integration order and gates are:
    a worker pins its parent lifecycle ticket through actual executor
    completion. The optional immutable native result plan now owns effect,
    kind, retry and output-validation branch decisions; repeated facts reuse
-   cached native receipts. Continue with native search/schema views,
-   callback payload ownership, actual native invocation, result
-   presentation and output budgeting. Preserve Python/Pydantic Facade
+   cached native receipts. Native output geometry and metadata
+   selection now project exactly the visible character spans; the
+   physical snapshot store still owns capture and retention. Continue
+   with native search/schema views, callback payload ownership,
+   actual native invocation and snapshot persistence/ownership.
+   Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing
    shares the Tool IR and the L1 commit contract, not a second tool protocol.

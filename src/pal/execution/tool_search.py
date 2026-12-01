@@ -14,6 +14,7 @@ from pal.execution.generated_tool_models import (
 from pal.execution.tool_semantics import DIRECT_NONE
 from pal.execution.tool_presentation import render_tool_definition, render_tool_inventory, render_tool_search
 from uuid import uuid4
+from typing import TYPE_CHECKING
 from pal.shared import (
     INTROSPECTION_NAMESPACE,
     OPERATION_NAMESPACE,
@@ -23,6 +24,9 @@ from pal.shared import (
     capability_action,
 )
 from pal.shared.result_rendering import render_titled_structured_for_llm
+
+if TYPE_CHECKING:
+    from pal.execution.runtime import ExecutionRuntime
 
 
 def inspect_tools(provider: object) -> list[dict[str, object]]:
@@ -170,9 +174,9 @@ class ExecutionDiscoveryCapabilityMixin:
 
 
 
-def _invocation_capability_result(runtime: object, name: str, result: ToolInvocationResult) -> CapabilityResult:
-    convert = getattr(runtime, "_canonical_result_from_invocation")
-    canonical = convert(name, None, result)
+def _invocation_capability_result(runtime: ExecutionRuntime, name: str, result: ToolInvocationResult) -> CapabilityResult:
+    canonical = runtime._canonical_result_from_invocation(name, None, result,
+        output_rules=runtime.registry_generation.result_rules.output_rules)
     return CapabilityResult(
         status=canonical.status,
         text=canonical.text,

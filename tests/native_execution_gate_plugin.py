@@ -28,7 +28,8 @@ def native_gate_runtime_selection(monkeypatch):
 
     original = ExecutionRuntime.__post_init__
     dispatch = native_dispatch_factory(native)
-    result = native_result_rules(native) if os.environ.get("PAL_TEST_NATIVE_RESULT") == "1" else None
+    output = os.environ.get("PAL_TEST_NATIVE_OUTPUT") == "1"
+    result = native_result_rules(native, output=output) if output or os.environ.get("PAL_TEST_NATIVE_RESULT") == "1" else None
     owned = []
 
     def initialize(runtime):

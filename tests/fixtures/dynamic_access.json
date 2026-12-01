@@ -1287,10 +1287,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/tool_search.py:_invocation_capability_result:getattr(runtime, '_canonical_result_from_invocation')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/execution/worker_extensions.py:activate_worker_extension:getattr(importlib.import_module(module), name)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."

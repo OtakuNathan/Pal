@@ -159,6 +159,16 @@ if(PAL_NATIVE_BUILD_TESTS)
         target_compile_definitions(native_execution_result_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
     endif()
     add_test(NAME native_execution_result_test COMMAND native_execution_result_driver)
+    add_executable(native_execution_output_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_output_driver.cpp)
+    target_include_directories(native_execution_output_driver PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(native_execution_output_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_execution_output_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
+    add_test(NAME native_execution_output_test COMMAND native_execution_output_driver)
+
 
     if(PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
         find_library(PAL_NATIVE_LIBUV_LIBRARY uv REQUIRED)

@@ -1693,3 +1693,105 @@ variation. These are not production throughput/PSS figures. The
 successive full wheel .text sections were 926,184 and 935,848 bytes
 (+9,664, about 1%); I-cache events were not measured.
 No running resident was installed, restarted or reconfigured.
+
+## Execution output geometry and presentation slice
+
+`PAL_NATIVE_EXECUTION_OUTPUT_PILOT=1` selects immutable, generation-captured
+native output rules and implies the preceding result, worker, registry,
+gate and dispatch pilots when the native resident is selected. The Portal
+contract receives only numeric Unicode code-point geometry, file-delivery
+span counters, and discrete presentation facts. It returns a typed preview,
+projected evidence and a metadata bitmask; it never receives text, a
+snapshot path, Python callback payloads or credentials. CPython slices the
+original Unicode string, while existing snapshot ownership, atomic file
+effects, facade validation and diagnostic redaction remain in Python.
+There is no change to sidecar RPC or ownership.
+
+The complete source proof is checked before projection. Malformed evidence
+cannot yield partial edit authority; the original operation outcome and
+complete snapshot survive proof refusal. A preview error is reported
+explicitly with full original output and no derived file authority, not
+by invoking the portable implementation. The tiny-budget fact envelope
+retains its prior observable behavior without claiming source coverage.
+The runtime reuses existing complete snapshots where applicable and avoids
+unnecessary UTF-8 encoding/hashing when no attachment can match. A
+bounded 128-entry cache reuses pure native presentation receipts.
+
+The exception-disabled Release and optimized UBSan drivers passed. Nine
+native output tests include 6,561 Unicode layout combinations, valid
+legacy span parity, finite metadata combinations, invalid proof receipts,
+snapshot preservation, and an explicit absent-capability refusal.
+The selected native execution and delivery conformance suite passed 906
+tests without deselection. The minimal native extension passed 67 tests
+and the relocated full wheel passed 83. Strict mypy passed 93 contract
+source files; 21 architecture checks and root formal inventory passed.
+This is a stateless reducer, not a new state machine; it introduced no
+Jacquard topology or model change.
+
+The first complete four-batch run uncovered pre-existing fixture and
+environment issues, separately addressed by 1ac15a88: the evaluation
+catalog now has its actual dispatch contract, shutdown exercises the
+real lifecycle, edge tests distinguish domain rejections from failed
+RPC receipts, nested reference tests use package-relative fixtures,
+and capture retention no longer depends on distinct filesystem mtimes.
+Local shell dependencies include ripgrep and tree; the verifier script
+uses the installed python3 interpreter. Short isolated temporary roots
+avoid AF_UNIX path-length false failures. A detached 395ed919 baseline
+reproduced all nine remaining short-root failures before those fixes.
+The repaired focused cases passed 18/18, and the discovery tests 11/11.
+
+Four final-code CI batches ran concurrently with the live extension,
+all native HTTP/WS/prompt-IR drivers and shape builds enabled:
+
+| Batch | Passed | Skipped | Initial failure |
+| --- | ---: | ---: | --- |
+| core-a | 2,870 | 9 | 0 |
+| core-b | 2,678 | 12 | 1 |
+| bunshin-a | 1,809 | 36 | 0 |
+| bunshin-b | 1,581 | 52 | 0 |
+
+The single remaining core-b failure was a default service-log-root test
+inheriting the isolated runner's PAL_LOG_ROOT. 32e1cec3 fixes only the
+test environment; all 13 service-generation tests then passed with the
+same override. Thus 8,939 batch cases passed including that re-run,
+with 109 initially skipped. The eight pinned Bunshin formal suites
+were separately executed with TLC: 64 passed. Node.js was installed
+locally and all 16 browser-network evaluation cases passed, recovering
+eight initial skips. The standalone native CTest suite passed 21/21.
+
+The optional legacy isolated-demo differential sink was also built and
+run with its pinned dependencies (not substituted with mocks).
+It reports 13 failures and one pass, precisely the same set of failing
+cases as a separately built detached 395ed919 baseline. These are
+existing evidence/observable trace differences, not a new output-slice
+regression; the comparator and reference business behavior were not
+changed. In particular, the overall optional sink is not certified
+passing. Of the initial batch skips, 23 remain outside the above
+supplementary runs: one unsupported shape projection, six optional
+pal-shell-native plugin tests, six real-provider/token-spending tests,
+and ten cases in the pre-existing untracked Rust transport experiment.
+No API credentials were used for real-provider tests.
+
+After the batches finished, a matched Release benchmark reused the
+same native dispatch, gate, registry, worker and result backend on
+both paths, changing only the output rules. Separate processes,
+CPU affinity 2-5, five trials per case, median:
+
+| Operation | Portable output | Native output |
+| --- | ---: | ---: |
+| Warm discrete presentation plan (100,000/trial) | 1,143.72 ns | 184.02 ns |
+| Head/tail layout (50,000/trial) | 855.26 ns | 1,572.62 ns |
+| Spill without spans (10,000/trial) | 1,559.50 ns | 2,709.56 ns |
+| Spill with 1,000 spans (300/trial) | 301.37 us | 507.88 us |
+| Full empty synchronous tool execution (3,000/trial) | 49.29 us | 47.62 us |
+| Full empty asynchronous tool execution (3,000/trial) | 125.05 us | 122.02 us |
+
+Cached native presentation avoids repeated Python policy work. Numeric
+geometry alone has more compatibility-boundary overhead than Python
+at this slice; in particular, Python-owned span objects still require
+tuple conversion and validation. Moving ownership, not multiplying
+crossings, is the next performance opportunity. These are synthetic
+local timings, not production throughput, resident memory, or
+I-cache measurements. Successive relocated Release wheel extension
+.text sizes were 935,848 and 953,960 bytes (+18,112, about 1.94%).
+No running resident was installed, restarted, or reconfigured.

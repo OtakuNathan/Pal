@@ -265,3 +265,19 @@ BEGIN_CLASS(pal_live, ExecutionResultPolicy)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::ResultPlan, const ::pal::native_v1::execution::ResultFacts&)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
+
+BEGIN_CLASS(pal_live, ExecutionOutputRules)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(int)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(head_tail)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::PreviewPlan, ::pal::native_v1::execution::HeadTailFacts)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(spill)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::SpillPlan, const ::pal::native_v1::execution::SpillFacts&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_metadata)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::MetadataPlan, ::pal::native_v1::execution::PresentationFacts)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

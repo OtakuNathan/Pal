@@ -6,7 +6,7 @@ from pal.execution.turn_io_contracts import TURN_IO, TurnIOPort
 
 import hashlib
 
-from pal.execution.result_snapshots import ResultSnapshotStore, head_tail, render_snapshot_hint, snapshot_hint_variants
+from pal.execution.result_snapshots import ResultSnapshotStore, render_snapshot_hint, snapshot_hint_variants
 
 from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR
 from pal.shared.registration import RegistrationKey, OwnerRelation, OwnershipEvent, owner_relation, reduce_ownership
@@ -67,6 +67,10 @@ from pal.shared.result_rendering import render_structured_for_llm
 from pal.execution.dispatch import DispatchCode, DispatchFactory, PythonDispatch
 from pal.execution.native_worker import run_native_worker
 from pal.execution.result_rules import PYTHON_RESULT_RULES, ResultFacts, ResultRoute, ResultRulesPort, ResultSource
+from pal.execution.output_rules import (
+    MetadataField, OutputCode, OutputRulesPort, PresentationFacts, PresentationKind,
+    PreviewKind, PYTHON_OUTPUT_RULES, render_preview,
+)
 from pal.execution.tool_registry import (
     CompiledToolRecord,
     ToolRegistryGeneration,
@@ -1691,14 +1695,16 @@ class ExecutionRuntime(ExecutionRuntimePort):
             result = result.model_copy(update={
                 "output_error": diagnostic_text(result.output_error, limit=None),
             })
-        return self._budget_invocation_result(result, call, budget=budget, turn_id=turn_id)
+        return self._budget_invocation_result(result, call, budget=budget, turn_id=turn_id,
+            output_rules=generation.result_rules.output_rules)
 
-    def _present_output_contract_failure(self, result, call, *, turn_id):
+    def _present_output_contract_failure(self, result, call, *, turn_id, output_rules: OutputRulesPort | None = None):
         """Present Execution's own validation fault and retain rejected output.
 
         Only the output validator calls this. Provider-authored public errors
         and receipts must never pass through this diagnostic summarizer.
         """
+        rules = output_rules or self.registry_generation.result_rules.output_rules
         text = result.llm_text
         if any(ref.coverage == "complete failure diagnostic" and text.endswith(snapshot_hint_variants(ref))
                for ref in result.snapshot_refs):
@@ -1711,10 +1717,14 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 and "Traceback (most recent call last):" not in heading and heading not in summary):
             summary = heading + "\n" + summary
         if len(summary) > _DIAGNOSTIC_PREVIEW_CHARS:
-            summary, _ = head_tail(summary, _DIAGNOSTIC_PREVIEW_CHARS)
+            try:
+                summary = render_preview(summary, rules.head_tail(len(summary), _DIAGNOSTIC_PREVIEW_CHARS))
+            except Exception as exc:
+                return result.model_copy(update={"llm_text": text +
+                    "\nDiagnostic preview unavailable: " + exception_reason(exc)})
         # Include recovery in the saved diagnostic as well as live metadata.
-        full = diagnostic_text(text + self._rendered_guidance_tail(result), limit=None)
         try:
+            full = diagnostic_text(text + self._rendered_guidance_tail(result, output_rules=rules), limit=None)
             lifetime = self.logical_context_for_turn(turn_id or call.call_id).execution_lifetime_id
             ref = self.result_snapshots.capture(full, call_id=call.call_id,
                 lifetime=lifetime, coverage="complete failure diagnostic")
@@ -1779,7 +1789,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 )
         return result.model_copy(update=updates)
 
-    def _budget_invocation_result(self, result, call, *, budget, turn_id):
+    def _budget_invocation_result(self, result, call, *, budget, turn_id, output_rules: OutputRulesPort | None = None):
         """Bound normal output independently of status and recovery metadata.
 
         Affordances are validated and capped separately. They are appended
@@ -1828,10 +1838,13 @@ class ExecutionRuntime(ExecutionRuntimePort):
             # A component attachment is not evidence of complete result coverage.
             # Reads of managed snapshots keep their original source reference;
             # other results must preserve the exact pre-budget result body.
-            encoded = text.encode("utf-8")
-            digest = hashlib.sha256(encoded).hexdigest()
-            matching = next((item for item in refs if item.digest == digest
-                             and item.size_bytes == len(encoded)), None)
+            matching = None
+            if refs and not managed_snapshot:
+                encoded = text.encode("utf-8")
+                digest = hashlib.sha256(encoded).hexdigest()
+                matching = next((item for item in refs if item.digest == digest
+                                 and item.size_bytes == len(encoded)), None)
+                del encoded
             # Snapshot reads intentionally omit source-edit delivery authority;
             # their original reference remains valid without a manifest.
             ref = existing if managed_snapshot else matching
@@ -1852,36 +1865,39 @@ class ExecutionRuntime(ExecutionRuntimePort):
             if isinstance(result, CompleteResult):
                 updates["output_error"] = result.output_error or diagnostic_text(str(exc), limit=None)
             return result.model_copy(update=updates)
-        preview_allowance = max(0, min(int(budget.preview_chars or 1000), limit - len(hint) - 4))
-        marker = "\n... [output omitted] ...\n"
-        if preview_allowance < len(marker):
-            # The preview cannot fit even its omission marker: the documented
-            # minimum-envelope exception applies. Owners compose results
-            # facts-first, so a leading bounded structured block (for example
-            # a paged session status header) is preserved whole instead of
-            # being head-cut into unparsable fragments.
-            fact_block = _leading_fact_block(text)
-            if fact_block is not None:
-                preview, intervals = fact_block, ()
-            else:
-                preview, intervals = text[:preview_allowance], ()
-        else:
-            preview, intervals = head_tail(text, preview_allowance)
-        # The metadata tail renders from typed fields at the single renderer;
-        # the budgeted body carries only the preview plus delivery hint.
+        rules = output_rules or self.registry_generation.result_rules.output_rules
+        try:
+            # All counts passed to native are bounded by actual Python text
+            # lengths. Negative/arbitrarily large preview preferences retain
+            # the same saturating compatibility semantics.
+            cap = max(0, min(int(budget.preview_chars or 1000), limit))
+            plan = rules.spill(len(text), limit, cap, len(hint),
+                manifest.spans if manifest and isinstance(result, CompleteResult) else ())
+            fact_block = _leading_fact_block(text) if plan.preview.kind is PreviewKind.PREFIX_OR_FACT else None
+            preview = render_preview(text, plan.preview, fact_block=fact_block)
+        except Exception as exc:
+            # The full snapshot already exists. Explicitly retain the full
+            # result rather than silently falling back to a portable reducer.
+            reason = exception_reason(exc)
+            updates = {"llm_text": text + "\n\nOutput preview unavailable: " + reason + "\n" + hint,
+                       "snapshot_refs": refs}
+            if isinstance(result, CompleteResult):
+                updates["replay_result_ref"] = result.replay_result_ref or call.call_id
+                updates["output_error"] = (result.output_error + "\n" if result.output_error else "") + reason
+                if manifest:
+                    updates["context_delivery"] = None
+            return result.model_copy(update=updates)
+        # Status and recovery metadata are outside the normal-output
+        # budget; delivery proof is exactly the owner's projected spans.
         updates = {"llm_text": preview + "\n\n" + hint, "snapshot_refs": refs}
         if isinstance(result, CompleteResult):
             updates["replay_result_ref"] = result.replay_result_ref or (call.call_id if refs else "")
             if manifest:
-                spans = []
-                for index, (a, b) in enumerate(intervals):
-                    part = manifest.slice(a, b)
-                    display_offset = 0 if index == 0 else len(preview) - (b - a)
-                    if part:
-                        spans.extend(replace(span, start_offset=span.start_offset + display_offset,
-                            end_offset=span.end_offset + display_offset) for span in part.spans)
-                updates["context_delivery"] = replace(manifest, spans=tuple(spans), complete_file=False,
+                updates["context_delivery"] = replace(manifest, spans=plan.spans, complete_file=False,
                     inherited_ranges=(), parent_result_ids=(), empty_file=False).to_dict()
+            if plan.proof is not OutputCode.OK:
+                reason = f"File delivery proof refused: {plan.proof.name.lower()}"
+                updates["output_error"] = (result.output_error + "\n" if result.output_error else "") + reason
         return result.model_copy(update=updates)
 
     def _normalize_invocation_result_inner(
@@ -2040,7 +2056,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 operation_result=diagnostic_text(llm_text, limit=None),
                 effect_receipt=diagnostic_value(receipt.receipt) if receipt is not None else {},
                 context_messages=context_messages,
-            ), call, turn_id=turn_id)
+            ), call, turn_id=turn_id, output_rules=record.result_rules.output_rules)
         # Handler text is data, including leading/trailing whitespace. Only
         # Pal-owned structured serialization may change presentation.
         rendered = llm_text or render_structured_for_llm(output)
@@ -2154,8 +2170,10 @@ class ExecutionRuntime(ExecutionRuntimePort):
         alias: str,
         call_id: str | None,
         result: ToolInvocationResult,
+        *,
+        output_rules: OutputRulesPort = PYTHON_OUTPUT_RULES,
     ) -> ToolExecutionResult:
-        rendered = ExecutionRuntime._render_invocation_for_llm(result)
+        rendered = ExecutionRuntime._render_invocation_for_llm(result, output_rules=output_rules)
         if isinstance(result, CompleteResult):
             structured = result.output if isinstance(result.output, dict) else {"output": result.output}
             return ToolExecutionResult(
@@ -2188,58 +2206,65 @@ class ExecutionRuntime(ExecutionRuntimePort):
         *,
         recovery_hint: str | None = None,
         affordances: list[ToolAffordance] | None = None,
+        output_rules: OutputRulesPort = PYTHON_OUTPUT_RULES,
     ) -> dict[str, Any]:
-        metadata: dict[str, Any] = {}
-        if isinstance(result, (RejectedResult, FailedResult)):
-            metadata.update(
-                {
-                    "kind": result.kind,
-                    "effect": result.effect.value,
-                    "error_code": result.error_code,
-                    "retry": result.retry.value,
-                }
-            )
-            if isinstance(result, FailedResult):
-                if result.operation_result:
-                    metadata["operation_result"] = result.operation_result
-                if result.effect_receipt:
-                    metadata["effect_receipt"] = result.effect_receipt
-        hint = (
-            str(result.recovery_hint or "") if recovery_hint is None else recovery_hint
-        ).strip()
-        if isinstance(result, CompleteResult):
-            # Completion is the default; only exceptional effects need an
-            # explicit receipt on the model wire. Applied effects during
-            # recovery (e.g. partially completed edits) remain unambiguous.
-            if (result.report_effect or result.output_error
-                    or result.effect not in {EffectOutcome.NONE, EffectOutcome.APPLIED}
-                    or (hint and result.effect == EffectOutcome.APPLIED)):
-                metadata["effect"] = result.effect.value
-            if result.output_error:
-                metadata["delivery_error"] = result.output_error
-        if hint:
-            metadata["recovery"] = hint
+        hint = (str(result.recovery_hint or "") if recovery_hint is None else recovery_hint).strip()
         actions = result.affordances if affordances is None else affordances
-        if actions:
+        complete = isinstance(result, CompleteResult)
+        failed = isinstance(result, FailedResult)
+        fields = output_rules.metadata(PresentationFacts(
+            PresentationKind.COMPLETE if complete else (PresentationKind.FAILED if failed else PresentationKind.REJECTED),
+            result.effect,
+            report_effect=bool(result.report_effect) if complete else False,
+            delivery_error=bool(result.output_error) if complete else False,
+            recovery=bool(hint), affordances=bool(actions),
+            operation_result=bool(result.operation_result) if failed else False,
+            effect_receipt=bool(result.effect_receipt) if failed else False,
+        ))
+        metadata: dict[str, Any] = {}
+        if fields & MetadataField.FAILURE_CORE:
+            if not isinstance(result, (RejectedResult, FailedResult)):
+                raise RuntimeError("failure metadata plan for complete result")
+            metadata.update({"kind": result.kind, "effect": result.effect.value,
+                             "error_code": result.error_code, "retry": result.retry.value})
+        if fields & MetadataField.OPERATION_RESULT:
+            if not failed:
+                raise RuntimeError("operation result metadata without failed result")
+            metadata["operation_result"] = result.operation_result
+        if fields & MetadataField.EFFECT_RECEIPT:
+            if not failed:
+                raise RuntimeError("effect receipt metadata without failed result")
+            metadata["effect_receipt"] = result.effect_receipt
+        if fields & MetadataField.EFFECT:
+            metadata["effect"] = result.effect.value
+        if fields & MetadataField.DELIVERY_ERROR:
+            if not complete:
+                raise RuntimeError("delivery error metadata without complete result")
+            metadata["delivery_error"] = result.output_error
+        if fields & MetadataField.RECOVERY:
+            metadata["recovery"] = hint
+        if fields & MetadataField.AFFORDANCES:
             metadata["affordances"] = [item.model_dump(mode="json") for item in actions]
         return metadata
 
     @classmethod
     def _rendered_guidance_tail(
-        cls, result: ToolInvocationResult, *, include_affordances: bool = True
+        cls, result: ToolInvocationResult, *, include_affordances: bool = True,
+        output_rules: OutputRulesPort = PYTHON_OUTPUT_RULES,
     ) -> str:
         """The deterministic metadata suffix the renderer appends to the body."""
         metadata = cls._invocation_metadata_values(
-            result, affordances=None if include_affordances else []
+            result, affordances=None if include_affordances else [], output_rules=output_rules,
         )
         if not metadata:
             return ""
         return f"\n\nTool result metadata: {render_structured_for_llm(metadata)}"
 
     @classmethod
-    def _render_invocation_for_llm(cls, result: ToolInvocationResult) -> str:
+    def _render_invocation_for_llm(cls, result: ToolInvocationResult, *,
+                                   output_rules: OutputRulesPort = PYTHON_OUTPUT_RULES) -> str:
         base = str(result.llm_text or "")
-        return base + cls._rendered_guidance_tail(result)
+        return base + cls._rendered_guidance_tail(result, output_rules=output_rules)
 
     def execute_tool(
         self,
@@ -2257,7 +2282,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
             turn_id=turn_id,
             generation=captured,
         )
-        return self._canonical_result_from_invocation(call.name, getattr(call, "call_id", None), invocation)
+        return self._canonical_result_from_invocation(call.name, getattr(call, "call_id", None), invocation,
+            output_rules=captured.result_rules.output_rules)
 
     async def execute_tool_async(
         self,
@@ -2291,7 +2317,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
             turn_id=turn_id,
             generation=captured,
         )
-        return self._canonical_result_from_invocation(call.name, getattr(call, "call_id", None), invocation)
+        return self._canonical_result_from_invocation(call.name, getattr(call, "call_id", None), invocation,
+            output_rules=captured.result_rules.output_rules)
 
     def _invocation_meta(
         self,
@@ -2513,8 +2540,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         except Exception as exc:
             return self._capability_exception_result(call, exc)
 
-    @staticmethod
-    def tool_call_failed_result(call: ToolCallIR, exc: Exception) -> ToolExecutionResult:
+    def tool_call_failed_result(self, call: ToolCallIR, exc: Exception) -> ToolExecutionResult:
         """Execution owns the fallback when no provider result was delivered."""
         reason = exception_reason(exc)
         result = FailedResult(
@@ -2523,7 +2549,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
             effect=EffectOutcome.UNKNOWN, retry=RetryDirective.RECONCILE_FIRST,
             recovery_hint="Inspect the operation state before retrying; no result was received.",
         )
-        return ExecutionRuntime._canonical_result_from_invocation(call.name, call.call_id, result)
+        return self._canonical_result_from_invocation(call.name, call.call_id, result,
+            output_rules=self.registry_generation.result_rules.output_rules)
 
     @staticmethod
     def _capability_exception_result(call: CapabilityCall, exc: Exception) -> CapabilityResult:

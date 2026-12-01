@@ -68,6 +68,10 @@ accepts the actual executor-completion receipt.
 result policy (requiring `EXECUTION_RESULT_ENABLED=1`): typed effect,
 result-kind and failure-retry decisions, including both authored
 output-validation branches. It shares the Prompt IR Effect enum.
+`PAL_NATIVE_EXECUTION_OUTPUT_PILOT=1` adds
+`EXECUTION_OUTPUT_ENABLED=1` for code-point output geometry, exact
+delivery-span projection and immutable metadata selection. Snapshot
+file ownership is unchanged.
 See [Execution routing and lifecycle](../execution/README.md).
 
 Install the resulting platform-specific wheel into an isolated interpreter for

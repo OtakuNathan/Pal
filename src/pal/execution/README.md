@@ -86,6 +86,14 @@ Notes:
   Cached immutable receipts contain no handler output or operation
   identity. Handler text, error redaction, output delivery and L1
   publication remain existing effects.
+- `PAL_NATIVE_EXECUTION_OUTPUT_PILOT=1` additionally selects native
+  character-budget geometry and metadata field selection. Only
+  numeric Unicode code-point offsets and discrete facts cross Portal.
+  The exact rendered preview projects file proof fragments; truncated
+  delivery discards inherited/complete authority and malformed proof
+  is explicitly refused without losing the operation result.
+  Original text, snapshot I/O and lifetime, redaction and serialization
+  remain with their existing owners.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation
   cannot release the fence early, and cancelled queued handlers do not start

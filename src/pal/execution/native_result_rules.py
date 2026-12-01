@@ -4,6 +4,8 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Callable, Protocol, TypeAlias, cast
 
+from pal.execution.native_output_rules import native_output_rules
+from pal.execution.output_rules import OutputRulesPort, PYTHON_OUTPUT_RULES
 from pal.execution.result_rules import ResultFacts, ResultPlan, ResultRoute, ResultRuleCode, ResultRuleError
 from pal.execution.tool_facade import EffectKind, Idempotency, RetryPolicy, ToolExecutionSemantics
 from pal.shared.tool_protocol import EffectOutcome, RetryDirective
@@ -44,7 +46,9 @@ def _check(code: int) -> None:
 class NativeResultRules:
     """The cache contains only immutable semantic combinations, not per-call data."""
 
-    def __init__(self, constructor: Callable[[PolicyTuple], NativeResultPolicyBinding]) -> None:
+    def __init__(self, constructor: Callable[[PolicyTuple], NativeResultPolicyBinding],
+                 output_rules: OutputRulesPort = PYTHON_OUTPUT_RULES) -> None:
+        self.output_rules = output_rules
         @lru_cache(maxsize=128)
         def compile_policy(key: PolicyTuple) -> NativeResultPolicyBinding:
             policy = constructor(key)
@@ -85,7 +89,7 @@ class NativeResultRules:
             _RETRIES.index(facts.explicit_retry) if facts.explicit_retry is not None else None,
         ))
 
-def native_result_rules(module: object) -> NativeResultRules:
+def native_result_rules(module: object, *, output: bool = False) -> NativeResultRules:
     binding = cast(NativeResultModule, module)
     try:
         enabled = binding.EXECUTION_RESULT_ENABLED
@@ -94,4 +98,4 @@ def native_result_rules(module: object) -> NativeResultRules:
         raise RuntimeError("native result pilot requires a result-enabled native extension") from error
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native result pilot requires a result-enabled native extension")
-    return NativeResultRules(constructor)
+    return NativeResultRules(constructor, native_output_rules(module) if output else PYTHON_OUTPUT_RULES)

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Protocol
 
+from pal.execution.output_rules import OutputRulesPort, PYTHON_OUTPUT_RULES
 from pal.execution.tool_facade import EffectKind, ToolExecutionSemantics, derive_retry_directive
 from pal.shared.tool_protocol import EffectOutcome, RetryDirective
 
@@ -61,12 +62,16 @@ class ResultPlan:
 
 
 class ResultRulesPort(Protocol):
+    @property
+    def output_rules(self) -> OutputRulesPort: ...
     def prepare(self, semantics: ToolExecutionSemantics, requires_receipt: bool) -> None: ...
     def decide(self, semantics: ToolExecutionSemantics, requires_receipt: bool, facts: ResultFacts) -> ResultPlan: ...
 
 
 class PythonResultRules:
     """Portable rollback relation, never consulted by the selected native path."""
+
+    output_rules: OutputRulesPort = PYTHON_OUTPUT_RULES
 
     def prepare(self, semantics: ToolExecutionSemantics, requires_receipt: bool) -> None:
         # The portable semantics class already validates its contract.

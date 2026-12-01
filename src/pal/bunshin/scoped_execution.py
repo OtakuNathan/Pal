@@ -531,7 +531,8 @@ async def _execute_legacy_finding(runtime: "BunshinScopedExecutionRuntime", call
     execution = runtime._execution.runtime
     invocation = await execution.invoke_direct_tool_async(provider_call, allow_tools=True,
         budget=budget, turn_id=turn_id, generation=runtime._legacy_finding_generation)
-    return execution._canonical_result_from_invocation(alias, call.call_id, invocation)
+    return execution._canonical_result_from_invocation(alias, call.call_id, invocation,
+        output_rules=runtime._legacy_finding_generation.result_rules.output_rules)
 
 
 class _ExecutionOverlay:
@@ -673,9 +674,8 @@ class BunshinScopedExecutionRuntime:
     def lifecycle_gate(self):
         return self.base_runtime.lifecycle_gate
 
-    @staticmethod
-    def tool_call_failed_result(call: ToolCallIR, exc: Exception) -> ToolExecutionResult:
-        return ExecutionRuntime.tool_call_failed_result(call, exc)
+    def tool_call_failed_result(self, call: ToolCallIR, exc: Exception) -> ToolExecutionResult:
+        return self.base_runtime.tool_call_failed_result(call, exc)
 
     def __post_init__(self) -> None:
         lifetime_id = str(
