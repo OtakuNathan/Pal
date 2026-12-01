@@ -41,11 +41,12 @@ def _message_text(message: Any) -> str:
 
 
 def _user_message(message_id: str, text: str) -> Any:
-    """Canonical user L1 message in the production Prompt IR shape."""
+    """Canonical interjection in the production Prompt IR shape."""
     from pal.llm.ir import LLMMessageIR, TextPartIR
 
     return LLMMessageIR(
-        role="user", parts=(TextPartIR(text=text),), message_id=message_id
+        role="user", parts=(TextPartIR(text=text),), message_id=message_id,
+        semantic_kind="user_interjection",
     )
 
 

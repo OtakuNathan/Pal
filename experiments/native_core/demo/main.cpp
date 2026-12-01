@@ -2,6 +2,8 @@
 
 #include "demo_input.hpp"
 #include "incarnation.hpp"
+#include "observable_compare.hpp"
+#include <exception>
 
 #include <cstdio>
 #include <span>
@@ -31,6 +33,34 @@ int main(int argc, char** argv) {
     if (!arguments.empty() && arguments.front() == demo::kIncarnationCommand) {
         return demo::run_incarnation(
             std::span<std::string const>{arguments.data() + 1, arguments.size() - 1});
+    }
+
+    // Read-only comparison of an existing, completed private fixture run.
+    // The strict differential command and its verdict remain unchanged.
+    if (!arguments.empty() && arguments.front() == "observable") {
+        if (arguments.size() != 4) {
+            std::fprintf(stderr, "usage: pal-native-demo observable <script> <wire> <private-run-directory>\n");
+            return kUsageExit;
+        }
+        std::string error;
+        std::string const selection[] = {arguments[1] == "long_history" ? "measure" : "differential", arguments[1], arguments[2]};
+        auto input = demo::parse_arguments(selection, error);
+        if (!input) { std::fprintf(stderr, "%s\n", error.c_str()); return kUsageExit; }
+        try {
+            auto corpus = select_fixture(input->replay);
+            auto root = std::filesystem::absolute(arguments[3]).lexically_normal();
+            auto native = read_evidence(root / "native-evidence", corpus, EvidenceOrigin::native);
+            auto reference = read_evidence(root / "reference-evidence", corpus, EvidenceOrigin::reference);
+            auto result = demo::compare_observables(*native, *reference, corpus, root / "native-root", root / "reference-root");
+            std::printf("observable projection: %s\n", result.matched ? "MATCH" : "DIFFERENCE");
+            for (auto const& d: result.differences) std::printf("difference: %s\n", d.c_str());
+            std::printf("scope: L1 message content/state at admission, close and restore; provider requests; tool calls/results; reply acceptance/content; delivery receipts; closure outcomes\n");
+            std::printf("not compared: routing identity (reference lacks original handle), turn archival metadata, live stream timing/presentation, internal trace, and workloads outside this fixture\n");
+            return result.matched ? kMatchedExit : kDifferenceExit;
+        } catch (std::exception const& e) {
+            std::fprintf(stderr, "observable comparison unavailable: %s\n", e.what());
+            return kDifferenceExit;
+        }
     }
 
     std::string diagnostic;

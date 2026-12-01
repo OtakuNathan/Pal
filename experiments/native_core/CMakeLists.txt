@@ -37,6 +37,7 @@ set(PAL_NATIVE_PYTHON_EXECUTABLE "" CACHE FILEPATH
 add_library(pal_native_demo_core STATIC
     demo/demo_input.cpp
     demo/evidence_compare.cpp
+    demo/observable_compare.cpp
     demo/memory_metrics.cpp
     demo/report.cpp
     demo/run_plan.cpp
@@ -89,7 +90,7 @@ if(PAL_NATIVE_BUILD_APP)
     file(GLOB_RECURSE PAL_NATIVE_MODULE_SOURCES CONFIGURE_DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX
-        "/demo/(demo_input|evidence_compare|memory_metrics|report|run_plan|stale_receipts|supervisor|main)\\.cpp$")
+        "/demo/(demo_input|evidence_compare|observable_compare|memory_metrics|report|run_plan|stale_receipts|supervisor|main)\\.cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/live/")
 
     add_executable(pal-native-demo ${PAL_NATIVE_MODULE_SOURCES} demo/main.cpp)
@@ -163,7 +164,7 @@ if(PAL_NATIVE_BUILD_TESTS)
     endif()
     set(PAL_NATIVE_DEVELOPER_TEST_DIR
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer)
-    foreach(test IN ITEMS demo_input evidence_compare report run_plan supervisor memory_metrics stale_receipts)
+    foreach(test IN ITEMS demo_input evidence_compare observable_compare report run_plan supervisor memory_metrics stale_receipts)
         add_executable(native_${test}_test ${PAL_NATIVE_DEVELOPER_TEST_DIR}/${test}_test.cpp)
         target_include_directories(native_${test}_test PRIVATE ${PAL_NATIVE_DEVELOPER_TEST_DIR})
         target_link_libraries(native_${test}_test PRIVATE pal_native_demo_core)

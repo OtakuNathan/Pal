@@ -4,6 +4,46 @@ Status of the `pal-native-demo` driver as implemented in this module, and the ex
 checks that were actually run. No measurement below is extrapolated, and no scenario
 result is reported that was not executed in this worktree.
 
+## External behavior and Python dependency footprint follow-up
+
+The strict trace comparison is unchanged. The separate `observable` command
+uses the validated reader and compares the explicitly documented public
+projection; it is not a whole-runtime equivalence verdict. Re-reading the
+13 previously validated fixture pairs and rerunning `priority_and_barriers`
+after correcting the fixture's interjection semantic kind produced **8 matches,
+5 differences** on this projection. The original strict matrix remains
+13 DIFFERENCE. The five remaining projection differences are `stop_before_accept`
+(checkpoint), `stop_after_accept` (close extent), `revoked_tool` (tool/reply/history
+and termination), `outbox_rejection` (termination/history), and `transport_loss`
+(tool/history and termination). The old reference does not expose the actual
+original routing handle, archive metadata equivalence or live presentation timing;
+these are explicitly outside this projection. No resident business behavior was
+changed by the projection or by the fixture-only interjection correction.
+
+Local import PSS was measured using the integrated installed wheel's private
+CPython 3.13 interpreter and `/proc/self/smaps_rollup`. Each independent import
+started a new interpreter; shared dependencies mean these increments cannot be
+summed. No live provider requests were made.
+
+| Independent import | Increment in PSS |
+| --- | ---: |
+| `openai` | 36,870 KiB |
+| `anthropic` | 43,530 KiB |
+| `httpx` | 16,813 KiB |
+| `pal.llm.runtime` | 37,404 KiB |
+| `pal.memory` | 43,978 KiB |
+| `pal.runtime_app` | 63,333 KiB |
+
+A separate cumulative run measured `pal.runtime_app` at 68,996 KiB, neither
+provider SDK imported at that point; importing `openai` then `anthropic` added
+11,492 and 16,485 KiB respectively. Importing the native extension at the end
+added 1,158 KiB. `jieba.initialize()` in another already-imported jieba process
+added 55,868 KiB; production `compose_runtime` calls `warmup_jieba()` at startup.
+These import/initialization measurements establish plausible opportunities,
+not exact attribution of the fully composed 172 MiB resident or additive
+guaranteed savings. Removing the scheduler alone cannot remove the resident
+interpreter, provider stacks or initialized dictionary.
+
 ## Installed native resident and production smoke
 
 The actual bootstrap now supports `NativeCoreHost` in place of `PalCore`.

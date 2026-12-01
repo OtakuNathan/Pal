@@ -111,6 +111,28 @@ pal-native-demo-<pid>-<attempt>/
 Evidence is read only through `read_evidence` and compared record by record; the driver
 never parses private artifact filenames and never normalizes a difference away.
 
+For a separate **external-behavior projection**, read a completed private run:
+
+```sh
+pal-native-demo observable ordinary openai_completion <pal-native-demo-run-dir>
+```
+
+This command uses the same validated v1 readers, not a raw file parser. It compares
+L1 message content and state at admission, close and restore; provider request
+content and tools/replay/route configuration; tool calls and results; reply text and
+acceptance; delivery outcomes; and closure/checkpoint dispositions. It does not
+require equal internal effect counts, lease ordinals, round checkpoint counts or
+causal trace links. Generated request IDs, a message's own generated response-item
+namespace, and the explicitly generated private archive path have named comparison
+rules; other values are compared. Missing or incompatible evidence fails closed.
+
+The original `differential` verdict still checks strict raw evidence equality. An
+`observable projection: MATCH` is **only** a match for the selected projection:
+the legacy reference artifact does not identify the original routing handle, and
+turn archive metadata, live streaming/presentation timing and unexercised features
+remain outside this comparison. It does not waive native invariant checks or prove
+complete production parity.
+
 ## Deliberately on the Python side
 
 The standalone fixture executable is intentionally not the full host. Its
