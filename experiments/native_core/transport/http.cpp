@@ -1,10 +1,12 @@
 #include "pal_native/http.hpp"
 #include "sse.hpp"
+#include "upload_cursor.hpp"
 #include "curl_common.hpp"
 #include <curl/curl.h>
 #include <uv.h>
 #include <algorithm>
 #include <charconv>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -22,6 +24,7 @@ struct Pool::State : std::enable_shared_from_this<State> {
     struct Transfer {
         State& owner;
         Request request;
+        std::optional<detail::UploadCursor> upload;
         CURL* easy = nullptr;
         curl_slist* outgoing = nullptr;
         bool added = false, paused = false, received_head = false;
@@ -35,7 +38,9 @@ struct Pool::State : std::enable_shared_from_this<State> {
         std::string raw;
         detail::SseParser sse;
         Receiver* waiting = nullptr;
-        Transfer(State& o, Request r) : owner(o), request(std::move(r)), sse(request.max_event_bytes) {}
+        Transfer(State& o, Request r) : owner(o), request(std::move(r)), sse(request.max_event_bytes) {
+            if(request.chunk_body) { upload.emplace(std::move(*request.chunk_body)); request.chunk_body.reset(); }
+        }
         ~Transfer() { if(easy) curl_easy_cleanup(easy); curl_slist_free_all(outgoing); }
         SubmissionExtent extent() const noexcept { return received_head ? SubmissionExtent::headers_received : SubmissionExtent::unknown; }
     };
@@ -173,6 +178,18 @@ struct Pool::State : std::enable_shared_from_this<State> {
             return n;
         } catch(...) { t.callback_failure=FailureKind::internal; return CURL_WRITEFUNC_ERROR; }
     }
+    static size_t read_cb(char* ptr,size_t size,size_t count,void* data) noexcept {
+        auto& t=*static_cast<Transfer*>(data);
+        if(!t.upload || (size && count>std::numeric_limits<size_t>::max()/size)) return CURL_READFUNC_ABORT;
+        return t.upload->read({ptr,size*count});
+    }
+    static int seek_cb(void* data,curl_off_t offset,int origin) noexcept {
+        auto& t=*static_cast<Transfer*>(data);
+        // Source prefixes can already have been released. Do not silently
+        // resend a partially consumed upload if libcurl requests a rewind.
+        return t.upload && !t.upload->consumed() && origin==SEEK_SET && offset==0
+            ? CURL_SEEKFUNC_OK : CURL_SEEKFUNC_FAIL;
+    }
     bool configure(Transfer& t) {
         t.easy=curl_easy_init();
         if(!t.easy) return false;
@@ -197,6 +214,10 @@ struct Pool::State : std::enable_shared_from_this<State> {
         if(t.request.method=="HEAD" && !set(CURLOPT_NOBODY,1L)) return false;
         if(t.request.body && (!set(CURLOPT_POSTFIELDS,t.request.body->data()) ||
            !set(CURLOPT_POSTFIELDSIZE_LARGE,static_cast<curl_off_t>(t.request.body->size())))) return false;
+        if(t.upload && (!set(CURLOPT_POST,1L) ||
+            !set(CURLOPT_POSTFIELDSIZE_LARGE,static_cast<curl_off_t>(t.upload->size())) ||
+            !set(CURLOPT_READFUNCTION,read_cb) || !set(CURLOPT_READDATA,&t) ||
+            !set(CURLOPT_SEEKFUNCTION,seek_cb) || !set(CURLOPT_SEEKDATA,&t))) return false;
         return true;
     }
     Admission submit(Request r) noexcept {
@@ -205,10 +226,14 @@ struct Pool::State : std::enable_shared_from_this<State> {
         try {
             if(!token(r.method) || !valid_url(r.url) || !r.timeout_ms || !r.max_response_bytes || !r.max_event_bytes ||
                (r.body && r.body->size()>static_cast<std::size_t>(std::numeric_limits<curl_off_t>::max())) ||
+               (r.chunk_body && (r.body || same(r.method,"HEAD") ||
+                 std::any_of(r.headers.begin(),r.headers.end(),[](Header const& h) { return same(h.name,"Content-Length") || same(h.name,"Transfer-Encoding"); }))) ||
                !std::all_of(r.headers.begin(),r.headers.end(),[](Header const& h){return token(h.name)&&clean(h.value);}))
                 return Failure{FailureKind::invalid_request,SubmissionExtent::not_connected};
             r.max_event_bytes=std::min(r.max_event_bytes,r.max_response_bytes);
             auto t=std::make_unique<Transfer>(*this,std::move(r));
+            if(t->upload && t->upload->size()>static_cast<std::size_t>(std::numeric_limits<curl_off_t>::max()))
+                return Failure{FailureKind::invalid_request,SubmissionExtent::not_connected};
             if(!configure(*t)) return Failure{FailureKind::unavailable,SubmissionExtent::not_connected};
             const auto id=next_id++;
             auto [it,ok]=transfers.emplace(id,std::move(t));
@@ -217,9 +242,15 @@ struct Pool::State : std::enable_shared_from_this<State> {
             if(curl_multi_add_handle(multi,tr.easy)!=CURLM_OK) { (void)curl_multi_remove_handle(multi,tr.easy); transfers.erase(it); return Failure{FailureKind::unavailable,SubmissionExtent::not_connected}; }
             tr.added=true;
             return RequestId{id};
-        } catch(...) { return Failure{FailureKind::internal,SubmissionExtent::not_connected}; }
+        } catch(std::invalid_argument const&) { return Failure{FailureKind::invalid_request,SubmissionExtent::not_connected}; }
+          catch(...) { return Failure{FailureKind::internal,SubmissionExtent::not_connected}; }
     }
-    void detach(Transfer& t) noexcept { if(t.added) { (void)curl_multi_remove_handle(multi,t.easy); t.added=false; } }
+    void detach(Transfer& t) noexcept {
+        if(t.added) { (void)curl_multi_remove_handle(multi,t.easy); t.added=false; }
+        // The lower request cannot borrow any more source storage once the
+        // easy handle is detached. Unread refs are released on both paths.
+        t.upload.reset();
+    }
     void finish(Transfer& t,Observation result) noexcept {
         if(t.done) return;
         detach(t); t.done.emplace(std::move(result)); notify();
@@ -322,6 +353,9 @@ struct Pool::State : std::enable_shared_from_this<State> {
 
 Pool::Pool(uv_loop_t& loop,std::size_t capacity,std::optional<std::string> ca,ProxyPolicy proxy) : state_(std::make_shared<State>(loop,capacity,std::move(ca),proxy)) { state_->initialize(); }
 Pool::~Pool() { shutdown(); }
+UploadChunk Pool::seal_upload_chunk(std::string bytes) {
+    return UploadChunk(std::make_shared<const std::string>(std::move(bytes)));
+}
 Admission Pool::submit(Request r) noexcept { return state_->submit(std::move(r)); }
 NextAdmission Pool::next(RequestId id,Receiver& receiver) noexcept {
     auto& s=*state_;

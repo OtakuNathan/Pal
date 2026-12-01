@@ -57,8 +57,9 @@ Messages requires a valid message_stop following its closed blocks and finish
 evidence. These are deliberately bounded pilot rules, not a claim of parity
 with every compatibility provider.
 
-The observation variant adds a typed ItemCommitted receipt; module ABI 2
-rejects old semantic layouts before construction. Count and Compact remain
+The observation variant adds a typed ItemCommitted receipt (ABI 2).
+Module ABI 3 also includes the generic immutable upload source; old module
+layouts are rejected before construction. Count and Compact remain
 typed unsupported, as do tool and reasoning parts, advanced policies, opaque
 replay extensions and unimplemented model-specific behaviors. None silently
 falls back or becomes a weaker request. The production Python codecs remain

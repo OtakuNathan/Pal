@@ -163,7 +163,9 @@ The integration order and gates are:
    and declared seam/cache overlays are assembled. No full-payload
    serialize/decode/serialize round-trip. Expose a bounded byte-source cursor
    over immutable wire chunks to the generic libcurl upload path, rather
-   than concatenating all old bytes on each request. Track submit/consumed/
+   than concatenating all old bytes on each request. The generic fixed-length
+   chunk source and forward-only libcurl cursor are implemented; shape/history
+   projection has not adopted them yet. Track submit/consumed/
    reclaim extent separately following Portal's partial-send storage design;
    consuming bytes does not establish a provider submission/acceptance receipt.
    Keep libcurl the exclusive HTTPS/WSS socket/TLS owner. Portal's actual TCP

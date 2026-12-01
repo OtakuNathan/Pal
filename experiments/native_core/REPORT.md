@@ -846,3 +846,31 @@ replay, JSON fallback, errors, truncated streams, cancellation both before
 and after the semantic marker, and module replacement during an outstanding
 pull. Tests use loopback only. Unsupported provider capabilities remain
 explicit, and production model-policy parity is still a separate gate.
+
+### Immutable native upload cursor and final gate
+
+The native HTTP port now accepts a fixed-length sequence of resident-sealed
+immutable byte references as an alternative to the contiguous request body.
+The forward-only transfer cursor consumes at most the libcurl read buffer
+capacity and releases each transfer-local prefix reference independently of
+the history owner's pins. Cancellation detaches the easy handle and drops
+the unused suffix; consumed bytes do not prove provider acceptance. Rewind
+after consumption is refused. The generic port does not learn L/R or model
+semantics. Existing encoders still use their contiguous-body path; native
+history and projection must adopt this source before claiming savings.
+
+The final Release run passed 36 isolated native model/IR/HTTP tests. The
+final rebuilt UBSan run (halt-on-error) passed 43, including seven WebSocket
+port regressions. In particular the upload tests exercised exact binary
+content over HTTP and verified HTTPS, repeated references on a reused
+connection, empty bodies, validation before admission, and cancellation
+after the receiver obtained a prefix of a stalled large upload. Model
+module ABI 3 accounts for the new Request layout. The selected Python
+semantic/history/architecture suite passed 222 tests and 66 subtests;
+contract mypy passed 89 files, and formal inventory checks passed.
+The isolated Release and sanitized runs skipped 14 and 25 compatibility
+bridge/live fixtures respectively because those integration binaries were
+not selected for this tranche. Full project batches, full TLC and a fresh
+private wheel/live integration build were not run for this tranche. No
+external provider calls, sidecar changes, live endpoint selection or
+runtime activation occurred.

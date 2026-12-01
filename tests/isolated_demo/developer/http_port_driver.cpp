@@ -19,6 +19,35 @@ struct Consumer final : Receiver {
     unsigned status=0, events=0, activities=0, completed=0;
     std::string url;
     std::string bytes;
+    ChunkBody reusable;
+    ChunkBody upload_body() {
+        if(reusable.chunks.empty()) {
+            std::string block(1024*1024+17,'\0');
+            for(std::size_t i=0;i<block.size();++i) block[i]=static_cast<char>(i%251);
+            auto sealed=Pool::seal_upload_chunk(std::move(block));
+            reusable.chunks={Pool::seal_upload_chunk({}),Pool::seal_upload_chunk("prefix"),sealed,
+                             Pool::seal_upload_chunk({}),sealed,Pool::seal_upload_chunk("tail")};
+        }
+        return reusable;
+    }
+    Request request() {
+        Request r{"POST",url,{{"X-Arbitrary","one"},{"X-Arbitrary","two"}},std::string("\0\xff\x80",3),Framing::auto_sse};
+        if(mode.starts_with("upload")) {
+            r.body.reset();
+            if(mode=="upload_empty") r.chunk_body=ChunkBody{{Pool::seal_upload_chunk({})}};
+            else {
+                r.chunk_body=upload_body();
+                if(mode=="upload_cancel") {
+                    // Repeated pins, not 32 flat megabytes. The peer does
+                    // not read, forcing cancel while upload can be pending.
+                    auto chunk=reusable.chunks[2];
+                    r.chunk_body->chunks.assign(32,chunk);
+                    r.headers.push_back({"Expect",""});
+                }
+            }
+        }
+        return r;
+    }
     bool ended=false;
     uv_timer_t cancel_timer{};
     bool timer_open=false;
@@ -57,7 +86,7 @@ struct Consumer final : Receiver {
             ++events;
         } else if(std::holds_alternative<Activity>(o)) ++activities;
         else if(std::holds_alternative<End>(o)) {
-            check(mode!="cancel" && mode!="untrusted" && mode!="limit" && mode!="timeout");
+            check(mode!="cancel" && mode!="upload_cancel" && mode!="untrusted" && mode!="limit" && mode!="timeout");
             check(status==(mode=="error"?418u:200u));
             if(mode=="echo" || mode=="error" || mode=="tls" || mode=="reuse") check(bytes==std::string("\0\xff\x80",3));
             if(mode=="large") {
@@ -65,15 +94,24 @@ struct Consumer final : Receiver {
                 for(std::size_t i=0;i<bytes.size();++i) check(bytes[i]==static_cast<char>('0'+i%10));
             }
             if(mode=="sse") check(events==2);
-            if(mode=="reuse" && ++completed==1) {
+            if(mode=="upload_empty") check(bytes.empty());
+            if(mode=="upload"||mode=="upload_reuse") {
+                std::size_t offset=0;
+                for(auto const& chunk:reusable.chunks) {
+                    check(std::string_view(bytes).substr(offset,chunk.bytes().size())==chunk.bytes());
+                    offset+=chunk.bytes().size();
+                }
+                check(bytes.size()==offset);
+            }
+            if((mode=="reuse"||mode=="upload_reuse") && ++completed==1) {
                 bytes.clear(); status=0;
-                auto a=pool.submit(Request{"POST",url,{{"X-Arbitrary","one"},{"X-Arbitrary","two"}},std::string("\0\xff\x80",3)});
+                auto a=pool.submit(request());
                 check(std::holds_alternative<RequestId>(a));
                 id=std::get<RequestId>(a); pull(); return;
             }
             stop(); return;
         } else if(std::holds_alternative<Cancelled>(o)) {
-            check(mode=="cancel"); stop(); return;
+            check(mode=="cancel"||mode=="upload_cancel"); stop(); return;
         } else if(auto* f=std::get_if<Failure>(&o)) {
             std::cerr<<"failure "<<static_cast<int>(f->kind)<<" code "<<f->transport_code<<" status "<<status<<"\n";
             check((mode=="limit" && f->kind==FailureKind::limit) || (mode=="untrusted" && status==0) || (mode=="timeout" && f->kind==FailureKind::timeout));
@@ -92,7 +130,18 @@ int main(int argc,char** argv) {
         Consumer c(pool,ff,argv[2]);
         c.url=argv[1];
         ff.dispatch(flux_foundry::uv_executor::task_t([&]() noexcept {
-            Request r{"POST",argv[1],{{"X-Arbitrary","one"},{"X-Arbitrary","two"}},std::string("\0\xff\x80",3),Framing::auto_sse};
+            Request r=c.request();
+            if(c.mode=="upload") {
+                auto expect_invalid=[&](Request candidate) {
+                    auto refused=pool.submit(std::move(candidate));
+                    auto* f=std::get_if<Failure>(&refused);
+                    check(f&&f->kind==FailureKind::invalid_request&&f->extent==SubmissionExtent::not_connected);
+                };
+                auto both=r; both.body="flat"; expect_invalid(std::move(both));
+                auto unsealed=r; unsealed.chunk_body->chunks.push_back({}); expect_invalid(std::move(unsealed));
+                auto framing=r; framing.headers.push_back({"Content-Length","1"}); expect_invalid(std::move(framing));
+                auto head=r; head.method="HEAD"; expect_invalid(std::move(head));
+            }
             r.timeout_ms=c.mode=="timeout"?100:3000;
             if(c.mode=="limit") r.max_response_bytes=1;
             auto a=pool.submit(std::move(r));
@@ -100,12 +149,12 @@ int main(int argc,char** argv) {
             c.id=std::get<RequestId>(a);
             c.pull();
             check(pool.next(c.id,c)==NextAdmission::busy);
-            if(c.mode!="reuse") {
+            if(c.mode!="reuse"&&c.mode!="upload_reuse") {
                 pool.retire();
                 Request refused{"GET",argv[1],{},{}};
                 check(std::holds_alternative<Failure>(pool.submit(std::move(refused))));
             }
-            if(c.mode=="cancel") {
+            if(c.mode=="cancel"||c.mode=="upload_cancel") {
                 check(uv_timer_init(&loop,&c.cancel_timer)==0);
                 c.timer_open=true; c.cancel_timer.data=&c;
                 check(uv_timer_start(&c.cancel_timer,[](uv_timer_t* timer) noexcept {

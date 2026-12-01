@@ -25,11 +25,18 @@ def handler():
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         seen = []
+        upload_prefix = []
 
         def log_message(self, *_args):
             pass
 
         def do_POST(self):
+            if self.path == "/upload_cancel":
+                # Keep the receiver stalled until the FF cancel has joined.
+                self.upload_prefix.append(self.rfile.read(1024))
+                release.wait(3)
+                self.close_connection = True
+                return
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             self.seen.append(self.client_address)
             if self.path not in {"/chat/completions", "/responses", "/v1/messages", "/interactions"}:
@@ -90,11 +97,13 @@ def run(driver, handler, mode, *, tls=None, ca=None, path=None):
         thread.join(2)
 
 
-@pytest.mark.parametrize("mode", ["echo", "error", "sse", "cancel", "limit", "reuse", "large", "timeout"])
+@pytest.mark.parametrize("mode", ["echo", "error", "sse", "cancel", "limit", "reuse", "large", "timeout", "upload", "upload_empty", "upload_reuse", "upload_cancel"])
 def test_loopback(driver, handler, mode):
     run(driver, handler, mode)
-    if mode == "reuse":
+    if mode in {"reuse", "upload_reuse"}:
         assert len(handler.seen) == 2 and handler.seen[0] == handler.seen[1]
+    if mode == "upload_cancel":
+        assert handler.upload_prefix == [bytes(i % 251 for i in range(1024))]
 
 
 def test_verified_https(driver, handler, tmp_path):
@@ -109,6 +118,7 @@ def test_verified_https(driver, handler, tmp_path):
     tls.load_cert_chain(cert, key)
     run(driver, handler, "untrusted", tls=tls)
     run(driver, handler, "tls", tls=tls, ca=cert)
+    run(driver, handler, "upload", tls=tls, ca=cert)
 
 
 @pytest.mark.parametrize("mode,path", [("ordinary", "echo"), ("shutdown", "cancel")])

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pal_native/upload.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -30,6 +31,9 @@ struct Request {
     std::uint32_t timeout_ms = 30'000;
     std::size_t max_response_bytes = 64 * 1024 * 1024;
     std::size_t max_event_bytes = 8 * 1024 * 1024;
+    // Optional fixed-length immutable source, mutually exclusive with body.
+    // Only transfer-owned refs are reclaimed as libcurl consumes bytes.
+    std::optional<ChunkBody> chunk_body=std::nullopt;
 };
 struct Head { unsigned status; std::vector<Header> headers; ReceivedFraming framing; };
 struct Chunk { std::string bytes; };
@@ -67,6 +71,7 @@ public:
     ~Pool();
     Pool(Pool const&) = delete;
     Pool& operator=(Pool const&) = delete;
+    static UploadChunk seal_upload_chunk(std::string bytes);
     Admission submit(Request) noexcept;
     NextAdmission next(RequestId, Receiver&) noexcept;
     bool cancel(RequestId) noexcept;

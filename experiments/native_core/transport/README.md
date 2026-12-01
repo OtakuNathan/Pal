@@ -27,6 +27,30 @@ A bounded raw chunk and incremental SSE parse provide backpressure without
 collecting the entire stream. A malformed UTF-8 SSE line produces a transport
 protocol error. An unfinished final SSE event is not dispatched.
 
+## Immutable fixed-length upload source
+
+The native Request can carry either its original contiguous body or a
+`ChunkBody` containing resident-sealed immutable byte references. No caller
+can manufacture an external image's shared-pointer deleter for these refs:
+use `Pool::seal_upload_chunk` in the storage/transport owner. The transfer
+takes its own pins and owns the checked length and forward-only read cursor.
+libcurl's read callback copies no more than its offered buffer; the cursor
+releases only consumed transfer refs. Repeated history-owned chunks remain
+valid for later requests. Early cancellation or physical completion detaches
+the easy handle and discards unread refs. Upload length overflow, unsealed
+chunks, simultaneous flat/chunk bodies and caller-supplied conflicting HTTP
+framing headers fail before admission. Rewind after consumption is refused
+rather than silently replayed.
+
+This is generic byte IO, with no model, cache, or history policy. Consumed
+means copied into libcurl, not sent to the peer or accepted by a provider;
+submission extent and joined terminal observations retain their existing
+meaning. TLS and socket ownership stay exclusively with libcurl/OpenSSL.
+Existing Python bridges and shape encoders still supply contiguous bodies.
+Native L/R projection will supply reused sealed chunks, including explicitly
+assembled seam overlays, in a subsequent slice. This primitive does not
+implement L/R installation or claim whole-prompt memory/CPU savings.
+
 ## Build
 
 Supply the existing pinned FF/Jacquard/Portal source roots. This opt-in target
