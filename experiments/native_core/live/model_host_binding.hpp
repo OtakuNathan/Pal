@@ -37,6 +37,18 @@ public:
     Unlock unlock;
     return lane_->generate(std::move(value));
   }
+  auto begin_poll(::pal::native_v1::model::HostNumber number) noexcept {
+    Unlock unlock;
+    return lane_->begin_poll(number);
+  }
+  auto take_poll(::pal::native_v1::model::PollKey value) noexcept {
+    Unlock unlock;
+    return lane_->take_poll(value);
+  }
+  auto close_poll(::pal::native_v1::model::HostNumber number) noexcept {
+    Unlock unlock;
+    return lane_->close_poll(number);
+  }
   auto next(::pal::native_v1::model::HostNumber value) noexcept {
     Unlock unlock;
     return lane_->next(value);

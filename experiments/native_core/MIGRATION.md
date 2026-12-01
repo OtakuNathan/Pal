@@ -232,7 +232,12 @@ The integration order and gates are:
    runtime loopback turn forbids the legacy frame and decoder paths.
    The old request compiler supplies a temporary semantic-wire proof:
    differing native encodings refuse before submission. This is not yet
-   elimination of Python request projection or its worker bridge. Full
+   elimination of Python request projection. The generation stream now
+   drives the same attempt rules directly on the caller event loop, through
+   immutable per-stream pull mode and FF one-credit SPSC receipts, without
+   an asyncio.to_thread iterator worker or an unbounded Python event queue.
+   Repeated cancellation waits for exact native receipt settlement and
+   abandoned consumers are disposed only after the producer joins. Full
    converter coverage, direct native L/R request ownership, auxiliary
    operations and provider-specific policy remain gates.
 4. **L/R and projection:** the isolated native effective-request handoff

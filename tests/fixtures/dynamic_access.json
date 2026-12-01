@@ -1579,7 +1579,7 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/llm/runtime.py:LLMRuntime._recover_length:getattr(self.config, 'llm_max_output_recovery_attempts', 3)": {
+  "src/pal/llm/runtime.py:LLMRuntime._recover_length_program:getattr(self.config, 'llm_max_output_recovery_attempts', 3)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },

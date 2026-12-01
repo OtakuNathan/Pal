@@ -22,15 +22,18 @@ Refuse ==
   /\ state="Prepared" /\ Next /\ event'="Refuse"
   /\ UNCHANGED <<requested,current,selected,wire>>
 Pull ==
-  /\ state="Open" /\ wire'=selected
-  /\ UNCHANGED <<state,event,requested,current,selected>>
+  /\ state="Open" /\ Next /\ event'="BeginPull" /\ wire'=selected
+  /\ UNCHANGED <<requested,current,selected>>
+PullJoined ==
+  /\ state="Pulling" /\ Next /\ event'="PullJoined"
+  /\ UNCHANGED <<requested,current,selected,wire>>
 BeginClose ==
   /\ state="Open" /\ Next /\ event'="BeginClose"
   /\ UNCHANGED <<requested,current,selected,wire>>
 Join ==
   /\ state="Closing" /\ Next /\ event'="Join"
   /\ UNCHANGED <<requested,current,selected,wire>>
-SafetyNext == Select \/ Reload \/ Publish \/ Refuse \/ Pull \/ BeginClose \/ Join
+SafetyNext == Select \/ Reload \/ Publish \/ Refuse \/ Pull \/ PullJoined \/ BeginClose \/ Join
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 ExactSelect == selected=0 \/ selected=requested
 ExactWire == wire=0 \/ wire=requested

@@ -9,8 +9,8 @@ import logging
 import random
 import sqlite3
 import time
-from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping
+from contextlib import aclosing, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -29,6 +29,9 @@ from pal.llm.contracts import (
 )
 from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
+from pal.llm.endpoint import ShapeEndpointInvoker
+from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
+from pal.llm.native_model_service import FailureKind, NativeModelError, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -1286,7 +1289,8 @@ class LLMRuntime:
         projection_attempt_id: str = "",
         generation_plan: "LLMPreparedPlan | None" = None,
         on_submitted: Callable[[RequestSubmission], None] | None = None,
-    ) -> Iterator[LLMResponseUpdate]:
+        poll_native: bool = False,
+    ) -> Iterator[NativeProgramItem]:
         self.last_request = request
         # F2: per-generation receipt; cleared so late readers cannot see a
         # previous round's receipt.
@@ -1364,36 +1368,45 @@ class LLMRuntime:
                             invoke_kwargs["submission_sink"] = on_submitted
                         if attempt_projection is not None:
                             invoke_kwargs["projection"] = attempt_projection
-                    for update in self._invoker().invoke_updates(
-                        endpoint,
-                        effective,
-                        **invoke_kwargs,
-                    ):
-                        last_update = update
-                        # A provider error envelope may contain text updates
-                        # before its terminal state. Keep that payload private;
-                        # only the owner-rendered failure below may be delivered.
-                        if (update.response.finish_reason == LLMFinishReason.ERROR
-                                or update.response.message.metadata.get("provider_error")):
-                            continue
-                        semantic_seen = semantic_seen or (
-                            update.delta_kind != LLMResponseDeltaKind.STATE
-                            and bool(update.response.message.parts)
-                        )
-                        if (
-                            update.delta_kind == LLMResponseDeltaKind.STATE
-                            and update.response.finish_reason
-                            == LLMFinishReason.LENGTH
-                        ):
-                            continue
-                        yield update
+                    invoker = self._invoker()
+                    if poll_native:
+                        if not isinstance(invoker, ShapeEndpointInvoker):
+                            raise RuntimeError("native stream program lost its invoker")
+                        updates = invoker.native_update_program(endpoint, effective, **invoke_kwargs)
+                    else:
+                        updates = invoker.invoke_updates(endpoint, effective, **invoke_kwargs)
+                    try:
+                        for update in updates:
+                            if isinstance(update, NativePull):
+                                yield update
+                                continue
+                            last_update = update
+                            # A provider error envelope may contain text updates
+                            # before its terminal state. Keep that payload private;
+                            # only the owner-rendered failure below may be delivered.
+                            if (update.response.finish_reason == LLMFinishReason.ERROR
+                                    or update.response.message.metadata.get("provider_error")):
+                                continue
+                            semantic_seen = semantic_seen or (
+                                update.delta_kind != LLMResponseDeltaKind.STATE
+                                and bool(update.response.message.parts)
+                            )
+                            if (
+                                update.delta_kind == LLMResponseDeltaKind.STATE
+                                and update.response.finish_reason
+                                == LLMFinishReason.LENGTH
+                            ):
+                                continue
+                            yield update
+                    finally:
+                        if poll_native:
+                            updates.close()
                     completed = last_update.response if last_update is not None else _text_response("", LLMFinishReason.ERROR)
                     if completed.finish_reason == LLMFinishReason.LENGTH:
-                        recovered = self._recover_length(
-                            endpoint,
-                            effective,
-                            completed,
-                            allow_discarded_retry=False,
+                        recovered = yield from self._recover_length_program(
+                            endpoint, effective, completed,
+                            allow_discarded_retry=False, poll_native=poll_native,
+                            stream_control=stream_control,
                         )
                         if recovered.finish_reason == LLMFinishReason.ERROR:
                             raise _accounted_response_error(endpoint, recovered)
@@ -1446,7 +1459,7 @@ class LLMRuntime:
                             projection_binding=projection_binding,
                             projection_attempt_id=projection_attempt_id,
                             generation_plan=None,
-                            on_submitted=on_submitted,
+                            on_submitted=on_submitted, poll_native=poll_native,
                         )
                         return
                     last_error = exc
@@ -1462,7 +1475,7 @@ class LLMRuntime:
                     last_error = exc
                     failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(exc)})
                     error_kind = self._record_failure(endpoint, exc, attempt)
-                    provider_started = semantic_seen or bool(
+                    provider_started = semantic_seen or error_kind == "provider_started" or bool(
                         stream_control is not None
                         and stream_control.provider_started
                     )
@@ -1496,7 +1509,10 @@ class LLMRuntime:
                         _retryable_error_kind(error_kind)
                         and attempt + 1 < attempt_limit
                     ):
-                        time.sleep(_retry_delay(attempt + 1))
+                        if poll_native:
+                            yield NativeDelay(_retry_delay(attempt + 1))
+                        else:
+                            time.sleep(_retry_delay(attempt + 1))
                         continue
                     self._emit(
                         "llm_endpoint_exhausted",
@@ -1515,6 +1531,104 @@ class LLMRuntime:
         ).response
         yield LLMResponseUpdate(response, delta_kind=LLMResponseDeltaKind.STATE)
 
+    async def _generate_native(
+        self, request: LLMRequestIR, *,
+        projection: "EncodedRequest | None", projection_binding: "EndpointBinding | None",
+        projection_attempt_id: str, generation_plan: "LLMPreparedPlan | None",
+        on_submitted: Callable[[RequestSubmission], None] | None,
+        on_event: Callable[[dict[str, Any]], None] | None,
+    ) -> AsyncGenerator[LLMResponseUpdate, None]:
+        """Drive the existing attempt rules on the owner loop.
+
+        Only typed pull effects cross into FF. There is one receipt credit
+        per stream, no worker queue and no callback from C++ into Python.
+        """
+        loop = asyncio.get_running_loop()
+        control = LLMStreamControl()
+        wall_timeout = self._stream_wall_timeout_seconds(request)
+        deadline = loop.time() + wall_timeout
+        facts: dict[str, Any] = {}
+        events: list[RequestSubmission | LLMProgressEvent] = []
+        program = self._iter_stream_updates(
+            request, stream_control=control, projection=projection,
+            projection_binding=projection_binding, projection_attempt_id=projection_attempt_id,
+            generation_plan=generation_plan,
+            on_submitted=events.append if on_submitted is not None else None,
+            poll_native=True,
+        )
+        terminal: LLMResponseUpdate | None = None
+        last_update: LLMResponseUpdate | None = None
+        timed_out = False
+
+        def in_context(operation):
+            event_token = _CALL_EVENT_SINK.set(
+                (lambda event: events.append(LLMProgressEvent(event))) if on_event is not None else None
+            )
+            facts_token = _CALL_FACTS.set(facts)
+            try:
+                return operation()
+            finally:
+                _CALL_FACTS.reset(facts_token)
+                _CALL_EVENT_SINK.reset(event_token)
+
+        def deliver_events():
+            batch = tuple(events)
+            events.clear()
+            for item in batch:
+                if isinstance(item, RequestSubmission):
+                    if on_submitted is not None:
+                        on_submitted(item)
+                elif on_event is not None:
+                    on_event(item.payload)
+
+        try:
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                try:
+                    item = in_context(lambda: next(program))
+                except StopIteration:
+                    deliver_events()
+                    if terminal is not None:
+                        result = terminal.completion or LLMGenerationResult(response=terminal.response, **facts)
+                        yield replace(terminal, completion=result)
+                    return
+                deliver_events()
+                if isinstance(item, (NativePull, NativeDelay)):
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+                    try:
+                        async with asyncio.timeout(remaining):
+                            await item.execute()
+                    except asyncio.TimeoutError:
+                        # The effect has already cancelled and joined its
+                        # exact native receipt before the timeout scope returns.
+                        timed_out = True
+                        break
+                    continue
+                if terminal is not None:
+                    last_update = terminal
+                    yield terminal
+                if item.delta_kind == LLMResponseDeltaKind.STATE:
+                    terminal = item
+                else:
+                    terminal = None
+                    last_update = item
+                    yield item
+        finally:
+            control.cancel("wall_timeout" if timed_out else "consumer_closed")
+            in_context(program.close)
+        if timed_out:
+            error = TimeoutError(f"LLM stream exceeded the {wall_timeout:g}s wall-clock limit")
+            response = (_response_with_failure(last_update.response, error,
+                partial_output_chars=len(last_update.response.text)) if last_update is not None
+                else _failure_result(_public_failure_text(error), exc=error).response)
+            yield LLMResponseUpdate(response, delta_kind=LLMResponseDeltaKind.STATE)
+
     async def generate(
         self, request: LLMRequestIR, *,
         projection: "EncodedRequest | None" = None,
@@ -1524,6 +1638,15 @@ class LLMRuntime:
         on_submitted: Callable[[RequestSubmission], None] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> AsyncGenerator[LLMResponseUpdate, None]:
+        if isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_host is not None:
+            async with aclosing(self._generate_native(
+                request, projection=projection, projection_binding=projection_binding,
+                projection_attempt_id=projection_attempt_id, generation_plan=generation_plan,
+                on_submitted=on_submitted, on_event=on_event,
+            )) as updates:
+                async for item in updates:
+                    yield item
+            return
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[object] = asyncio.Queue()
         done = object()
@@ -2094,6 +2217,23 @@ class LLMRuntime:
         *,
         allow_discarded_retry: bool = True,
     ) -> LLMResponseIR:
+        program = self._recover_length_program(
+            endpoint, request, first, allow_discarded_retry=allow_discarded_retry,
+            poll_native=False,
+        )
+        try:
+            next(program)
+        except StopIteration as settled:
+            return settled.value
+        finally:
+            program.close()
+        raise RuntimeError("synchronous recovery produced a native async effect")
+
+    def _recover_length_program(
+        self, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
+        allow_discarded_retry: bool, poll_native: bool,
+        stream_control: LLMStreamControl | None = None,
+    ) -> Generator[NativePull, None, LLMResponseIR]:
         if first.finish_reason != LLMFinishReason.LENGTH:
             return first
         # A provider item boundary is a durable semantic commit.  Do not ask
@@ -2144,12 +2284,19 @@ class LLMRuntime:
                 )
                 discarded = (first,)
                 current_request = escalated
-                current, _ = self._invoker().invoke(
-                    endpoint,
-                    current_request,
-                    stream=False,
-                    timeout_seconds=self._timeout_seconds(current_request),
-                )
+                if poll_native:
+                    invoker = self._invoker()
+                    if not isinstance(invoker, ShapeEndpointInvoker):
+                        raise RuntimeError("native recovery lost its invoker")
+                    current = yield from invoker.native_response_program(
+                        endpoint, current_request, timeout_seconds=self._timeout_seconds(current_request),
+                        stream_control=stream_control,
+                    )
+                else:
+                    current, _ = self._invoker().invoke(
+                        endpoint, current_request, stream=False,
+                        timeout_seconds=self._timeout_seconds(current_request),
+                    )
                 if has_committed_tool_calls(current):
                     return merge_responses([current], discarded=discarded)
                 if current.finish_reason != LLMFinishReason.LENGTH:
@@ -2181,12 +2328,19 @@ class LLMRuntime:
                 max_output_tokens=settings.upper_limit,
             )
             current_request = candidate
-            current, _ = self._invoker().invoke(
-                endpoint,
-                current_request,
-                stream=False,
-                timeout_seconds=self._timeout_seconds(current_request),
-            )
+            if poll_native:
+                invoker = self._invoker()
+                if not isinstance(invoker, ShapeEndpointInvoker):
+                    raise RuntimeError("native recovery lost its invoker")
+                current = yield from invoker.native_response_program(
+                    endpoint, current_request, timeout_seconds=self._timeout_seconds(current_request),
+                    stream_control=stream_control,
+                )
+            else:
+                current, _ = self._invoker().invoke(
+                    endpoint, current_request, stream=False,
+                    timeout_seconds=self._timeout_seconds(current_request),
+                )
             if has_committed_tool_calls(current):
                 return merge_responses(
                     [*responses, current],
@@ -2433,6 +2587,19 @@ def _classify_retry_error(exc: Exception) -> str:
         return "endpoint_spec_stale"
     if isinstance(exc, LLMProviderStartedError):
         return "provider_started"
+    if isinstance(exc, NativePollError):
+        return "provider_started"  # receipt bridge cannot prove an absent physical send
+    if isinstance(exc, NativeModelMountError):
+        return "local_state"
+    if isinstance(exc, NativeModelError):
+        if exc.failure.extent != SubmissionExtent.NOT_SUBMITTED:
+            return "provider_started"
+        if exc.failure.kind in {FailureKind.INVALID_REQUEST, FailureKind.UNSUPPORTED}:
+            return "request"
+        if exc.failure.kind == FailureKind.TRANSPORT:
+            return "connection"
+        return "local_state"
+
     if isinstance(exc, LLMCredentialUnavailableError):
         return "credential"
     if isinstance(exc, LLMRequestPreparationError):

@@ -74,8 +74,8 @@ from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 def test_portal_native_model_host_owns_generation_and_submission(native_module):
     from dataclasses import replace
     from pal.llm.native_model_service import (
-        NativeActivity, NativeCancelled, NativeComplete, NativeEndpointConfig, NativeModelError,
-        NativeModelHost, NativeModelMountError, FailureKind, RegistryCode,
+        NativeActivity, NativeCancelled, NativeComplete, NativeEndpointConfig, NativeFailure, NativeModelError,
+        NativeModelHost, NativeModelMountError, NativePollError, PollCode, FailureKind, RegistryCode,
     )
 
     if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
@@ -142,6 +142,37 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
                                timeout_ms=3000, config=atomic_b)
             atomic_streams = [a.result().stream_id, b.result().stream_id]
         assert not seen
+        polled = host.generate("endpoint", request(), "poll", stream=False, timeout_ms=3000,
+                               config=replace(config, base_url=base + "/poll/v1"), poll=True)
+        assert polled.poll_fd is not None
+        assert isinstance(host.next(polled.stream_id), NativeFailure)
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with pytest.raises(NativePollError) as wrong_owner:
+                workers.submit(host.begin_poll, polled.stream_id).result()
+        assert wrong_owner.value.code is PollCode.WRONG_OWNER
+        import select
+        for _ in range(100):
+            ticket = host.begin_poll(polled.stream_id)
+            with pytest.raises(NativePollError) as busy:
+                host.begin_poll(polled.stream_id)
+            assert busy.value.code is PollCode.BUSY
+            with pytest.raises(NativePollError):
+                host.close_poll(polled.stream_id)
+            assert host.take_poll(polled.stream_id, ticket + 1)[1].code is PollCode.STALE
+            assert select.select([polled.poll_fd], [], [], 3)[0]
+            observed, error = host.take_poll(polled.stream_id, ticket)
+            assert error is None and observed is not None
+            assert host.take_poll(polled.stream_id, ticket)[1].code is PollCode.STALE
+            if isinstance(observed, NativeComplete):
+                assert observed.response.text == "native poll"
+                break
+        else:
+            raise AssertionError("polled native stream did not complete")
+        host.close_poll(polled.stream_id)
+        host.close_stream(polled.stream_id)
+        with pytest.raises(NativePollError) as missing:
+            host.begin_poll(polled.stream_id)
+        assert missing.value.code is PollCode.MISSING
         assert not host.shutdown()  # close new admissions, retain existing handles
         with pytest.raises(NativeModelError) as closed:
             host.generate("endpoint", request(), "late", stream=False, timeout_ms=3000)
@@ -163,7 +194,7 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
         assert [finish(old).text, finish(new).text] == ["native old", "native new"]
         assert [finish(number).text for number in atomic_streams] == ["native atomic-a", "native atomic-b"]
         assert [(path.split("/")[1], header) for path, _, header in seen] == [
-            ("old", "one"), ("new", "one"), ("atomic-a", "a"), ("atomic-b", "b"),
+            ("poll", "one"), ("old", "one"), ("new", "one"), ("atomic-a", "a"), ("atomic-b", "b"),
         ]
         assert host.shutdown()
         with pytest.raises(NativeModelMountError) as retired:
@@ -171,6 +202,216 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
         assert retired.value.code is RegistryCode.CLOSED
     finally:
         host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize("mode", ["cancel", "wall_timeout"])
+def test_native_runtime_poll_cancellation_joins_receipt(native_module, tmp_path, monkeypatch, mode):
+    import asyncio
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from pal.llm import EndpointResolver, LLMRuntime
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import LLMFinishReason
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_llm_runtime_ir import _Settings, _endpoint, _request
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    entered = threading.Event()
+    release = threading.Event()
+    requests: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            entered.set()
+            release.wait(5)
+            # Delayed head forces the first native pull to own a live receipt.
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    endpoint = _endpoint()
+    endpoint.context_window = 200000
+    endpoint.base_url = f"http://127.0.0.1:{server.server_port}/v1"
+    endpoint.default_thinking_level = "off"
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=lambda _: "local-test"),
+        native_model_host=host,
+    )
+    runtime = LLMRuntime(endpoint_resolver=EndpointResolver(endpoints=(endpoint,)),
+                         settings_repository=_Settings(), endpoint_invoker=invoker,
+                         config=SimpleNamespace(runtime_root=tmp_path, llm_endpoint_retry_attempts=1,
+                                                llm_stream_wall_timeout_seconds=1 if mode == "wall_timeout" else 10,
+                                                llm_request_timeout_seconds=20))
+
+    def forbid_sync(*args, **kwargs):
+        pytest.fail("native owner loop used a synchronous model pull")
+
+    monkeypatch.setattr(NativeModelHost, "next", forbid_sync)
+
+    async def run():
+        updates = []
+
+        async def consume():
+            async for update in runtime.generate(_request()):
+                updates.append(update)
+
+        task = asyncio.create_task(consume())
+        async with asyncio.timeout(4):
+            while not entered.is_set():
+                if task.done():
+                    task.result()
+                    pytest.fail(f"native request did not reach local provider: {updates!r}")
+                await asyncio.sleep(.01)
+            if mode == "cancel":
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                await task
+                assert updates[-1].response.finish_reason == LLMFinishReason.ERROR
+                assert "wall-clock" in updates[-1].response.text
+        assert not runtime._detached_stream_tasks
+        assert host.shutdown(), "native stream or generation escaped cancellation settlement"
+        assert len(requests) == 1
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+        runtime.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_abandoned_native_poll_joins_before_image_retirement(native_module, capfd):
+    import gc
+    from pal.llm.native_model_service import NativeEndpointConfig, NativeModelHost
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    entered = threading.Event()
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            entered.set()
+            release.wait(5)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host = NativeModelHost(native_module)
+        config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                      "openai_completion", "abandon", direct=True)
+        opened = host.generate("endpoint", request(), "abandon", stream=False, timeout_ms=10000,
+                               config=config, poll=True)
+        assert opened.poll_fd is not None
+        host.begin_poll(opened.stream_id)
+        assert entered.wait(2)
+        assert not host.shutdown()
+        # Lost consumer can only destroy its poll credit after the FF
+        # producer and exact lower callback have joined.
+        del host
+        gc.collect()
+        with pytest.raises(OSError):
+            os.fstat(opened.poll_fd)
+        diagnostic = capfd.readouterr().err
+        assert "abandoned poll receipt after producer join" in diagnostic
+        assert "quarantined" not in diagnostic and "missing abandoned" not in diagnostic
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_native_poll_http_refusal_retries_without_false_submission(native_module, tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from pal.llm import EndpointResolver, LLMRuntime
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_llm_runtime_ir import _Settings, _endpoint, _request
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if len(requests) == 1:
+                status, payload = 503, {"error": {"message": "temporarily unavailable", "type": "server_error"}}
+            else:
+                status, payload = 200, {"id": "ok", "model": "test-model", "choices": [{
+                    "index": 0, "message": {"role": "assistant", "content": "recovered"}, "finish_reason": "stop"}]}
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    endpoint = _endpoint()
+    endpoint.context_window = 200000
+    endpoint.base_url = f"http://127.0.0.1:{server.server_port}/v1"
+    endpoint.default_thinking_level = "off"
+    endpoint.supports_streaming = False
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=lambda _: "local-test"), native_model_host=host)
+    runtime = LLMRuntime(endpoint_resolver=EndpointResolver(endpoints=(endpoint,)),
+                         settings_repository=_Settings(), endpoint_invoker=invoker,
+                         config=SimpleNamespace(runtime_root=tmp_path, llm_endpoint_retry_attempts=2,
+                                                llm_stream_wall_timeout_seconds=10))
+
+    def forbid_sync(*args, **kwargs):
+        pytest.fail("native owner loop used a synchronous model pull")
+
+    monkeypatch.setattr(NativeModelHost, "next", forbid_sync)
+
+    async def run():
+        submissions = []
+        updates = [update async for update in runtime.generate(_request(), on_submitted=submissions.append)]
+        assert updates[-1].response.text == "recovered"
+        assert len(requests) == 2
+        assert len(submissions) == 1
+        assert not runtime._detached_stream_tasks
+        assert host.shutdown()
+
+    try:
+        asyncio.run(run())
+    finally:
+        runtime.close()
         server.shutdown()
         server.server_close()
         thread.join(2)

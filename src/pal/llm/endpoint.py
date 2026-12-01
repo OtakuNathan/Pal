@@ -30,6 +30,7 @@ from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeModelHost
+from pal.llm.native_model_invocation import NativePull, NativeUpdate, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -387,10 +388,10 @@ class ShapeEndpointInvoker:
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
     ) -> tuple[LLMResponseIR, tuple[LLMResponseUpdate, ...]]:
-        updates = tuple(self._iterate(endpoint, request, stream=stream,
+        updates = tuple(self._sync_updates(self._iterate(endpoint, request, stream=stream,
                                       timeout_seconds=timeout_seconds,
                                       projection=projection,
-                                      native_sink=native_sink, submission_sink=submission_sink))
+                                      native_sink=native_sink, submission_sink=submission_sink)))
         return updates[-1].response, updates
 
     def invoke_updates(
@@ -400,17 +401,77 @@ class ShapeEndpointInvoker:
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
     ) -> Iterator[LLMResponseUpdate]:
+        yield from self._sync_updates(self._update_program(
+            endpoint, request, timeout_seconds=timeout_seconds, stream_control=stream_control,
+            projection=projection, native_sink=native_sink, submission_sink=submission_sink,
+            poll_native=False,
+        ))
+
+    @staticmethod
+    def _sync_updates(program: Iterator[NativeUpdate]) -> Iterator[LLMResponseUpdate]:
+        for value in program:
+            if isinstance(value, NativePull):
+                raise RuntimeError("synchronous native invocation received an async effect")
+            yield value
+
+    def native_update_program(
+        self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
+        timeout_seconds: float = 600.0, stream_control: LLMStreamControl | None = None,
+        projection: EncodedRequest | None = None,
+        native_sink: Callable[["NativeCandidate"], None] | None = None,
+        submission_sink: Callable[[RequestSubmission], None] | None = None,
+    ) -> Iterator[NativeUpdate]:
+        if self.native_model_host is None:
+            raise RuntimeError("native update program requires the model host")
+        yield from self._update_program(
+            endpoint, request, timeout_seconds=timeout_seconds, stream_control=stream_control,
+            projection=projection, native_sink=native_sink, submission_sink=submission_sink,
+            poll_native=True,
+        )
+
+    def native_response_program(
+        self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, timeout_seconds: float,
+        stream_control: LLMStreamControl | None = None,
+    ):
+        if self.native_model_host is None:
+            raise RuntimeError("native response program requires the model host")
+        terminal = None
+        with contextlib.closing(self._iterate(
+            endpoint, request, stream=False, timeout_seconds=timeout_seconds,
+            stream_control=stream_control, poll_native=True,
+        )) as updates:
+            for value in updates:
+                if isinstance(value, NativePull):
+                    yield value
+                else:
+                    terminal = value.response
+        if terminal is None:
+            raise RuntimeError("native recovery produced no response")
+        return terminal
+
+    def _update_program(
+        self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
+        timeout_seconds: float, stream_control: LLMStreamControl | None,
+        projection: EncodedRequest | None,
+        native_sink: Callable[["NativeCandidate"], None] | None,
+        submission_sink: Callable[[RequestSubmission], None] | None, poll_native: bool,
+    ) -> Iterator[NativeUpdate]:
         updates = self._iterate(endpoint, request, stream=bool(endpoint.supports_streaming),
                                 timeout_seconds=timeout_seconds, stream_control=stream_control,
-                                projection=projection, native_sink=native_sink, submission_sink=submission_sink)
-        if endpoint.supports_streaming:
-            yield from updates
-        else:
-            terminal = None
-            for update in updates:
-                terminal = update.response
-            if terminal is not None:
-                yield LLMResponseUpdate(terminal, delta_kind=LLMResponseDeltaKind.STATE)
+                                projection=projection, native_sink=native_sink,
+                                submission_sink=submission_sink, poll_native=poll_native)
+        with contextlib.closing(updates):
+            if endpoint.supports_streaming:
+                yield from updates
+            else:
+                terminal = None
+                for update in updates:
+                    if isinstance(update, NativePull):
+                        yield update
+                    else:
+                        terminal = update.response
+                if terminal is not None:
+                    yield LLMResponseUpdate(terminal, delta_kind=LLMResponseDeltaKind.STATE)
 
     def _iterate(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
@@ -418,7 +479,8 @@ class ShapeEndpointInvoker:
         projection: EncodedRequest | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
-    ) -> Iterator[LLMResponseUpdate]:
+        poll_native: bool = False,
+    ) -> Iterator[NativeUpdate]:
         binding = self._binding(endpoint)
         if isinstance(binding, LLMEndpoint):
             stream = stream or binding.auth.force_stream
@@ -553,18 +615,18 @@ class ShapeEndpointInvoker:
             nonlocal first_frame_seconds
             first_frame_seconds = time.monotonic() - started_at
             record_send(False, wire_size)
-            observe_submission()
+            if 200 <= http_status < 300:
+                observe_submission()
 
         try:
             hook_context = ProviderResponseHookContext(
                 str(endpoint.endpoint_id), str(endpoint.provider), str(endpoint.model_id), shape, request,
             )
             if self.native_model_host is not None:
-                from pal.llm.native_model_invocation import iterate_native_model
                 decoded = iterate_native_model(
                     self.native_model_host, binding, request, encoded, stream=stream,
                     timeout_seconds=timeout_seconds, response_id=request_id, chain=chain,
-                    control=stream_control, on_head=native_head, admission=self._native_admission,
+                    control=stream_control, on_head=native_head, admission=self._native_admission, poll=poll_native,
                 )
             else:
                 capture = decode_with_capture(
@@ -573,6 +635,9 @@ class ShapeEndpointInvoker:
                 )
                 decoded = decode_response_blocks(binding.response_hooks.normalize_blocks(hook_context, capture))
             for update in decoded:
+                if isinstance(update, NativePull):
+                    yield update
+                    continue
                 response = replace(update.response, attempt_ids=(request_id,))
                 if self.native_model_host is not None:
                     evidence.usage = response.usage

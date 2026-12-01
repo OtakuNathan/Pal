@@ -477,6 +477,15 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(generate)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostGenerateResult, ::pal::native_v1::model::HostGenerate)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(begin_poll)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::PollAdmission, ::pal::native_v1::model::HostNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(take_poll)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::PollTaken, ::pal::native_v1::model::PollKey)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close_poll)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::PollStatus, ::pal::native_v1::model::HostNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(next)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::Observation, ::pal::native_v1::model::HostNumber)
     END_MEMBER_CALLABLE_GROUP

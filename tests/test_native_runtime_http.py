@@ -32,7 +32,7 @@ from tests.test_runtime_stability import _MemoryEndpoint
     ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
     ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -92,9 +92,22 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                              "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
             }
-            data = json.dumps(result).encode()
+            if native_streaming:
+                frames = [
+                    {"id": "local-reply", "model": "local", "choices": [
+                        {"index": 0, "delta": {"role": "assistant", "content": "native curl "}, "finish_reason": None}]},
+                    {"id": "local-reply", "model": "local", "choices": [
+                        {"index": 0, "delta": {"content": "response"}, "finish_reason": None}]},
+                    {"id": "local-reply", "model": "local", "choices": [
+                        {"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                    {"id": "local-reply", "model": "local", "choices": [], "usage": result["usage"]},
+                ]
+                data = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
+                        + "data: [DONE]\n\n").encode()
+            else:
+                data = json.dumps(result).encode()
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream" if native_streaming else "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -117,7 +130,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     auth_kind="api_key_ref", credential_ref="PAL_TEST_LOCAL_NATIVE_KEY",
                     context_window=200000, max_output_tokens=8192,
                     thinking_levels_blob=["off"], default_thinking_level="off",
-                    supports_tools=True, supports_streaming=False, supports_vision=False,
+                    supports_tools=True, supports_streaming=native_streaming, supports_vision=False,
                     input_modalities_blob=["text"], output_modalities_blob=["text"],
                     priority=0, enabled=True, capabilities_blob={})
         RuntimeSettingRepository().set_active_llm_endpoint_id("test-local")
@@ -224,6 +237,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     await asyncio.sleep(.01)
             assert any("native curl response" in text for text in endpoint.sent_replies), endpoint.sent_replies
             assert len(requests) == 1 and requests[0]["model"] == "local"
+            if native_streaming:
+                assert requests[0]["stream"] is True and requests[0]["stream_options"] == {"include_usage": True}
         finally:
             if not task.done():
                 task.cancel()
@@ -266,11 +281,13 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         thread.join(2)
 
 
-def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch):
+@pytest.mark.parametrize("native_streaming", [False, True])
+def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch, native_streaming):
     if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
         pytest.skip("model-enabled native extension required")
     from pal.llm.shapes.openai_completion import OpenAICompletionCodec
     from pal.llm.endpoint_components import LLMEndpoint
+    from pal.llm.native_model_service import NativeModelHost
 
     def forbidden(*args, **kwargs):
         pytest.fail("native generation entered legacy Python frame/decoder path")
@@ -278,9 +295,10 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch)
     monkeypatch.setenv("PAL_NATIVE_MODEL_SERVICE_PILOT", "1")
     monkeypatch.setattr(LLMEndpoint, "frames", forbidden)
     monkeypatch.setattr(OpenAICompletionCodec, "split", forbidden)
+    monkeypatch.setattr(NativeModelHost, "next", forbidden)
     test_native_http_through_runtime(
         native_module, tmp_path, monkeypatch, "payload", True, True, True, True,
-        True, True, True, True, True, True,
+        True, True, True, True, True, True, native_streaming=native_streaming,
     )
 
 

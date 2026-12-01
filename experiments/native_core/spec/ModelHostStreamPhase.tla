@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Prepared", "Open", "Closing", "Closed"}
-Events == {"Publish", "Refuse", "BeginClose", "CloseFailed", "Join"}
+States == {"Prepared", "Open", "Pulling", "Closing", "Closed"}
+Events == {"Publish", "Refuse", "BeginPull", "PullJoined", "BeginClose", "CloseFailed", "Join"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Prepared" /\ event = "NONE"
@@ -13,6 +13,8 @@ Init == state = "Prepared" /\ event = "NONE"
 Next ==
   \/ /\ state = "Prepared" /\ state' = "Open" /\ event' = "Publish"
   \/ /\ state = "Prepared" /\ state' = "Closed" /\ event' = "Refuse"
+  \/ /\ state = "Open" /\ state' = "Pulling" /\ event' = "BeginPull"
+  \/ /\ state = "Pulling" /\ state' = "Open" /\ event' = "PullJoined"
   \/ /\ state = "Open" /\ state' = "Closing" /\ event' = "BeginClose"
   \/ /\ state = "Closing" /\ state' = "Open" /\ event' = "CloseFailed"
   \/ /\ state = "Closing" /\ state' = "Closed" /\ event' = "Join"

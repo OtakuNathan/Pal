@@ -13,6 +13,7 @@
 #include <map>
 #include <semaphore>
 #include <set>
+#include "async_observation.hpp"
 #define SM_DEF "host_stream_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -20,9 +21,14 @@ namespace pal::native_v1::model {
 struct HostNumber {
   std::uint64_t value = 0;
 };
+struct PollKey {
+  HostNumber stream;
+  PollTicket ticket;
+};
 struct HostOpened {
   HostNumber id;
   std::uint64_t wire_bytes = 0;
+  int poll_fd = -1;
 };
 struct MountInput {
   std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
@@ -48,6 +54,7 @@ struct HostGenerate {
   bool stream = false;
   std::string expected_wire{};
   std::optional<MountInput> mount{};
+  bool poll = false;
 };
 struct HostCompact {
   HostRequest input;
@@ -94,12 +101,14 @@ static_assert(HostStreamMachine::validate_rulebook());
 struct HostStreamAccess {
   BoundService service;
   StreamId lower;
+  bool poll = false;
 };
 class HostStreams {
   struct Entry {
     BoundService service;
     HostStreamMachine phase;
     StreamId lower{0};
+    bool poll = false;
   };
   std::map<std::uint64_t, Entry> entries_;
   std::uint64_t next_ = 1;
@@ -107,12 +116,13 @@ class HostStreams {
 
 public:
   explicit HostStreams(std::size_t capacity) : capacity_(capacity) {}
-  std::optional<HostNumber> prepare(BoundService service) {
+  std::optional<HostNumber> prepare(BoundService service, bool poll) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto [where, inserted] = entries_.try_emplace(number);
     if(!inserted) host_invariant("native model stream identity reused");
     where->second.service = std::move(service);
+    where->second.poll = poll;
     return HostNumber{number};
   }
   void publish(HostNumber number, StreamId lower) noexcept {
@@ -128,13 +138,32 @@ public:
   }
   std::optional<HostStreamAccess> lookup(HostNumber number) const {
     auto found = entries_.find(number.value);
-    if(found == entries_.end() || found->second.phase.state() != HostStreamMachine::State::Open) return {};
-    return HostStreamAccess{found->second.service, found->second.lower};
+    if(found == entries_.end() ||
+       (found->second.phase.state() != HostStreamMachine::State::Open && found->second.phase.state() != HostStreamMachine::State::Pulling))
+      return {};
+    return HostStreamAccess{found->second.service, found->second.lower, found->second.poll};
+  }
+  std::variant<HostStreamAccess, Failure> begin_pull(HostNumber number, bool poll) {
+    auto found = entries_.find(number.value);
+    if(found == entries_.end()) return host_failure(FailureKind::closed, Extent::unknown);
+    auto& entry = found->second;
+    if(entry.poll != poll) return host_failure(FailureKind::unavailable, Extent::unknown, "native model pull authority mismatch");
+    if(!entry.phase.dispatch<HostStreamMachine::Event::BeginPull>())
+      return host_failure(FailureKind::unavailable, Extent::unknown, "native model pull already active");
+    return HostStreamAccess{entry.service, entry.lower, entry.poll};
+  }
+  void pull_joined(HostNumber number) noexcept {
+    auto found = entries_.find(number.value);
+    if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>()) host_invariant("native model pull join invariant");
+  }
+  bool pulling(HostNumber number) const noexcept {
+    auto found = entries_.find(number.value);
+    return found != entries_.end() && found->second.phase.state() == HostStreamMachine::State::Pulling;
   }
   std::optional<HostStreamAccess> begin_close(HostNumber number) {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::BeginClose>()) return {};
-    return HostStreamAccess{found->second.service, found->second.lower};
+    return HostStreamAccess{found->second.service, found->second.lower, found->second.poll};
   }
   void close_failed(HostNumber number) noexcept {
     auto found = entries_.find(number.value);
@@ -150,7 +179,7 @@ public:
     std::vector<HostNumber> ids;
     ids.reserve(entries_.size());
     for(auto const& [id, entry] : entries_)
-      if(entry.phase.state() == HostStreamMachine::State::Open) ids.push_back({id});
+      if(entry.phase.state() == HostStreamMachine::State::Open || entry.phase.state() == HostStreamMachine::State::Pulling) ids.push_back({id});
     return ids;
   }
   bool empty() const noexcept { return entries_.empty(); }
@@ -186,6 +215,11 @@ class ModelHostState {
   execution::OwnerCell<MountIndex> mounts_;
   Registry registry_;
   execution::OwnerCell<HostStreams> streams_;
+  struct DrainWaiter {
+    HostNumber number;
+    Task resume;
+  };
+  execution::OwnerCell<std::optional<DrainWaiter>> drain_waiter_;
   std::size_t capacity_;
   template <class R, class Done> void invoke(BoundInvocation<R> operation, Extent extent, Done done) {
     portal::ff::start_invocation(std::move(operation), [extent, done = std::move(done)](flux_foundry::result_t<R, portal::async_error> value) mutable noexcept {
@@ -193,9 +227,18 @@ class ModelHostState {
       else done(R(portal_failure(std::move(value).error(), extent)));
     });
   }
-  template <class F> void defer(F fn) noexcept {
-    Task task{std::move(fn)};
+  void defer(Task task) noexcept {
     if(ff_.try_dispatch_batch(&task, 1) != 1) host_invariant("native model drain continuation admission invariant");
+  }
+  template <class F> void defer(F fn) noexcept { defer(Task{std::move(fn)}); }
+  void shutdown_pools() {
+    auto live = pools_.read([](PoolIndex const& index) {
+      std::vector<std::shared_ptr<HostHttp>> values;
+      for(auto const& [key, entry] : index)
+        if(auto value = entry.value.lock()) values.push_back(std::move(value));
+      return values;
+    });
+    for(auto const& pool : live) pool->shutdown();
   }
   template <class Done> struct Drain {
     std::vector<HostNumber> ids;
@@ -209,18 +252,28 @@ class ModelHostState {
         // Disowned caller: no further wire operations are admitted.
         // Shut down lower pools and retain/quarantine any image that
         // cannot prove its own semantic join.
-        auto live = pools_.read([](PoolIndex const& index) {
-          std::vector<std::shared_ptr<HostHttp>> values;
-          for(auto const& [key, entry] : index)
-            if(auto value = entry.value.lock()) values.push_back(std::move(value));
-          return values;
-        });
-        for(auto const& pool : live) pool->shutdown();
+        shutdown_pools();
       }
       batch->done(result);
       return;
     }
-    auto id = batch->ids[batch->index++];
+    auto id = batch->ids[batch->index];
+    if(streams_.read([id](HostStreams const& streams) { return streams.pulling(id); })) {
+      // The lower receiver is still borrowed by the exact pull. Wait for
+      // its existing Portal completion instead of issuing another next/close.
+      drain_waiter_.write([this, id, batch = std::move(batch)](auto& slot) mutable {
+        if(slot) host_invariant("native model drain waiter reused");
+        slot.emplace(DrainWaiter{id, Task{[this, batch = std::move(batch)]() mutable noexcept { advance(std::move(batch)); }}});
+      });
+      cancel(id, [this](CancelResult result) noexcept {
+        if(std::holds_alternative<Failure>(result)) {
+          std::fputs("native model host: abandoned pull cancel refused, shutting down pools\n", stderr);
+          shutdown_pools();
+        }
+      });
+      return;
+    }
+    ++batch->index;
     close(id, [this, batch = std::move(batch)](CloseResult result) mutable noexcept {
       if(std::holds_alternative<Failure>(result)) std::fputs("native model host: abandoned stream close unresolved\n", stderr);
       // Do not collect a generation while its Portal completion is on
@@ -354,7 +407,7 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
       return;
     }
-    auto number = streams_.write([service](HostStreams& streams) mutable { return streams.prepare(std::move(service)); });
+    auto number = streams_.write([service, poll = input.poll](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll); });
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
@@ -371,13 +424,24 @@ public:
       }
     });
   }
-  template <class Done> void next(HostNumber number, Done done) {
-    auto entry = streams_.read([number](HostStreams const& streams) { return streams.lookup(number); });
-    if(!entry) {
-      done(Observation(host_failure(FailureKind::closed, Extent::unknown)));
+  template <class Done> void next(HostNumber number, Done done, bool poll = false) {
+    auto found = streams_.write([number, poll](HostStreams& streams) { return streams.begin_pull(number, poll); });
+    if(auto* failure = std::get_if<Failure>(&found)) {
+      done(Observation(std::move(*failure)));
       return;
     }
-    invoke(entry->service.next({entry->lower}), Extent::unknown, std::move(done));
+    auto entry = std::move(std::get<HostStreamAccess>(found));
+    invoke(entry.service.next({entry.lower}), Extent::unknown, [this, number, done = std::move(done)](Observation value) mutable noexcept {
+      streams_.write([number](HostStreams& streams) { streams.pull_joined(number); });
+      auto waiter = drain_waiter_.write([number](auto& slot) -> std::optional<DrainWaiter> {
+        if(!slot || slot->number.value != number.value) return {};
+        auto result = std::move(slot);
+        slot.reset();
+        return result;
+      });
+      done(std::move(value));
+      if(waiter) defer(std::move(waiter->resume));
+    });
   }
   template <class Done> void cancel(HostNumber number, Done done) {
     auto entry = streams_.read([number](HostStreams const& streams) { return streams.lookup(number); });
@@ -443,6 +507,16 @@ class ModelHostLane {
   HostInit init_{};
   bool started_ = false;
   std::atomic<bool> accepting_{true};
+  using PollIndex = std::map<std::uint64_t, std::shared_ptr<AsyncObservation>>;
+  const std::thread::id consumer_ = std::this_thread::get_id();
+  execution::OwnerCell<PollIndex> polls_;
+  bool on_consumer() const noexcept { return consumer_ == std::this_thread::get_id(); }
+  std::shared_ptr<AsyncObservation> poll_channel(HostNumber number) const {
+    return polls_.read([number](PollIndex const& values) {
+      auto found = values.find(number.value);
+      return found == values.end() ? std::shared_ptr<AsyncObservation>{} : found->second;
+    });
+  }
   static void entry(void* raw) noexcept { static_cast<ModelHostLane*>(raw)->run(); }
   void run() noexcept {
     if(auto error = uv_loop_init(&loop_); error) {
@@ -510,9 +584,62 @@ public:
         ff_->close();
       }
       if(uv_thread_join(&thread_)) host_invariant("native model host thread join failed");
+      if(on_consumer()) {
+        auto channels = polls_.write([](PollIndex& values) {
+          PollIndex owned;
+          owned.swap(values);
+          return owned;
+        });
+        for(auto const& [number, channel] : channels) {
+          (void)number;
+          auto disposition = channel->after_producer_join();
+          if(disposition == PollRetire::abandoned) std::fputs("native model host: abandoned poll receipt after producer join\n", stderr);
+          else if(disposition == PollRetire::unresolved) std::fputs("native model host: missing abandoned poll receipt after producer join\n", stderr);
+        }
+      } else {
+        // The native producer has joined; no owner access is attempted
+        // from a foreign consumer thread during object destruction.
+        std::fputs("native model host: consumer destroyed off its owner thread\n", stderr);
+      }
     }
   }
   HostInit status() const noexcept { return init_; }
+  PollAdmission begin_poll(HostNumber number) noexcept {
+    if(!on_consumer()) return {{PollCode::wrong_owner}};
+    if(!init_ || !accepting_.load(std::memory_order_acquire)) return {{PollCode::unavailable}};
+    auto channel = poll_channel(number);
+    if(!channel) return {{PollCode::missing}};
+    auto admitted = channel->preview();
+    if(!admitted.status) return admitted;
+    auto ticket = admitted.ticket;
+    // Reserve the exact consumer-owned credit BEFORE FF admission. On
+    // dispatch refusal no producer exists and the slot can roll back.
+    if(!channel->admit(ticket)) host_invariant("native model poll credit changed");
+    Task task{[this, channel, number, ticket]() mutable noexcept {
+      state_->collect();
+      state_->next(number, [channel = std::move(channel), ticket](Observation value) mutable noexcept { channel->complete(ticket, std::move(value)); }, true);
+    }};
+    if(ff_->try_dispatch_batch(&task, 1) != 1) {
+      if(!channel->refuse(ticket)) host_invariant("native model poll refusal credit changed");
+      return {{PollCode::refused}};
+    }
+    return admitted;
+  }
+  PollTaken take_poll(PollKey key) noexcept {
+    if(!on_consumer()) return {{PollCode::wrong_owner}};
+    auto channel = poll_channel(key.stream);
+    if(!channel) return {{PollCode::missing}};
+    return channel->take(key.ticket);
+  }
+  PollStatus close_poll(HostNumber number) noexcept {
+    if(!on_consumer()) return {PollCode::wrong_owner};
+    auto channel = poll_channel(number);
+    if(!channel) return {PollCode::missing};
+    auto closed = channel->close();
+    if(!closed) return closed;
+    polls_.write([number](PollIndex& values) { values.erase(number.value); });
+    return {};
+  }
   MountReply mount(MountInput value) noexcept {
     return wait<MountReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.mount(std::move(value))); },
                             {{RegistryCode::closed}}, {{RegistryCode::capacity}});
@@ -534,7 +661,36 @@ public:
                         Result(host_failure(FailureKind::closed, Extent::FailureExtent)),                                                                      \
                         Result(host_failure(FailureKind::unavailable, Extent::FailureExtent)));                                                                \
   }
-  HOST_OPERATION(generate, HostGenerate, HostGenerateResult, not_submitted)
+  HostGenerateResult generate(HostGenerate value) noexcept {
+    std::shared_ptr<AsyncObservation> channel;
+    PollIndex staged;
+    if(value.poll) {
+      if(!on_consumer()) return host_failure(FailureKind::unavailable, Extent::not_submitted, "native poll wrong owner");
+      if(polls_.read([this](PollIndex const& values) { return values.size() >= capacity_; }))
+        return host_failure(FailureKind::unavailable, Extent::not_submitted, "native poll capacity");
+      channel = std::make_shared<AsyncObservation>();
+      auto poll_opened = channel->opened();
+      if(!poll_opened.status)
+        return host_failure(FailureKind::unavailable, Extent::not_submitted,
+                            "native poll descriptor initialization: " + std::to_string(poll_opened.status.system));
+      staged.emplace(0, channel);
+    }
+    auto result =
+        wait<HostGenerateResult>([value = std::move(value)](ModelHostState& state, auto done) mutable { state.generate(std::move(value), std::move(done)); },
+                                 HostGenerateResult(host_failure(FailureKind::closed)), HostGenerateResult(host_failure(FailureKind::unavailable)));
+    if(channel) {
+      if(auto* opened = std::get_if<HostOpened>(&result)) {
+        opened->poll_fd = channel->opened().fd;
+        auto number = opened->id.value;
+        auto node = staged.extract(0);
+        node.key() = number;
+        polls_.write([&node](PollIndex& values) {
+          if(!values.insert(std::move(node)).inserted) host_invariant("native model poll identity reused");
+        });
+      }
+    }
+    return result;
+  }
   HOST_OPERATION(next, HostNumber, Observation, unknown)
   HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)
   HOST_OPERATION(close, HostNumber, CloseResult, unknown)

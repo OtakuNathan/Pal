@@ -78,7 +78,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRequest> {
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
   static optional<::pal::native_v1::model::HostGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 5)) return {};
+    if(!tuple(value, 6)) return {};
     auto request = converter<m::HostRequest>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto response = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto* stream = PyTuple_GET_ITEM(value, 2);
@@ -91,7 +91,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> 
       if(!parsed) return {};
       mount.emplace(std::move(*parsed));
     }
-    return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected), std::move(mount)};
+    auto* poll = PyTuple_GET_ITEM(value, 5);
+    if(!PyBool_Check(poll)) return {};
+    return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected), std::move(mount), poll == Py_True};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCompact> {
@@ -137,7 +139,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateRe
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerateResult const& value) {
     using namespace model_host_py_detail;
     if(auto* opened = std::get_if<m::HostOpened>(&value))
-      return tagged(0, history_py_detail::checked(Py_BuildValue("(NN)", number(opened->id.value), number(opened->wire_bytes))));
+      return tagged(0, history_py_detail::checked(Py_BuildValue("(NNi)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd)));
     if(auto* refused = std::get_if<m::MountReply>(&value)) return tagged(2, converter<m::MountReply>::to(ctx, *refused));
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
@@ -172,6 +174,34 @@ template <> struct py_backend::converter<::pal::native_v1::model::Observation> {
           else return tagged(7, failure(ctx, item));
         },
         value);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::PollKey> {
+  static optional<::pal::native_v1::model::PollKey> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    if(!id || !ticket) return {};
+    return m::PollKey{{*id}, {*ticket}};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::PollStatus> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::PollStatus value) {
+    return history_py_detail::checked(Py_BuildValue("(ii)", static_cast<int>(value.code), value.system));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::PollAdmission> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::PollAdmission value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<m::PollStatus>::to(ctx, value.status), number(value.ticket.value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::PollTaken> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::PollTaken const& value) {
+    using namespace model_host_py_detail;
+    auto* item = value.value ? converter<m::Observation>::to(ctx, *value.value) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<m::PollStatus>::to(ctx, value.status), item));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::CancelResult> {

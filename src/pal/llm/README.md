@@ -195,7 +195,9 @@ An HTTP+IR native wheel also contains prebuilt model shape images.
 `PAL_NATIVE_MODEL_SERVICE_PILOT=1` explicitly selects native generation
 for ordinary HTTP API-key endpoints whose compatibility request can be proved
 against the native converter. It moves shape decoding and physical stream
-lifetime into the FF-owned native host. Unsupported request features are
+lifetime into the FF-owned native host. Its generation path awaits bounded
+pollable FF receipts directly on the resident event loop instead of an
+iterator worker. Cancellation joins the exact native receipt. Unsupported request features are
 typed refusals; no SDK fallback occurs. Provider-specific capabilities,
 continuation, explicit cache markers and auxiliary operations remain outside
 this pilot. The legacy request compiler is still the parity witness. See

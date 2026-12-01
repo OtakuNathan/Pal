@@ -18,8 +18,12 @@ Reload ==
   /\ current=1 /\ current'=2 /\ last'="reload"
   /\ UNCHANGED <<state,event,lower,generation,usedLower,usedGeneration,joined>>
 Pull ==
-  /\ state="Open" /\ usedLower'=lower /\ usedGeneration'=generation /\ last'="pull"
-  /\ UNCHANGED <<state,event,lower,generation,current,joined>>
+  /\ state="Open" /\ Next /\ event'="BeginPull"
+  /\ usedLower'=lower /\ usedGeneration'=generation /\ last'="pull"
+  /\ UNCHANGED <<lower,generation,current,joined>>
+PullJoined ==
+  /\ state="Pulling" /\ Next /\ event'="PullJoined" /\ last'="pull_joined"
+  /\ UNCHANGED <<lower,generation,current,usedLower,usedGeneration,joined>>
 BeginClose ==
   /\ state="Open" /\ Next /\ event'="BeginClose" /\ last'="close"
   /\ UNCHANGED <<lower,generation,current,usedLower,usedGeneration,joined>>
@@ -34,10 +38,10 @@ Join ==
   /\ lower'=0 /\ last'="join"
   /\ UNCHANGED <<generation,current,usedLower,usedGeneration>>
 SafetyNext ==
-  /\ (Publish \/ Refuse \/ Reload \/ Pull \/ BeginClose \/ CloseFailed \/ Join)
+  /\ (Publish \/ Refuse \/ Reload \/ Pull \/ PullJoined \/ BeginClose \/ CloseFailed \/ Join)
   /\ priorState'=state /\ priorLower'=lower /\ priorGeneration'=generation
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
-ProviderPin == (state \in {"Open","Closing"})=(lower#0)
+ProviderPin == (state \in {"Open","Pulling","Closing"})=(lower#0)
 ExactPull == last="pull" => priorState="Open" /\ usedLower=priorLower /\ usedGeneration=priorGeneration
 ExactJoin == last="join" => priorState="Closing" /\ joined=priorLower /\ joined#0
 FailureRetains == last="close_failed" => lower=priorLower /\ generation=priorGeneration

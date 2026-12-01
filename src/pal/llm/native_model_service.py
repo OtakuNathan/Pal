@@ -36,6 +36,24 @@ class RegistryCode(IntEnum):
     INVARIANT = 12
 
 
+class PollCode(IntEnum):
+    OK = 0
+    WRONG_OWNER = 1
+    UNAVAILABLE = 2
+    MISSING = 3
+    BUSY = 4
+    STALE = 5
+    OVERFLOW = 6
+    IO = 7
+    REFUSED = 8
+
+
+class NativePollError(LLMTransportError):
+    def __init__(self, code: PollCode, system: int = 0):
+        self.code, self.system = code, system
+        super().__init__(f"native model poll {code.name.lower()}; system={system}")
+
+
 class FailureKind(IntEnum):
     INVALID_REQUEST = 0
     UNSUPPORTED = 1
@@ -92,6 +110,7 @@ class NativeEndpointConfig:
 class NativeStreamReceipt:
     stream_id: int
     wire_bytes: int
+    poll_fd: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,8 +164,11 @@ class NativeModelBinding(Protocol):
     def mount(self, value: MountValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
-    def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None]) -> Tagged: ...
+    def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool]) -> Tagged: ...
     def next(self, number: int) -> Tagged: ...
+    def begin_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
+    def take_poll(self, key: tuple[int, int]) -> tuple[tuple[int, int], Tagged | None]: ...
+    def close_poll(self, number: int) -> tuple[int, int]: ...
     def cancel(self, number: int) -> Tagged: ...
     def close_stream(self, number: int) -> Tagged: ...
     def count(self, value: RequestValue) -> Tagged: ...
@@ -236,21 +258,23 @@ class NativeModelHost:
             raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
         return endpoint, json.dumps(request_to_payload(request), ensure_ascii=False, allow_nan=False, separators=(",", ":")), timeout_ms
 
-    def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int, expected_wire: Mapping[str, Any] | None = None, config: NativeEndpointConfig | None = None) -> NativeStreamReceipt:
+    def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int, expected_wire: Mapping[str, Any] | None = None, config: NativeEndpointConfig | None = None, poll: bool = False) -> NativeStreamReceipt:
         proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         mount = None if config is None else self._mount_value(config)
-        tagged = self._require().generate((self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount))
+        tagged = self._require().generate((self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll))
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native model mount refusal")
         result = _tagged(tagged)
-        number, wire_bytes = result
-        if type(number) is not int or number <= 0 or type(wire_bytes) is not int or wire_bytes < 0:
+        number, wire_bytes, fd = result
+        if (type(number) is not int or number <= 0 or type(wire_bytes) is not int or wire_bytes < 0
+                or type(fd) is not int or (poll and fd < 0) or (not poll and fd != -1)):
             raise LLMTransportError("invalid native model stream receipt")
-        return NativeStreamReceipt(number, wire_bytes)
+        return NativeStreamReceipt(number, wire_bytes, fd if poll else None)
 
-    def next(self, stream: int) -> NativeObservation:
-        kind, payload = self._require().next(stream)
+    @staticmethod
+    def _observation(value: Tagged) -> NativeObservation:
+        kind, payload = value
         if kind == 0:
             return NativeActivity() if payload is None else NativeActivity(payload[0], payload[1])
         if kind == 1:
@@ -269,6 +293,30 @@ class NativeModelHost:
         if kind == 7:
             return _failure(payload)
         raise LLMTransportError("invalid native model observation tag")
+
+    def next(self, stream: int) -> NativeObservation:
+        return self._observation(self._require().next(stream))
+
+    @staticmethod
+    def _poll_error(value: tuple[int, int]) -> NativePollError | None:
+        code, system = value
+        return None if code == PollCode.OK else NativePollError(PollCode(code), system)
+
+    def begin_poll(self, stream: int) -> int:
+        status, ticket = self._require().begin_poll(stream)
+        if error := self._poll_error(status):
+            raise error
+        if type(ticket) is not int or ticket <= 0:
+            raise LLMTransportError("invalid native poll ticket")
+        return ticket
+
+    def take_poll(self, stream: int, ticket: int) -> tuple[NativeObservation | None, NativePollError | None]:
+        status, value = self._require().take_poll((stream, ticket))
+        return (self._observation(value) if value is not None else None), self._poll_error(status)
+
+    def close_poll(self, stream: int) -> None:
+        if error := self._poll_error(self._require().close_poll(stream)):
+            raise error
 
     def cancel(self, stream: int) -> None:
         _tagged(self._require().cancel(stream))

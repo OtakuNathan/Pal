@@ -154,6 +154,26 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=host)
 
+        drain = SPEC / "ModelHostDrainSafety.tla"
+        check(drain, drain.stem, extra_support=host)
+        for name, before, after, invariant in (
+            ("drain_forgets_pending_pull", r"""waiter'=(state="Pulling")""", r"waiter'=FALSE", "WaiterExact"),
+            ("close_on_pull_callback_stack", r'/\ drain /\ ~waiter /\ ~onStack /\ Next',
+             r'/\ drain /\ ~waiter /\ Next', "CloseOffStack"),
+            ("reclaim_on_close_callback_stack", r'/\ state="Closed" /\ ~onStack /\ ~reclaimed',
+             r'/\ state="Closed" /\ ~reclaimed', "ReclaimOffStack"),
+        ):
+            path = work / name
+            path.mkdir()
+            module = path / drain.name
+            original = drain.read_text()
+            if before not in original:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module.write_text(original.replace(before, after, 1))
+            (path / "ModelHostDrainSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=host)
+
         shape = SPEC / "ShapeStreamPhase.tla"
         shape_safety = SPEC / "ShapeStreamSafety.tla"
         shape_emitter = work / shape.stem
@@ -186,6 +206,40 @@ def main() -> int:
             (path / "ShapeStreamSafety.cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=shape)
+        poll = SPEC / "ModelObservationSlot.tla"
+        poll_safety = SPEC / "ModelObservationSafety.tla"
+        poll_emitter = work / poll.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="observation_slot.inc"', jacquard / "tools/emit_tla.cpp", "-o", poll_emitter)
+        run(sys.executable, tool, "generate", "--emitter", poll_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(poll, poll.stem)
+        check(poll_safety, poll_safety.stem, extra_support=poll)
+        poll_mutants = (
+            ("abandon_before_producer_join", r""" /\ state="Pending" /\ producerJoined /\ Next /\ event'="Abandon" """.strip(),
+             r""" /\ state="Pending" /\ Next /\ event'="Abandon" """.strip(), "AbandonAfterJoin"),
+            ("complete_without_dispatch", r'/\ state="Pending" /\ dispatched /\ queued=0',
+             r'/\ state="Pending" /\ queued=0', "QueuedDispatched"),
+            ("receipt_wrong_credit", r"queued'=pending", r"queued' \in 1..MaxTicket", "QueuedExact"),
+            ("wake_without_value", r"/\ queued#0 /\ ~ready", r"/\ ~ready", "WakeAfterValue"),
+            ("take_wrong_credit", r"/\ ticket=pending /\ queued=ticket /\ ready",
+             r"/\ queued#0 /\ ready", "TakeExact"),
+            ("pop_before_wake", r"/\ ticket=pending /\ queued=ticket /\ ready",
+             r"/\ ticket=pending /\ queued=ticket", "TakeAfterWake"),
+            ("refuse_dispatched_credit", r""" /\ state="Pending" /\ ~dispatched /\ Next /\ event'="Refuse" """.strip(),
+             r""" /\ state="Pending" /\ Next /\ event'="Refuse" """.strip(), "DispatchOwned"),
+        )
+        source = poll_safety.read_text()
+        for name, before, after, invariant in poll_mutants:
+            path = work / name
+            path.mkdir()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / poll_safety.name
+            module.write_text(source.replace(before, after, 1))
+            (path / "ModelObservationSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nCONSTANT MaxTicket=3\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=poll)
     return 0
 
 

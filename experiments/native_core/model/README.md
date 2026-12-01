@@ -156,10 +156,29 @@ outside image callback stacks. The Jacquard host and shape stream phases and
 guarded TLC models exercise these paths, including mutants for premature
 release, stale credentials and unauthorized submission.
 
-The current bridge still crosses Python's synchronous iterator worker for
-each observation; a direct FF pollable receipt path and native request
-compiler remain required for the low-overhead cutover. The package includes
-all four trusted prebuilt shape modules beside the resident extension.
+The selected production generation stream now uses one persistent
+pollable descriptor and FF SPSC receipt channel per active stream. Pull
+mode is fixed at Generate; a synchronous pull cannot consume a poll-owned
+stream. The consumer's stable Lease slot reserves its single credit before
+FF submission, rolls it back only on dispatch refusal, and returns a typed
+observation after the matching readiness notice and ticket. Wrong owner,
+wrong ticket, concurrent pull and close with a pending receipt are refused.
+The host's generated Pulling phase fences close while a lower callback is
+outstanding; final drain cancels that callback, resumes on a later FF
+command, and collects images only after the callback stack has returned.
+A lost poll consumer is explicitly abandoned after producer join, not
+reported as a successful take.
+
+The native generation program runs directly on the owner asyncio loop.
+A short compatibility program awaits the native descriptor; it does not
+start a Python iterator worker, call back into Python from C++, or queue
+unbounded observations. Repeated task cancellation and wall timeout join
+the exact active receipt before release. HTTP rejection evidence is
+distinct from positive generation submission, so ordinary 503 retry
+semantics remain intact. Auxiliary count/compaction and the existing
+Python request compiler remain separate migration gates. The package
+includes all four trusted prebuilt shape modules beside the resident
+extension.
 
 ## Native L/R wire projection
 
