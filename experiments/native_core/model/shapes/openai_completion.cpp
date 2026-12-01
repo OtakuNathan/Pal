@@ -1,30 +1,75 @@
-#include "basic_http_backend.hpp"
+#include "tool_wire.hpp"
 namespace pal::native_v1::model::shapes {
 struct CompletionConverter {
     static constexpr char const* shape="openai_completion";
+    static constexpr SemanticFeatures features{true,true};
+
+    static ir::ToolCall call_from_wire(ir::Json const& value) {
+        require_basic_fields(value,{"id","type","function"});
+        if(present(value,"type")&&value.at("type")!="function") throw ir::SchemaError("unsupported completion tool type");
+        auto const& fn=value.at("function"); require_basic_fields(fn,{"name","arguments"});
+        return typed_call(value.at("id").get<std::string>(),fn.at("name").get<std::string>(),
+                          present(fn,"arguments")?decode_arguments(fn.at("arguments")):ir::Json::object());
+    }
+    static void read_message(SemanticDraft& draft,ir::Json const& message) {
+        require_basic_fields(message,{"role","content","reasoning_content","tool_calls"});
+        if(message.at("role")!="assistant") throw ir::SchemaError("non-assistant completion response");
+        if(present(message,"reasoning_content")) draft.reason(message.at("reasoning_content").get<std::string>());
+        if(present(message,"content")) {
+            auto const& content=message.at("content");
+            if(content.is_string()) draft.append(content.get<std::string>());
+            else if(content.is_array()) {
+                for(auto const& block:content) {
+                    require_basic_fields(block,{"type","text"});
+                    if(block.at("type")!="text"&&block.at("type")!="output_text") throw ir::SchemaError("unsupported completion block");
+                    draft.append(block.at("text").get<std::string>());
+                }
+            } else throw ir::SchemaError("invalid completion content");
+        }
+        if(present(message,"tool_calls")) {
+            auto const& calls=message.at("tool_calls");
+            if(!calls.is_array()) throw ir::SchemaError("invalid completion tool list");
+            for(auto const& call:calls) draft.call(call_from_wire(call));
+        }
+    }
+    static ir::Json call_wire(ir::ToolCall const& call) {
+        return {{"id",call.call_id},{"type","function"},{"function",{{"name",call.name},{"arguments",argument_string(call.arguments)}}}};
+    }
     static http::Request encode(EndpointConfig const& config,ir::Request const& r,bool streaming) {
+        if(r.policy.thinking_budget_tokens) throw Unsupported("completion thinking budget");
         ir::Json messages=ir::Json::array(); bool leading=true;
         for(auto const& m:*r.messages) {
+            if(m.role==ir::Role::tool) {
+                leading=false;
+                for(auto const& part:m.parts) {
+                    auto const& result=std::get<ir::ToolResult>(part);
+                    messages.push_back({{"role","tool"},{"tool_call_id",result.call_id},{"content",ir::Json::array({{{"type","text"},{"text",result.content}}})}});
+                }
+                continue;
+            }
             std::string role;
             switch(m.role) {
                 case ir::Role::system: role="system"; break;
                 case ir::Role::developer: role=m.prompt_region==ir::Region::stable_system || (leading && m.prompt_region!=ir::Region::active_dynamic)?"system":"user"; break;
                 case ir::Role::user: role="user"; break;
                 case ir::Role::assistant: role="assistant"; break;
-                default: throw Unsupported("tool result not implemented");
+                default: throw Unsupported("invalid completion role");
             }
             if(role!="system") leading=false;
             if(m.replay) {
                 auto const& payload=m.replay->payload;
                 if(!payload.is_object()||payload.size()!=1||!payload.contains("message")) throw Unsupported("completion replay envelope");
                 auto const& message=payload.at("message");
-                require_basic_fields(message,{"role","content"});
-                if(message.at("role")!="assistant"||!message.at("content").is_string()||
-                   message.at("content")!=message_text(m)) throw Unsupported("completion replay content");
+                SemanticDraft replay(m.message_id); read_message(replay,message);
+                if(!equal_parts(replay.response.message.parts,m.parts)) throw Unsupported("completion replay semantics");
                 messages.push_back(message); continue;
             }
-            ir::Json blocks=ir::Json::array();
-            for(auto const& p:m.parts) { auto const& text=std::get<ir::Text>(p).text; if(!text.empty()) blocks.push_back({{"type","text"},{"text",text}}); }
+            ir::Json blocks=ir::Json::array(),calls=ir::Json::array();
+            for(auto const& p:m.parts) {
+                if(auto* text=std::get_if<ir::Text>(&p)) { if(!text->text.empty()) blocks.push_back({{"type","text"},{"text",text->text}}); }
+                else if(auto* call=std::get_if<ir::ToolCall>(&p)) calls.push_back(call_wire(*call));
+                else throw Unsupported("completion part without native replay");
+            }
             ir::Json content=blocks;
             if(role!="user") {
                 if(blocks.empty()) content="";
@@ -36,11 +81,22 @@ struct CompletionConverter {
                 auto left=messages.back()["content"].get<std::string>(), right=content.get<std::string>();
                 if(!blank(left)&&!blank(right)) { left.erase(left.find_last_not_of(" \t\r\n\v\f")+1); right.erase(0,right.find_first_not_of(" \t\r\n\v\f")); messages.back()["content"]=left+"\n\n"+right; }
                 else messages.back()["content"]=left.empty()?right:left;
-            } else messages.push_back({{"role",role},{"content",std::move(content)}});
+            } else {
+                ir::Json message={{"role",role},{"content",std::move(content)}};
+                if(!calls.empty()) message["tool_calls"]=std::move(calls);
+                messages.push_back(std::move(message));
+            }
         }
         if(messages.empty()) messages.push_back({{"role","user"},{"content","Continue."}});
         ir::Json body={{"model",config.model_id},{"messages",std::move(messages)},{"max_tokens",r.policy.max_output_tokens}};
         if(r.policy.temperature) body["temperature"]=*r.policy.temperature;
+        if(r.policy.thinking_level&&*r.policy.thinking_level!=ir::Thinking::off)
+            body["reasoning_effort"]=thinking_wire(*r.policy.thinking_level);
+        if(!r.tools.empty()) {
+            body["tools"]=ir::Json::array();
+            for(auto const& tool:r.tools) body["tools"].push_back({{"type","function"},{"function",{{"name",tool.name},{"description",tool.description},{"parameters",tool.input_schema}}}});
+            if(r.policy.tool_choice!="omit") body["tool_choice"]=r.policy.tool_choice;
+        }
         auto url=trim_slash(config.base_url); if(!url.ends_with("/chat/completions")) url+="/chat/completions";
         auto headers=config.headers; headers.push_back({"Content-Type","application/json"});
         if(streaming) {
@@ -49,16 +105,18 @@ struct CompletionConverter {
         }
         return {"POST",std::move(url),std::move(headers),body.dump(),streaming?http::Framing::auto_sse:http::Framing::bytes};
     }
-    static ir::Finish finish_reason(std::string const& value) {
-        if(value=="stop") return ir::Finish::stop;
+    static ir::Finish finish_reason(std::string const& value,bool has_tools) {
         if(value=="length") return ir::Finish::length;
         if(value=="content_filter") return ir::Finish::content_filter;
+        if(value=="tool_calls"||value=="stop") return value=="tool_calls"||has_tools?ir::Finish::tool_calls:ir::Finish::stop;
         throw ir::SchemaError("unsupported completion finish");
     }
     struct StreamDecoder {
-        TextDraft draft;
+        SemanticDraft draft;
         StreamUsage usage{false};
         ir::Json message=ir::Json::object();
+        std::map<std::int64_t,ir::Json> tools;
+        std::map<std::string,std::int64_t> indices;
         explicit StreamDecoder(std::string id):draft(std::move(id)) {}
         void counters(ir::Json const& v) {
             if(v.is_null()) return;
@@ -73,12 +131,59 @@ struct CompletionConverter {
                 usage.reasoning(*it,"reasoning_tokens","completion_tokens_details.reasoning_tokens");
             }
         }
-        Observation feed(EndpointConfig const& config,http::SseEvent const& event) {
+        void tool_deltas(ir::Json const& value) {
+            if(!value.is_array()) throw ir::SchemaError("invalid completion tool deltas");
+            if(!value.empty()&&draft.finish) throw ir::SchemaError("tool delta after finish");
+            for(auto const& item:value) {
+                require_basic_fields(item,{"index","id","type","function"});
+                auto id=present(item,"id")?item.at("id").get<std::string>():std::string{};
+                std::int64_t index;
+                if(present(item,"index")) index=counter(item,"index");
+                else if(!id.empty()) {
+                    if(auto it=indices.find(id);it!=indices.end()) index=it->second;
+                    else {
+                        if(!tools.empty()&&tools.rbegin()->first==std::numeric_limits<std::int64_t>::max()) throw ir::SchemaError("tool index overflow");
+                        index=tools.empty()?0:tools.rbegin()->first+1;
+                    }
+                } else throw ir::SchemaError("missing tool delta identity");
+                if(!tools.contains(index)&&tools.size()>=128) throw ir::SchemaError("tool call limit");
+                auto& target=tools.try_emplace(index,ir::Json::object()).first->second;
+                if(!id.empty()) {
+                    if(blank(id)||(present(target,"id")&&target.at("id")!=id)) throw ir::SchemaError("tool call id changed");
+                    auto [it,inserted]=indices.emplace(id,index);
+                    if(!inserted&&it->second!=index) throw ir::SchemaError("tool call id changed index");
+                    target["id"]=id;
+                }
+                if(present(item,"type")) {
+                    if(item.at("type")!="function") throw ir::SchemaError("unsupported completion tool delta");
+                    target["type"]="function";
+                }
+                for(auto it=item.begin();it!=item.end();++it) {
+                    if(it.key()=="index"||it.key()=="id"||it.key()=="function"||it.key()=="type") continue;
+                    if(!it->is_null()||!target.contains(it.key())) target[it.key()]=*it;
+                }
+                if(present(item,"function")) {
+                    auto const& fn=item.at("function"); require_basic_fields(fn,{"name","arguments"});
+                    auto& dest=target["function"]; if(dest.is_null()) dest=ir::Json::object();
+                    if(present(fn,"name")) dest["name"]=merge_name(dest.value("name",std::string{}),fn.at("name").get_ref<std::string const&>());
+                    if(present(fn,"arguments")) {
+                        auto const& args=fn.at("arguments");
+                        if(args.is_string()) {
+                            auto& raw=dest["arguments"]; if(raw.is_null()) raw="";
+                            if(!raw.is_string()) throw ir::SchemaError("mixed tool argument representations");
+                            raw.get_ref<std::string&>()+=args.get_ref<std::string const&>();
+                        } else if(args.is_object()&&!dest.contains("arguments")) dest["arguments"]=args;
+                        else throw ir::SchemaError("invalid tool argument delta representation");
+                    }
+                    for(auto it=fn.begin();it!=fn.end();++it)
+                        if(it.key()!="name"&&it.key()!="arguments"&&(!it->is_null()||!dest.contains(it.key()))) dest[it.key()]=*it;
+                }
+            }
+        }
+        ObservationBatch feed(EndpointConfig const& config,http::SseEvent const& event) {
             if(event.data=="[DONE]") return Completed{std::move(*this).finish(config)};
             auto v=ir::parse_json(event.data);
-            if(auto it=v.find("error");it!=v.end()&&!it->is_null()) {
-                auto f=failure(FailureKind::provider,Extent::submitted); f.provider_detail=std::move(v); return f;
-            }
+            if(present(v,"error")) return provider_failure(std::move(v));
             draft.identity(v);
             if(auto it=v.find("usage");it!=v.end()) counters(*it);
             auto const& choices=v.at("choices");
@@ -86,51 +191,71 @@ struct CompletionConverter {
             if(choices.empty()) return Activity{};
             auto const& choice=choices[0];
             if(choice.contains("index")&&counter(choice,"index")!=0) throw ir::SchemaError("invalid completion choice index");
-            Observation observation=Activity{};
-            if(auto it=choice.find("delta");it!=choice.end()&&!it->is_null()) {
-                require_basic_fields(*it,{"role","content"});
-                for(auto field=it->begin();field!=it->end();++field) {
-                    if(field.key()=="role") {
-                        if(!field->is_null()&&*field!="assistant") throw ir::SchemaError("invalid completion role");
-                        if(!field->is_null()) message["role"]="assistant";
-                    } else if(field.key()=="content") {
-                        if(!field->is_null()) observation=draft.append(field->get<std::string>());
-                    } else {
-                        // The bounded text codec permits empty optional wire
-                        // fields, retaining them without creating semantics.
-                        message[field.key()]=*field;
-                    }
+            ObservationBatch observations;
+            if(present(choice,"delta")) {
+                auto const& delta=choice.at("delta");
+                require_basic_fields(delta,{"role","content","reasoning_content","tool_calls"});
+                if(present(delta,"role")) {
+                    if(delta.at("role")!="assistant") throw ir::SchemaError("invalid completion role");
+                    message["role"]="assistant";
                 }
+                auto append=[&](char const* key,bool reasoning) {
+                    if(!delta.contains(key)) return;
+                    auto const& value=delta.at(key);
+                    if(value.is_null()) { if(!message.contains(key)) message[key]=nullptr; return; }
+                    auto text=value.get<std::string>();
+                    auto& cumulative=message[key]; if(cumulative.is_null()) cumulative="";
+                    cumulative.get_ref<std::string&>()+=text;
+                    observations.add(reasoning?draft.reason(std::move(text)):draft.append(std::move(text)));
+                };
+                append("reasoning_content",true); append("content",false);
+                if(delta.contains("tool_calls")) {
+                    if(present(delta,"tool_calls")) tool_deltas(delta.at("tool_calls"));
+                    if(tools.empty()&&!message.contains("tool_calls")) message["tool_calls"]=ir::Json::array();
+                }
+                for(auto it=delta.begin();it!=delta.end();++it)
+                    if(it.key()!="role"&&it.key()!="content"&&it.key()!="reasoning_content"&&it.key()!="tool_calls"&&(!it->is_null()||!message.contains(it.key())))
+                        message[it.key()]=*it;
             } else if(choice.contains("message")) throw ir::SchemaError("unexpected complete message in delta stream");
-            if(auto it=choice.find("finish_reason");it!=choice.end()&&!it->is_null())
-                draft.mark(finish_reason(it->get<std::string>()));
-            return observation;
+            if(present(choice,"finish_reason")) {
+                auto reason=finish_reason(choice.at("finish_reason").get<std::string>(),!tools.empty());
+                if(!draft.finish&&reason==ir::Finish::tool_calls) {
+                    for(auto const& [index,tool]:tools) { (void)index; observations.add(draft.call(call_from_wire(tool))); }
+                }
+                draft.mark(reason);
+            }
+            return observations;
         }
         ir::ResponseRef finish(EndpointConfig const& config) && {
-            message["role"]="assistant"; message["content"]=draft.text;
-            return std::move(draft).seal(config,{{"message",std::move(message)}},usage.finish());
+            message["role"]="assistant";
+            if(!tools.empty()) {
+                message["tool_calls"]=ir::Json::array();
+                for(auto& [index,tool]:tools) { (void)index; message["tool_calls"].push_back(std::move(tool)); }
+            }
+            std::optional<ir::Json> source;
+            if(draft.finish&&(*draft.finish==ir::Finish::length||*draft.finish==ir::Finish::content_filter)&&!tools.empty()) {
+                source=ir::Json{{"message",message}};
+                message.erase("tool_calls");
+            }
+            SemanticDraft replay(draft.response.message.message_id); read_message(replay,message);
+            if(!equal_parts(replay.response.message.parts,draft.response.message.parts)) throw ir::SchemaError("completion replay semantics changed");
+            return std::move(draft).seal(config,{{"message",std::move(message)}},usage.finish(),std::move(source));
         }
     };
     static ir::ResponseRef decode(EndpointConfig const& config,ir::Json value,std::string message_id) {
+        if(present(value,"error")) throw ProviderRejected{provider_failure(std::move(value))};
         auto const& choices=value.at("choices"); if(!choices.is_array()||choices.size()!=1) throw ir::SchemaError("one completion choice required");
-        auto const& choice=choices[0]; auto const& message=choice.at("message");
-        require_basic_fields(message,{"role","content"});
-        if(message.at("role")!="assistant") throw ir::SchemaError("unsupported completion response");
-        ir::Response result; result.message.role=ir::Role::assistant; result.message.message_id=std::move(message_id);
-        auto const& content=message.at("content"); if(!content.is_string()) throw ir::SchemaError("non-text completion response");
-        result.message.parts.emplace_back(ir::Text{content.get<std::string>()});
-        auto finish=choice.at("finish_reason").get<std::string>();
-        if(finish=="stop") result.finish_reason=ir::Finish::stop;
-        else if(finish=="length") { result.finish_reason=ir::Finish::length; result.message.state=ir::State::incomplete; }
-        else if(finish=="content_filter") { result.finish_reason=ir::Finish::content_filter; result.message.state=ir::State::incomplete; }
-        else throw ir::SchemaError("unsupported completion finish");
-        result.provider_generation_id=value.value("id",std::string{}); result.returned_model=value.value("model",std::string{});
-        if(auto it=value.find("usage");it!=value.end()&&!it->is_null()) {
-            require_basic_fields(*it,{"prompt_tokens","completion_tokens","total_tokens"});
-            usage(result.usage,*it,"prompt_tokens","completion_tokens"); result.usage.input_accounting="inclusive_cache";
+        auto const& choice=choices[0]; auto message=choice.at("message");
+        if(present(message,"tool_calls")&&!message.at("tool_calls").is_array()) throw ir::SchemaError("invalid completion tool list");
+        auto reason=finish_reason(choice.at("finish_reason").get<std::string>(),present(message,"tool_calls")&&!message.at("tool_calls").empty());
+        std::optional<ir::Json> source;
+        if((reason==ir::Finish::length||reason==ir::Finish::content_filter)&&present(message,"tool_calls")&&!message.at("tool_calls").empty()) {
+            source=ir::Json{{"message",message}}; message.erase("tool_calls");
         }
-        result.message.replay=ir::Replay{config.shape,config.endpoint_id,config.model_id,{{"message",message}},{}};
-        return ir::NativeValues::seal_response(std::move(result));
+        StreamDecoder decoder(std::move(message_id)); decoder.draft.identity(value);
+        if(auto it=value.find("usage");it!=value.end()) decoder.counters(*it);
+        read_message(decoder.draft,message); decoder.draft.mark(reason);
+        return std::move(decoder.draft).seal(config,{{"message",std::move(message)}},decoder.usage.finish(),std::move(source));
     }
 };
 }

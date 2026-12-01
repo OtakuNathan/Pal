@@ -16,6 +16,7 @@ from pal.llm.serde import request_to_payload
 from pal.llm.shapes import codec_for_shape
 from pal.llm.shapes.base import ShapeContext
 from tests.isolated_demo.developer.test_native_model_service import request
+from tests.isolated_demo.developer.test_native_tool_model_service import tool_request
 
 
 SHAPES = (WireShape.OPENAI_RESPONSE, WireShape.ANTHROPIC_MESSAGES, WireShape.GEMINI_INTERACTIONS)
@@ -31,7 +32,7 @@ def build():
 
 @pytest.mark.parametrize("shape,case", [
     (shape, case) for shape in SHAPES
-    for case in ("success", "zero", "error", "json_error", "invalid", "missing", "timeout", "disabled", "disabled_explicit", "bad_option")
+    for case in ("success", "tools", "zero", "error", "json_error", "invalid", "missing", "timeout", "disabled", "disabled_explicit", "bad_option")
 ] + [
     (WireShape.OPENAI_RESPONSE, "retire"),
     (WireShape.ANTHROPIC_MESSAGES, "capacity"),
@@ -83,10 +84,10 @@ def test_native_count(build, shape, case):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        req = request()
+        req = tool_request() if case == "tools" else request()
         result = subprocess.run([str(build / "native_model_count_driver"), str(build / f"pal_model_{shape.value}.so"),
                                  str(build / "pal_model_openai_completion.so"), shape.value,
-                                 f"http://127.0.0.1:{server.server_port}/v1", case],
+                                 f"http://127.0.0.1:{server.server_port}/v1", "success" if case == "tools" else case],
                                 input=json.dumps(request_to_payload(req)), text=True, capture_output=True, timeout=15)
         assert result.returncode == 0, (result.stdout, result.stderr)
         count = json.loads(result.stdout)
@@ -101,7 +102,7 @@ def test_native_count(build, shape, case):
         }[shape]
         assert len(seen) == (9 if case == "capacity" else 1)
         assert all(item == (path, expected) for item in seen)
-        assert count == (17 if case in {"success", "retire", "capacity"} else 0 if case == "zero" else None)
+        assert count == (17 if case in {"success", "tools", "retire", "capacity"} else 0 if case == "zero" else None)
     finally:
         release.set()
         server.shutdown()

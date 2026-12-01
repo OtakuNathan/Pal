@@ -37,55 +37,68 @@ module discovery, untrusted code loading or live endpoint activation occurs.
 
 ## Current verified scope
 
-All four shape images implement **bounded ordinary text**, both JSON and
-SSE: OpenAI Completion, Anthropic Messages, OpenAI Responses and Gemini
-Interactions. Each streaming decoder is owned by one invocation, not the
-module or core. It captures ordered text deltas, shape-specific committed
-blocks/items/steps, normalized partial usage and native replay.
-Same-endpoint/model/shape text replay is verified against semantic text before
-reuse; unsupported or foreign replay is refused before I/O. A streaming
-request may receive a successful complete JSON response instead of SSE.
+All four shape images implement bounded **text, ordinary function calls,
+tool-result history and reasoning** in JSON and SSE: OpenAI Completion,
+Anthropic Messages, OpenAI Responses and Gemini Interactions. Request-owned
+semantic drafts append the closed IR parts in order. The converter owns raw
+argument fragments, native item/step identities, signatures/encrypted replay
+fields, and the provider's finish rule. A typed call is assembled only when
+its arguments form a complete JSON object, with a stable id/name; malformed
+arguments fail explicitly rather than becoming an executable placeholder.
+The shape's ordinary thinking policy and tool definition/result projection
+are included, not arbitrary endpoint/model-specific policies.
 
-The shared backend interprets neither provider's SSE event names nor JSON
-schema. A decoder's semantic terminal is a candidate until the lower
-request's physical terminal has joined: it closes the remaining transport
-tail, waits for the joined receipt, and only then emits the semantic outcome.
-An explicit cancellation before that receipt discards the candidate; an
-already observed lower transport failure still wins. Shape decoders reject
-malformed or unsupported semantic events, and a missing finish cannot turn
-into a completed response. Completion supports clean EOF after a known finish;
-Messages requires a valid message_stop following its closed blocks and finish
-evidence. Responses and Interactions require a typed semantic terminal,
-closed item/step boundaries, and matching terminal identity and content if
-the terminal supplies an authoritative list; terminal-only and complete JSON
-envelopes are also supported. Interactions preserves an empty length receipt
-without inventing text. They do not use server-side conversation-prefix
-continuation, subscription-specific policies, transformed reasoning windows
-or non-text items. A successful HTTP status that carries a provider failure
-is separately observed, not interpreted as a schema error. These are
-deliberately bounded pilot rules, not a claim of parity with every
-compatibility provider.
+One wire event may produce more than one semantic observation. A small
+batch carries the first observation without allocating a tail; the backend
+retains the remaining ordered observations in the request's existing slot.
+A ToolDelta contains a typed call preview, never an execution grant.
+ItemCommitted records provider evidence (and the matching call id for a tool
+item), not accepted L1 authority. Explicit cancellation withdraws undelivered
+observations and the staged terminal. The existing lower physical join
+receipt is still necessary before completion; no new scheduler or second
+Portal operation state exists. ABI 4 adds the call identity on the item
+receipt and the redacted-reasoning delta flag.
 
-The observation variant adds a typed ItemCommitted receipt (ABI 2).
-Module ABI 3 also includes the generic immutable upload source; old module
-layouts are rejected before construction. The three shapes with existing
-provider counters (Responses, Messages, Interactions) implement native
-Count for the bounded text request schema. A trusted endpoint binding must
-explicitly publish `model_options={"count_input":true}` after its capability
-policy selects that counter. The image validates and compiles its option
-into a typed policy at binding time, not during each invocation. Invalid
-options refuse publication; missing or disabled capability refuses Count.
-Completion does not implement Count. Interactions refuses steps
-that cannot be losslessly projected into its counter request, including
-interaction-only identities. Count has a whole-request timeout and joins
-the lower HTTP terminal; production turn cancellation/auxiliary operation
-binding remains a separate gate. Compact remains typed unsupported, as
-do tool and reasoning parts, advanced policies, opaque replay extensions
-and unimplemented model-specific behaviors. None silently falls back or
-becomes a weaker request. The production Python codecs remain
-the owner of unmigrated semantics, and the resident is not switched to this
-candidate. Future modules implement their own backend/converter and reuse the
-core transport without a new service method per shape.
+Native replay keeps its original wire values, including raw OpenAI argument
+strings, Anthropic signatures/redacted blocks, encrypted Responses reasoning
+and Gemini thought signatures. The outbound replay must match the supplied
+assistant's typed parts, with the same endpoint/model/shape lineage; reasoning
+without native replay is refused, never synthesized. The pilot does not
+assert cryptographic provenance of provider-opaque fields; actual accepted
+replay authority remains with L1. Completion length/filter can retain
+unaccepted call fragments in source_payload without granting tool authority;
+that source-bearing replay is not admitted by the current candidate. Other
+contradictory tool/failed or truncated terminal combinations fail closed.
+Terminal-only JSON frames produce a sealed result, not synthetic previews.
+
+Completion supports clean EOF after a known finish; Messages requires a
+valid message_stop following closed blocks and finish evidence. Responses
+and Interactions require a semantic terminal and matching closed item/step
+content and identity, including arguments and reasoning evidence. Gemini
+preserves an empty length receipt without inventing text. A provider failure
+carried inside successful HTTP status is distinct from a schema/protocol
+failure. These intentionally bounded policies do not imply support for
+arbitrary compatibility-provider extensions or malformed-argument recovery.
+
+Responses, Messages, and Interactions implement native Count for supported
+text, tool definition/result and tool-call histories. A trusted endpoint
+binding explicitly enables count_input after its capability policy selects
+the provider counter. Configuration is validated and compiled to a typed
+policy once at binding time. Invalid options refuse publication; missing or
+disabled capability refuses Count. Completion has no native Count.
+Interactions refuses unprojectable steps (including thought steps and
+interaction-only text identities) instead of dropping them to produce a
+smaller count. Count has a whole-request timeout and joins the lower HTTP
+terminal; production turn cancellation/auxiliary binding remains a separate
+gate.
+
+Compact, multimodal/artifact parts, subscription-specific and server-side
+continuation policies, model-specific hooks, transformed reasoning windows,
+request-scoped instruction/cache policies, and their complete recovery
+semantics remain explicit migration gates. None silently falls back or
+becomes a weaker request. Native service mounting and production L1 history
+authority remain separate; existing Python codecs continue to own those
+production behaviors.
 
 ## Private build
 
@@ -98,7 +111,8 @@ cmake -S experiments/native_core -B build/native-model \
   -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<portal> \
   -Dnlohmann_json_DIR=<json-cmake-package>
 cmake --build build/native-model --target native_ir_driver \
-  native_model_service_driver native_model_count_driver pal_model_openai_completion \
+  native_model_service_driver native_model_count_driver native_model_tool_driver \
+  pal_model_openai_completion \
   pal_model_anthropic_messages pal_model_openai_response \
   pal_model_gemini_interactions -j1
 PAL_NATIVE_IR_DRIVER="$PWD/build/native-model/native_ir_driver" \
@@ -106,7 +120,8 @@ PAL_NATIVE_MODEL_BUILD="$PWD/build/native-model" \
 python -m pytest -q tests/isolated_demo/developer/test_native_prompt_ir.py \
   tests/isolated_demo/developer/test_native_model_service.py \
   tests/isolated_demo/developer/test_native_item_model_service.py \
-  tests/isolated_demo/developer/test_native_model_count.py
+  tests/isolated_demo/developer/test_native_model_count.py \
+  tests/isolated_demo/developer/test_native_tool_model_service.py
 ```
 
 This is an isolated FF/libuv owner-loop driver using the actual generic HTTP

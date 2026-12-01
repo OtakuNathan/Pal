@@ -912,3 +912,41 @@ rebuild the production wheel, or activate any runtime. Sidecar RPC and
 Python legacy behavior remain unchanged. Tools, reasoning, multimodal
 content, subscription/continuation policies, L1 installation/history
 authority and complete native model parity remain explicit gates.
+
+### Typed tool and reasoning stream receipts (all four shapes)
+
+The native model service now assembles ordered Text, Reasoning and ToolCall
+parts for Completion, Messages, Responses and Interactions. Standard tool
+definitions, assistant calls, tool-result histories and shape-default
+thinking policies are projected natively. Tool argument fragments remain
+private to each invocation until a stable id/name and a complete object can
+be validated. Opaque reasoning/signature evidence stays in the exact
+shape-owned replay envelope; assistant replay is checked against the
+canonical semantic parts as well as endpoint/model/shape lineage.
+Completion's truncated calls retain source evidence without exposing
+incomplete calls in accepted semantic parts.
+
+Multiple observations from a single provider event retain their order in
+the existing stream slot. The first observation needs no tail allocation.
+ABI 4 adds a tool-call identity to ItemCommitted and a redacted flag to
+ReasoningDelta. Neither ToolDelta nor ItemCommitted grants tool execution
+or L1 acceptance authority. Cancellation clears unconsumed observations,
+and only physical lower join settles the semantic terminal. Malformed
+arguments, inconsistent final identities or content, missing required
+signatures and unsupported features fail explicitly. The three native
+counter projections now include supported tool definitions/call/result
+histories; unprojectable interaction steps remain refused.
+
+The final Release and UBSan (halt-on-error) builds each passed all 135
+selected model-service, IR, tool and count tests. Fixtures exercise fragmented tool argument strings, ordered
+tool and reasoning observations, JSON fallback, same-lineage replay,
+provider-opaque reasoning without invented text, rejected manipulated
+arguments, cancellation of queued receipts, both committed and partial
+terminal failures, and count wire parity against the Python codecs.
+The selected Python regression suite passed 214 tests and 66 subtests,
+contract mypy passed 89 files, and formal inventory checks passed.
+These are offline loopback exchanges, with no execution of fixture tools.
+No production wheel rebuild or runtime activation, no sidecar changes,
+no full project batches or full TLC run. Native Compact, multimodal and
+model-specific policies, production mounting and L1 history authority
+remain migration gates.

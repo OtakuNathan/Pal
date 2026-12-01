@@ -1,11 +1,12 @@
 #pragma once
 #include "pal_native/model_service.hpp"
-#include "text_stream.hpp"
+#include "semantic_stream.hpp"
 #include "json_exchange.hpp"
 #include <concepts>
 #include <limits>
 #include <algorithm>
 #include <map>
+#include <set>
 #include <functional>
 
 namespace pal::native_v1::model::shapes {
@@ -17,18 +18,25 @@ portal::async_submission complete(Done& done,Value&& value) noexcept {
     return portal::async_submission::accept();
 }
 
-// Initial native converter coverage is intentionally bounded to ordinary
-// text requests. Unsupported semantic features fail BEFORE the
-// provider request is submitted. They do not silently become weaker requests.
-inline void validate_basic(EndpointConfig const& config,ir::RequestRef const& request) {
+// Shape features select the supported semantic request contract before I/O.
+// Unknown policies and parts fail closed rather than becoming weaker requests.
+struct SemanticFeatures { bool tools=false,reasoning=false; };
+inline void validate_basic(EndpointConfig const& config,ir::RequestRef const& request,SemanticFeatures features={}) {
     if(!request) throw ir::SchemaError("missing model request");
     auto const& r=*request; auto const& p=r.policy;
     if(!r.messages || !p.max_output_tokens) throw ir::SchemaError("invalid prompt");
-    if(!r.tools.empty() || !r.request_instructions.empty() || !r.metadata.empty() ||
-       (p.thinking_level && *p.thinking_level!=ir::Thinking::off) || p.thinking_budget_tokens || p.reasoning_context ||
-       p.thinking_selection!=ir::ThinkingSelection::configured || (p.tool_choice!="auto" && p.tool_choice!="omit")) throw Unsupported("native converter feature not yet implemented");
+    if((!features.tools&&!r.tools.empty()) || !r.request_instructions.empty() || !r.metadata.empty() ||
+       (!features.reasoning&&p.thinking_level&&*p.thinking_level!=ir::Thinking::off) ||
+       (!features.reasoning&&p.thinking_budget_tokens) || p.reasoning_context ||
+       p.thinking_selection!=ir::ThinkingSelection::configured ||
+       (p.tool_choice!="auto"&&p.tool_choice!="omit"&&(!features.tools||(p.tool_choice!="required"&&p.tool_choice!="none"))))
+        throw Unsupported("native converter feature not yet implemented");
+    if(r.tools.empty()&&p.tool_choice=="required") throw Unsupported("required tool choice without definitions");
+    std::set<std::string_view> names;
+    for(auto const& tool:r.tools) if(blank(tool.name)||!tool.input_schema.is_object()||!names.insert(tool.name).second)
+        throw ir::SchemaError("invalid tool definition");
     for(auto const& m:*r.messages) {
-        if(m.role==ir::Role::tool || m.state!=ir::State::complete || m.instruction_scope!=ir::Scope::persistent)
+        if((m.role==ir::Role::tool&&!features.tools) || m.state!=ir::State::complete || m.instruction_scope!=ir::Scope::persistent)
             throw Unsupported("native converter message feature not yet implemented");
         // Committed item evidence is local metadata, not wire authority.
         if(!m.metadata.empty() && (m.role!=ir::Role::assistant || m.metadata.size()!=1 ||
@@ -36,11 +44,25 @@ inline void validate_basic(EndpointConfig const& config,ir::RequestRef const& re
             throw Unsupported("native converter metadata feature not yet implemented");
         if(m.replay && (m.role!=ir::Role::assistant || !replay_identity(*m.replay,config)))
             throw Unsupported("native converter replay lineage not supported");
-        for(auto const& part:m.parts) if(!std::holds_alternative<ir::Text>(part)) throw Unsupported("native converter part feature not yet implemented");
+        std::set<std::string_view> calls;
+        for(auto const& part:m.parts) {
+            if(std::holds_alternative<ir::Text>(part)&&m.role!=ir::Role::tool) continue;
+            if(features.tools&&m.role==ir::Role::assistant) if(auto* call=std::get_if<ir::ToolCall>(&part)) {
+                if(blank(call->call_id)||blank(call->name)||!call->arguments.is_object()||!calls.insert(call->call_id).second)
+                    throw ir::SchemaError("invalid tool history");
+                continue;
+            }
+            if(features.tools&&m.role==ir::Role::tool) if(auto* result=std::get_if<ir::ToolResult>(&part)) {
+                if(blank(result->call_id)||blank(result->name)||!calls.insert(result->call_id).second)
+                    throw ir::SchemaError("invalid result history");
+                continue;
+            }
+            if(features.reasoning&&m.role==ir::Role::assistant&&m.replay&&std::holds_alternative<ir::Reasoning>(part)) continue;
+            throw Unsupported("native converter part feature not yet implemented");
+        }
     }
 }
 inline std::string trim_slash(std::string value) { while(!value.empty()&&value.back()=='/') value.pop_back(); return value; }
-inline bool blank(std::string_view s) { return s.find_first_not_of(" \t\r\n\v\f")==s.npos; }
 inline std::int64_t counter(ir::Json const& j,char const* key) {
     auto const& v=j.at(key);
     if(v.is_number_unsigned()) { auto n=v.get<std::uint64_t>(); if(n>std::uint64_t(std::numeric_limits<std::int64_t>::max())) throw ir::SchemaError("provider counter overflow"); return static_cast<std::int64_t>(n); }
@@ -59,14 +81,6 @@ inline void require_basic_fields(ir::Json const& v,std::initializer_list<std::st
         throw ir::SchemaError("unsupported provider response feature");
     }
 }
-inline void usage(ir::Usage& u,ir::Json const& v,char const* input,char const* output) {
-    u.input_tokens=counter(v,input); u.output_tokens=counter(v,output);
-    u.raw_input_tokens=u.input_tokens; u.uncached_input_tokens=u.input_tokens;
-    u.reported=true; u.final=true;
-    u.reported_fields={"input_tokens","output_tokens"};
-    u.raw_counters={{input,u.input_tokens},{output,u.output_tokens}};
-}
-
 template<class Converter>
 struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
     struct Pull final : http::Receiver, std::enable_shared_from_this<Pull> {
@@ -83,6 +97,8 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
         std::optional<typename Converter::StreamDecoder> decoder;
         std::optional<Observation> terminal_candidate;
         bool cancelled=false;
+        std::vector<Observation> pending;
+        std::size_t pending_index=0;
         std::shared_ptr<Pull> pull;
     };
     struct context {
@@ -109,11 +125,15 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
         }
         CountPolicy const count_policy;
         context(EndpointConfig c,HttpIo& p):config(std::move(c)),io(p),count_policy(bind_count_policy(config)) {}
+        static constexpr SemanticFeatures features=[] {
+            if constexpr(requires { Converter::features; }) return Converter::features;
+            else return SemanticFeatures{};
+        }();
         bool quiescent() const noexcept { return streams.empty()&&counts.empty(); }
         template<class Done> portal::async_submission execute(Generate cmd,Done done) {
             try {
                 if(cmd.response_message_id.empty()||!cmd.timeout_ms) throw ir::SchemaError("invalid generation admission");
-                validate_basic(config,cmd.request);
+                validate_basic(config,cmd.request,features);
                 if(!next_id || streams.size()+counts.size()>=8) return complete<GenerateResult>(done,failure(FailureKind::unavailable));
                 auto request=Converter::encode(config,*cmd.request,cmd.streaming);
                 request.timeout_ms=cmd.timeout_ms;
@@ -137,6 +157,11 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
             if(it==streams.end()) return complete<Observation>(done,failure(FailureKind::closed));
             auto& s=it->second;
             if(s.pull) return complete<Observation>(done,failure(FailureKind::unavailable));
+            if(!s.cancelled&&s.pending_index<s.pending.size()) {
+                auto value=std::move(s.pending[s.pending_index++]);
+                if(s.pending_index==s.pending.size()) { s.pending.clear(); s.pending_index=0; }
+                return complete<Observation>(done,std::move(value));
+            }
             auto receiver=std::make_shared<Pull>([this,id=cmd.id.value,done](http::Observation&& value) mutable noexcept {
                 auto it=streams.find(id); if(it==streams.end()) std::terminate();
                 auto& s=it->second; s.pull.reset();
@@ -174,9 +199,19 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                             try { f.provider_detail=ir::parse_json(event->data); } catch(...) {}
                             stage(std::move(f));
                         } else {
-                            auto decoded=s.decoder->feed(config,*event);
-                            if(semantic_terminal(decoded)) stage(std::move(decoded));
-                            else result=std::move(decoded);
+                            ObservationBatch decoded=s.decoder->feed(config,*event);
+                            if(semantic_terminal(decoded.first)) {
+                                if(!decoded.tail.empty()) throw ir::SchemaError("observations after terminal");
+                                stage(std::move(decoded.first));
+                            } else {
+                                if(!decoded.tail.empty()&&semantic_terminal(decoded.tail.back())) {
+                                    stage(std::move(decoded.tail.back())); decoded.tail.pop_back();
+                                }
+                                if(std::any_of(decoded.tail.begin(),decoded.tail.end(),semantic_terminal))
+                                    throw ir::SchemaError("terminal inside observation batch");
+                                result=std::move(decoded.first);
+                                s.pending=std::move(decoded.tail); s.pending_index=0;
+                            }
                         }
                     }
                 } catch(ProviderRejected& rejected) {
@@ -202,6 +237,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
             }
             if(!io.cancel(it->second.lower)) return complete<CancelResult>(done,failure(FailureKind::transport,Extent::unknown));
             it->second.cancelled=true; it->second.terminal_candidate.reset();
+            it->second.pending.clear(); it->second.pending_index=0;
             return complete<CancelResult>(done,CancelSignalled{});
         }
         template<class Done> portal::async_submission execute(Close cmd,Done done) {
@@ -231,7 +267,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 try {
                     if(count_policy!=CountPolicy::enabled) return complete<CountResult>(done,failure(FailureKind::unsupported));
                     if(!cmd.timeout_ms) throw ir::SchemaError("invalid count timeout");
-                    validate_basic(config,cmd.request);
+                    validate_basic(config,cmd.request,features);
                     if(!next_count||streams.size()+counts.size()>=8)
                         return complete<CountResult>(done,failure(FailureKind::unavailable));
                     auto request=Converter::encode_count(config,*cmd.request);

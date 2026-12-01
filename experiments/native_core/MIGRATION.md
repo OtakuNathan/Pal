@@ -154,8 +154,9 @@ The integration order and gates are:
    callback, and object has joined. Stateless module, request-owned decoder
    state, resident-owned history and pools. Open typed codec identity, not a
    hard-coded provider switch in the core. The first isolated typed IR and
-   ordinary JSON/SSE text service modules for all four current shapes and
-   explicitly enabled provider-native text counting are now implemented; see
+   ordinary JSON/SSE service modules for all four current shapes (text,
+   standard tool calls/results, reasoning and explicitly enabled provider
+   input counting) are now implemented in the bounded native candidate; see
    [IR](ir/README.md) and [common service](model/README.md). Full converter
    coverage, mutable history authority and production mounting remain gates.
 4. **L/R and projection:** native HistoryRoot/L1 authority, preserving cut,

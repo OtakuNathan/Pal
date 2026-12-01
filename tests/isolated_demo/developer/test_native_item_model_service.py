@@ -162,9 +162,8 @@ def test_native_items(build, gemini, case):
                 final = frames[-1]["interaction" if gemini else "response"]
                 final["steps" if gemini else "output"][-1] = item("forged", "item-b", gemini)
             elif case == "advanced_malformed":
-                frames = frames[:1] + ([{"event_type": "step.start", "index": 0, "step": {"type": "thought"}}] if gemini
-                    else [{"type": "response.output_item.added", "output_index": 0, "item": {"type": "function_call",
-                           "id": "bad", "call_id": "bad", "name": "tool", "arguments": "{}"}}])
+                frames = frames[:1] + ([{"event_type": "step.start", "index": 0, "step": {"type": "unknown_artifact"}}] if gemini
+                    else [{"type": "response.output_item.added", "output_index": 0, "item": {"type": "web_search_call", "id": "bad"}}])
             elif case == "bad_index_malformed":
                 frames[2 if gemini else 3]["index" if gemini else "content_index"] = 9
             elif case == "late_delta_malformed":

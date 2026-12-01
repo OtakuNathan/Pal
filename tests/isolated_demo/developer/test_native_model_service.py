@@ -60,7 +60,7 @@ def test_native_shape_module_call_and_retirement(native, mode):
             if mode == "error":
                 value = {"error": {"code": "offline_limit"}}
             elif mode == "advanced_response":
-                value["choices"][0]["message"]["reasoning_content"] = "unsupported semantic evidence"
+                value["choices"][0]["message"]["reasoning_details"] = [{"opaque": "unsupported semantic evidence"}]
             data = json.dumps(value).encode()
             self.send_response(429 if mode == "error" else 200)
             self.send_header("Content-Type", "application/json")

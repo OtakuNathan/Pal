@@ -20,10 +20,18 @@ struct StreamOpened { StreamId id; };
 using GenerateResult=std::variant<StreamOpened,Failure>;
 struct Activity {};
 struct TextDelta { std::string text; };
-struct ReasoningDelta { std::string text; };
+struct ReasoningDelta { std::string text; bool redacted=false; };
+// A validated call observation is still request-local evidence. Only the
+// joined response and the L1 acceptance contract can grant execution authority.
 struct ToolDelta { ir::ToolCall call; };
 enum class ItemKind { message, reasoning, tool_call, unknown };
-struct ItemCommitted { std::string item_id; ItemKind kind; };
+struct ItemCommitted {
+    std::string item_id;
+    ItemKind kind;
+    // Connect a provider item identity to its typed call without duplicating
+    // argument JSON. This is a provider commitment, not L1 acceptance.
+    std::optional<std::string> tool_call_id={};
+};
 struct Completed { ir::ResponseRef response; };
 struct Cancelled {};
 using Observation=std::variant<Activity,TextDelta,ReasoningDelta,ToolDelta,ItemCommitted,Completed,Cancelled,Failure>;

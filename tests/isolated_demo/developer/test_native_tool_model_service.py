@@ -1,0 +1,368 @@
+"""Native tool/Reasoning values, exact replay, and queued receipt cancellation.
+
+All model exchanges are local fixtures; no actual tool is invoked.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import threading
+
+import pytest
+
+from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, MessageRole, ReasoningPartIR, ThinkingLevel, WireShape
+from pal.llm.serde import request_to_payload, response_from_payload, response_to_payload
+from pal.llm.shapes import codec_for_shape
+from pal.llm.shapes.base import ShapeContext, _JSONFrame
+from pal.shared.tool_protocol import ToolCallIR, ToolDefinitionIR, ToolResultIR
+from tests.isolated_demo.developer.test_native_model_service import request
+
+TOOL_NAMES = ("lookup", "inspect")
+CALLS = (
+    {"call_id": "call-a", "name": "lookup", "arguments": {"x": 1}},
+    {"call_id": "call-b", "name": "inspect", "arguments": {"note": "继续"}},
+)
+
+
+def tool_request():
+    base = request()
+    return replace(base, messages=(*base.messages,
+        LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("prev", "lookup", {"x": 0}),), message_id="previous-call"),
+        LLMMessageIR(MessageRole.TOOL, (ToolResultIR("prev", "lookup", "previous unavailable", ok=False, status="error"),),
+                     message_id="previous-result"),
+    ), tools=(
+        ToolDefinitionIR("lookup", "lookup fixture", {"type": "object", "properties": {"x": {"type": "integer"}},
+                          "if": {"required": ["x"]}, "then": {"properties": {"x": {"minimum": 0}}}}),
+        ToolDefinitionIR("inspect", "inspect fixture", {"type": "object", "properties": {"if": {"type": "string"}}}),
+    ), policy=GenerationPolicyIR(4096, .2, ThinkingLevel.MEDIUM))
+
+
+def full_response(anthropic):
+    if anthropic:
+        return {"id": "tool-generation", "model": "offline", "type": "message", "role": "assistant",
+                "content": [{"type": "thinking", "thinking": "think more", "signature": "sig-finished"},
+                            {"type": "text", "text": "working"},
+                            *({"type": "tool_use", "id": call["call_id"], "name": call["name"], "input": call["arguments"]}
+                              for call in CALLS)], "stop_reason": "tool_use",
+                "usage": {"input_tokens": 20, "output_tokens": 6}}
+    return {"id": "tool-generation", "model": "offline", "choices": [{"index": 0,
+            "message": {"role": "assistant", "reasoning_content": "think more", "content": "working",
+                        "tool_calls": [{"id": call["call_id"], "type": "function",
+                                        "function": {"name": call["name"], "arguments": json.dumps(call["arguments"], ensure_ascii=False)}}
+                                       for call in CALLS]}, "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 6}}
+
+
+def event_frames(anthropic):
+    if anthropic:
+        result = [
+            {"type": "message_start", "message": {"id": "tool-generation", "model": "offline", "role": "assistant",
+                                                 "content": [], "usage": {"input_tokens": 20, "output_tokens": 0}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "think "}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "more"}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig-"}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "finished"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "working"}},
+            {"type": "content_block_stop", "index": 1},
+        ]
+        for index, call in enumerate(CALLS, 2):
+            raw = json.dumps(call["arguments"], ensure_ascii=False)
+            result.extend([
+                {"type": "content_block_start", "index": index,
+                 "content_block": {"type": "tool_use", "id": call["call_id"], "name": call["name"], "input": {}}},
+                {"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": raw[:4]}},
+                {"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": raw[4:]}},
+                {"type": "content_block_stop", "index": index},
+            ])
+        result += [{"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 6}},
+                   {"type": "message_stop"}]
+        return result
+    return [
+        {"id": "tool-generation", "model": "offline", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "think ", "content": None}}]},
+        {"choices": [{"index": 0, "delta": {"reasoning_content": "more", "content": "working"}}]},
+        {"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "id": "call-a", "type": "function", "function": {"name": "look", "arguments": '{"x": '}},
+            {"index": 1, "id": "call-b", "type": "function", "function": {"name": "inspect", "arguments": '{"note": '}},
+        ]}}]},
+        {"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "up", "arguments": "1}"}},
+            {"id": "call-b", "function": {"arguments": '"继续"}'}},
+        ]}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+        {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 6}},
+    ]
+
+
+def item_full(shape):
+    if shape == WireShape.GEMINI_INTERACTIONS:
+        return {"id": "tool-generation", "model": "offline", "status": "requires_action",
+                "steps": [{"type": "thought", "summary": [{"type": "text", "text": "think "}, {"type": "text", "text": "more"}],
+                           "signature": "sig-finished"},
+                          {"type": "model_output", "content": [{"type": "text", "text": "working"}]},
+                          *({"type": "function_call", "id": call["call_id"], "name": call["name"], "arguments": call["arguments"]}
+                            for call in CALLS)],
+                "usage": {"total_input_tokens": 20, "total_output_tokens": 6}}
+    return {"id": "tool-generation", "model": "offline", "status": "completed",
+            "output": [{"type": "reasoning", "id": "reason-item", "summary": [{"type": "summary_text", "text": "think more"}],
+                        "encrypted_content": "opaque-provider-evidence"},
+                       {"type": "message", "id": "text-item", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": "working", "annotations": []}]},
+                       *({"type": "function_call", "id": f"item-{index}", "call_id": call["call_id"], "name": call["name"],
+                          "arguments": json.dumps(call["arguments"], ensure_ascii=False), "status": "completed"}
+                         for index, call in enumerate(CALLS))],
+            "usage": {"input_tokens": 20, "output_tokens": 6}}
+
+
+def item_frames(shape):
+    full = item_full(shape)
+    if shape == WireShape.GEMINI_INTERACTIONS:
+        result = [{"event_type": "interaction.created", "interaction": {"id": "tool-generation", "model": "offline",
+                   "status": "in_progress", "usage": {"total_input_tokens": 20}}},
+                  {"event_type": "step.start", "index": 0, "step": {"type": "thought"}},
+                  {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_summary", "content": {"type": "text", "text": "think "}}},
+                  {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_summary", "content": {"type": "text", "text": "more"}}},
+                  {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature", "signature": "sig-finished"}},
+                  {"event_type": "step.stop", "index": 0},
+                  {"event_type": "step.start", "index": 1, "step": {"type": "model_output"}},
+                  {"event_type": "step.delta", "index": 1, "delta": {"type": "text", "text": "working"}},
+                  {"event_type": "step.stop", "index": 1}]
+        for index, call in enumerate(CALLS, 2):
+            raw = json.dumps(call["arguments"], ensure_ascii=False)
+            result.extend([
+                {"event_type": "step.start", "index": index, "step": {"type": "function_call", "id": call["call_id"], "name": call["name"]}},
+                {"event_type": "step.delta", "index": index, "delta": {"type": "arguments_delta", "arguments": raw[:4]}},
+                {"event_type": "step.delta", "index": index, "delta": {"type": "arguments_delta", "arguments": raw[4:]}},
+                {"event_type": "step.stop", "index": index},
+            ])
+        full["usage"] = {"total_output_tokens": 6}
+        return result + [{"event_type": "interaction.completed", "interaction": full}]
+    result = [{"type": "response.created", "response": {"id": "tool-generation", "model": "offline", "status": "in_progress",
+               "output": [], "usage": {"input_tokens": 20}}}]
+    items = full["output"]
+    for index, item in enumerate(items):
+        prefix = {"output_index": index, "item_id": item["id"]}
+        if item["type"] == "reasoning":
+            part = item["summary"][0]; block = {**prefix, "summary_index": 0}
+            result.extend([
+                {"type": "response.output_item.added", "output_index": index, "item": {"type": "reasoning", "id": item["id"], "summary": []}},
+                {"type": "response.reasoning_summary_part.added", **block, "part": {**part, "text": ""}},
+                {"type": "response.reasoning_summary_text.delta", **block, "delta": "think "},
+                {"type": "response.reasoning_summary_text.delta", **block, "delta": "more"},
+                {"type": "response.reasoning_summary_text.done", **block, "text": "think more"},
+                {"type": "response.reasoning_summary_part.done", **block, "part": part},
+            ])
+        elif item["type"] == "message":
+            part = item["content"][0]; block = {**prefix, "content_index": 0}
+            result.extend([
+                {"type": "response.output_item.added", "output_index": index, "item": {**item, "status": "in_progress", "content": []}},
+                {"type": "response.content_part.added", **block, "part": {**part, "text": ""}},
+                {"type": "response.output_text.delta", **block, "delta": "working"},
+                {"type": "response.output_text.done", **block, "text": "working"},
+                {"type": "response.content_part.done", **block, "part": part},
+            ])
+        else:
+            raw = item["arguments"]
+            result.extend([
+                {"type": "response.output_item.added", "output_index": index, "item": {**item, "status": "in_progress", "arguments": ""}},
+                {"type": "response.function_call_arguments.delta", **prefix, "delta": raw[:4]},
+                {"type": "response.function_call_arguments.delta", **prefix, "delta": raw[4:]},
+                {"type": "response.function_call_arguments.done", **prefix, "arguments": raw},
+            ])
+        result.append({"type": "response.output_item.done", **prefix, "item": item})
+    full["usage"] = {"output_tokens": 6}
+    return result + [{"type": "response.completed", "response": full}]
+
+
+def follow_response(shape):
+    if shape == WireShape.GEMINI_INTERACTIONS:
+        return {"status": "completed", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "done"}]}]}
+    if shape == WireShape.OPENAI_RESPONSE:
+        return {"status": "completed", "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}]}
+    if shape == WireShape.ANTHROPIC_MESSAGES:
+        return {"role": "assistant", "content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}
+    return {"choices": [{"message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]}
+
+
+@pytest.fixture
+def build():
+    if not (root := os.environ.get("PAL_NATIVE_MODEL_BUILD")):
+        pytest.skip("native model module build not supplied")
+    return Path(root).resolve()
+
+
+@pytest.mark.parametrize("shape,case", [
+    (shape, case) for shape in WireShape
+    for case in ("success", "nonstream", "json", "cancel_queued", "arguments_malformed", "identity_malformed", "refused")
+] + [(WireShape.OPENAI_COMPLETION, "length"), (WireShape.ANTHROPIC_MESSAGES, "signature_malformed"),
+     (WireShape.ANTHROPIC_MESSAGES, "truncated_malformed"), (WireShape.OPENAI_RESPONSE, "final_item_malformed"),
+     (WireShape.GEMINI_INTERACTIONS, "final_item_malformed"), (WireShape.ANTHROPIC_MESSAGES, "redacted"),
+     (WireShape.OPENAI_RESPONSE, "opaque_only"), (WireShape.GEMINI_INTERACTIONS, "opaque_only")])
+def test_native_tool_round(build, shape, case):
+    anthropic = shape == WireShape.ANTHROPIC_MESSAGES
+    completion = shape == WireShape.OPENAI_COMPLETION
+    gemini = shape == WireShape.GEMINI_INTERACTIONS
+    item_shape = not (anthropic or completion)
+    seen = []
+    release = threading.Event()
+    observed_frames = []
+    req = tool_request()
+    if case == "refused":
+        # A provider-specific reasoning value without its signed/native
+        # replay must not be synthesized into an outbound request.
+        req = replace(req, messages=(*req.messages,
+            LLMMessageIR(MessageRole.ASSISTANT, (ReasoningPartIR("unbound reasoning"),), message_id="unbound")))
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            assert self.headers["X-Arbitrary"] == "one"
+            if case in {"json", "nonstream", "redacted", "opaque_only"} or len(seen) > 1:
+                value = (item_full(shape) if item_shape else full_response(anthropic)) if len(seen) == 1 else follow_response(shape)
+                if len(seen) == 1:
+                    if case == "redacted":
+                        value["content"][0] = {"type": "redacted_thinking", "data": "opaque-provider-block"}
+                    elif case == "opaque_only":
+                        value["steps" if gemini else "output"][0].pop("summary")
+                    observed_frames.append(value)
+                data = json.dumps(value, ensure_ascii=False).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data))); self.end_headers()
+                self.wfile.write(data); return
+            assert body.get("stream") and self.headers["Accept"] == "text/event-stream"
+            frames = item_frames(shape) if item_shape else event_frames(anthropic)
+            if case == "arguments_malformed":
+                if gemini:
+                    deltas = [f for f in frames if f.get("delta", {}).get("type") == "arguments_delta"]
+                    deltas[0]["delta"]["arguments"], deltas[1]["delta"]["arguments"] = '{"x": 1, "x":', '2}'
+                elif shape == WireShape.OPENAI_RESPONSE:
+                    deltas = [f for f in frames if f.get("type") == "response.function_call_arguments.delta"]
+                    deltas[0]["delta"], deltas[1]["delta"] = '{"x": 1, "x":', '2}'
+                elif anthropic:
+                    frames[11]["delta"]["partial_json"] = '{"x": 1, "x":'
+                    frames[12]["delta"]["partial_json"] = '2}'
+                else:
+                    frames[3]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] = '1, "x": 2}'
+            elif case == "identity_malformed":
+                if gemini:
+                    calls = [f["step"] for f in frames if f.get("event_type") == "step.start" and f["step"]["type"] == "function_call"]
+                    calls[1]["id"] = "call-a"
+                elif shape == WireShape.OPENAI_RESPONSE:
+                    delta = next(f for f in frames if f.get("type") == "response.function_call_arguments.delta")
+                    delta["item_id"] = "changed-item"
+                elif anthropic:
+                    frames[14]["content_block"]["id"] = "call-a"
+                else:
+                    frames[3]["choices"][0]["delta"]["tool_calls"][0]["id"] = "changed-id"
+            elif case == "signature_malformed":
+                frames = [frame for frame in frames if frame.get("delta", {}).get("type") != "signature_delta"]
+            elif case == "truncated_malformed":
+                frames = frames[:12]  # unfinished function input; clean physical EOF is not semantic success.
+            elif case == "length":
+                frames[3]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] = '1'
+                frames[4]["choices"][0]["finish_reason"] = "length"
+            elif case == "final_item_malformed":
+                if gemini:
+                    frames[-1]["interaction"]["steps"][-1]["arguments"] = {"changed": True}
+                else:
+                    frames[-1]["response"] = deepcopy(frames[-1]["response"])
+                    frames[-1]["response"]["output"][-1]["arguments"] = '{"changed":true}'
+            observed_frames.extend(frames)
+            data = [f"data: {json.dumps(frame, ensure_ascii=False)}\n\n".encode() for frame in frames]
+            if completion:
+                data.append(b"data: [DONE]\n\n")
+            hold = case != "truncated_malformed"
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+            if hold:
+                self.send_header("Transfer-Encoding", "chunked")
+            else:
+                self.send_header("Content-Length", str(sum(map(len, data))))
+            self.end_headers()
+            try:
+                for frame in data:
+                    for i in range(0, len(frame), 19):
+                        part = frame[i:i+19]
+                        self.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n" if hold else part)
+                    self.wfile.flush()
+                if hold:
+                    release.wait(12); self.wfile.write(b"0\r\n\r\n")
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+    try:
+        result = subprocess.run([str(build / "native_model_tool_driver"), str(build / f"pal_model_{shape.value}.so"),
+                                 shape.value, f"http://127.0.0.1:{server.server_port}/v1", case],
+                                input=json.dumps(request_to_payload(req)), text=True, capture_output=True, timeout=15)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        output = json.loads(result.stdout)
+        if case == "refused":
+            assert not seen and output["response"] is None
+            return
+        codec = codec_for_shape(shape)
+        context = ShapeContext(shape, "endpoint", "offline")
+        wanted = codec.encode(req, context).payload
+        if case != "nonstream":
+            wanted["stream"] = True
+            if completion:
+                wanted["stream_options"] = {"include_usage": True}
+        assert seen[0] == wanted
+        if case == "cancel_queued":
+            assert output["response"] is None and len(seen) == 1
+            assert [o["tool"] for o in output["observations"] if "tool" in o] == list(CALLS[:1])
+            # The call's same-frame queued receipt, and all later calls,
+            # are withdrawn on cancellation.
+            assert not any(o.get("commit", {}).get("kind") == "tool_call" for o in output["observations"])
+            return
+        if case.endswith("_malformed"):
+            assert output["response"] is None and len(seen) == 1
+            if case == "arguments_malformed":
+                assert not any("tool" in o for o in output["observations"])
+            return
+        response = output["response"]
+        if case == "length":
+            assert len(seen) == 1 and response["finish_reason"] == "length"
+            assert not any(part["kind"] == "tool_call" for part in response["message"]["parts"])
+            assert "tool_calls" in response["message"]["replay"]["source_payload"]["message"]
+            assert "tool_calls" not in response["message"]["replay"]["payload"]["message"]
+            assert not any("tool" in o for o in output["observations"])
+            return
+        assert len(seen) == 2 and response["finish_reason"] == "tool_calls"
+        reference = response_to_payload(list(codec.decode(
+            [_JSONFrame(i, frame) for i, frame in enumerate(observed_frames)], context))[-1].response)
+        if anthropic or gemini:
+            local = reference["message"]["message_id"]
+            for commit in reference["message"]["metadata"]["committed_items"]:
+                commit["item_id"] = commit["item_id"].replace(local + ":", "tool-message:", 1)
+        for field in ("parts", "replay", "state", "metadata"):
+            assert response["message"][field] == reference["message"][field]
+        for field in ("input_tokens", "output_tokens", "input_accounting"):
+            assert response["usage"][field] == reference["usage"][field]
+        follow = response_from_payload(response)
+        next_req = replace(req, messages=(*req.messages, follow.message,
+            LLMMessageIR(MessageRole.TOOL, tuple(ToolResultIR(call.call_id, call.name, "offline result") for call in follow.message.tool_calls),
+                         message_id="results")))
+        assert seen[1] == codec.encode(next_req, context).payload
+        if case in {"json", "nonstream", "redacted", "opaque_only"}:
+            assert not output["observations"]
+        else:
+            assert [o["tool"] for o in output["observations"] if "tool" in o] == list(CALLS)
+            assert [o["reasoning"] for o in output["observations"] if "reasoning" in o] == ["think ", "more"]
+            if not completion:
+                assert [o["commit"]["call_id"] for o in output["observations"] if o.get("commit", {}).get("kind") == "tool_call"] == ["call-a", "call-b"]
+    finally:
+        release.set(); server.shutdown(); server.server_close(); thread.join(2)
