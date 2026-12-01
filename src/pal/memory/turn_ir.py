@@ -3,6 +3,7 @@ from __future__ import annotations
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.continuity import ANCHOR_KEY, Continuity
+from pal.memory.turn_storage import L1TurnProtocolError, PythonTurnTable, TurnChange, TurnTableFactory
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
 
@@ -26,10 +27,6 @@ class L1TurnState(StrEnum):
     SETTLED = "settled"
     INTERRUPTED = "interrupted"
     ABORTED = "aborted"
-
-
-class L1TurnProtocolError(RuntimeError):
-    pass
 
 
 @dataclass(frozen=True)
@@ -357,17 +354,20 @@ class _ActiveRound:
 class L1TurnStore:
     """L1 owns streaming rounds; immutable history is indexed only for a request."""
 
-    def __init__(self, turns: Iterable[L1TurnIR] = ()) -> None:
+    def __init__(self, turns: Iterable[L1TurnIR] = (), *, table_factory: TurnTableFactory | None = None) -> None:
+        self._table_factory = table_factory or PythonTurnTable
+        self._records = self._table_factory()
         self._change_listeners = []
         self._change_validators = []
-        self._turns = []
-        self._positions = {}
         self._rounds: dict[str, _ActiveRound] = {}
         self._view_sources = None
         self._view = None
         self.continuity: Continuity | None = None
         self._summary_turn_id = ""
         self.replace_all(turns)
+
+    def new_like(self, turns: Iterable[L1TurnIR] = ()) -> L1TurnStore:
+        return L1TurnStore(turns, table_factory=self._table_factory)
 
     def add_change_listener(self, listener, *, validate=None) -> None:
         """Register a core ownership hook, not an extension notification.
@@ -401,7 +401,7 @@ class L1TurnStore:
 
     @property
     def turns(self) -> tuple[L1TurnIR, ...]:
-        return tuple(self.get(turn.turn_id) for turn in self._turns)
+        return tuple(self.get(turn_id) for turn_id in self._records.ids())
 
     @property
     def summary_turn_id(self) -> str:
@@ -409,12 +409,10 @@ class L1TurnStore:
         return self._summary_turn_id
 
     def append(self, turn: L1TurnIR) -> None:
-        if turn.turn_id in self._positions:
-            raise L1TurnProtocolError(f"L1 turn already exists: {turn.turn_id}")
         continuity = self.continuity or self._read_continuity(turn)
-        self._validate_change((turn,))
-        self._positions[turn.turn_id] = len(self._turns)
-        self._turns.append(turn)
+        with self._records.prepare(TurnChange.APPEND, (turn,)) as prepared:
+            self._validate_change((turn,))
+            prepared.publish()
         self._notify_change((), (turn,))
         if self.continuity is None:
             self.continuity = continuity
@@ -460,8 +458,7 @@ class L1TurnStore:
         current = self._rounds.get(key)
         if current is not None:
             return current.snapshot()
-        position = self._positions.get(key)
-        return self._turns[position] if position is not None else None
+        return self._records.get(key)
 
     def require_active(self, turn_id: str) -> L1TurnIR:
         turn = self.get(turn_id)
@@ -479,7 +476,9 @@ class L1TurnStore:
             # Starting a new round is a snapshot boundary, not a per-fragment operation.
             base = self.require_active(key)
             replacement = _ActiveRound(base, message)
-            self._turns[self._positions[key]] = base
+            if self._records.get(key) is not base:
+                with self._records.prepare(TurnChange.REPLACE, (base,)) as prepared:
+                    prepared.publish()
             self._rounds[key] = replacement
         self._invalidate_view()
 
@@ -510,12 +509,13 @@ class L1TurnStore:
         if self.get(turn.turn_id) is not expected:
             raise L1TurnProtocolError("L1 changed during rollback")
         continuity = self._read_continuity(turn) if turn.turn_id == self._summary_turn_id else self.continuity
-        self._validate_change((turn,))
-        if before_publish is not None:
-            before_publish()
-        if (before_publish is not None or after_publish is not None) and self.get(turn.turn_id) is not expected:
-            raise L1TurnProtocolError("L1 changed during replacement preparation")
-        self._turns[self._positions[turn.turn_id]] = turn
+        with self._records.prepare(TurnChange.REPLACE, (turn,)) as prepared:
+            self._validate_change((turn,))
+            if before_publish is not None:
+                before_publish()
+            if self.get(turn.turn_id) is not expected:
+                raise L1TurnProtocolError("L1 changed during replacement preparation")
+            prepared.publish()
         self.continuity = continuity
         self._rounds.pop(turn.turn_id, None)
         self._invalidate_view()
@@ -533,10 +533,7 @@ class L1TurnStore:
 
     def replace_all(self, turns: Iterable[L1TurnIR], *, before_publish: Callable[[], None] | None = None,
                     after_publish: Callable[[], None] | None = None) -> None:
-        values = list(turns)
-        positions = {turn.turn_id: i for i, turn in enumerate(values)}
-        if len(positions) != len(values):
-            raise L1TurnProtocolError("duplicate L1 turn id")
+        values = tuple(turns)
         summary_turn_id, continuity = "", None
         for turn in values:
             continuity = self._read_continuity(turn)
@@ -544,21 +541,20 @@ class L1TurnStore:
                 summary_turn_id = turn.turn_id
                 break
         previous = self.turns
-        published = tuple(values)
-        self._validate_change(values)
-        if before_publish is not None:
-            before_publish()
-        if before_publish is not None or after_publish is not None:
+        with self._records.prepare(TurnChange.REPLACE_ALL, values) as prepared:
+            self._validate_change(values)
+            if before_publish is not None:
+                before_publish()
             current = self.turns
             if len(current) != len(previous) or any(a is not b for a, b in zip(current, previous)):
                 raise L1TurnProtocolError("L1 changed during replacement preparation")
-        self._turns, self._positions = values, positions
+            prepared.publish()
         self._summary_turn_id, self.continuity = summary_turn_id, continuity
         self._rounds.clear()
         self._invalidate_view()
         if after_publish is not None:
             after_publish()
-        self._notify_change(previous, published)
+        self._notify_change(previous, values)
 
     def context_view(self, active_turn_id: str, settled_turns: Iterable[L1TurnIR] = ()) -> "L1ContextView":
         from pal.memory.context_view import L1ContextView, TurnView, projected_messages

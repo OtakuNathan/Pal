@@ -1,5 +1,8 @@
 #include "live_session.hpp"
 #include "history_cut_binding.hpp"
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+#include "history_table_binding.hpp"
+#endif
 #include <Python.h>
 
 // Portal's generated native class namespace is nested in portal. Keep that
@@ -77,6 +80,9 @@ private:
 #include "portal/portal.h"
 #include "portal/backends/python.h"
 #include "history_cut_converters.hpp"
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+#include "history_table_converters.hpp"
+#endif
 
 #include <exception>
 #include <utility>
@@ -110,6 +116,12 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     state->context = new portal::py_backend::export_context_t(module);
     portal::exports::LiveSession::register_all(*state->context, module);
     portal::exports::HistoryCut::register_all(*state->context, module);
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+    portal::exports::HistoryTable::register_all(*state->context, module);
+    constexpr int payload_enabled = 1;
+#else
+    constexpr int payload_enabled = 0;
+#endif
 #ifdef PAL_NATIVE_HTTP
     constexpr int http_enabled = 1;
 #else
@@ -117,7 +129,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #endif
     if(PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }

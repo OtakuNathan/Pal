@@ -140,7 +140,7 @@ class InMemoryL1Store(L1Store):
 
     @items.setter
     def items(self, value: list[list[L1TranscriptMessage]]) -> None:
-        replacement = L1TurnStore()
+        replacement = self.turns.new_like()
         for index, transcript in enumerate(value):
             turn_id = _transcript_turn_id(transcript) or f"legacy-{index}"
             turn = _turn_from_transcript(turn_id, normalize_l1_transcript(transcript))
@@ -361,7 +361,7 @@ class MemoryService:
         from dataclasses import replace
         turns = tuple(replace(t, state=L1TurnState.SETTLED)
                       for t in self.history_root.left_turns())
-        context = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(turns)), providers=self.providers,
+        context = MemoryService(l1_store=InMemoryL1Store(self.l1_store.turns.new_like(turns)), providers=self.providers,
                                 l3_selector=self.l3_selector, history_owner_factory=self.history_owner_factory)
         context.history_root.promote()
         return context

@@ -1,0 +1,81 @@
+#pragma once
+namespace portal {
+namespace table_py_detail {
+using namespace ::pal::native_v1::history;
+inline PyObject* number(std::uint64_t n) { return history_py_detail::checked(PyLong_FromUnsignedLongLong(n)); }
+inline PyObject* diagnostic(py_backend::context_t& ctx, TableOutcome const& o) {
+  return py_backend::converter<std::string>::to(ctx, std::string(o.diagnostic));
+}
+inline PyObject* tokens(std::vector<std::uint64_t> const& values) {
+  py_backend::object_ref tuple(history_py_detail::checked(PyTuple_New(values.size())), py_backend::ref_policy::owned);
+  for(std::size_t i = 0; i < values.size(); ++i) PyTuple_SET_ITEM(tuple.get(), i, number(values[i]));
+  return tuple.release();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::TableNumber> {
+  static optional<::pal::native_v1::history::TableNumber> from(context_t&, PyObject* value) {
+    auto n = history_py_detail::integer(value);
+    if(!n) return {};
+    return optional<::pal::native_v1::history::TableNumber>({*n});
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TurnInputs> {
+  static optional<::pal::native_v1::history::TurnInputs> from(context_t& ctx, PyObject* value) {
+    if(!PyTuple_CheckExact(value)) return {};
+    ::pal::native_v1::history::TurnInputs input;
+    input.payloads.reserve(PyTuple_GET_SIZE(value));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+      auto text = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, i));
+      if(!text) return {};
+      input.payloads.push_back(std::move(*text));
+    }
+    return optional<::pal::native_v1::history::TurnInputs>(std::move(input));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableOutcome> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableOutcome const& o) {
+    return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(o.code), table_py_detail::diagnostic(ctx, o)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableLookup> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableLookup const& r) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iNK)", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome), static_cast<unsigned long long>(r.token.value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableRead> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRead const& r) {
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(3)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, converter<std::string>::to(ctx, r.payload));
+    return out.release();
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TablePrepared> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TablePrepared const& r) {
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(4)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(r.ticket.value));
+    PyTuple_SET_ITEM(out.get(), 3, table_py_detail::tokens(r.tokens));
+    return out.release();
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableIndex> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableIndex const& r) {
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(3)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
+    py_backend::object_ref keys(history_py_detail::checked(PyTuple_New(r.keys.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < r.keys.size(); ++i) {
+      py_backend::object_ref key(history_py_detail::checked(PyTuple_New(2)), py_backend::ref_policy::owned);
+      PyTuple_SET_ITEM(key.get(), 0, converter<std::string>::to(ctx, r.keys[i].id));
+      PyTuple_SET_ITEM(key.get(), 1, table_py_detail::number(r.keys[i].token));
+      PyTuple_SET_ITEM(keys.get(), i, key.release());
+    }
+    PyTuple_SET_ITEM(out.get(), 2, keys.release());
+    return out.release();
+  }
+};
+}

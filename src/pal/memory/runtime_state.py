@@ -198,7 +198,7 @@ class MemoryRuntimeStatePort:
                     "memory runtime snapshot receipt identity mismatch"
                 )
             receipts[receipt.op_id] = receipt
-        turns = L1TurnStore()
+        turns = self.service.l1_store.turns.new_like()
         turn_ids: set[str] = set()
         for raw in list(value.get("l1_turns") or ()):
             if not isinstance(raw, Mapping):

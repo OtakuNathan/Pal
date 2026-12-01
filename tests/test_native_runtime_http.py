@@ -17,13 +17,18 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
 
 
-@pytest.mark.parametrize("history_cut", [False, True])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_cut):
+@pytest.mark.parametrize("history_mode", ["legacy", "cut", "payload"])
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode):
+    history_cut = history_mode != "legacy"
+    history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
         pytest.skip("HTTP-enabled native extension required")
     if history_cut and not getattr(native_module, "HISTORY_CUT_ENABLED", False):
         pytest.skip("history cut-enabled native extension required")
-    monkeypatch.setenv("PAL_NATIVE_HISTORY_CUT_PILOT", "1" if history_cut else "0")
+    if history_payload and not getattr(native_module, "HISTORY_PAYLOAD_ENABLED", False):
+        pytest.skip("history payload-enabled native extension required")
+    monkeypatch.setenv("PAL_NATIVE_HISTORY_CUT_PILOT", "1" if history_mode == "cut" else "0")
+    monkeypatch.setenv("PAL_NATIVE_HISTORY_PAYLOAD_PILOT", "1" if history_payload else "0")
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -73,6 +78,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                                  database=provisioned.database, native_core=True)
         from pal.memory.history_owner import NativeHistoryOwner
         assert isinstance(handle.memory_service.history_root._owner, NativeHistoryOwner) is history_cut
+        from pal.memory.native_turn_storage import NativeTurnTable
+        assert isinstance(handle.memory_service.l1_store.turns._records, NativeTurnTable) is history_payload
         endpoint = _MemoryEndpoint(endpoint=EndpointConfig(endpoint_id="memory_native_http",
                                    channel_kind="memory", binding_key="memory://native-http"))
         handle.channel_runtime.register_endpoint(endpoint)

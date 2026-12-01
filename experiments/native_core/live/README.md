@@ -37,6 +37,15 @@ PAL_NATIVE_PORTAL_INCLUDE_DIR=<portal-headers> \
 python -m pip wheel . --no-deps --no-build-isolation -w <wheel-directory>
 ```
 
+For the optional native L1 base-record pilot, also set
+`PAL_BUILD_NATIVE_HISTORY_PAYLOAD=1` and
+`PAL_NATIVE_LEASE_INCLUDE_DIR=<pinned-lease-headers>`; nlohmann-json 3.11+
+is required. This builds and packages the core IR library beside the
+Portal extension. At runtime the separate
+`PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1` selects native cut/run and base-record
+authority together; an unavailable feature refuses explicitly. See the
+[history migration](../history/README.md) for its limitations.
+
 Install the resulting platform-specific wheel into an isolated interpreter for
 verification. Plain `pal run --runtime-root <private-root>` selects native
 when the compatible extension is present; `--python-core` explicitly selects

@@ -128,12 +128,18 @@ def compose_runtime(
     context = MainContext(execution_runtime=build_execution_runtime())
     native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
     native_ws_requested = native_core and os.environ.get("PAL_NATIVE_WS_PILOT") == "1"
-    native_history_requested = native_core and os.environ.get("PAL_NATIVE_HISTORY_CUT_PILOT") == "1"
+    native_payload_requested = native_core and os.environ.get("PAL_NATIVE_HISTORY_PAYLOAD_PILOT") == "1"
+    native_history_requested = native_core and (native_payload_requested or os.environ.get("PAL_NATIVE_HISTORY_CUT_PILOT") == "1")
     history_owner_factory = None
+    turn_table_factory = None
     if native_history_requested:
         from pal.core.native_backend import load_native_extension
         from pal.memory.history_owner import native_history_owner_factory
-        history_owner_factory = native_history_owner_factory(load_native_extension())
+        native_module = load_native_extension()
+        history_owner_factory = native_history_owner_factory(native_module)
+        if native_payload_requested:
+            from pal.memory.native_turn_storage import native_turn_table_factory
+            turn_table_factory = native_turn_table_factory(native_module)
     if native_http_requested or native_ws_requested:
         from pal.core.native_backend import load_native_features
         features = load_native_features()
@@ -171,7 +177,10 @@ def compose_runtime(
         ),
         config=config,
     )
+    from pal.memory.service import InMemoryL1Store
+    from pal.memory.turn_ir import L1TurnStore
     memory_service = MemoryService(
+        l1_store=InMemoryL1Store(L1TurnStore(table_factory=turn_table_factory)),
         review_storage=memory_storage,
         history_owner_factory=history_owner_factory,
     )

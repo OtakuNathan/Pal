@@ -34,9 +34,9 @@ Terminal decisions cannot be reopened. The Portal capability
 `HISTORY_RUN_ENABLED=1` is required together with `HISTORY_CUT_ENABLED=1`;
 a cut-only older extension is explicitly incompatible with this pilot.
 
-The existing HistoryRoot facade owns the physical L1 store, compact-run
-payload and actual closed-prefix/content/transport-receipt guards during
-this tranche. Phase, candidate ID, winner and committed revision are
+The existing HistoryRoot facade coordinates the selected physical L1
+store, compact-run payload and actual closed-prefix/content/transport-receipt
+guards. Phase, candidate ID, winner and committed revision are
 read-only views of the selected owner; once retired a payload keeps an
 immutable receipt and drops its owner reference and captured content. No native metadata operation pretends to
 validate those external facts. A store mutation prepares and validates
@@ -48,9 +48,49 @@ through the proposed physical position, not just a count/forged target.
 Compact installation and reset update cut and visible payload together.
 A failed validator must not leave a partially changed cut.
 
-This is genuine opt-in production composition of cut and compact-run
-authority, not yet a replacement L1 payload store. Actual L/R wire projection, native turn/message authority,
-model-service mounting and mmap persistence remain subsequent gates.
+### Native base-record table
+
+With `PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1` on the native resident, bootstrap
+selects both the native cut/run owner and the native `TurnTable` for L1
+base records. The table owns ordered typed turns, metadata and sealed
+core IR message batches. Python does not keep a second owning list or
+index of base turns: its compatibility adapter holds only weak immutable
+views keyed by nonrecycled native record tokens. A caller retaining a view
+observes consistent identity; after release, the next read materializes
+from native truth. Scoped streaming-round overlays and continuity/visibility
+business effects still live in Python. A table read of the base batch is
+not a claim that an open streaming overlay has already settled.
+
+The compatibility boundary serializes canonical IR per turn; malformed,
+lossy, duplicate and orphan/pending-on-closed records refuse explicitly.
+Typed native consumers can pin a sealed message batch without JSON or
+Python; the existing frozen-left Lease projection may consume these
+batches in the next tranche.
+
+Each detached candidate has a generated `TurnPublication` machine
+(Prepared→Published/Discarded) and captures the table epoch. An intervening
+writer can publish first and invalidate older candidates; no global
+reservation blocks legitimate R mutation. All parsing and list/map node
+allocation happen in preparation; the no-callback native publish splices,
+moves or swaps the prepared values, then consumes the candidate. Cut
+publication and its run terminal decision still follow the payload publish
+in the existing owner-loop seam, before ownership listeners. A failing
+validator or final guard discards the candidate and aborts the cut.
+
+Borrowed contexts, legacy transcript replacement and checkpoint restore
+construct a fresh table of the same selected backend. They do not silently
+change authority. The pilot requires the declared capability
+`HISTORY_PAYLOAD_ENABLED=1`. Build it with
+`PAL_NATIVE_BUILD_LIVE=ON -DPAL_NATIVE_BUILD_IR=ON` in CMake, or
+`PAL_BUILD_NATIVE=1 PAL_BUILD_NATIVE_HISTORY_PAYLOAD=1` with pinned Lease
+and the other native dependency roots for a wheel. The installed image needs
+the companion core IR library; the Linux wheel resolves it relative to
+the extension, not the build directory.
+
+This is native base-record ownership, not native streaming-round ownership
+or production L/R wire projection. Compatibility reads still materialize
+Python records and are deliberately measured; the pilot is not default.
+Model-service mounting and mmap persistence remain subsequent gates.
 STL/Portal/CPython allocation failure and an exception-disabled integrated
 extension remain separate design/build obligations; the prepared native
 metadata publish itself does not allocate. No runtime lifecycle callback
@@ -67,10 +107,15 @@ python experiments/native_core/spec/check_history_cut.py \
 python experiments/native_core/spec/check_compact_run.py \
   --jacquard <pinned-jacquard-source-root> --jar <approved-tla2tools.jar> \
   --output /tmp/pal-compact-run-formal
+python experiments/native_core/spec/check_turn_publication.py \
+  --jacquard <pinned-jacquard-source-root> --jar <approved-tla2tools.jar> \
+  --output /tmp/pal-turn-publication-formal
+cmake --build build/native-model --target native_turn_table_noexcept_driver -j1
+ctest --test-dir build/native-model -R '^native_turn_table_test$'
 
 # After building the private _pal_native_resident extension:
 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
-  tests/test_native_history_cut.py tests/test_native_runtime_http.py
+  tests/test_native_history_cut.py tests/test_native_turn_table.py tests/test_native_runtime_http.py
 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest \
   -p tests.native_history_owner_plugin -q tests/test_history_root_authority.py \
   tests/test_history_listener_noexcept.py tests/test_v3_h02_graceful_recovery.py
@@ -87,3 +132,20 @@ for early commit, terminal rewrite, duplicate READY and split publication.
 Run-ID reuse across reset, candidate identity, deadlines and reentrant
 validators are tested at the actual owner/store seam. Actual cut identity and Python L1 guard/effect correctness are
 cross-boundary runtime obligations, not a claim made by the TLA topology.
+
+
+For base-record conformance run the same existing tests with
+`-p tests.native_history_payload_plugin`. The detached publication model
+checks two overlapping candidates against one abstract version, with
+mutants that remove CAS or reopen a discarded candidate. It does not prove
+arbitrary guards, Python payload materialization or allocator failures.
+
+On Linux compare the real Python compatibility edge, in separate
+processes, with:
+
+```sh
+PYTHONPATH=<private-native-build>:src python experiments/native_core/history/benchmark_table.py
+```
+
+Use the results to gate the subsequent native projection path, not to
+claim that moving base records by itself accelerates Python callers.

@@ -1236,3 +1236,70 @@ globally allocation-failure-safe. No speed or memory savings are claimed
 for this metadata tranche. The remaining L1 work is native typed payload
 authority and production projection mounting; the sidecar RPC contract,
 installed runtime, live host and selected runtime root stay untouched.
+
+### Native L1 base-record ownership (x86-64 continuation)
+
+The new Debian Ryzen 5 7640HS host holds both migration branches and all
+four dependency pins. The private Python environment and native CMake
+build were rebuilt from source; no old ARM binaries were reused. The
+standalone cut/compact driver compiled with exceptions disabled and ran
+on x86-64. This tranche adds a selected physical base-record backend:
+native TurnTable owns ordered typed Turn values with sealed IR batches,
+metadata, state, turn revision and a separate nonrecycled record token.
+The table has its own owner-local ordered nodes and identity index.
+The compatibility Python facade holds only weak immutable views keyed by
+the native record token, not a second owning payload table. A held view
+keeps identity, and a cold read recovers the actual native value.
+Lossy Python-only canonicalization is refused explicitly.
+
+Native publication prepares detached candidates before validation.
+Jacquard TurnPublication permits Prepared→Published or Discarded;
+an owner-epoch CAS rejects staleness after reentrant publication.
+Prepared nodes allow append splice/merge, single replacement by move,
+and full replacement by swap without allocation in native publish.
+A native consumer can acquire the sealed message batch directly without
+serialization; the batch remains valid after replacement. The existing
+Python streaming overlay, closed-prefix/content guards, continuity and
+visibility remain in place. Base records and cut/run authority
+coordinate through the existing synchronous publish-before-listener
+seam; neither claims to verify arbitrary external payload guards.
+Borrowed contexts, transcript setters and checkpoint restoration retain
+the selected storage backend with an independent table.
+
+Native bootstrap activation is explicitly opt-in:
+PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1 selects native cut/run and base payload
+together, with explicit feature refusal. The optional native wheel
+build PAL_BUILD_NATIVE_HISTORY_PAYLOAD=1 requires the pinned Lease root
+and carries libpal_native_ir beside its Portal extension. The x86 wheel
+was extracted into an independent directory and imported, confirming
+$ORIGIN RUNPATH and that the loaded IR library came from the relocated
+wheel. No installed runtime or sidecar was changed.
+
+The exact generated TurnPublication relation matched Jacquard's
+emitter. Actual TLC passed the phase model (3 generated / 3 distinct
+states) and two-overlapping-candidate CAS model (11 / 11). Removing CAS
+or reopening a discarded candidate yielded the required NoStalePublish
+and TerminalImmutable counterexamples. The abstract model bounds two
+candidates at one epoch; it does not prove arbitrary physical effects.
+The independent -fno-exceptions driver passed Release and optimized
+UBSan with Lease checking. The selected native payload/cut conformance
+suite passed 165 existing tests, and the private runtime/Portal/history
+suite passed 59 tests including actual bootstrap with legacy, cut-only
+and payload selections; the additional direct protocol-guard test also
+passed. Nine tests ran against the relocated wheel, including actual
+bootstrap. Contract mypy (89 files), architecture (21 tests)
+and formal inventory passed. The matching legacy regression passed 148
+tests, with 22 native-only cases skipped and covered separately by the
+private extension tests.
+
+Local separate-process benchmark, 500 settled turns / 8,000 messages
+of approximately 1 KiB text each, identical imported modules: Python
+base-owner admission 30.9 ms, compatibility reads 0.271 ms, incremental
+PSS 12,368 KiB; native base-owner admission 169.1 ms, compatibility reads
+81.2 ms, incremental PSS 13,000 KiB. These are one local workload and
+not a whole-Pal benchmark. Weak cold Python views still pay canonical
+materialization and allocation costs; this isolated slice has **not**
+saved PSS or improved compatibility-read latency. The next gate must
+move effective L/R visibility and model consumption onto sealed native
+batches rather than rescanning/materializing frozen L. The pilot remains
+opt-in pending that work and a matched workload benchmark.

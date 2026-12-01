@@ -285,12 +285,37 @@ if(PAL_NATIVE_BUILD_IR)
     set_target_properties(pal_native_ir PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
     target_link_libraries(pal_native_ir PUBLIC nlohmann_json::nlohmann_json)
+    if(PAL_NATIVE_BUILD_LIVE)
+        target_compile_definitions(_pal_native_resident PRIVATE PAL_NATIVE_HISTORY_PAYLOAD)
+        target_link_libraries(_pal_native_resident PRIVATE pal_native_ir)
+        # The payload-enabled wheel carries the core IR library beside the
+        # extension. Do not leave an absolute build-directory dependency.
+        if(APPLE)
+            set_target_properties(_pal_native_resident PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
+        elseif(UNIX)
+            set_target_properties(_pal_native_resident PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+        endif()
+    endif()
     if(PAL_NATIVE_LEASE_CHECKING)
         target_compile_definitions(pal_native_ir PUBLIC PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
     endif()
     if(PAL_NATIVE_BUILD_TESTS)
         add_executable(native_ir_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/prompt_ir_driver.cpp)
         target_link_libraries(native_ir_driver PRIVATE pal_native_ir)
+        if(PAL_NATIVE_JACQUARD_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            add_executable(native_turn_table_noexcept_driver ir/prompt_ir.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/turn_table_driver.cpp)
+            target_include_directories(native_turn_table_noexcept_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR}
+                ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history)
+            target_link_libraries(native_turn_table_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread)
+            target_compile_options(native_turn_table_noexcept_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_turn_table_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+            if(PAL_NATIVE_LEASE_CHECKING)
+                target_compile_definitions(native_turn_table_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
+            endif()
+            add_test(NAME native_turn_table_test COMMAND native_turn_table_noexcept_driver)
+        endif()
         # Separate all-no-exceptions IR evidence target. Do not mix nlohmann
         # inline exception modes across the existing shape image ABI.
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

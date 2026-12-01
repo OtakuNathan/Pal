@@ -1,0 +1,118 @@
+"""Native base-table values, detached publication and Python compatibility views."""
+from __future__ import annotations
+
+from dataclasses import replace
+import gc
+import json
+from types import SimpleNamespace
+import threading
+import weakref
+
+import pytest
+
+from pal.memory.native_turn_storage import (
+    NativeTurnTable, NativeTurnTableError, TableCode, native_turn_table_factory,
+)
+from pal.memory.turn_ir import L1TurnIR, L1TurnProtocolError, L1TurnStore
+from pal.memory.turn_storage import TurnChange
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+@pytest.fixture
+def table_factory(native_module):
+    if not getattr(native_module, "HISTORY_PAYLOAD_ENABLED", False):
+        pytest.skip("payload-enabled native extension required")
+    return native_turn_table_factory(native_module)
+
+
+def test_native_table_only_holds_weak_python_views(table_factory):
+    store = L1TurnStore(table_factory=table_factory)
+    turn = store.begin("t", user_text="retained exclusively by native values")
+    assert store.get("t") is turn
+    old = weakref.ref(turn)
+    del turn
+    gc.collect()
+    assert old() is None
+    assert not store._records._views
+    restored = store.get("t")
+    assert restored.messages[0].text == "retained exclusively by native values"
+    assert store.get("t") is restored
+    other = replace(restored, revision=restored.revision + 1, metadata={"fresh": True})
+    store.replace(other)
+    assert store.get("t") is other and restored.metadata == {}
+    store.restore_turn(restored, expected=other)
+    assert store.get("t") is restored
+    assert isinstance(store.new_like()._records, NativeTurnTable)
+
+
+def test_native_lossy_python_value_is_not_cached_as_authority(table_factory):
+    store = L1TurnStore(table_factory=table_factory)
+    turn = L1TurnIR.begin("noncanonical", metadata={"set": {1, 2}})
+    with pytest.raises(L1TurnProtocolError, match="lossless canonical"):
+        store.append(turn)
+    assert store.turns == ()
+
+
+def test_native_detached_reentrant_publication(table_factory):
+    table = table_factory()
+    one = L1TurnIR.begin("one", user_text="one")
+    two = L1TurnIR.begin("two", user_text="two")
+    with table.prepare(TurnChange.REPLACE_ALL, (one,)) as outer:
+        assert table.ids() == ()
+        with table.prepare(TurnChange.APPEND, (two,)) as inner:
+            inner.publish()
+        with pytest.raises(NativeTurnTableError) as error:
+            outer.publish()
+        assert error.value.code is TableCode.STALE
+    assert table.ids() == ("two",)
+    assert table.get("two") is two
+
+
+def test_portal_table_rejects_malformed_and_stale_receipts(native_module, table_factory):
+    table = native_module.HistoryTable(0)
+    payload = json.dumps({"turn_id": "x", "state": "active", "revision": 0,
+                          "metadata": {}, "messages": []})
+    bad = table.prepare(3, (payload, "bad json"))
+    assert bad[0] == TableCode.SYNTAX
+    assert table.index() == (0, "", ())
+    first = table.prepare(1, (payload,))
+    assert first[0] == 0 and table.index()[2] == ()
+    assert table.publish(first[2])[0] == 0
+    assert table.publish(first[2])[0] == TableCode.WRONG_TICKET
+    token = first[3][0]
+    assert table.read("x", token)[0] == 0
+    assert table.read("x", token + 1)[0] == TableCode.STALE
+    with pytest.raises((TypeError, RuntimeError, ValueError)):
+        table.read("x", -1)
+    assert table.prepare(1, (payload,))[0] == TableCode.DUPLICATE
+    statuses = []
+    thread = threading.Thread(target=lambda: statuses.append(table.index()[0]))
+    thread.start()
+    thread.join(2)
+    assert statuses == [TableCode.WRONG_OWNER]
+
+
+def test_missing_payload_capability_is_explicit():
+    with pytest.raises(RuntimeError, match="payload-enabled"):
+        native_turn_table_factory(SimpleNamespace())
+
+
+def test_native_direct_protocol_guard(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.llm.serde import message_to_payload
+    from pal.shared.tool_protocol import ToolResultIR, new_tool_call
+
+    table = native_module.HistoryTable(0)
+    call = LLMMessageIR(MessageRole.ASSISTANT, (new_tool_call("c", "read", {}),))
+    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("c", "read", "done"),))
+
+    def payload(state, messages):
+        return json.dumps({"turn_id": "x", "state": state, "revision": 0,
+                           "metadata": {}, "messages": [message_to_payload(m) for m in messages]})
+
+    assert table.prepare(1, (payload("active", (result,)),))[0] == TableCode.SCHEMA
+    assert table.prepare(1, (payload("settled", (call,)),))[0] == TableCode.SCHEMA
+    assert table.prepare(1, (payload("active", (call, call)),))[0] == TableCode.SCHEMA
+    assert table.index()[2] == ()
+    ready = table.prepare(1, (payload("settled", (call, result)),))
+    assert ready[0] == 0 and table.publish(ready[2])[0] == 0

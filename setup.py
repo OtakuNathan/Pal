@@ -25,8 +25,18 @@ class NativeResidentBuild(build_ext):
                 raise RuntimeError(f"A native wheel requires a local {variable} directory")
             roots[variable] = str(Path(value).resolve())
         http_enabled = os.environ.get("PAL_BUILD_NATIVE_HTTP") == "1"
-        optional = {"PAL_NATIVE_BUILD_HTTP": "ON" if http_enabled else "OFF"}
-        if http_enabled:
+        payload_enabled = os.environ.get("PAL_BUILD_NATIVE_HISTORY_PAYLOAD") == "1"
+        optional = {
+            "PAL_NATIVE_BUILD_HTTP": "ON" if http_enabled else "OFF",
+            "PAL_NATIVE_BUILD_IR": "ON" if payload_enabled else "OFF",
+        }
+        if payload_enabled:
+            variable = "PAL_NATIVE_LEASE_INCLUDE_DIR"
+            value = os.environ.get(variable)
+            if not value or not Path(value).is_dir():
+                raise RuntimeError(f"A payload-enabled native wheel requires a local {variable} directory")
+            roots[variable] = str(Path(value).resolve())
+        if http_enabled or payload_enabled:
             for variable, cmake_name in (
                 ("PAL_NATIVE_CURL_INCLUDE_DIR", "PAL_NATIVE_CURL_INCLUDE_DIR"),
                 ("PAL_NATIVE_CURL_LIBRARY", "PAL_NATIVE_CURL_LIBRARY"),

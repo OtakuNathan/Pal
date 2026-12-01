@@ -14,8 +14,9 @@ and one ordered DOM sink, then moves extension fields into typed structs. It
 rejects duplicate keys, nonrepresentable integer values, unknown semantic
 fields/part tags and invalid role/scope/artifact authority. This is a strict
 canonical value boundary, **not** a new legacy-journal import or migration
-format. Depth, byte and node bounds are explicit. Python remains the current
-history authority; no existing runtime history is converted automatically.
+format. Depth, byte and node bounds are explicit. The base-record history pilot now stores these typed values; legacy
+composition remains the default and no existing runtime history is
+converted automatically.
 
 `NativeValues` seals typed native values and creates the immutable owning
 `Ref<T>` in the common IR library. The constructor accepting a shared control
@@ -27,8 +28,9 @@ and means expected *messages*, not a context window token/byte guarantee.
 
 See the [model service boundary](../model/README.md) for the first consumers
 of these values, including the derived frozen L/R projection described
-below. Actual L1/history ownership, full provider codec semantics and
-integration with the production Resident remain subsequent steps. Do not claim a whole-Pal memory saving from an
+below. The optional native L1 base-record owner consumes these values. Native
+streaming and effective visibility, full provider codec semantics and
+production model-service integration remain subsequent steps. Do not claim a whole-Pal memory saving from an
 isolated typed value roundtrip.
 
 
