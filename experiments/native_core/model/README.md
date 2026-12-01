@@ -37,10 +37,11 @@ module discovery, untrusted code loading or live endpoint activation occurs.
 
 ## Current verified scope
 
-The two converter images implement **bounded ordinary text**, both JSON and
-SSE, for OpenAI Completion and Anthropic Messages. Each streaming decoder is
-owned by one invocation, not the module or core. It captures ordered text
-deltas, Anthropic block commits, normalized partial usage and native replay.
+All four shape images implement **bounded ordinary text**, both JSON and
+SSE: OpenAI Completion, Anthropic Messages, OpenAI Responses and Gemini
+Interactions. Each streaming decoder is owned by one invocation, not the
+module or core. It captures ordered text deltas, shape-specific committed
+blocks/items/steps, normalized partial usage and native replay.
 Same-endpoint/model/shape text replay is verified against semantic text before
 reuse; unsupported or foreign replay is refused before I/O. A streaming
 request may receive a successful complete JSON response instead of SSE.
@@ -54,15 +55,34 @@ already observed lower transport failure still wins. Shape decoders reject
 malformed or unsupported semantic events, and a missing finish cannot turn
 into a completed response. Completion supports clean EOF after a known finish;
 Messages requires a valid message_stop following its closed blocks and finish
-evidence. These are deliberately bounded pilot rules, not a claim of parity
-with every compatibility provider.
+evidence. Responses and Interactions require a typed semantic terminal,
+closed item/step boundaries, and matching terminal identity and content if
+the terminal supplies an authoritative list; terminal-only and complete JSON
+envelopes are also supported. Interactions preserves an empty length receipt
+without inventing text. They do not use server-side conversation-prefix
+continuation, subscription-specific policies, transformed reasoning windows
+or non-text items. A successful HTTP status that carries a provider failure
+is separately observed, not interpreted as a schema error. These are
+deliberately bounded pilot rules, not a claim of parity with every
+compatibility provider.
 
 The observation variant adds a typed ItemCommitted receipt (ABI 2).
 Module ABI 3 also includes the generic immutable upload source; old module
-layouts are rejected before construction. Count and Compact remain
-typed unsupported, as do tool and reasoning parts, advanced policies, opaque
-replay extensions and unimplemented model-specific behaviors. None silently
-falls back or becomes a weaker request. The production Python codecs remain
+layouts are rejected before construction. The three shapes with existing
+provider counters (Responses, Messages, Interactions) implement native
+Count for the bounded text request schema. A trusted endpoint binding must
+explicitly publish `model_options={"count_input":true}` after its capability
+policy selects that counter. The image validates and compiles its option
+into a typed policy at binding time, not during each invocation. Invalid
+options refuse publication; missing or disabled capability refuses Count.
+Completion does not implement Count. Interactions refuses steps
+that cannot be losslessly projected into its counter request, including
+interaction-only identities. Count has a whole-request timeout and joins
+the lower HTTP terminal; production turn cancellation/auxiliary operation
+binding remains a separate gate. Compact remains typed unsupported, as
+do tool and reasoning parts, advanced policies, opaque replay extensions
+and unimplemented model-specific behaviors. None silently falls back or
+becomes a weaker request. The production Python codecs remain
 the owner of unmigrated semantics, and the resident is not switched to this
 candidate. Future modules implement their own backend/converter and reuse the
 core transport without a new service method per shape.
@@ -78,12 +98,15 @@ cmake -S experiments/native_core -B build/native-model \
   -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<portal> \
   -Dnlohmann_json_DIR=<json-cmake-package>
 cmake --build build/native-model --target native_ir_driver \
-  native_model_service_driver pal_model_openai_completion \
-  pal_model_anthropic_messages -j1
+  native_model_service_driver native_model_count_driver pal_model_openai_completion \
+  pal_model_anthropic_messages pal_model_openai_response \
+  pal_model_gemini_interactions -j1
 PAL_NATIVE_IR_DRIVER="$PWD/build/native-model/native_ir_driver" \
 PAL_NATIVE_MODEL_BUILD="$PWD/build/native-model" \
 python -m pytest -q tests/isolated_demo/developer/test_native_prompt_ir.py \
-  tests/isolated_demo/developer/test_native_model_service.py
+  tests/isolated_demo/developer/test_native_model_service.py \
+  tests/isolated_demo/developer/test_native_item_model_service.py \
+  tests/isolated_demo/developer/test_native_model_count.py
 ```
 
 This is an isolated FF/libuv owner-loop driver using the actual generic HTTP

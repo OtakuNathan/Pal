@@ -1,6 +1,8 @@
 #pragma once
 #include "pal_native/model_service.hpp"
 #include "text_stream.hpp"
+#include "json_exchange.hpp"
+#include <concepts>
 #include <limits>
 #include <algorithm>
 #include <map>
@@ -8,12 +10,6 @@
 
 namespace pal::native_v1::model::shapes {
 struct Unsupported : std::invalid_argument { using std::invalid_argument::invalid_argument; };
-inline Failure failure(FailureKind kind,Extent extent=Extent::not_submitted,std::string diagnostic={}) { return {kind,extent,std::move(diagnostic),{},nullptr}; }
-inline Extent extent(http::SubmissionExtent e) noexcept {
-    switch(e) { case http::SubmissionExtent::not_connected:return Extent::not_submitted;
-        case http::SubmissionExtent::headers_received:return Extent::submitted; default:return Extent::unknown; }
-}
-inline Failure lower_failure(http::Failure const& f) { return failure(FailureKind::transport,extent(f.extent)); }
 
 template<class Result,class Done,class Value>
 portal::async_submission complete(Done& done,Value&& value) noexcept {
@@ -24,11 +20,11 @@ portal::async_submission complete(Done& done,Value&& value) noexcept {
 // Initial native converter coverage is intentionally bounded to ordinary
 // text requests. Unsupported semantic features fail BEFORE the
 // provider request is submitted. They do not silently become weaker requests.
-inline void validate_basic(EndpointConfig const& config,Generate const& cmd) {
-    if(!cmd.request || cmd.response_message_id.empty() || !cmd.timeout_ms) throw ir::SchemaError("invalid generation admission");
-    auto const& r=*cmd.request; auto const& p=r.policy;
+inline void validate_basic(EndpointConfig const& config,ir::RequestRef const& request) {
+    if(!request) throw ir::SchemaError("missing model request");
+    auto const& r=*request; auto const& p=r.policy;
     if(!r.messages || !p.max_output_tokens) throw ir::SchemaError("invalid prompt");
-    if(!r.tools.empty() || !r.request_instructions.empty() || !r.metadata.empty() || !config.model_options.empty() ||
+    if(!r.tools.empty() || !r.request_instructions.empty() || !r.metadata.empty() ||
        (p.thinking_level && *p.thinking_level!=ir::Thinking::off) || p.thinking_budget_tokens || p.reasoning_context ||
        p.thinking_selection!=ir::ThinkingSelection::configured || (p.tool_choice!="auto" && p.tool_choice!="omit")) throw Unsupported("native converter feature not yet implemented");
     for(auto const& m:*r.messages) {
@@ -50,6 +46,10 @@ inline std::int64_t counter(ir::Json const& j,char const* key) {
     if(v.is_number_unsigned()) { auto n=v.get<std::uint64_t>(); if(n>std::uint64_t(std::numeric_limits<std::int64_t>::max())) throw ir::SchemaError("provider counter overflow"); return static_cast<std::int64_t>(n); }
     if(!v.is_number_integer() || v.get<std::int64_t>()<0) throw ir::SchemaError("invalid provider counter");
     return v.get<std::int64_t>();
+}
+inline CountResult decode_count_value(ir::Json value,char const* field) {
+    if(value.contains("error")&&!value.at("error").is_null()) throw ProviderRejected{provider_failure(std::move(value))};
+    return Counted{static_cast<std::uint64_t>(counter(value,field))};
 }
 inline void require_basic_fields(ir::Json const& v,std::initializer_list<std::string_view> supported) {
     if(!v.is_object()) throw ir::SchemaError("expected provider object");
@@ -90,13 +90,31 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
         EndpointConfig config;
         HttpIo& io;
         std::map<std::uint64_t,Stream> streams;
-        std::uint64_t next_id=1;
-        context(EndpointConfig c,HttpIo& p):config(std::move(c)),io(p) {}
-        bool quiescent() const noexcept { return streams.empty(); }
+        std::map<std::uint64_t,std::shared_ptr<http::Receiver>> counts;
+        std::uint64_t next_id=1,next_count=1;
+        static constexpr bool supports_count=requires(EndpointConfig const& c,ir::Request const& r,ir::Json value) {
+            { Converter::encode_count(c,r) } -> std::same_as<http::Request>;
+            { Converter::decode_count(std::move(value)) } -> std::same_as<CountResult>;
+        };
+        enum class CountPolicy { disabled, enabled };
+        static CountPolicy bind_count_policy(EndpointConfig const& config) {
+            auto const& options=config.model_options;
+            if(!options.is_object()) throw Unsupported("invalid native endpoint options");
+            if(options.empty()) return CountPolicy::disabled;
+            if constexpr(supports_count) {
+                if(options.size()==1&&options.contains("count_input")&&options.at("count_input").is_boolean())
+                    return options.at("count_input").get<bool>()?CountPolicy::enabled:CountPolicy::disabled;
+            }
+            throw Unsupported("native endpoint option not implemented");
+        }
+        CountPolicy const count_policy;
+        context(EndpointConfig c,HttpIo& p):config(std::move(c)),io(p),count_policy(bind_count_policy(config)) {}
+        bool quiescent() const noexcept { return streams.empty()&&counts.empty(); }
         template<class Done> portal::async_submission execute(Generate cmd,Done done) {
             try {
-                validate_basic(config,cmd);
-                if(!next_id || streams.size()>=8) return complete<GenerateResult>(done,failure(FailureKind::unavailable));
+                if(cmd.response_message_id.empty()||!cmd.timeout_ms) throw ir::SchemaError("invalid generation admission");
+                validate_basic(config,cmd.request);
+                if(!next_id || streams.size()+counts.size()>=8) return complete<GenerateResult>(done,failure(FailureKind::unavailable));
                 auto request=Converter::encode(config,*cmd.request,cmd.streaming);
                 request.timeout_ms=cmd.timeout_ms;
                 // Prepare the entire stream slot before issuing external I/O.
@@ -161,6 +179,9 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                             else result=std::move(decoded);
                         }
                     }
+                } catch(ProviderRejected& rejected) {
+                    if(terminal) result=std::move(rejected.outcome);
+                    else stage(std::move(rejected.outcome));
                 } catch(...) {
                     auto failed=failure(FailureKind::protocol,s.status?Extent::submitted:Extent::unknown);
                     if(terminal) result=std::move(failed);
@@ -204,7 +225,37 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
             return portal::async_submission::accept();
         }
         template<class Done> portal::async_submission execute(Compact,Done done) { return complete<CompactResult>(done,failure(FailureKind::unsupported)); }
-        template<class Done> portal::async_submission execute(Count,Done done) { return complete<CountResult>(done,failure(FailureKind::unsupported)); }
+        template<class Done> portal::async_submission execute(Count cmd,Done done) {
+            if constexpr(!supports_count) return complete<CountResult>(done,failure(FailureKind::unsupported));
+            else {
+                try {
+                    if(count_policy!=CountPolicy::enabled) return complete<CountResult>(done,failure(FailureKind::unsupported));
+                    if(!cmd.timeout_ms) throw ir::SchemaError("invalid count timeout");
+                    validate_basic(config,cmd.request);
+                    if(!next_count||streams.size()+counts.size()>=8)
+                        return complete<CountResult>(done,failure(FailureKind::unavailable));
+                    auto request=Converter::encode_count(config,*cmd.request);
+                    request.timeout_ms=cmd.timeout_ms; request.max_response_bytes=1024*1024;
+                    auto id=next_count;
+                    auto settlement=[this,id,done](CountResult value,JoinState joined) mutable noexcept {
+                        if(joined==JoinState::joined) counts.erase(id);
+                        (void)complete<CountResult>(done,std::move(value));
+                    };
+                    using Exchange=JsonExchange<CountResult,Converter::decode_count,decltype(settlement)>;
+                    auto exchange=std::make_shared<Exchange>(io,std::move(settlement));
+                    auto [where,inserted]=counts.emplace(id,exchange);
+                    if(!inserted) return complete<CountResult>(done,failure(FailureKind::unavailable));
+                    auto admitted=io.submit(std::move(request));
+                    if(auto* f=std::get_if<http::Failure>(&admitted)) {
+                        counts.erase(where); return complete<CountResult>(done,lower_failure(*f));
+                    }
+                    ++next_count; exchange->start(std::get<http::RequestId>(admitted));
+                    return portal::async_submission::accept();
+                } catch(Unsupported const&) { return complete<CountResult>(done,failure(FailureKind::unsupported)); }
+                  catch(ir::SchemaError const&) { return complete<CountResult>(done,failure(FailureKind::invalid_request)); }
+                  catch(ir::Json::exception const&) { return complete<CountResult>(done,failure(FailureKind::invalid_request)); }
+            }
+        }
     };
     template<class C,class D> struct object_t {};
     template<class Signature> struct ResultOf;

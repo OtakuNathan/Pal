@@ -2,7 +2,7 @@
 namespace pal::native_v1::model::shapes {
 struct AnthropicConverter {
     static constexpr char const* shape="anthropic_messages";
-    static http::Request encode(EndpointConfig const& config,ir::Request const& r,bool streaming) {
+    static ir::Json payload(EndpointConfig const& config,ir::Request const& r) {
         ir::Json messages=ir::Json::array(),system=ir::Json::array();
         for(auto const& m:*r.messages) {
             ir::Json blocks=ir::Json::array(); std::string text;
@@ -33,6 +33,10 @@ struct AnthropicConverter {
         if(!system.empty()) body["system"]=std::move(system);
         if(r.policy.temperature) body["temperature"]=*r.policy.temperature;
         if(r.policy.thinking_level==ir::Thinking::off) body["thinking"]={{"type","disabled"}};
+        return body;
+    }
+    static http::Request encode(EndpointConfig const& config,ir::Request const& r,bool streaming) {
+        auto body=payload(config,r);
         auto url=trim_slash(config.base_url); if(!url.ends_with("/v1")) url+="/v1"; url+="/messages";
         auto headers=config.headers; headers.push_back({"Content-Type","application/json"}); headers.push_back({"anthropic-version","2023-06-01"});
         if(streaming) { body["stream"]=true; headers.push_back({"Accept","text/event-stream"}); }
@@ -43,6 +47,15 @@ struct AnthropicConverter {
         if(value=="max_tokens") return ir::Finish::length;
         throw ir::SchemaError("unsupported message finish");
     }
+    static http::Request encode_count(EndpointConfig const& config,ir::Request const& request) {
+        auto body=payload(config,request);
+        body.erase("max_tokens"); body.erase("temperature");
+        auto url=trim_slash(config.base_url); if(!url.ends_with("/v1")) url+="/v1";
+        url+="/messages/count_tokens";
+        auto headers=config.headers; headers.push_back({"Content-Type","application/json"}); headers.push_back({"anthropic-version","2023-06-01"});
+        return {"POST",std::move(url),std::move(headers),body.dump()};
+    }
+    static CountResult decode_count(ir::Json value) { return decode_count_value(std::move(value),"input_tokens"); }
     struct StreamDecoder {
         TextDraft draft;
         StreamUsage usage{true};

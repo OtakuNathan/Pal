@@ -1,0 +1,19 @@
+#pragma once
+#include "pal_native/model_types.hpp"
+
+namespace pal::native_v1::model::shapes {
+inline Failure failure(FailureKind kind,Extent extent=Extent::not_submitted,std::string diagnostic={}) { return {kind,extent,std::move(diagnostic),{},nullptr}; }
+// A successful HTTP envelope can still report provider failure. Keep that
+// evidence distinct from malformed wire data, including non-stream JSON.
+inline Failure provider_failure(ir::Json detail) {
+    auto result=failure(FailureKind::provider,Extent::submitted);
+    result.provider_detail=std::move(detail); return result;
+}
+struct ProviderRejected { Failure outcome; };
+inline Extent extent(http::SubmissionExtent e) noexcept {
+    switch(e) { case http::SubmissionExtent::not_connected:return Extent::not_submitted;
+        case http::SubmissionExtent::headers_received:return Extent::submitted; default:return Extent::unknown; }
+}
+inline Failure lower_failure(http::Failure const& f) { return failure(FailureKind::transport,extent(f.extent)); }
+
+}

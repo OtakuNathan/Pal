@@ -76,9 +76,12 @@ int main(int argc,char** argv) {
         HostHttp first(loop),second(loop); m::Registry registry;
         bool stream_case=mode.starts_with("stream_");
         bool anthropic=mode.starts_with("stream_anthropic_");
-        bool swapping=mode=="swap"||mode=="stream_swap";
+        bool responses=mode.starts_with("stream_responses_");
+        bool gemini=mode.starts_with("stream_gemini_");
+        bool item_swap=mode=="stream_responses_gemini_swap";
+        bool swapping=mode=="swap"||mode=="stream_swap"||item_swap;
         auto active_image=anthropic?argv[2]:argv[1];
-        auto first_config=config(anthropic?"anthropic_messages":"openai_completion",argv[3]);
+        auto first_config=config(anthropic?"anthropic_messages":responses?"openai_response":gemini?"gemini_interactions":"openai_completion",argv[3]);
         registry.publish(active_image,first_config,{&first,nullptr}); auto old=registry.bind("endpoint"); check(bool(old));
         // Wrong shape cannot replace the published generation.
         try { registry.publish(anthropic?argv[1]:argv[2],first_config,{&second,nullptr}); check(false); } catch(std::runtime_error const&) {}
@@ -133,7 +136,11 @@ int main(int argc,char** argv) {
                     auto* f=std::get_if<m::Failure>(&result);
                     check(f&&f->extent==m::Extent::submitted);
                     check(f->kind==(mode.ends_with("_error")?m::FailureKind::provider:m::FailureKind::protocol));
-                    if(mode.ends_with("_error")) check(f->provider_detail["error"]["code"]=="offline_limit");
+                    if(mode.ends_with("_error")) {
+                        auto const& detail=f->provider_detail;
+                        check(detail.contains("error")||detail.contains("response")||detail.contains("interaction"));
+                        if(detail.contains("error")) check(detail.at("error").at("code")=="offline_limit");
+                    }
                 } else {
                     check(std::holds_alternative<m::Completed>(result));
                     auto response=std::get<m::Completed>(result).response;
@@ -149,11 +156,24 @@ int main(int argc,char** argv) {
                     check(std::holds_alternative<m::Completed>(follow_result));
                     check(std::holds_alternative<m::Joined>(run(loop,old.close({next_id}))));
                     // Reject cross-lineage replay before wire submission.
-                    auto bad=*ref; auto batch=*bad.messages;
-                    batch.back().replay->endpoint_id="foreign";
-                    bad.messages=ir::NativeValues::seal_messages(std::move(batch));
-                    auto reject=run(loop,old.generate({ir::NativeValues::seal_request(std::move(bad)),"bad",true,3000}));
-                    check(std::get<m::Failure>(reject).kind==m::FailureKind::unsupported);
+                    if(!response->message.replay) {
+                        check(gemini&&mode.ends_with("_empty_length")&&response->message.parts.empty());
+                    } else {
+                        auto bad=*ref; auto batch=*bad.messages;
+                        batch.back().replay->endpoint_id="foreign";
+                        bad.messages=ir::NativeValues::seal_messages(std::move(batch));
+                        auto reject=run(loop,old.generate({ir::NativeValues::seal_request(std::move(bad)),"bad",true,3000}));
+                        check(std::get<m::Failure>(reject).kind==m::FailureKind::unsupported);
+                        // A matching lineage alone does not authorize a replay
+                        // whose wire content differs from its accepted IR.
+                        if(responses||gemini) {
+                            auto corrupt=*ref; auto items=*corrupt.messages;
+                            items.back().parts={ir::Text{"different semantic text"}};
+                            corrupt.messages=ir::NativeValues::seal_messages(std::move(items));
+                            auto denied=run(loop,old.generate({ir::NativeValues::seal_request(std::move(corrupt)),"mismatch",true,3000}));
+                            check(std::get<m::Failure>(denied).kind==m::FailureKind::unsupported);
+                        }
+                    }
                 }
             }
             check(std::holds_alternative<m::Joined>(run(loop,old.close({id}))));
@@ -163,7 +183,7 @@ int main(int argc,char** argv) {
             // A native operation is outstanding when a different shape image
             // publishes. It remains pinned under the old generation.
             Pending<m::Observation> pending; start(old.next({id}),pending);
-            registry.publish(argv[2],config("anthropic_messages",argv[3]),{&second,nullptr});
+            registry.publish(argv[2],config(item_swap?"gemini_interactions":"anthropic_messages",argv[3]),{&second,nullptr});
             check(registry.retired_count()==1 && registry.collect_retired()==0);
             expect_stale(loop,std::move(stale)); expect_stale(loop,old.generate({request,"new-forbidden",false,3000}));
             auto replacement=registry.bind("endpoint"); auto second_id=opened(loop,replacement,request,"new-message",stream_case);

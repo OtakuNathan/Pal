@@ -874,3 +874,41 @@ not selected for this tranche. Full project batches, full TLC and a fresh
 private wheel/live integration build were not run for this tranche. No
 external provider calls, sidecar changes, live endpoint selection or
 runtime activation occurred.
+
+### Four native shape images and typed input counting
+
+OpenAI Responses and Gemini Interactions join Completion and Anthropic
+Messages as separately loadable ordinary-text JSON/SSE converters on the
+same Portal model-service contract. The item/step state machines validate
+commit identities, order, closure and the final authoritative list before
+settling; a malformed or inconsistent terminal cannot rewrite an earlier
+observed item into a successful native response. The converters
+preserve exact same-lineage text replay, merge partial usage evidence, and
+distinguish provider failure from malformed successful HTTP envelopes.
+Gemini's empty token-limited response preserves a length receipt without
+inventing text. The request and normalized final response evidence are
+compared against the existing Python codecs on identical offline frames;
+terminal-only frames yield a sealed result rather than synthetic previews.
+
+The three existing provider-counting shapes now implement the common
+Count operation for supported text requests. Shape-specific JSON is built
+from the same payload projection without a dump/parse roundtrip. A trusted
+binding explicitly enables counting via the count_input option, which
+is validated and compiled to a typed policy once when the image binds;
+invalid options refuse publication. The typed one-shot JSON collector
+uses the same borrowed HTTP port and joins physical completion before
+delivering a Counted receipt. Unprojectable Gemini steps are refused
+instead of silently reducing the counted input. Retirement, admission
+capacity, errors and timeouts are exercised on the actual FF owner loop.
+Completion Count and Compact remain unsupported; turn cancellation of auxiliary
+operations and production binding are separate gates.
+
+The final Release and optimized UBSan (halt-on-error) builds each passed
+all 96 selected native IR, model module and count tests. The selected Python LLM and
+architecture regression suite passed 214 tests and 66 subtests; contract
+mypy passed 89 files and formal inventory checks passed. Tests use local
+loopback only. This tranche did not run full project batches or full TLC,
+rebuild the production wheel, or activate any runtime. Sidecar RPC and
+Python legacy behavior remain unchanged. Tools, reasoning, multimodal
+content, subscription/continuation policies, L1 installation/history
+authority and complete native model parity remain explicit gates.
