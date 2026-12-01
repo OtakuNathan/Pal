@@ -87,8 +87,10 @@ ItemCommitted records provider evidence (and the matching call id for a tool
 item), not accepted L1 authority. Explicit cancellation withdraws undelivered
 observations and the staged terminal. The existing lower physical join
 receipt is still necessary before completion; no new scheduler or second
-Portal operation state exists. ABI 4 adds the call identity on the item
-receipt and the redacted-reasoning delta flag.
+Portal operation state exists. ABI 4 added the call identity on the item
+receipt and the redacted-reasoning delta flag. ABI 7 now transfers an
+owning HTTP `ReceiverPin` rather than retaining an escaping receiver
+reference; rebuild older images before publication.
 
 Native replay keeps its original wire values, including raw OpenAI argument
 strings, Anthropic signatures/redacted blocks, encrypted Responses reasoning

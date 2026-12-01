@@ -122,7 +122,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
         &s.timer, [](uv_timer_t* h) noexcept { static_cast<State*>(h->data)->multi_action(CURL_SOCKET_TIMEOUT, 0); }, static_cast<std::uint64_t>(ms), 0);
   }
   void initialize() {
-    curl_init();
+    if(curl_init_status() != CURLE_OK) throw std::runtime_error("curl init");
     auto* info = curl_version_info(CURLVERSION_NOW);
     if(!info || !(info->features & CURL_VERSION_ASYNCHDNS) || !info->ssl_version || !std::string_view(info->ssl_version).starts_with("OpenSSL/"))
       throw std::runtime_error("WebSocket requires asynchronous DNS and OpenSSL");

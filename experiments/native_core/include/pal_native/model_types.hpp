@@ -97,7 +97,7 @@ struct EndpointConfig {
 // link their own network executor or acquire a second scheduling authority.
 struct HttpIo {
   virtual http::Admission submit(http::Request) noexcept = 0;
-  virtual http::NextAdmission next(http::RequestId, http::Receiver&) noexcept = 0;
+  virtual http::NextAdmission next(http::RequestId, http::ReceiverPin) noexcept = 0;
   virtual bool cancel(http::RequestId) noexcept = 0;
   virtual ~HttpIo() = default;
 };

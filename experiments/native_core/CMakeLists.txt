@@ -337,6 +337,21 @@ endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     pal_native_require(PAL_NATIVE_FF_INCLUDE_DIR "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(native_http_noexcept_driver transport/http.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_port_driver.cpp)
+        add_executable(native_http_pool_noexcept_driver transport/http.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_pool_noexcept_driver.cpp)
+        foreach(target IN ITEMS native_http_noexcept_driver native_http_pool_noexcept_driver)
+            target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/transport ${PAL_NATIVE_FF_INCLUDE_DIR}
+                ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_link_libraries(${target} PRIVATE pal_native_curl ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+            target_compile_options(${target} PRIVATE -fno-exceptions)
+            target_compile_definitions(${target} PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endforeach()
+        add_test(NAME native_http_pool_noexcept_test COMMAND native_http_pool_noexcept_driver)
+    endif()
     add_executable(native_http_port_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_port_driver.cpp)
     target_include_directories(native_http_port_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})

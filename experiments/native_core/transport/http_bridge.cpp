@@ -19,7 +19,7 @@ struct Bridge::State {
     bool retired = false;
     std::unique_ptr<Pool> native;
   };
-  struct Exchange final : Receiver, std::enable_shared_from_this<Exchange> {
+  struct Exchange final : Receiver {
     State& state;
     PoolId pool;
     std::optional<Request> request;
@@ -28,7 +28,6 @@ struct Bridge::State {
     bool waiter = false, borrowed = false, cancel_requested = false, cancel_sent = false, closing = false, settled = false;
     Exchange(State& s, PoolId p, Request r) : state(s), pool(p), request(std::move(r)) {}
     void resume(Observation&& v) noexcept override {
-      auto self = shared_from_this();
       std::lock_guard lock(state.mutex);
       borrowed = false;
       if(terminal(v)) settled = true;
@@ -78,7 +77,15 @@ struct Bridge::State {
         // caller binds its cancellation capability before first pull.
         if(!x.waiter) continue;
         try {
-          if(!p.native) p.native = std::make_unique<Pool>(*loop, max_exchanges, p.ca, p.proxy);
+          if(!p.native) {
+            auto initialized = Pool::create(*loop, max_exchanges, p.ca, p.proxy);
+            if(!initialized) {
+              settle(x, Failure{initialized.status.code == PoolInitCode::invalid_capacity ? FailureKind::invalid_request : FailureKind::unavailable,
+                                SubmissionExtent::not_connected, initialized.status.system});
+              continue;
+            }
+            p.native = std::move(initialized.pool);
+          }
           auto admission = p.native->submit(std::move(*x.request));
           x.request.reset();
           if(auto* f = std::get_if<Failure>(&admission)) {
@@ -101,7 +108,7 @@ struct Bridge::State {
         p.native->cancel(*x.native);
       }
       if(!x.borrowed && !x.result && (x.waiter || x.cancel_requested)) {
-        auto a = p.native->next(*x.native, x);
+        auto a = p.native->next(*x.native, ReceiverPin(xp));
         if(a == NextAdmission::queued) x.borrowed = true;
         else settle(x, unavailable(FailureKind::internal));
       }

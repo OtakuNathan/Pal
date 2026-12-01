@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
-#include <stdexcept>
+
 #include <string>
 #include <string_view>
 
@@ -34,15 +34,15 @@ inline bool valid_url(std::string const& s, bool websocket = false) {
   return (websocket ? (same(scheme.get(), "wss") || same(scheme.get(), "ws")) : (same(scheme.get(), "https") || same(scheme.get(), "http"))) &&
          s.find('#') == s.npos;
 }
-inline void curl_init() {
+inline CURLcode curl_init_status() noexcept {
   struct CurlGlobal {
-    CurlGlobal() {
-      if(curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) throw std::runtime_error("curl init");
+    CURLcode status = curl_global_init(CURL_GLOBAL_DEFAULT);
+    ~CurlGlobal() {
+      if(status == CURLE_OK) curl_global_cleanup();
     }
-    ~CurlGlobal() { curl_global_cleanup(); }
   };
   static CurlGlobal global;
-  (void)global;
+  return global.status;
 }
 inline bool utf8(std::string_view s) noexcept {
   for(std::size_t i = 0; i < s.size();) {

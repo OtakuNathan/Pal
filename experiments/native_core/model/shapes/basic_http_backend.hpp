@@ -97,13 +97,10 @@ inline void require_basic_fields(ir::Json const& v, std::initializer_list<std::s
   }
 }
 template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
-  struct Pull final : http::Receiver, std::enable_shared_from_this<Pull> {
+  struct Pull final : http::Receiver {
     std::function<void(http::Observation&&)> callback;
     explicit Pull(std::function<void(http::Observation&&)> c) : callback(std::move(c)) {}
-    void resume(http::Observation&& value) noexcept override {
-      auto keep = this->shared_from_this();
-      callback(std::move(value));
-    }
+    void resume(http::Observation&& value) noexcept override { callback(std::move(value)); }
   };
   struct Stream {
     http::RequestId lower{0};
@@ -283,7 +280,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         (void)complete<Observation>(done, std::move(result));
       });
       s.pull = receiver;
-      if(io.next(s.lower, *receiver) != http::NextAdmission::queued) {
+      if(io.next(s.lower, http::ReceiverPin(receiver)) != http::NextAdmission::queued) {
         s.pull.reset();
         return complete<Observation>(done, failure(FailureKind::unavailable, Extent::unknown));
       }
@@ -322,7 +319,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       });
       if(!io.cancel(s.lower)) return complete<CloseResult>(done, failure(FailureKind::transport, Extent::unknown));
       s.pull = receiver;
-      if(io.next(s.lower, *receiver) != http::NextAdmission::queued) {
+      if(io.next(s.lower, http::ReceiverPin(receiver)) != http::NextAdmission::queued) {
         s.pull.reset();
         return complete<CloseResult>(done, failure(FailureKind::unavailable, Extent::unknown));
       }

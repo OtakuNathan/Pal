@@ -17,7 +17,7 @@ struct Port final : EffectPort {
 struct TraceSink final : Observer {
   void observe(Trace const&) noexcept override {}
 };
-struct Service final : LoopService, h::Receiver {
+struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Service> {
   explicit Service(std::string u, bool c) : url(std::move(u)), cancel(c) {}
   std::string url;
   bool cancel, attached = false, done = false, success = false;
@@ -28,12 +28,14 @@ struct Service final : LoopService, h::Receiver {
   std::string body;
   bool attach(uv_loop_s& loop) noexcept override {
     try {
-      pool = std::make_unique<h::Pool>(loop, 2, std::nullopt, h::ProxyPolicy::direct);
+      auto initialized = h::Pool::create(loop, 2, std::nullopt, h::ProxyPolicy::direct);
+      if(!initialized) return false;
+      pool = std::move(initialized.pool);
       h::Request r{"POST", url, {{"X-Arbitrary", "one"}, {"X-Arbitrary", "two"}}, std::string("\0\xff\x80", 3)};
       auto result = pool->submit(std::move(r));
       if(!std::holds_alternative<h::RequestId>(result)) return false;
       id = std::get<h::RequestId>(result);
-      if(pool->next(id, *this) != h::NextAdmission::queued) return false;
+      if(pool->next(id, h::ReceiverPin(shared_from_this())) != h::NextAdmission::queued) return false;
       {
         std::lock_guard lock(mutex);
         attached = true;
@@ -53,21 +55,21 @@ struct Service final : LoopService, h::Receiver {
       cv.notify_all();
       return;
     }
-    if(pool) check(pool->next(id, *this) == h::NextAdmission::queued);
+    if(pool) check(pool->next(id, h::ReceiverPin(shared_from_this())) == h::NextAdmission::queued);
   }
 };
 int main(int argc, char** argv) {
   check(argc == 3);
-  Service service(argv[1], std::string_view(argv[2]) == "shutdown");
+  auto service = std::make_shared<Service>(argv[1], std::string_view(argv[2]) == "shutdown");
   Port port;
   TraceSink trace;
-  Resident resident({2, 8, 1}, port, trace, nullptr, &service);
+  Resident resident({2, 8, 1}, port, trace, nullptr, service.get());
   {
-    std::unique_lock lock(service.mutex);
-    check(service.cv.wait_for(lock, std::chrono::seconds(4), [&] { return service.attached; }));
-    if(!service.cancel) check(service.cv.wait_for(lock, std::chrono::seconds(4), [&] { return service.done; }));
+    std::unique_lock lock(service->mutex);
+    check(service->cv.wait_for(lock, std::chrono::seconds(4), [&] { return service->attached; }));
+    if(!service->cancel) check(service->cv.wait_for(lock, std::chrono::seconds(4), [&] { return service->done; }));
   }
   auto drain = resident.stop_and_join();
-  check(drain.clean && service.done && service.success);
+  check(drain.clean && service->done && service->success);
   std::cout << "passed\n";
 }

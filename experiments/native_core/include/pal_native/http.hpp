@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <concepts>
 #include <optional>
 #include <string>
 #include <variant>
@@ -63,27 +64,72 @@ using Admission = std::variant<RequestId, Failure>;
 using Observation = std::variant<Head, Chunk, SseEvent, Activity, End, Cancelled, Failure>;
 
 enum class NextAdmission { queued, unknown, busy, closed };
-// One borrowed continuation per next(). The receiver remains alive until the
-// exactly-one resume; callbacks run on the supplied owner loop, never inside
-// libcurl's callback stack. Cancellation is also an observation.
+// One owning continuation pin per next(). Callbacks run on the supplied
+// owner loop, never inside libcurl's callback stack. Cancellation is also
+// an observation.
 struct Receiver {
   virtual void resume(Observation&&) noexcept = 0;
   virtual ~Receiver() = default;
+};
+// Move-only lifetime receipt. A module receiver has genuine shared lifetime
+// with its stream owner; an FF receiver instead transfers one retained
+// intrusive reference, without allocating a second control block.
+class ReceiverPin {
+  using Intrusive = std::unique_ptr<Receiver, void (*)(Receiver*) noexcept>;
+  std::variant<std::monostate, std::shared_ptr<Receiver>, Intrusive> value_;
+  explicit ReceiverPin(Intrusive value) noexcept : value_(std::move(value)) {}
+  Receiver* address() const noexcept {
+    if(auto* shared = std::get_if<std::shared_ptr<Receiver>>(&value_)) return shared->get();
+    if(auto* intrusive = std::get_if<Intrusive>(&value_)) return intrusive->get();
+    return nullptr;
+  }
+
+public:
+  ReceiverPin() noexcept = default;
+  explicit ReceiverPin(std::shared_ptr<Receiver> value) noexcept : value_(std::move(value)) {}
+  ReceiverPin(ReceiverPin&&) noexcept = default;
+  ReceiverPin& operator=(ReceiverPin&&) noexcept = default;
+  ReceiverPin(ReceiverPin const&) = delete;
+  ReceiverPin& operator=(ReceiverPin const&) = delete;
+  explicit operator bool() const noexcept { return address() != nullptr; }
+  template <class T>
+    requires(std::derived_from<T, Receiver> &&
+             requires(T& value) {
+               { value.retain() } noexcept;
+               { value.release() } noexcept;
+             })
+  static ReceiverPin retain_intrusive(T& receiver) noexcept {
+    receiver.retain();
+    return ReceiverPin(Intrusive(&receiver, [](Receiver* value) noexcept { static_cast<T*>(value)->release(); }));
+  }
+  void resume(Observation value) && noexcept {
+    auto keep = std::move(*this);
+    if(!keep) std::terminate();
+    keep.address()->resume(std::move(value));
+  }
 };
 
 // Construct and use on the thread owning the supplied uv loop. A pool
 // permanently retires; handles already issued may still drain. Destruction
 // cancels and joins its uv handles asynchronously via self-owned state;
 // the loop must continue to run until those handles close. No blocking wait.
+enum class PoolInitCode { ok, invalid_capacity, curl_global, backend, multi, timer, wake, options, allocation };
+struct PoolInitStatus {
+  PoolInitCode code = PoolInitCode::ok;
+  int system = 0;
+  explicit operator bool() const noexcept { return code == PoolInitCode::ok; }
+};
+struct PoolInit;
 class Pool final {
 public:
-  explicit Pool(uv_loop_s&, std::size_t capacity = 8, std::optional<std::string> ca_bundle = {}, ProxyPolicy proxy = ProxyPolicy::environment);
+  [[nodiscard]] static PoolInit create(uv_loop_s&, std::size_t capacity = 8, std::optional<std::string> ca_bundle = {},
+                                       ProxyPolicy proxy = ProxyPolicy::environment) noexcept;
   ~Pool();
   Pool(Pool const&) = delete;
   Pool& operator=(Pool const&) = delete;
   static UploadChunk seal_upload_chunk(std::string bytes);
   Admission submit(Request) noexcept;
-  NextAdmission next(RequestId, Receiver&) noexcept;
+  NextAdmission next(RequestId, ReceiverPin) noexcept;
   bool cancel(RequestId) noexcept;
   void retire() noexcept;
   void shutdown() noexcept;
@@ -91,7 +137,14 @@ public:
 
 private:
   struct State;
+  explicit Pool(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
   std::shared_ptr<State> state_;
+};
+
+struct PoolInit {
+  PoolInitStatus status{};
+  std::unique_ptr<Pool> pool{};
+  explicit operator bool() const noexcept { return bool(status) && bool(pool); }
 };
 
 } // namespace pal::native_v1::http

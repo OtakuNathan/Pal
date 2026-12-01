@@ -29,12 +29,17 @@ class JsonExchange final : public http::Receiver, public std::enable_shared_from
     callback(std::move(result), joined);
   }
   void pull() noexcept {
-    if(io_.next(id_, *this) == http::NextAdmission::queued) return;
+    auto self = this->weak_from_this().lock();
+    if(!self) {
+      settle(failure(FailureKind::unavailable, Extent::unknown), JoinState::unresolved);
+      return;
+    }
+    if(io_.next(id_, http::ReceiverPin(self)) == http::NextAdmission::queued) return;
     // A live owner lease normally guarantees one next admission. If
     // the borrowed port violates it, try to obtain the joined receipt,
     // but never pretend an unresolved lower request has joined.
     (void)io_.cancel(id_);
-    if(io_.next(id_, *this) == http::NextAdmission::queued) {
+    if(io_.next(id_, http::ReceiverPin(self)) == http::NextAdmission::queued) {
       rejected_.emplace(failure(FailureKind::unavailable, Extent::unknown));
       return;
     }
@@ -67,7 +72,6 @@ public:
     pull();
   }
   void resume(http::Observation&& value) noexcept override {
-    auto keep = this->shared_from_this();
     if(std::holds_alternative<http::End>(value) || std::holds_alternative<http::Failure>(value) || std::holds_alternative<http::Cancelled>(value)) {
       try {
         settle(terminal(std::move(value)), JoinState::joined);

@@ -38,11 +38,15 @@ struct Storage final : m::WireStorage {
   }
 };
 struct HostHttp final : m::HttpIo {
-  http::Pool pool;
+  std::unique_ptr<http::Pool> pool;
   Storage& storage;
   std::size_t submitted = 0, reused = 0, chunks = 0, admissions = 0;
   bool chunked = false;
-  explicit HostHttp(uv_loop_t& loop, Storage& s) : pool(loop, 8, {}, http::ProxyPolicy::direct), storage(s) {}
+  explicit HostHttp(uv_loop_t& loop, Storage& s) : storage(s) {
+    auto created = http::Pool::create(loop, 8, {}, http::ProxyPolicy::direct);
+    check(bool(created));
+    pool = std::move(created.pool);
+  }
   void reset() {
     submitted = reused = chunks = admissions = 0;
     chunked = false;
@@ -60,10 +64,10 @@ struct HostHttp final : m::HttpIo {
         if(std::find(storage.new_chunks.begin(), storage.new_chunks.end(), chunk) == storage.new_chunks.end()) reused += chunk.bytes().size();
       }
     } else if(r.body) submitted = r.body->size();
-    return pool.submit(std::move(r));
+    return pool->submit(std::move(r));
   }
-  http::NextAdmission next(http::RequestId id, http::Receiver& receiver) noexcept override { return pool.next(id, receiver); }
-  bool cancel(http::RequestId id) noexcept override { return pool.cancel(id); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return pool->next(id, std::move(receiver)); }
+  bool cancel(http::RequestId id) noexcept override { return pool->cancel(id); }
   ir::Json metrics() const {
     return {{"sealed", storage.sealed}, {"submitted", submitted}, {"reused", reused}, {"chunks", chunks}, {"chunked", chunked}, {"admissions", admissions}};
   }
@@ -183,7 +187,7 @@ int main(int argc, char** argv) {
     service = {};
     check(registry.collect_retired().value == 1);
     check(bool(registry.shutdown()));
-    http.pool.retire();
+    http.pool->retire();
     ff.close();
     uv_run(&loop, UV_RUN_DEFAULT);
   }

@@ -17,11 +17,15 @@ void check(bool b, std::source_location loc = std::source_location::current()) {
   }
 }
 struct HostHttp final : m::HttpIo {
-  http::Pool pool;
-  explicit HostHttp(uv_loop_t& loop) : pool(loop, 4, {}, http::ProxyPolicy::direct) {}
-  http::Admission submit(http::Request r) noexcept override { return pool.submit(std::move(r)); }
-  http::NextAdmission next(http::RequestId id, http::Receiver& receiver) noexcept override { return pool.next(id, receiver); }
-  bool cancel(http::RequestId id) noexcept override { return pool.cancel(id); }
+  std::unique_ptr<http::Pool> pool;
+  explicit HostHttp(uv_loop_t& loop) {
+    auto created = http::Pool::create(loop, 4, {}, http::ProxyPolicy::direct);
+    check(bool(created));
+    pool = std::move(created.pool);
+  }
+  http::Admission submit(http::Request r) noexcept override { return pool->submit(std::move(r)); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return pool->next(id, std::move(receiver)); }
+  bool cancel(http::RequestId id) noexcept override { return pool->cancel(id); }
 };
 template <class R> R run(uv_loop_t& loop, m::BoundInvocation<R> call) {
   std::optional<R> result;
@@ -158,7 +162,7 @@ int main(int argc, char** argv) {
     service = {};
     check(registry.collect_retired().value == 1);
     check(bool(registry.shutdown()));
-    http.pool.retire();
+    http.pool->retire();
     ff.close();
     uv_run(&loop, UV_RUN_DEFAULT);
   }

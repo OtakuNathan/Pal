@@ -8,6 +8,10 @@
 #include <source_location>
 #include <string_view>
 
+#if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
+#error "HTTP driver must compile without exceptions"
+#endif
+
 using namespace pal::native_v1::http;
 void check(bool condition, std::source_location loc = std::source_location::current()) {
   if(!condition) {
@@ -144,14 +148,17 @@ int main(int argc, char** argv) {
   check(uv_loop_init(&loop) == 0);
   {
     flux_foundry::uv_executor ff(&loop, 32);
-    Pool pool(loop, 2, argc >= 4 ? std::optional<std::string>(argv[3]) : std::nullopt, ProxyPolicy::direct);
-    Consumer c(pool, ff, argv[2]);
+    auto created = Pool::create(loop, 2, argc >= 4 ? std::optional<std::string>(argv[3]) : std::nullopt, ProxyPolicy::direct);
+    check(bool(created));
+    auto pool = std::move(created.pool);
+    auto consumer = std::make_shared<Consumer>(*pool, ff, argv[2]);
+    auto& c = *consumer;
     c.url = argv[1];
     ff.dispatch(flux_foundry::uv_executor::task_t([&]() noexcept {
       Request r = c.request();
       if(c.mode == "upload") {
         auto expect_invalid = [&](Request candidate) {
-          auto refused = pool.submit(std::move(candidate));
+          auto refused = pool->submit(std::move(candidate));
           auto* f = std::get_if<Failure>(&refused);
           check(f && f->kind == FailureKind::invalid_request && f->extent == SubmissionExtent::not_connected);
         };
@@ -170,15 +177,15 @@ int main(int argc, char** argv) {
       }
       r.timeout_ms = c.mode == "timeout" ? 100 : 3000;
       if(c.mode == "limit") r.max_response_bytes = 1;
-      auto a = pool.submit(std::move(r));
+      auto a = pool->submit(std::move(r));
       check(std::holds_alternative<RequestId>(a));
       c.id = std::get<RequestId>(a);
       c.pull();
-      check(pool.next(c.id, c) == NextAdmission::busy);
+      check(pool->next(c.id, ReceiverPin(consumer)) == NextAdmission::busy);
       if(c.mode != "reuse" && c.mode != "upload_reuse") {
-        pool.retire();
+        pool->retire();
         Request refused{"GET", argv[1], {}, {}};
-        check(std::holds_alternative<Failure>(pool.submit(std::move(refused))));
+        check(std::holds_alternative<Failure>(pool->submit(std::move(refused))));
       }
       if(c.mode == "cancel" || c.mode == "upload_cancel") {
         check(uv_timer_init(&loop, &c.cancel_timer) == 0);
@@ -194,7 +201,7 @@ int main(int argc, char** argv) {
       }
     }));
     uv_run(&loop, UV_RUN_DEFAULT);
-    check(c.ended && pool.closed() && ff.closed());
+    check(c.ended && pool->closed() && ff.closed());
   }
   check(uv_loop_close(&loop) == 0);
   std::cout << "passed\n";

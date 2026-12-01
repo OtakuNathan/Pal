@@ -19,14 +19,18 @@ void check(bool b, std::source_location loc = std::source_location::current()) {
   }
 }
 struct HostHttp final : m::HttpIo {
-  http::Pool pool;
+  std::unique_ptr<http::Pool> pool;
   unsigned cancels = 0;
-  explicit HostHttp(uv_loop_t& loop) : pool(loop, 4, {}, http::ProxyPolicy::direct) {}
-  http::Admission submit(http::Request request) noexcept override { return pool.submit(std::move(request)); }
-  http::NextAdmission next(http::RequestId id, http::Receiver& receiver) noexcept override { return pool.next(id, receiver); }
+  explicit HostHttp(uv_loop_t& loop) {
+    auto created = http::Pool::create(loop, 4, {}, http::ProxyPolicy::direct);
+    check(bool(created));
+    pool = std::move(created.pool);
+  }
+  http::Admission submit(http::Request request) noexcept override { return pool->submit(std::move(request)); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return pool->next(id, std::move(receiver)); }
   bool cancel(http::RequestId id) noexcept override {
     ++cancels;
-    return pool.cancel(id);
+    return pool->cancel(id);
   }
 };
 template <class R> struct Pending {
@@ -291,8 +295,8 @@ int main(int argc, char** argv) {
     check(bool(registry.shutdown()));
     unloaded(swapping ? argv[2] : active_image);
     check(registry.publish(argv[1], first_config, {&first, nullptr}).code == m::RegistryCode::closed);
-    first.pool.retire();
-    second.pool.retire();
+    first.pool->retire();
+    second.pool->retire();
     ff.close();
     uv_run(&loop, UV_RUN_DEFAULT);
   }

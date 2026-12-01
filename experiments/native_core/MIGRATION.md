@@ -190,7 +190,12 @@ The integration order and gates are:
    FF/libuv loop, libcurl/OpenSSL, a bounded one-shot observation awaitable.
    Upper endpoint codecs own address, headers, model operations and terminal
    markers. The generic HTTP/SSE and WebSocket compatibility lanes now exist.
-   Complete provider-compatible failure/credential and deadline semantics
+   The lower HTTP pool now has typed setup and SSE/stream failures,
+   generated pool and SSE phases, and owning receiver pins (FF intrusive
+   lifetime or true shared lifetime, never an escaping raw receiver).
+   The real no-exception HTTP driver is linked against libcurl/libuv and
+   verified with the same loopback corpus. Complete the compatibility
+   bridges/WebSocket and provider-compatible failure/credential and deadline semantics
    (including upgrade refusal body fidelity) before default activation or
    declaring SDK imports eliminated. Both pilots remain opt-in.
 3. **Typed IR and extensions:** C++20 Prompt/LLM/Tool IR structs, closed
