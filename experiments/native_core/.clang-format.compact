@@ -13,3 +13,4 @@ SortIncludes: Never
 ReflowComments: false
 BreakStringLiterals: false
 FixNamespaceComments: false
+SortUsingDeclarations: Never
