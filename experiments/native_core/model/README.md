@@ -377,7 +377,15 @@ and the native estimate against independent Python references. The bound
 prefix, baseline and refusal guards (the advisory cache itself is
 candidate/commit value transformation rather than a lifecycle phase
 machine). Model-specific provider-count/compact routing and the Python
-history selection/remaining replay admission passes remain migration gates.
+history selection remains a migration gate. The same immutable batch-pin
+facts now carry distinct opaque replay-route evidence, native-window
+origin/schema, effort lineage and structural/accepted-tool-inventory
+validation. The direct request compiler uses this native guard before
+provider Count or generation, with an explicit bound policy and separate
+checks for the original and hook-transformed message tuple. Guard refusals
+do not commit a new recipe. Stable batch content is not scanned again on
+a cache hit; no borrowed payload crosses the FF owner. Other runtime
+handoff checks and unadmitted provider features remain migration gates.
 
 ### Native auxiliary shape operations
 
@@ -426,5 +434,5 @@ transformation diagnostics remain visible. Explicit cache controls remain
 an admission gate; refused preparation does not spend a premium attempt.
 The loopback comparison covers the complete compatibility program with
 dated preamble retirement, effort pin, opaque historical calls, usage and
-transformation evidence. Remaining replay/owner policy and unsupported
+transformation evidence. Remaining handoff/owner policy and unsupported
 shape features still require native conformance work.

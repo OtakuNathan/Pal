@@ -135,3 +135,116 @@ def test_portal_native_usage_boundary_exact_semantics(native_module):
         assert not host.measure_budget("endpoint", "scope", "boundary", successor).matched
     finally:
         host.close()
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_native_replay_guard_matches_structural_python_validation(native_module, shape):
+    from pal.llm.native_model_service import BudgetCode, NativeBudgetError, NativeModelHost
+    from pal.llm.replay_acceptance import has_opaque_continuation, validate_native_for_send
+    from pal.llm.response_hook_contracts import ProviderResponseHookError
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    shape_data = {
+        WireShape.OPENAI_COMPLETION: {"message": {"role": "assistant", "reasoning_content": "thought",
+            "tool_calls": [{"id": "call", "function": {"name": "read", "arguments": '{"n":1,"x":true}'}}]}},
+        WireShape.OPENAI_RESPONSE: {"output": [{"type": "reasoning", "encrypted_content": "opaque"},
+            {"type": "function_call", "call_id": "call", "name": "read", "arguments": '{"n":1,"x":true}'}]},
+        WireShape.ANTHROPIC_MESSAGES: {"content": [{"type": "thinking", "thinking": "thought", "signature": "signed"},
+            {"type": "tool_use", "id": "call", "name": "read", "input": {"n": 1, "x": True}}]},
+        WireShape.GEMINI_INTERACTIONS: {"steps": [{"type": "thought", "signature": "signed"},
+            {"type": "function_call", "id": "call", "name": "read", "arguments": {"n": 1, "x": True}}]},
+    }
+    original = LLMMessageIR(MessageRole.ASSISTANT, (ReasoningPartIR("thought"),
+        ToolCallIR("call", "read", {"x": 1, "n": 1.0})), message_id="a",
+        replay=ReplayEnvelope(shape, "endpoint", "model", shape_data[shape]))
+    invalid = replace(original, parts=(ReasoningPartIR("thought"), ToolCallIR("call", "read", {"x": 0, "n": 1})))
+    missing = replace(original, parts=(ReasoningPartIR("thought"),))
+    malformed = replace(original, replay=replace(original.replay, payload={"reasoning": {}}))
+    policy = {"wire_shape": shape.value, "endpoint_id": "endpoint", "model_id": "model", "route_origin": "origin",
+              "bindings": [], "aliases": [], "thinking_levels": ["high"], "effort_updates": False,
+              "check_route": True, "check_payload": True}
+    host = NativeModelHost(native_module)
+    try:
+        for message in (original, invalid, missing, malformed):
+            assert has_opaque_continuation(message)
+            request = LLMRequestIR((message,), (), GenerationPolicyIR(100))
+            try:
+                validate_native_for_send(message)
+            except (ProviderResponseHookError, KeyError, TypeError, AttributeError):
+                with pytest.raises(NativeBudgetError) as rejected:
+                    host.measure_budget("endpoint", "scope", "", request, replay_policy=policy)
+                assert rejected.value.code is BudgetCode.REPLAY_PAYLOAD
+            else:
+                assert host.measure_budget("endpoint", "scope", "", request, replay_policy=policy).estimate > 0
+        foreign = replace(original, replay=replace(original.replay, endpoint_id="old"))
+        req = LLMRequestIR((foreign,), (), GenerationPolicyIR(100))
+        with pytest.raises(NativeBudgetError) as rejected:
+            host.measure_budget("endpoint", "scope", "", req, replay_policy=policy)
+        assert rejected.value.code is BudgetCode.OPAQUE_BINDING
+        assert host.measure_budget("endpoint", "scope", "", req,
+            replay_policy={**policy, "bindings": [[shape.value, "old", "model"]]}).estimate > 0
+    finally:
+        host.close()
+
+
+def test_native_runtime_replay_guard_cannot_be_erased_by_model_hook(native_module, monkeypatch):
+    from pal.llm import effort_updates, replay_acceptance
+    from pal.llm.compaction import native_origin
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.model_hooks import ModelHook
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.response_hook_contracts import ProviderResponseHookError
+    from pal.llm.runtime import EndpointResolver, LLMRequestPreparationError, LLMRuntime
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import endpoint, Settings
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    ep = endpoint("endpoint", "gpt-6.2-sol", transport="http", capabilities_blob={})
+    host = NativeModelHost(native_module)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+        native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"), endpoint_invoker=invoker)
+    valid = LLMMessageIR(MessageRole.ASSISTANT, (ReasoningPartIR("thought"),), message_id="a",
+        replay=ReplayEnvelope(WireShape.OPENAI_RESPONSE, "endpoint", ep.model_id,
+            {"output": [{"type": "reasoning", "encrypted_content": "opaque"}]}))
+    foreign = replace(valid, replay=replace(valid.replay, endpoint_id="old"))
+    malformed = replace(valid, replay=replace(valid.replay, payload={"output": [{"type": "reasoning"}]}))
+    wrong_effort = LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="effort",
+        metadata={"pal_effort_update": {"endpoint_id": "endpoint", "model_id": ep.model_id,
+            "wire_shape": "openai_response", "route_origin": "other", "effort": "high"}})
+    foreign_window = replace(valid, parts=(), replay=replace(valid.replay, payload={
+        "_pal_compaction": {"version": 1, "origin": "other"},
+        "output": [{"type": "compaction", "encrypted_content": "opaque"}]}))
+    def request(message):
+        return LLMRequestIR((message,), (), GenerationPolicyIR(100), logical_scope_id="guard")
+    def forbidden(*args, **kwargs):
+        pytest.fail("native compiler scanned Python replay payload")
+    monkeypatch.setattr(replay_acceptance, "has_opaque_continuation", forbidden)
+    monkeypatch.setattr(replay_acceptance, "validate_native_for_send", forbidden)
+    monkeypatch.setattr(effort_updates, "incompatible_effort_update", forbidden)
+    try:
+        assert runtime._compile_request(ep, request(valid), count_native=False).estimated_input_tokens > 0
+        with pytest.raises(ProviderResponseHookError, match="cannot be replayed"):
+            runtime._compile_request(ep, request(malformed), count_native=False)
+        with pytest.raises(LLMRequestPreparationError, match="effort updates"):
+            runtime._compile_request(ep, request(wrong_effort), count_native=False)
+        with pytest.raises(LLMRequestPreparationError, match="another model or service"):
+            runtime._compile_request(ep, request(foreign_window), count_native=False)
+        adapter = runtime.model_adapters["endpoint"]
+        hook = ModelHook(ep.model_id, adjust_messages=lambda messages: tuple(
+            replace(m, replay=None, parts=(TextPartIR("redacted"),)) for m in messages))
+        runtime.model_adapters["endpoint"] = replace(adapter, hook=hook)
+        # A transformed effective projection is no longer allowed to
+        # certify the original's route or retained effort authority.
+        with pytest.raises(LLMRequestPreparationError, match="another model"):
+            runtime._compile_request(ep, request(foreign), count_native=False)
+        with pytest.raises(LLMRequestPreparationError, match="another model or service"):
+            runtime._compile_request(ep, request(foreign_window), count_native=False)
+        # Payload validation belongs to the effective request, not original
+        # content explicitly replaced by a trusted model hook.
+        assert runtime._compile_request(ep, request(malformed), count_native=False).estimated_input_tokens > 0
+    finally:
+        runtime.close()

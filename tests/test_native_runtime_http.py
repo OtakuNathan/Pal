@@ -349,8 +349,8 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
         old_measure = NativeModelHost.measure_budget
         old_remember = NativeModelHost.remember_budget
 
-        def observe_budget(host, endpoint, scope, boundary, request):
-            receipt = old_measure(host, endpoint, scope, boundary, request)
+        def observe_budget(host, endpoint, scope, boundary, request, **kwargs):
+            receipt = old_measure(host, endpoint, scope, boundary, request, **kwargs)
             reference = reference_boundaries.get((endpoint, scope, boundary))
             tail = reference.tail(request) if reference is not None else None
             delta = replace(request, messages=tail, tools=(),

@@ -104,8 +104,12 @@ Compact on the shared FF receipt path, with pure native logical-preamble
 and effort evidence and provider attempt reporting. No Python wire
 encode or SDK worker is used on this admitted route; Python still owns
 the window installation and cross-request budget, tier and adapter
-guards. Explicit compact cache controls, remaining replay admission and
-other shape-specific policies remain migration gates. Keep the existing
+guards. Direct request compilation now also validates opaque replay, native
+window and effort-route admission and accepted call inventory through the
+same FF-owned immutable budget facts. Both original and hook-transformed
+projections are checked independently. Explicit compact cache controls,
+remaining handoff/replay policy and other shape-specific policies remain
+migration gates. Keep the existing
 rollout/rollback path intact while retiring it.
 
 ## Cutover sequence and evidence

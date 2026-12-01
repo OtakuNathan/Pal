@@ -1,12 +1,13 @@
 #pragma once
 #include "budget_values.hpp"
 #include "left_table.hpp"
+#include "replay_guard.hpp"
 #include <openssl/sha.h>
 #include <array>
 #include <map>
 
 namespace pal::native_v1::model::budget {
-enum class Code { ok, invalid, syntax, schema, limit, closed, capacity };
+enum class Code { ok, invalid, syntax, schema, limit, closed, capacity, effort_binding, window_schema, window_origin, opaque_binding, replay_payload };
 struct Reply {
   Code code = Code::ok;
   std::string_view diagnostic{};
@@ -21,6 +22,7 @@ struct Input {
   std::string preamble;
   std::vector<ir::MessageBatch> stable;
   std::string right;
+  std::string replay_policy{};
 };
 struct Remember {
   Input input;
@@ -63,8 +65,10 @@ struct Fact {
   Size size;
   bool scoped = false, user = false;
 };
+inline bool python_equal(ir::Json const& a, ir::Json const& b) noexcept;
 struct SegmentFacts {
   std::vector<Fact> facts;
+  replay::Summary replay;
   Size all, persistent, after_last_user;
   std::optional<std::size_t> last_user;
 };
@@ -77,6 +81,7 @@ inline ir::Result<Segment> segment_facts(std::vector<ir::Message> const& message
   candidate.facts.reserve(messages.size());
   for(std::size_t i = 0; i < messages.size(); ++i) {
     auto const& message = messages[i];
+    candidate.replay.add(message, python_equal);
     auto measured = measure_message(message);
     if(auto* error = std::get_if<ir::Error>(&measured)) return *error;
     auto id = fingerprint(message);
@@ -164,6 +169,28 @@ inline ir::Result<Size> measure_tail(Sequence const& value, std::size_t start) n
 }
 inline bool native_window(Sequence const& value) noexcept {
   return std::any_of(value.segments.begin(), value.segments.end(), [](auto const& part) { return part->all.native_window; });
+}
+inline Reply guard_replay(Sequence const& sequence, replay::Policy const& policy) {
+  for(auto const& segment : sequence.segments)
+    if(segment->replay.effort_issue(policy) != replay::Issue::none) return {Code::effort_binding, "retained effort update route or level"};
+  for(auto const& segment : sequence.segments) {
+    switch(segment->replay.route_issue(policy)) {
+    case replay::Issue::window_schema:
+      return {Code::window_schema, "invalid native compaction window"};
+    case replay::Issue::window_origin:
+      return {Code::window_origin, "native compaction window origin"};
+    case replay::Issue::opaque_binding:
+      return {Code::opaque_binding, "opaque continuation route"};
+    default:
+      break;
+    }
+  }
+  if(policy.check_payload)
+    for(auto const& segment : sequence.segments) {
+      if(segment->replay.invalid_payload_window) return {Code::window_schema, "invalid native compaction window"};
+      if(!segment->replay.valid_payload) return {Code::replay_payload, "native continuation structural or accepted call inventory mismatch"};
+    }
+  return {};
 }
 // Python dict/list equality ignores object key order, and Python numeric
 // values compare by value (including booleans). Keep this distinct from the
@@ -316,9 +343,20 @@ public:
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.key;
     BoundaryKey bk{key, input.boundary};
+    std::optional<replay::Policy> policy;
+    if(!input.replay_policy.empty()) {
+      auto decoded = replay::decode_policy(input.replay_policy);
+      if(auto* error = std::get_if<ir::Error>(&decoded)) return reply_error(*error);
+      policy = std::move(std::get<0>(decoded));
+      if(policy->target.endpoint != key.endpoint) return {Code::invalid, "native replay policy endpoint mismatch"};
+    }
     auto prepared = prepare(std::move(input));
     if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
     auto value = std::move(std::get<0>(prepared));
+    if(policy) {
+      auto guard = guard_replay(value.sequence, *policy);
+      if(!guard) return guard;
+    }
     auto found = boundaries_.find(bk);
     bool matched = !bk.identity.empty() && found != boundaries_.end() && found->second.reasoning == value.request->policy.reasoning_context &&
                    tools_equal(found->second.tools, value.request->tools) && prefix_matches(value.sequence, found->second.prefix);

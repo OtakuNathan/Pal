@@ -125,14 +125,15 @@ template <> struct py_backend::converter<::pal::native_v1::model::LeftReceipt> {
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Input> {
   static optional<::pal::native_v1::model::budget::Input> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 6)) return {};
+    if(!tuple(value, 7)) return {};
     auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
     auto preamble = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
     auto* pins = PyTuple_GET_ITEM(value, 4);
     auto right = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 5));
-    if(!endpoint || !scope || !boundary || !preamble || !right || !PyTuple_CheckExact(pins)) return {};
+    auto policy = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 6));
+    if(!endpoint || !scope || !boundary || !preamble || !right || !policy || !PyTuple_CheckExact(pins)) return {};
     std::vector<ir::MessageBatch> stable;
     stable.reserve(PyTuple_GET_SIZE(pins));
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(pins); ++i) {
@@ -140,7 +141,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
       if(!pin) return {};
       stable.push_back(std::move(*pin));
     }
-    return m::budget::Input{{std::move(*endpoint), std::move(*scope)}, std::move(*boundary), std::move(*preamble), std::move(stable), std::move(*right)};
+    return m::budget::Input{
+        {std::move(*endpoint), std::move(*scope)}, std::move(*boundary), std::move(*preamble), std::move(stable), std::move(*right), std::move(*policy)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Remember> {

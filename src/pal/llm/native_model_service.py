@@ -66,6 +66,11 @@ class BudgetCode(IntEnum):
     LIMIT = 4
     CLOSED = 5
     CAPACITY = 6
+    EFFORT_BINDING = 7
+    WINDOW_SCHEMA = 8
+    WINDOW_ORIGIN = 9
+    OPAQUE_BINDING = 10
+    REPLAY_PAYLOAD = 11
 
 
 class NativeBudgetError(LLMTransportError):
@@ -241,7 +246,7 @@ NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool |
 
 RequestValue = tuple[str, str, int]
 Tagged = tuple[int, Any]
-BudgetValue = tuple[str, str, str, str, tuple[object, ...], str]
+BudgetValue = tuple[str, str, str, str, tuple[object, ...], str, str]
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
 
@@ -386,7 +391,8 @@ class NativeModelHost:
         return NativeLeftToken(endpoint, scope, token, count)
 
     @staticmethod
-    def _budget_value(endpoint: str, scope: str, boundary: str, request: LLMRequestIR) -> BudgetValue:
+    def _budget_value(endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
+                      replay_policy: Mapping[str, Any] | None = None) -> BudgetValue:
         recipe = request.native_history_projection
         if recipe is None:
             preamble = ()
@@ -401,7 +407,9 @@ class NativeModelHost:
         payload = json.dumps([message_to_payload(message) for message in preamble],
                              ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         right_payload = json.dumps(request_to_payload(right), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        return endpoint, scope, boundary, payload, pins, right_payload
+        guard = "" if replay_policy is None else json.dumps(dict(replay_policy), ensure_ascii=False,
+            allow_nan=False, separators=(",", ":"))
+        return endpoint, scope, boundary, payload, pins, right_payload, guard
 
     @staticmethod
     def _budget_receipt(value: BudgetReceiptValue) -> NativeBudgetReceipt:
@@ -412,8 +420,10 @@ class NativeModelHost:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget receipt")
         return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared)
 
-    def measure_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR) -> NativeBudgetReceipt:
-        return self._budget_receipt(self._require().measure_budget(self._budget_value(endpoint, scope, boundary, request)))
+    def measure_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
+                       *, replay_policy: Mapping[str, Any] | None = None) -> NativeBudgetReceipt:
+        return self._budget_receipt(self._require().measure_budget(
+            self._budget_value(endpoint, scope, boundary, request, replay_policy)))
 
     def remember_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
                         response: LLMMessageIR, tokens: int) -> None:

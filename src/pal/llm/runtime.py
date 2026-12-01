@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import BudgetCode, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -2139,6 +2139,28 @@ class LLMRuntime:
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
         })
+        if self._native_budget_host() is not None:
+            from pal.llm.cache_capabilities import supports_effort_updates
+            origin = native_origin(endpoint)
+            replay_policy = {
+                "endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
+                "wire_shape": endpoint.wire_shape, "route_origin": origin,
+                "bindings": replay_bindings,
+                "aliases": [alias for alias, fingerprint in endpoint.capabilities_blob.get("replay_endpoint_aliases", {}).items()
+                            if fingerprint == origin],
+                "thinking_levels": self._thinking_levels(endpoint),
+                "effort_updates": supports_effort_updates(endpoint.wire_shape, endpoint.model_id,
+                                                            endpoint.base_url, endpoint.capabilities_blob),
+                "check_route": check_replay, "check_payload": True,
+            }
+            # Original and effective projections have separate authority.
+            # Only an identical immutable message tuple can share a guard.
+            if check_replay and request.messages is not prepared.messages:
+                self._measure_native_budget(endpoint, request, replay_policy={**replay_policy, "check_payload": False})
+            return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
+                                                   control=stream_control, poll_native=poll_native,
+                                                   replay_policy=replay_policy))
+
         from pal.llm.replay_acceptance import has_opaque_continuation, validate_native_for_send
 
         from pal.llm.effort_updates import incompatible_effort_update
@@ -2192,6 +2214,28 @@ class LLMRuntime:
             return "", ""
         return str(key[0]), json.dumps(key, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
+    def _measure_native_budget(self, endpoint, request, *, replay_policy=None):
+        host = self._native_budget_host()
+        if host is None:
+            raise RuntimeError("native budget host unavailable")
+        scope, boundary = self._native_budget_key(self._boundary_key(endpoint, request))
+        try:
+            return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy)
+        except NativeBudgetError as exc:
+            if exc.code is BudgetCode.EFFORT_BINDING:
+                raise LLMRequestPreparationError("Retained effort updates require semantic handoff on the previous route") from exc
+            if exc.code is BudgetCode.WINDOW_SCHEMA:
+                raise ValueError("invalid native compaction window") from exc
+            if exc.code is BudgetCode.WINDOW_ORIGIN:
+                raise LLMRequestPreparationError("Native compact history belongs to another model or service; hand off on the previous endpoint first") from exc
+            if exc.code is BudgetCode.OPAQUE_BINDING:
+                raise LLMRequestPreparationError(
+                    "History contains reasoning/replay bound to another model. "
+                    "Complete /compact on the previous model before switching, or use /reset.") from exc
+            if exc.code is BudgetCode.REPLAY_PAYLOAD:
+                raise ProviderResponseHookError("Native continuation cannot be replayed: " + exc.diagnostic) from exc
+            raise
+
     def _remember_usage(self, endpoint, request, response):
         usage = response.usage
         if (response.provider_response_count != 1 or request.metadata.get("compaction_policy")
@@ -2222,14 +2266,13 @@ class LLMRuntime:
         return _run_native_sync(self._budget_program(endpoint, request, verify=verify, control=control, poll_native=False))
 
     def _budget_program(self, endpoint, request, *, verify, control=None,
-                        poll_native: bool) -> Generator[NativePull, None, PreparedLLMRequest]:
+                        poll_native: bool, replay_policy=None) -> Generator[NativePull, None, PreparedLLMRequest]:
         physical = self._physical_input_budget(endpoint, request.policy.max_output_tokens)
         price = standard_input_limit(endpoint)
         target = min((cap for cap in (physical, price, endpoint.context_window) if cap), default=0)
         host = self._native_budget_host()
         if host is not None:
-            scope, boundary_key = self._native_budget_key(self._boundary_key(endpoint, request))
-            measured = host.measure_budget(endpoint.endpoint_id, scope, boundary_key, request)
+            measured = self._measure_native_budget(endpoint, request, replay_policy=replay_policy)
             estimate, growth, baseline = measured.estimate, measured.growth, measured.baseline
             matched, native, uncertain = measured.matched, measured.native_window, measured.uncertain
         else:

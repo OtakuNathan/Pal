@@ -97,4 +97,76 @@ int main() {
   check(!book.measure(std::move(invalid)));
   measured = book.measure(input(empty, {stable, promoted}));
   check(measured && measured.matched && measured.prepared_stable == 0);
+  // Replay facts are sealed with the exact budget batch pin, including
+  // both route and accepted semantic call authority.
+  ir::Message reason = text(ir::Role::assistant, "opaque", "answer");
+  reason.parts.push_back(ir::Reasoning{"thinking"});
+  reason.parts.push_back(ir::ToolCall{"call", "read", {{"x", true}, {"n", 1.0}}});
+  reason.replay =
+      ir::Replay{{"openai_response"},
+                 "old",
+                 "model",
+                 {{"output", ir::Json::array({{{"type", "reasoning"}, {"encrypted_content", "opaque"}},
+                                              {{"type", "function_call"}, {"call_id", "call"}, {"name", "read"}, {"arguments", "{\"n\":1,\"x\":1}"}}})}}};
+  auto mark = user;
+  mark.metadata["pal_effort_update"] = {
+      {"endpoint_id", "old"}, {"model_id", "model"}, {"wire_shape", "openai_response"}, {"route_origin", "origin"}, {"effort", "high"}};
+  auto window = text(ir::Role::assistant, "window", "continuity");
+  window.replay = ir::Replay{
+      {"openai_response"},
+      "old",
+      "model",
+      {{"_pal_compaction", {{"version", 1}, {"origin", "origin"}}}, {"output", ir::Json::array({{{"type", "compaction"}, {"encrypted_content", "opaque"}}})}}};
+  auto guarded = batch({reason, mark, window});
+  ir::Json policy = {{"wire_shape", "openai_response"},
+                     {"endpoint_id", "endpoint"},
+                     {"model_id", "model"},
+                     {"route_origin", "origin"},
+                     {"bindings", ir::Json::array({ir::Json::array({"openai_response", "old", "model"})})},
+                     {"aliases", ir::Json::array({"old"})},
+                     {"thinking_levels", ir::Json::array({"high"})},
+                     {"effort_updates", true},
+                     {"check_route", true},
+                     {"check_payload", true}};
+  auto guard = [&](ir::Json const& p, ir::MessageBatch pin) {
+    auto value = input(request({next}), {std::move(pin)});
+    value.replay_policy = p.dump();
+    return book.measure(std::move(value));
+  };
+  auto valid = guard(policy, guarded);
+  check(valid && valid.prepared_stable == 3);
+  valid = guard(policy, guarded);
+  check(valid && valid.prepared_stable == 0);
+  auto wrong = policy;
+  wrong["effort_updates"] = false;
+  check(guard(wrong, guarded).code == b::Code::effort_binding);
+  wrong = policy;
+  wrong["bindings"] = ir::Json::array();
+  check(guard(wrong, guarded).code == b::Code::effort_binding);
+  auto no_effort = batch({reason, window});
+  check(guard(wrong, no_effort).code == b::Code::opaque_binding);
+  wrong = policy;
+  wrong["route_origin"] = "other";
+  check(guard(wrong, no_effort).code == b::Code::window_origin);
+  auto malformed = reason;
+  malformed.replay->payload.at("output")[0].erase("encrypted_content");
+  auto invalid_payload = batch({malformed, mark, window});
+  check(guard(policy, invalid_payload).code == b::Code::replay_payload);
+  // A hook may erase replay from its output, but original route checking
+  // cannot be skipped. Payload validation is intentionally prepared-only.
+  wrong = policy;
+  wrong["check_payload"] = false;
+  check(bool(guard(wrong, invalid_payload)));
+  check(guard(policy, invalid_payload).code == b::Code::replay_payload);
+  wrong = policy;
+  wrong["check_route"] = false;
+  check(guard(wrong, invalid_payload).code == b::Code::replay_payload);
+  auto malformed_window = window;
+  malformed_window.replay->payload.at("_pal_compaction").erase("version");
+  check(guard(policy, batch({malformed_window})).code == b::Code::window_schema);
+  check(guard(wrong, batch({malformed_window})).code == b::Code::window_schema);
+  auto call_window = window;
+  call_window.parts.push_back(ir::ToolCall{"historical", "read", ir::Json::object()});
+  check(guard(policy, batch({call_window})).code == b::Code::replay_payload);
+  check(bool(guard(policy, guarded)));
 }
