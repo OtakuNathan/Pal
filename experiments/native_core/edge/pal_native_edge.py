@@ -267,6 +267,7 @@ class Session:
     _cancelled: set[int] = field(default_factory=set)
     _gate_seen: dict[str, int] = field(default_factory=dict)
     _armed: list[_ArmedFault] = field(default_factory=list)
+    _tool_transport_lost: bool = False
     _causes: dict[str, Any] = field(default_factory=dict)
     _evidence_ok: bool = True
     _evidence_error: str = ""
@@ -743,9 +744,6 @@ class Session:
         self._reach("first_tool_in_flight")
         name = self.ports.capability(turn, call_id)
         revoked = self._inject("authority_check")
-        if revoked == "revoked":
-            # Revocation never runs the body and keeps the tool-domain rejection.
-            raise SessionFault("revoked", "not_applied", f"capability for {name!r} is not published")
         if not name:
             raise SessionFault("revoked", "not_applied", "call is not published for execution")
         arguments = self.ports.tool_arguments(turn, call_id)
@@ -758,9 +756,33 @@ class Session:
                 self._causes_for("provider"),
             ),
         )
+        if revoked == "revoked":
+            # Same fault boundary as reference: Execution receives the
+            # accepted call, refuses its body, and records a paired domain
+            # rejection. No scripted tool body response is consumed.
+            self.ports.record_result(turn, call_id, str(name), {
+                "outcome": "rejected", "error_code": revoked,
+                "message": f"tool {name} was refused at the authority check",
+            }, False)
+            ordered.pop(0)
+            self._emit("tool", lambda: self.writer.tool(
+                self._subject(turn, generation, round_number), "fault", call_id,
+                str(name), {"stage": "authority_check", "fault": revoked},
+                (issued,) if issued else ()))
+            return {"status": "ok", "call_id": call_id, "tool_ok": False}
         loss = self._inject("tool_after_issue")
-        if loss == "transport":
-            raise SessionFault("transport", "uncertain", "tool confirmation was lost after issue")
+        if loss == "transport" or self._tool_transport_lost:
+            # The tool RPC's confirmation is lost, not the resident's Invoke
+            # receipt. Record the true uncertain domain outcome, keep the
+            # accepted batch paired, and request a stop after its seal.
+            self._tool_transport_lost = True
+            self.ports.record_result(turn, call_id, str(name), {"outcome": "uncertain"}, False)
+            ordered.pop(0)
+            self._emit("tool", lambda: self.writer.tool(
+                self._subject(turn, generation, round_number), "fault", call_id,
+                str(name), {"stage": "tool_after_issue", "fault": "transport"},
+                (issued,) if issued else ()))
+            return {"status": "ok", "call_id": call_id, "tool_ok": False, "stop_after_batch": True}
         response = self._tool_response(call_id)
         outcome = response.get("outcome")
         ok = outcome == "return"
@@ -848,7 +870,7 @@ class Session:
                     self._causes_for("provider", "tool"),
                 ),
             )
-            raise SessionFault(rejection, "not_applied", "local outbox rejected the reply")
+            return {"status": "ok", "delivery_rejected": "local outbox rejected the reply"}
         reply_id = self.ports.queue_reply(turn, text.value, kind)
         # Reply's boundary is "local outbox accepted this message".
         self._progress = "crossed"

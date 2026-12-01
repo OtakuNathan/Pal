@@ -67,7 +67,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
         portal::py_backend::module_t module(object, portal::py_backend::ref_policy::borrowed);
         state->context = new portal::py_backend::export_context_t(module);
         portal::exports::LiveSession::register_all(*state->context, module);
-        if (PyModule_AddIntConstant(object, "CONTRACT_VERSION", 1) != 0) {
+        if (PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
             Py_DECREF(object); return nullptr;
         }
         return object;

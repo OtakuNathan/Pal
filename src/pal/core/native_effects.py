@@ -237,8 +237,11 @@ class NativeRoundEffects:
                     del self._texts[reference]
                     return _ok(stream_update_id=stream_update_id)
                 reply_id = (result.payload or {}).get("reply_id")
+                if result.status != RuntimeStatus.QUEUED and not reply_id and not stream_update_id:
+                    del self._texts[reference]
+                    return _ok(delivery_rejected="output did not accept the reply")
                 if result.status != RuntimeStatus.QUEUED or (not reply_id and not stream_update_id):
-                    return _fault("outbox_rejected", "not_applied", "output did not accept the reply")
+                    return _fault("transport", "uncertain", "output acceptance receipt is inconsistent")
                 del self._texts[reference]
                 return _ok(stream_update_id=stream_update_id) if stream_update_id else _ok(reply_id=reply_id)
             if ctx.channel_stream_active:
@@ -411,10 +414,11 @@ class NativeRoundEffects:
                 or index >= len(ctx.pending_tool_call_batch) or ctx.pending_tool_call_batch[index].call_id != call_id):
             return _fault("stale", "not_applied", "call is not the next accepted batch member")
         call = ctx.pending_tool_call_batch[index]
-        if self.agent.context.execution_runtime.get_tool_spec(call.name) is None:
-            return _fault("revoked", "not_applied", "tool is no longer published")
+        # A withdrawn/unknown tool is a domain rejection, not an effect
+        # transport failure. Execution resolves its captured generation and
+        # appends the paired rejection exactly as on the Python resident.
         result = await self.executor.invoke_tool_effect(ToolCallEffect(tool_call=call), ctx, deferred_seal=True)
-        return _ok(call_id=call_id, tool_ok=bool(result.payload.ok))
+        return _ok(call_id=call_id, tool_ok=bool(result.payload.ok), stop_after_batch=bool(ctx.stop_after_tool_batch))
 
     async def _interject(self, active: _Active, prefix: list[dict[str, Any]]) -> Mapping[str, Any]:
         if active.lease.kind != "chat":

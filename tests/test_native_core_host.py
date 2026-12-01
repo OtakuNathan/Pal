@@ -147,3 +147,32 @@ def test_native_host_startup_retains_due_callbacks_until_service_activation(nati
             assert (await asyncio.wait_for(core.close_async(),5))['clean']
             context.execution_runtime.shutdown()
     asyncio.run(run())
+
+
+def test_native_invoke_defers_revoked_alias_to_execution():
+    """Accepted tool batches retain a paired result for a withdrawn tool."""
+    import asyncio
+    from types import SimpleNamespace
+    from pal.core.native_effects import NativeRoundEffects
+    from pal.shared.tool_protocol import ToolCallIR
+
+    async def run():
+        effects = object.__new__(NativeRoundEffects)
+        effects._batch = "batch-1"
+        call = ToolCallIR(name="withdrawn", arguments={}, call_id="call-1")
+        ctx = SimpleNamespace(llm_round_index=1, accepted_tool_batch_open=True, stop_after_tool_batch=False,
+                              pending_tool_results=[], pending_tool_call_batch=[call])
+        seen = []
+
+        async def invoke(effect, continuation, *, deferred_seal):
+            assert effect.tool_call is call and continuation is ctx and deferred_seal
+            seen.append(effect.tool_call)
+            return SimpleNamespace(payload=SimpleNamespace(ok=False))
+
+        effects.executor = SimpleNamespace(invoke_tool_effect=invoke)
+        active = SimpleNamespace(context=ctx)
+        result = await effects._invoke(active, 1, "batch-1", "call-1")
+        assert result["status"] == "ok" and result["tool_ok"] is False
+        assert seen == [call]
+
+    asyncio.run(run())

@@ -11,7 +11,7 @@ from pal.execution.tool_facade import (
 )
 from pal.llm.models import LLMEndpointModel
 from pal.shared import (BoundCapabilityAction, CompleteResult, EffectOutcome, FailedResult,
-    MountedSubtreeHandle, RetryDirective, SINGLETON_TARGET)
+    MountedSubtreeHandle, RejectedResult, RetryDirective, SINGLETON_TARGET)
 
 
 def endpoint_model(wire: str) -> LLMEndpointModel:
@@ -70,8 +70,17 @@ def fixture_tool_handle(records: Any, invoke_sync: Any, invoke_async: Any) -> Fi
     return FixtureToolHandle(subtree)
 
 
-def fixture_tool_result(response: Any) -> CompleteResult | FailedResult:
+def fixture_tool_result(response: Any) -> CompleteResult | FailedResult | RejectedResult:
     """The external fixture body, not a replacement for Execution's result owner."""
+    if response.get("outcome") == "rejected":
+        message = str(response["message"])
+        return RejectedResult(kind="rejected", error_code=str(response["error_code"]),
+                              error=message, retry=RetryDirective.DO_NOT_RETRY, llm_text=message)
+    if response.get("outcome") == "uncertain":
+        return FailedResult(kind="failed", error_code="transport",
+            error="tool issue lost its confirmation; the effect is uncertain",
+            effect=EffectOutcome.UNKNOWN, retry=RetryDirective.RECONCILE_FIRST,
+            llm_text="tool issue lost its confirmation; do not repeat the effect")
     if response.get("outcome") == "return":
         return CompleteResult(output=response.get("value"), effect=EffectOutcome.APPLIED,
             llm_text=json.dumps(response.get("value"), ensure_ascii=False, sort_keys=True))

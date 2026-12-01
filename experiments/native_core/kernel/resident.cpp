@@ -1169,6 +1169,7 @@ private:
             RecordedResult const recorded = std::get<RecordedResult>(done.value);
             emit(TraceEvent<Mark::result_recorded, TraceEffect, RecordedResult>{
                 TraceEffect{ticket, op}, recorded}, round_for(op));
+            if (recorded.stop_after_batch) latch_stop();
             ++program_->next_call;
             program_->stage = program_->next_call < program_->batch.ordered_calls.size()
                 ? Stage::invoke : Stage::seal;
@@ -1199,8 +1200,14 @@ private:
             if (auto const* accepted = std::get_if<OutboxAccepted>(&result))
                 emit(TraceEvent<Mark::local_reply_accepted, TraceEffect, OutboxAccepted>{
                     TraceEffect{ticket, op}, *accepted}, round_for(op));
-            else emit(TraceEvent<Mark::terminal_stream_accepted, TraceEffect, StreamAccepted>{
-                    TraceEffect{ticket, op}, std::get<StreamAccepted>(result)}, round_for(op));
+            else if (auto const* stream = std::get_if<StreamAccepted>(&result))
+                emit(TraceEvent<Mark::terminal_stream_accepted, TraceEffect, StreamAccepted>{
+                    TraceEffect{ticket, op}, *stream}, round_for(op));
+            else
+                emit_failure(TraceEffect{ticket, op}, FaultKind::outbox_rejected, Extent::not_applied,
+                    round_for(op), std::get<DeliveryRejected>(result).diagnostic);
+            // The L1 answer was already accepted and sealed. A known
+            // refusal to present it is not a failed generation.
             finish_program(ExitKind::completed, "completed");
             break;
         }

@@ -62,7 +62,13 @@ struct Accept { DraftRef draft; using Result = std::variant<Batch, Answer>; };
 // Issue only the named next call of a published batch. A domain error is a
 // real paired result, not transport uncertainty. Includes append of that call's
 // actual result to active L1. A returned shell session is a completed call.
-struct RecordedResult { CallId id; bool tool_ok; };
+struct RecordedResult {
+    CallId id;
+    bool tool_ok;
+    // Business stop advice cannot abandon an accepted batch; the reducer
+    // drains all remaining members and seals it before interrupting.
+    bool stop_after_batch = false;
+};
 struct Invoke { BatchRef batch; CallId id; using Result = RecordedResult; };
 // Finish tool context after the complete batch (or finish an answer-only round),
 // then checkpoint. A failed save leaves RAM truth and the last valid point intact.
@@ -77,7 +83,10 @@ struct PresentUpdate { MidTextRef text; using Result = UpdatePresented; };
 // Reply is terminal only. A matching success binds the local acceptance ID.
 struct OutboxAccepted { std::string reply_id; };
 struct StreamAccepted { std::string update_id; };
-struct Reply { TextRef text; using Result = std::variant<OutboxAccepted, StreamAccepted>; };
+// A known local refusal settles delivery without undoing the already
+// accepted assistant contribution. Unknown acceptance remains a Fault.
+struct DeliveryRejected { std::string diagnostic; };
+struct Reply { TextRef text; using Result = std::variant<OutboxAccepted, StreamAccepted, DeliveryRejected>; };
 enum class ExitKind { completed, interrupted, aborted };
 enum class FaultKind { schema, stale, unavailable, revoked, cancelled, outbox_rejected, closure_pending, transport, unsupported };
 // Extent qualifies ONLY the following operation-specific boundary. not_applied

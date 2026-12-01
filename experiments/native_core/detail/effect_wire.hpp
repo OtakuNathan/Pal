@@ -259,8 +259,15 @@ typename Op::Result decode_result(Op const& op, JsonValue const& r) {
     } else if constexpr (std::is_same_v<Op, Invoke>) {
         auto const& id = text(r, "call_id");
         if (id != op.id.value) malformed("call_id");
-        return {CallId{id}, boolean(r, "tool_ok")};
+        return {CallId{id}, boolean(r, "tool_ok"),
+                has_field(r, "stop_after_batch") && boolean(r, "stop_after_batch")};
     } else if constexpr (std::is_same_v<Op, Reply>) {
+        if (has_field(r, "delivery_rejected")) {
+            auto const& reason = text(r, "delivery_rejected");
+            if (reason.empty() || has_field(r, "reply_id") || has_field(r, "stream_update_id"))
+                malformed("delivery_rejected");
+            return DeliveryRejected{reason};
+        }
         if (has_field(r, "stream_update_id")) {
             auto const& id = text(r, "stream_update_id");
             if (id.empty() || has_field(r, "reply_id")) malformed("stream_update_id");

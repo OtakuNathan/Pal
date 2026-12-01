@@ -9,6 +9,7 @@ their actual gate occurrences, and records what the resident actually did.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 import signal
 import threading
 from collections.abc import Mapping
@@ -56,7 +57,7 @@ from reference_schedule import GateStep, ScheduleError
 
 _fixture_contract = load_dependency("pal_native_fixture_contract")
 _provider_observation = load_dependency("pal_native_provider_observation").provider_observation
-_ROUND_POINT_REASONS = frozenset({"round", "turn"})
+_ROUND_POINT_REASONS = frozenset({"round", "turn", "interrupted", "aborted"})
 _EXIT_KINDS = {"success": "completed", "interrupted": "interrupted", "failed": "aborted"}
 
 
@@ -129,6 +130,7 @@ class ReferenceSession:
         self._restart_cut_requested = False
         self._restart_cut_done = False
         self._stop_requested = False
+        self._interrupt_receipts: list[Future[Any]] = []
         self._admission_recorded = False
         self._closed = False
         self._ingress_records: list[Any] = []
@@ -647,6 +649,12 @@ class ReferenceSession:
         return jsonable(tuple(self._memory.l1_store.turns.turns))
 
     async def _settle_turn(self, turn_id: str) -> None:
+        # A gate can post an asynchronous control interrupt while the model
+        # worker exits. Observe the real control operation's completion (and
+        # its checkpoint) rather than racing it when capturing close evidence.
+        receipts, self._interrupt_receipts = self._interrupt_receipts, []
+        for receipt in receipts:
+            await asyncio.wrap_future(receipt)
         delivery = self._delivery
         if delivery is not None:
             delivery.flush_deliveries()
@@ -655,11 +663,19 @@ class ReferenceSession:
         self._evidence.history(subject, "close", self._l1_turns())
         status = self._turn.status or "failed"
         exit_kind = _EXIT_KINDS.get(status, "aborted")
-        extent = {"completed": "applied", "interrupted": "not_applied"}.get(
-            exit_kind, "uncertain"
-        )
+        # Closure extent describes the observed memory settlement, not
+        # whether the *turn* completed. An interrupted turn can have a
+        # perfectly successful close. Use the same receipt semantics as the
+        # native edge and do not infer authority from the exit label.
+        record = self._memory.l1_store.turns.get(turn_id) if self._memory is not None else None
+        if record is None:
+            memory, extent = "unconfirmed", "uncertain"
+        elif self._memory.active_l1_turn(turn_id) is not None:
+            memory, extent = "pending", "not_applied"
+        else:
+            memory, extent = "closed", "applied"
         self._evidence.closure(
-            subject, exit_kind, "closed", self._point_status, None, extent, False
+            subject, exit_kind, memory, self._point_status, None, extent, memory == "unconfirmed"
         )
         if self._turn.lease is not None and self._core is not None:
             if self._core.state.scheduler.state.phase == CoreTurnPhase.IDLE:
@@ -918,7 +934,7 @@ class ReferenceSession:
         coroutine = core.turn_manager.interrupt_active_turn(reason="interrupted")
         if loop.is_running():
             future = asyncio.run_coroutine_threadsafe(coroutine, loop)
-            future.add_done_callback(lambda done: done.exception())
+            self._interrupt_receipts.append(future)
         else:
             loop.run_until_complete(coroutine)
 

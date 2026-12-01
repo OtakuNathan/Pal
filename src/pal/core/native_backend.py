@@ -6,7 +6,7 @@ from importlib.util import find_spec
 from types import ModuleType
 
 
-NATIVE_CONTRACT_VERSION = 1
+NATIVE_CONTRACT_VERSION = 2
 NATIVE_MODULE = "_pal_native_resident"
 
 
