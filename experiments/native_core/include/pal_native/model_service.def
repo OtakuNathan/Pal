@@ -1,0 +1,8 @@
+// One replayable contract, common to every shape backend. The fourth field
+// distinguishes a new admission from settlement on an existing stream.
+PAL_MODEL_RPC(generate, pal::native_v1::model::GenerateResult, pal::native_v1::model::Generate, start)
+PAL_MODEL_RPC(next, pal::native_v1::model::Observation, pal::native_v1::model::Next, settle)
+PAL_MODEL_RPC(cancel, pal::native_v1::model::CancelResult, pal::native_v1::model::Cancel, settle)
+PAL_MODEL_RPC(close, pal::native_v1::model::CloseResult, pal::native_v1::model::Close, settle)
+PAL_MODEL_RPC(compact, pal::native_v1::model::CompactResult, pal::native_v1::model::Compact, start)
+PAL_MODEL_RPC(count, pal::native_v1::model::CountResult, pal::native_v1::model::Count, start)

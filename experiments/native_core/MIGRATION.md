@@ -135,9 +135,10 @@ The integration order and gates are:
 2. **Transport:** [generic native HTTP](transport/README.md) on the existing
    FF/libuv loop, libcurl/OpenSSL, a bounded one-shot observation awaitable.
    Upper endpoint codecs own address, headers, model operations and terminal
-   markers. Complete the generic WebSocket lane and real provider-compatible
-   failure/credential paths before default activation or declaring SDK imports
-   eliminated. The current ordinary HTTP/OAuth compatibility slice is opt-in.
+   markers. The generic HTTP/SSE and WebSocket compatibility lanes now exist.
+   Complete provider-compatible failure/credential and deadline semantics
+   (including upgrade refusal body fidelity) before default activation or
+   declaring SDK imports eliminated. Both pilots remain opt-in.
 3. **Typed IR and extensions:** C++20 Prompt/LLM/Tool IR structs, closed
    variants for semantic parts, explicitly open JSON extension fields.
    nlohmann/json with compile-time adapters; use reserve before introducing
@@ -152,7 +153,10 @@ The integration order and gates are:
    the existing endpoint refresh path; retire only after every old decoder,
    callback, and object has joined. Stateless module, request-owned decoder
    state, resident-owned history and pools. Open typed codec identity, not a
-   hard-coded provider switch in the core.
+   hard-coded provider switch in the core. The first isolated typed IR and
+   non-stream text service modules are now implemented; see
+   [IR](ir/README.md) and [common service](model/README.md). Full converter
+   coverage, mutable history authority and production mounting remain gates.
 4. **L/R and projection:** native HistoryRoot/L1 authority, preserving cut,
    incarnation, accepted batch and compact installation receipts. Immutable
    wire chunks with item/block ownership and span indices; only new suffix
@@ -183,7 +187,7 @@ lifecycle/failure tests. The installed native wheel must be verified in a
 private runtime, including native→Python rollback. Measure independent
 process PSS/CPU/p50/p95 on the same workload, not the combined fixture
 processes. Keep explicit backend selection until evidence warrants default
-activation. The full migration has not been completed by the transport slice.
+activation. The transport and first typed-model slices do not complete the full migration.
 See [dependency inputs](dependencies/README.md) for reproducing private builds
 on a different workstation. A live host restart is an external activation
 operation, never part of this development sequence.

@@ -1,0 +1,190 @@
+#pragma once
+#include "pal_native/model_service.hpp"
+#include <limits>
+#include <algorithm>
+#include <map>
+#include <functional>
+
+namespace pal::native_v1::model::shapes {
+struct Unsupported : std::invalid_argument { using std::invalid_argument::invalid_argument; };
+inline Failure failure(FailureKind kind,Extent extent=Extent::not_submitted,std::string diagnostic={}) { return {kind,extent,std::move(diagnostic),{},nullptr}; }
+inline Extent extent(http::SubmissionExtent e) noexcept {
+    switch(e) { case http::SubmissionExtent::not_connected:return Extent::not_submitted;
+        case http::SubmissionExtent::headers_received:return Extent::submitted; default:return Extent::unknown; }
+}
+inline Failure lower_failure(http::Failure const& f) { return failure(FailureKind::transport,extent(f.extent)); }
+
+template<class Result,class Done,class Value>
+portal::async_submission complete(Done& done,Value&& value) noexcept {
+    done.finish(portal::async_result<Result>(Result(std::forward<Value>(value))));
+    return portal::async_submission::accept();
+}
+
+// Initial native converter coverage is intentionally bounded to ordinary
+// nonstream text requests. Unsupported semantic features fail BEFORE the
+// provider request is submitted. They do not silently become weaker requests.
+inline void validate_basic(EndpointConfig const& config,Generate const& cmd) {
+    if(!cmd.request || cmd.response_message_id.empty() || !cmd.timeout_ms) throw ir::SchemaError("invalid generation admission");
+    auto const& r=*cmd.request; auto const& p=r.policy;
+    if(!r.messages || !p.max_output_tokens) throw ir::SchemaError("invalid prompt");
+    if(cmd.streaming || !r.tools.empty() || !r.request_instructions.empty() || !r.metadata.empty() || !config.model_options.empty() ||
+       (p.thinking_level && *p.thinking_level!=ir::Thinking::off) || p.thinking_budget_tokens || p.reasoning_context ||
+       p.thinking_selection!=ir::ThinkingSelection::configured || (p.tool_choice!="auto" && p.tool_choice!="omit")) throw Unsupported("native converter feature not yet implemented");
+    for(auto const& m:*r.messages) {
+        if(m.role==ir::Role::tool || m.replay || m.state!=ir::State::complete || m.instruction_scope!=ir::Scope::persistent || !m.metadata.empty())
+            throw Unsupported("native converter message feature not yet implemented");
+        for(auto const& part:m.parts) if(!std::holds_alternative<ir::Text>(part)) throw Unsupported("native converter part feature not yet implemented");
+    }
+}
+inline std::string trim_slash(std::string value) { while(!value.empty()&&value.back()=='/') value.pop_back(); return value; }
+inline bool blank(std::string_view s) { return s.find_first_not_of(" \t\r\n\v\f")==s.npos; }
+inline std::int64_t counter(ir::Json const& j,char const* key) {
+    auto const& v=j.at(key);
+    if(v.is_number_unsigned()) { auto n=v.get<std::uint64_t>(); if(n>std::uint64_t(std::numeric_limits<std::int64_t>::max())) throw ir::SchemaError("provider counter overflow"); return static_cast<std::int64_t>(n); }
+    if(!v.is_number_integer() || v.get<std::int64_t>()<0) throw ir::SchemaError("invalid provider counter");
+    return v.get<std::int64_t>();
+}
+inline void require_basic_fields(ir::Json const& v,std::initializer_list<std::string_view> supported) {
+    if(!v.is_object()) throw ir::SchemaError("expected provider object");
+    for(auto it=v.begin();it!=v.end();++it) {
+        if(std::find(supported.begin(),supported.end(),it.key())!=supported.end()) continue;
+        if(it->is_null() || ((it->is_string()||it->is_array()||it->is_object()) && it->empty())) continue;
+        throw ir::SchemaError("unsupported provider response feature");
+    }
+}
+inline void usage(ir::Usage& u,ir::Json const& v,char const* input,char const* output) {
+    u.input_tokens=counter(v,input); u.output_tokens=counter(v,output);
+    u.raw_input_tokens=u.input_tokens; u.uncached_input_tokens=u.input_tokens;
+    u.reported=true; u.final=true;
+    u.reported_fields={"input_tokens","output_tokens"};
+    u.raw_counters={{input,u.input_tokens},{output,u.output_tokens}};
+}
+
+template<class Converter>
+struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
+    struct Pull final : http::Receiver, std::enable_shared_from_this<Pull> {
+        std::function<void(http::Observation&&)> callback;
+        explicit Pull(std::function<void(http::Observation&&)> c):callback(std::move(c)) {}
+        void resume(http::Observation&& value) noexcept override { auto keep=this->shared_from_this(); callback(std::move(value)); }
+    };
+    struct Stream {
+        http::RequestId lower{0};
+        std::string response_message_id;
+        std::optional<unsigned> status;
+        std::string body;
+        std::shared_ptr<Pull> pull;
+    };
+    struct context {
+        using backend_t=BasicHttpBackend;
+        EndpointConfig config;
+        HttpIo& io;
+        std::map<std::uint64_t,Stream> streams;
+        std::uint64_t next_id=1;
+        context(EndpointConfig c,HttpIo& p):config(std::move(c)),io(p) {}
+        bool quiescent() const noexcept { return streams.empty(); }
+        template<class Done> portal::async_submission execute(Generate cmd,Done done) {
+            try {
+                validate_basic(config,cmd);
+                if(!next_id || streams.size()>=8) return complete<GenerateResult>(done,failure(FailureKind::unavailable));
+                auto request=Converter::encode(config,*cmd.request);
+                request.timeout_ms=cmd.timeout_ms;
+                // Prepare the entire stream slot before issuing external I/O.
+                auto id=next_id; Stream s; s.response_message_id=std::move(cmd.response_message_id);
+                auto [where,inserted]=streams.emplace(id,std::move(s));
+                if(!inserted) return complete<GenerateResult>(done,failure(FailureKind::unavailable));
+                auto admitted=io.submit(std::move(request));
+                if(auto* f=std::get_if<http::Failure>(&admitted)) {
+                    streams.erase(where); return complete<GenerateResult>(done,lower_failure(*f));
+                }
+                where->second.lower=std::get<http::RequestId>(admitted); ++next_id;
+                return complete<GenerateResult>(done,StreamOpened{{id}});
+            } catch(Unsupported const&) { return complete<GenerateResult>(done,failure(FailureKind::unsupported)); }
+              catch(ir::SchemaError const&) { return complete<GenerateResult>(done,failure(FailureKind::invalid_request)); }
+        }
+        template<class Done> portal::async_submission execute(Next cmd,Done done) {
+            auto it=streams.find(cmd.id.value);
+            if(it==streams.end()) return complete<Observation>(done,failure(FailureKind::closed));
+            auto& s=it->second;
+            if(s.pull) return complete<Observation>(done,failure(FailureKind::unavailable));
+            auto receiver=std::make_shared<Pull>([this,id=cmd.id.value,done](http::Observation&& value) mutable noexcept {
+                auto it=streams.find(id); if(it==streams.end()) std::terminate();
+                auto& s=it->second; s.pull.reset();
+                bool terminal=std::holds_alternative<http::End>(value)||std::holds_alternative<http::Failure>(value)||std::holds_alternative<http::Cancelled>(value);
+                Observation result=Activity{};
+                try {
+                    if(auto* h=std::get_if<http::Head>(&value)) s.status=h->status;
+                    else if(auto* c=std::get_if<http::Chunk>(&value)) s.body.append(c->bytes);
+                    else if(auto* f=std::get_if<http::Failure>(&value)) result=lower_failure(*f);
+                    else if(std::holds_alternative<http::Cancelled>(value)) result=Cancelled{};
+                    else if(std::holds_alternative<http::End>(value)) {
+                        if(!s.status) result=failure(FailureKind::protocol,Extent::unknown);
+                        else if(*s.status<200||*s.status>=300) {
+                            auto f=failure(FailureKind::provider,Extent::submitted); f.http_status=s.status;
+                            try { f.provider_detail=ir::parse_json(s.body); } catch(...) {}
+                            result=std::move(f);
+                        } else result=Completed{Converter::decode(config,ir::parse_json(s.body),std::move(s.response_message_id))};
+                    } else if(std::holds_alternative<http::SseEvent>(value)) {
+                        (void)io.cancel(s.lower); result=failure(FailureKind::protocol,Extent::submitted);
+                    }
+                } catch(...) { if(!terminal) (void)io.cancel(s.lower); result=failure(FailureKind::protocol,s.status?Extent::submitted:Extent::unknown); }
+                if(terminal) streams.erase(it);
+                (void)complete<Observation>(done,std::move(result));
+            });
+            s.pull=receiver;
+            if(io.next(s.lower,*receiver)!=http::NextAdmission::queued) { s.pull.reset(); return complete<Observation>(done,failure(FailureKind::unavailable,Extent::unknown)); }
+            return portal::async_submission::accept();
+        }
+        template<class Done> portal::async_submission execute(Cancel cmd,Done done) {
+            auto it=streams.find(cmd.id.value);
+            if(it==streams.end()) {
+                if(cmd.id.value && cmd.id.value<next_id) return complete<CancelResult>(done,CancelSignalled{});
+                return complete<CancelResult>(done,failure(FailureKind::closed));
+            }
+            if(!io.cancel(it->second.lower)) return complete<CancelResult>(done,failure(FailureKind::transport,Extent::unknown));
+            return complete<CancelResult>(done,CancelSignalled{});
+        }
+        template<class Done> portal::async_submission execute(Close cmd,Done done) {
+            auto it=streams.find(cmd.id.value);
+            if(it==streams.end()) {
+                if(cmd.id.value && cmd.id.value<next_id) return complete<CloseResult>(done,Joined{});
+                return complete<CloseResult>(done,failure(FailureKind::closed));
+            }
+            auto& s=it->second;
+            // The outstanding pull must join before a second borrow is issued.
+            if(s.pull) return complete<CloseResult>(done,failure(FailureKind::unavailable,Extent::unknown));
+            auto receiver=std::make_shared<Pull>([this,id=cmd.id.value,done](http::Observation&& value) mutable noexcept {
+                auto it=streams.find(id); if(it==streams.end()) std::terminate(); it->second.pull.reset();
+                if(std::holds_alternative<http::End>(value)||std::holds_alternative<http::Cancelled>(value)||std::holds_alternative<http::Failure>(value)) {
+                    streams.erase(it); (void)complete<CloseResult>(done,Joined{});
+                } else (void)complete<CloseResult>(done,failure(FailureKind::transport,Extent::unknown));
+            });
+            if(!io.cancel(s.lower)) return complete<CloseResult>(done,failure(FailureKind::transport,Extent::unknown));
+            s.pull=receiver;
+            if(io.next(s.lower,*receiver)!=http::NextAdmission::queued) { s.pull.reset(); return complete<CloseResult>(done,failure(FailureKind::unavailable,Extent::unknown)); }
+            return portal::async_submission::accept();
+        }
+        template<class Done> portal::async_submission execute(Compact,Done done) { return complete<CompactResult>(done,failure(FailureKind::unsupported)); }
+        template<class Done> portal::async_submission execute(Count,Done done) { return complete<CountResult>(done,failure(FailureKind::unsupported)); }
+    };
+    template<class C,class D> struct object_t {};
+    template<class Signature> struct ResultOf;
+    template<class R,class A> struct ResultOf<portal::free_callable<R(A)>> { using type=R; };
+    template<class Symbol,class Contract,class Receiver,class Tuple>
+    static auto prepare_async(std::shared_ptr<Receiver> receiver,Tuple args) {
+        using Result=typename ResultOf<Contract>::type;
+        return portal::make_invocation<Result>(std::move(receiver),[args=std::move(args)](Receiver& receiver,auto done) mutable {
+            return receiver.context().execute(std::move(std::get<0>(args)),std::move(done));
+        });
+    }
+};
+template<class Converter> Service* create_service(EndpointConfig const& config,IoPorts io) noexcept {
+    using Backend=BasicHttpBackend<Converter>;
+    try {
+        if(!io.http || config.shape.value!=Converter::shape || config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty()) return nullptr;
+        auto ctx=std::make_shared<typename Backend::context>(config,*io.http);
+        using Delegate=portal::pal_model_service<typename Backend::context>;
+        return new ServiceAdapter<Backend>(std::move(ctx),typename Delegate::object_t{});
+    } catch(...) { return nullptr; }
+}
+inline void destroy_service(Service* s) noexcept { delete s; }
+}

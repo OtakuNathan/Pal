@@ -1,0 +1,143 @@
+#pragma once
+#include <nlohmann/json.hpp>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace pal::native_v1::ir {
+// Extension fields retain JSON order; the semantic IR itself is not a JSON
+// tree. New provider shapes are open identities, not resident enum changes.
+using Json = nlohmann::ordered_json;
+struct SchemaError : std::invalid_argument { using std::invalid_argument::invalid_argument; };
+struct ShapeId { std::string value; };
+enum class Role { system, developer, user, assistant, tool };
+enum class State { in_progress, complete, incomplete };
+enum class Scope { persistent, next_user_message };
+enum class Region { unspecified, stable_system, settled_history, active_input, active_history, active_dynamic };
+enum class Effect { none, not_started, not_applied, applied, unknown };
+enum class Thinking { off, minimal, low, medium, high, xhigh, max };
+enum class ThinkingSelection { configured, lowest_supported };
+enum class ReasoningContext { automatic, current_turn, all_turns };
+struct Text { std::string text; };
+struct Image { std::string source; std::optional<std::string> media_type; };
+struct ArtifactRef {
+    std::string artifact_id, kind, file_name, summary, status;
+    std::vector<std::string> available_actions;
+};
+struct Reasoning { std::string text; bool redacted=false; };
+struct ToolCall { std::string call_id, name; Json arguments=Json::object(); };
+struct SnapshotRef { std::string snapshot_id,path,digest; std::uint64_t size_bytes; std::string origin_call_id,coverage; };
+struct ToolResult {
+    std::string call_id,name,content;
+    bool ok=true;
+    std::string status="ok";
+    std::optional<Json> structured,context_delivery;
+    std::string replay_result_ref;
+    std::vector<SnapshotRef> snapshot_refs;
+    std::optional<Effect> effect;
+};
+using Part=std::variant<Text,Image,ArtifactRef,Reasoning,ToolCall,ToolResult>;
+struct Replay {
+    ShapeId shape;
+    std::string endpoint_id,model_id;
+    Json payload=Json::object();
+    std::optional<Json> source_payload;
+};
+struct Message {
+    Role role=Role::user;
+    std::vector<Part> parts;
+    std::string message_id;
+    State state=State::complete;
+    std::string semantic_kind;
+    Region prompt_region=Region::unspecified;
+    std::optional<Replay> replay;
+    Json metadata=Json::object();
+    Scope instruction_scope=Scope::persistent;
+};
+struct ToolDefinition { std::string name,description; Json input_schema=Json::object(); };
+struct Policy {
+    std::uint64_t max_output_tokens=0;
+    std::optional<double> temperature;
+    std::optional<Thinking> thinking_level;
+    std::optional<std::uint64_t> thinking_budget_tokens;
+    std::string tool_choice="auto";
+    ThinkingSelection thinking_selection=ThinkingSelection::configured;
+    std::optional<ReasoningContext> reasoning_context;
+};
+// Pin a sealed native batch. A reserve hint is a message-count hint, never
+// authority to exceed actual context/byte limits or to mutate shared history.
+class NativeValues;
+template<class T> class Ref {
+    std::shared_ptr<const T> value_;
+    explicit Ref(std::shared_ptr<const T> value) noexcept:value_(std::move(value)) {}
+    friend class NativeValues;
+public:
+    Ref() noexcept=default;
+    explicit operator bool() const noexcept { return bool(value_); }
+    T const& operator*() const noexcept { return *value_; }
+    T const* operator->() const noexcept { return value_.get(); }
+};
+using MessageBatch=Ref<std::vector<Message>>;
+struct Request {
+    MessageBatch messages;
+    std::vector<ToolDefinition> tools;
+    Policy policy;
+    std::optional<std::string> model_hint;
+    std::string logical_scope_id;
+    Json metadata=Json::object();
+    std::string request_instructions;
+};
+using RequestRef=Ref<Request>;
+enum class Finish { stop, tool_calls, length, content_filter, error, stub, fallback, compact_required };
+using CounterValue=std::variant<std::int64_t,std::uint64_t,double>;
+struct Counter { std::string name; CounterValue value; };
+struct Usage {
+    std::int64_t input_tokens=0,uncached_input_tokens=0,cached_input_tokens=0,cache_write_input_tokens=0,
+                 output_tokens=0,reasoning_tokens=0;
+    bool reasoning_tokens_reported=false;
+    double cost=0;
+    bool reported=false;
+    std::string usage_anomaly;
+    std::vector<std::string> reported_fields;
+    std::vector<Counter> raw_counters;
+    std::optional<std::int64_t> raw_input_tokens;
+    std::string input_accounting="unknown";
+    bool final=false;
+};
+struct Response {
+    Message message;
+    Finish finish_reason=Finish::error;
+    Usage usage;
+    std::uint64_t provider_response_count=1;
+    std::string provider_generation_id,returned_model,actual_provider,service_tier;
+    std::vector<std::string> attempt_ids;
+    std::string reasoning_context;
+};
+using ResponseRef=Ref<Response>;
+// Core-owned control blocks/deleters are essential across dlclose: a returned
+// response may remain in history after its converter image has unloaded.
+class NativeValues final {
+public:
+    static MessageBatch seal_messages(std::vector<Message>);
+    static RequestRef seal_request(Request);
+    static ResponseRef seal_response(Response);
+};
+
+// Canonical native boundary (not a replacement for the permissive legacy
+// journal importer). Move open values out of the temporary JSON DOM. Reject
+// duplicate keys and integers outside JSON's exact 64-bit native range.
+Json parse_json(std::string_view);
+Message decode_message(Json);
+Json encode_message(Message const&);
+MessageBatch decode_messages(Json,std::size_t reserve_hint=0);
+Json encode_messages(MessageBatch const&);
+RequestRef decode_request(Json,std::size_t reserve_hint=0);
+Json encode_request(Request const&);
+ResponseRef decode_response(Json);
+Json encode_response(Response const&);
+}

@@ -1,0 +1,61 @@
+#pragma once
+#include "pal_native/prompt_ir.hpp"
+#include "pal_native/http.hpp"
+#include "pal_native/websocket.hpp"
+
+namespace pal::native_v1::model {
+// Stable semantic service vocabulary. Shapes and model rules never extend
+// this closed operation set. New shape identities are configuration values.
+struct StreamId { std::uint64_t value; friend bool operator==(StreamId,StreamId)=default; };
+struct Generate { ir::RequestRef request; std::string response_message_id; bool streaming=false; std::uint32_t timeout_ms=30000; };
+struct Next { StreamId id; };
+struct Cancel { StreamId id; };
+struct Close { StreamId id; };
+struct Compact { ir::RequestRef request; std::uint64_t target_input_tokens; std::uint32_t timeout_ms=30000; };
+struct Count { ir::RequestRef request; std::uint32_t timeout_ms=30000; };
+enum class FailureKind { invalid_request, unsupported, unavailable, closed, transport, provider, protocol };
+enum class Extent { not_submitted, unknown, submitted };
+struct Failure { FailureKind kind; Extent extent; std::string diagnostic; std::optional<unsigned> http_status; ir::Json provider_detail=nullptr; };
+struct StreamOpened { StreamId id; };
+using GenerateResult=std::variant<StreamOpened,Failure>;
+struct Activity {};
+struct TextDelta { std::string text; };
+struct ReasoningDelta { std::string text; };
+struct ToolDelta { ir::ToolCall call; };
+struct Completed { ir::ResponseRef response; };
+struct Cancelled {};
+using Observation=std::variant<Activity,TextDelta,ReasoningDelta,ToolDelta,Completed,Cancelled,Failure>;
+struct CancelSignalled {};
+using CancelResult=std::variant<CancelSignalled,Failure>;
+struct Joined {};
+using CloseResult=std::variant<Joined,Failure>;
+// A compact proposal is a value, not L1 installation authority.
+struct CompactionProposal { ir::MessageBatch messages; };
+using CompactResult=std::variant<CompactionProposal,Failure>;
+struct Counted { std::uint64_t input_tokens; };
+using CountResult=std::variant<Counted,Failure>;
+struct EndpointConfig {
+    std::string endpoint_id,model_id,base_url;
+    ir::ShapeId shape;
+    std::vector<http::Header> headers;
+    ir::Json model_options=ir::Json::object();
+};
+// Resident-owned transport services. Modules borrow generic ports, never
+// link their own network executor or acquire a second scheduling authority.
+struct HttpIo {
+    virtual http::Admission submit(http::Request) noexcept=0;
+    virtual http::NextAdmission next(http::RequestId,http::Receiver&) noexcept=0;
+    virtual bool cancel(http::RequestId) noexcept=0;
+    virtual ~HttpIo()=default;
+};
+struct SocketIo {
+    virtual ws::Admission submit(ws::Action,ws::Receiver&) noexcept=0;
+    virtual void shutdown() noexcept=0;
+    virtual ~SocketIo()=default;
+};
+struct WebSocketIo {
+    virtual std::unique_ptr<SocketIo> stage(ws::Connect)=0;
+    virtual ~WebSocketIo()=default;
+};
+struct IoPorts { HttpIo* http=nullptr; WebSocketIo* websocket=nullptr; };
+}

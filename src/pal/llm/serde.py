@@ -10,6 +10,7 @@ from pal.llm.ir import (
     ImagePartIR,
     LLMFinishReason,
     LLMMessageIR,
+    LLMRequestIR,
     LLMResponseIR,
     LLMUsageIR,
     MessageRole,
@@ -26,6 +27,25 @@ from pal.shared.tool_protocol import (
     ToolResultIR,
     EffectOutcome,
 )
+
+
+def request_to_payload(request: LLMRequestIR) -> dict[str, Any]:
+    """Canonical value envelope for a native request/shape converter.
+
+    Not the provider wire format or a new durable checkpoint schema.
+    """
+    policy = request.policy
+    return {
+        "messages": [message_to_payload(message) for message in request.messages],
+        "tools": [{"name": tool.name, "description": tool.description,
+                   "input_schema": thaw_json(tool.input_schema)} for tool in request.tools],
+        "policy": {"max_output_tokens": policy.max_output_tokens, "temperature": policy.temperature,
+                   "thinking_level": policy.thinking_level.value if policy.thinking_level is not None else None,
+                   "thinking_budget_tokens": policy.thinking_budget_tokens, "tool_choice": policy.tool_choice,
+                   "thinking_selection": policy.thinking_selection, "reasoning_context": policy.reasoning_context},
+        "model_hint": request.model_hint, "logical_scope_id": request.logical_scope_id,
+        "metadata": thaw_json(request.metadata), "request_instructions": request.request_instructions,
+    }
 
 
 def response_to_payload(response: LLMResponseIR) -> dict[str, Any]:

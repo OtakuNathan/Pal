@@ -760,3 +760,53 @@ Without a Resident in the legacy child, its warm PSS was 39,904 KiB versus
 44,235 KiB native. This is a measured regression for the compatibility
 slice, not an end-to-end speedup claim. The common typed model-service `.def`
 and native data path are the next step, without an unnecessary wire roundtrip.
+
+## Typed IR and common external model service (first native slice)
+
+Native Message/Tool/Request/Response values use closed semantic variants and
+explicit ordered JSON extension fields. Canonical Python serde roundtrips
+cover every message part, tool-result/snapshot truth, replay envelopes,
+scoped instructions, generation policy and usage. Unknown semantic fields,
+invalid role/scope/artifact authority, duplicate keys and out-of-range
+integer conversion are rejected. `Ref<T>` construction is sealed by the
+common native library; an IR value does not retain a converter-local shared
+pointer deleter. Heap reservation is bounded and message-count-based.
+
+A single `model_service.def` is expanded into the Portal async contract and
+native module ABI. Two separate basic-text native converter images use the
+same generic HTTP owner and FF/Portal invocation adapter. The host wraps the
+single Portal-erased invocation in a lightweight generation guard, without
+a second Portal operation state or JSON method dispatch. The isolated test
+executes actual loopback provider calls, publishes a different shape while a
+pull is outstanding, refuses old prepared/new admissions, and allows old
+stream settlement. It checks `RTLD_NOLOAD` after retirement and holds the
+old ResponseRef across actual image unload. Parsed provider request JSON is
+compared against the existing Python codecs. Unsupported operations and
+nontrivial semantic inputs are explicit refusals; no weaker wire request or
+SDK fallback is emitted. The production NativeCoreHost does not yet mount
+this model service, and the modules do not claim streaming, tool/replay or
+model-policy parity. Eight isolated IR/model service tests passed in the
+final Release build and the UBSan build (halt-on-error). The latter also
+checks the actual dynamic unload and post-unload native value lifetime.
+
+`ir/benchmark_ir.py` measured 12,000 ordinary messages/parts containing
+9,384,890 UTF-8 text bytes, with nested metadata and a 12,392,671-byte
+canonical JSON input, in three independent Python/native process pairs.
+Both release their input/temporary JSON structures before PSS measurement;
+retained allocator pages are included. The messages/parts/text byte counts
+match. Median results on the AArch64 host:
+
+| Metric | Python IR | Native IR |
+| --- | ---: | ---: |
+| Baseline PSS (KiB) | 18,562 | 601 |
+| Held PSS (KiB) | 58,608 | 31,755 |
+| PSS above baseline (KiB) | 40,046 | 31,154 |
+| Materialization CPU (s) | 1.178 | 0.595 |
+| Materialization wall (s) | 1.175 | 0.591 |
+
+The incremental PSS is 22.2% lower and materialization CPU approximately
+49.5% lower on this isolated text/metadata workload. This is neither a
+whole-Pal PSS forecast nor a full native shape latency comparison. The
+current production history remains Python-owned; native L/R, complete
+converter parity, Execution and encrypted mapped persistence are still
+separate gates.
