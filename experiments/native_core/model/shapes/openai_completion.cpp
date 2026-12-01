@@ -77,7 +77,7 @@ struct CompletionConverter {
         auto const& message = payload.at("message");
         SemanticDraft replay(m.message_id);
         read_message(replay, message);
-        if(!equal_parts(replay.response.message.parts, m.parts)) throw Unsupported("completion replay semantics");
+        if(!replay.matches(m.parts)) throw Unsupported("completion replay semantics");
         messages.push_back(message);
         continue;
       }
@@ -187,7 +187,7 @@ struct CompletionConverter {
     }
     void tool_deltas(ir::Json const& value) {
       if(!value.is_array()) throw ir::SchemaError("invalid completion tool deltas");
-      if(!value.empty() && draft.finish) throw ir::SchemaError("tool delta after finish");
+      if(!value.empty() && draft.finish_reason()) throw ir::SchemaError("tool delta after finish");
       for(auto const& item : value) {
         require_basic_fields(item, {"index", "id", "type", "function"});
         auto id = present(item, "id") ? item.at("id").get<std::string>() : std::string{};
@@ -284,7 +284,7 @@ struct CompletionConverter {
       } else if(choice.contains("message")) throw ir::SchemaError("unexpected complete message in delta stream");
       if(present(choice, "finish_reason")) {
         auto reason = finish_reason(choice.at("finish_reason").get<std::string>(), !tools.empty());
-        if(!draft.finish && reason == ir::Finish::tool_calls) {
+        if(!draft.finish_reason() && reason == ir::Finish::tool_calls) {
           for(auto const& [index, tool] : tools) {
             (void)index;
             observations.add(draft.call(call_from_wire(tool)));
@@ -304,13 +304,13 @@ struct CompletionConverter {
         }
       }
       std::optional<ir::Json> source;
-      if(draft.finish && (*draft.finish == ir::Finish::length || *draft.finish == ir::Finish::content_filter) && !tools.empty()) {
+      if(draft.finish_reason() && (*draft.finish_reason() == ir::Finish::length || *draft.finish_reason() == ir::Finish::content_filter) && !tools.empty()) {
         source = ir::Json{{"message", message}};
         message.erase("tool_calls");
       }
-      SemanticDraft replay(draft.response.message.message_id);
+      SemanticDraft replay(draft.message_id());
       read_message(replay, message);
-      if(!equal_parts(replay.response.message.parts, draft.response.message.parts)) throw ir::SchemaError("completion replay semantics changed");
+      if(!replay.matches(draft)) throw ir::SchemaError("completion replay semantics changed");
       return std::move(draft).seal(config, {{"message", std::move(message)}}, usage.finish(), std::move(source));
     }
   };

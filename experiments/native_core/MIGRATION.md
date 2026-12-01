@@ -43,7 +43,10 @@ The isolated executable is the migration harness, not the deployment entrypoint.
 The exception-free and generated-machine rules apply to the target, including
 all migrated resident C++ modules. This branch is not yet conformant:
 IR parse/decode/encode/seal now return explicit typed outcomes and the
-standalone IR target compiles with exceptions disabled. Nested shape
+standalone IR target compiles with exceptions disabled. Common shape request
+admission, Count response parsing, lower JSON exchange and the request-local
+semantic draft now return typed outcomes; a dedicated exception-disabled
+driver tests these actual implementations. Nested provider-specific
 decoders still use a temporary exception compatibility boundary, and
 regular shared IR/model modules retain one consistent JSON compilation
 mode. Allocation failure, direct native JSON/string producer admission,
@@ -57,11 +60,12 @@ The generated `ResidentPhase`, `WebSocketPhase`, `HistoryCutTxn` and
 `ExecutionWorkerPhase` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
 connection/admission phase is generated and guard-tested; its operation
 reservation, result delivery and libuv close-handle ownership are separate
-lifecycle obligations. The handwritten turn `Stage` transitions in
-`kernel/resident.cpp` and shape stream decoder/admission/settlement lifecycle
-code still need explicit
-Jacquard topology/conformance/TLC coverage before production admission under
-the new rule. Separate stateless value transformations and payload guards
+lifecycle obligations. The native host/shape stream and observation phases, JSON Count exchange
+and semantic draft also use generated relations with bounded TLC checks and
+negative mutants. The handwritten turn `Stage` transitions in
+`kernel/resident.cpp` and provider-specific nested block/item phases still
+need explicit Jacquard topology/conformance/TLC coverage before production
+admission under the new rule. Separate stateless value transformations and payload guards
 from transition authority. This list identifies known debt, not an exhaustive
 machine inventory. The optional immutable native Execution dispatch
 index does not introduce a state machine. Its optional FF-owned native

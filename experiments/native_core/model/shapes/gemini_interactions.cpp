@@ -93,7 +93,7 @@ struct GeminiConverter {
           read_step(semantic, step, steps.size(), false);
           steps.push_back(step);
         }
-        if(!equal_parts(semantic.response.message.parts, message.parts)) throw Unsupported("interaction replay semantics");
+        if(!semantic.matches(message.parts)) throw Unsupported("interaction replay semantics");
       } else if(message.role == ir::Role::assistant) {
         for(auto const& part : message.parts) {
           if(auto* text = std::get_if<ir::Text>(&part))
@@ -231,7 +231,7 @@ struct GeminiConverter {
     headers.push_back({"api-revision", "2026-05-20"});
     return {"POST", std::move(url), std::move(headers), ir::Json({{"generateContentRequest", std::move(generate)}}).dump()};
   }
-  static CountResult decode_count(ir::Json value) { return decode_count_value(std::move(value), "totalTokens"); }
+  static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "totalTokens"); }
   struct StreamDecoder {
     SemanticDraft draft;
     StreamUsage usage{false};
@@ -281,14 +281,7 @@ struct GeminiConverter {
       draft.mark(status == "incomplete" ? ir::Finish::length : draft.has_tools() ? ir::Finish::tool_calls : ir::Finish::stop);
       // Gemini may hit its output cap before producing any text.
       // Preserve a length receipt, never manufacture assistant text.
-      if(status == "incomplete" && draft.response.message.parts.empty()) {
-        auto& response = draft.response;
-        response.finish_reason = ir::Finish::length;
-        response.message.state = ir::State::complete;
-        if(!steps.empty()) response.message.replay = ir::Replay{config.shape, config.endpoint_id, config.model_id, {{"steps", std::move(steps)}}, {}};
-        response.usage = usage.finish();
-        return legacy_ir_value(ir::NativeValues::seal_response(std::move(response)));
-      }
+      if(status == "incomplete" && !draft.has_parts()) return std::move(draft).seal_empty_length(config, std::move(steps), usage.finish());
       return std::move(draft).seal(config, {{"steps", std::move(steps)}}, usage.finish());
     }
     ObservationBatch feed(EndpointConfig const& config, http::SseEvent const& frame) {

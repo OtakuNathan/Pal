@@ -287,9 +287,35 @@ interpreter): `python -m experiments.native_core.model.benchmark_projection
 build/native-model --pairs 5`. The driver measures Generate admission,
 not provider response latency, and checks byte equality.
 
-This is an isolated FF/libuv owner-loop driver using the actual generic HTTP
-port and loaded `.so` images. It is not yet mounted as a business authority in
-`NativeCoreHost`, and the native wheel does not enable this service. The
-production binding, native HistoryRoot authority/visibility compiler and full
-converter/model policy parity are separate migration gates. The transport pilots remain
-explicitly opt-in with an unchanged legacy rollback path.
+The isolated FF/libuv driver uses the actual generic HTTP port and loaded
+`.so` images. The resident opt-in model lane and packaged images described
+above are tested separately from that driver. Full converter/model policy
+parity remains a migration gate; the pilots retain an explicit rollback path.
+
+### Typed shape admission and settlement
+
+Common request/segment admission and Count decoding now return typed
+`Failure` results. Count's `JsonExchangePhase` governs head, body rejection,
+physical join and unresolved lower ownership. An invalid response is not
+reported as joined until the exact lower receiver has settled; an unresolved
+admission keeps its lower ownership evidence.
+
+All four converters now use the same immovable `SemanticDraftCore`, constructed
+inside the stable stream owner slot on the model FF lane. The draft owns all
+mutable semantic parts and identity; it never publishes a mutable reference.
+Provider identity updates validate the whole candidate before committing,
+and finish/commit/identity/settlement use the generated `SemanticDraftPhase`.
+After valid finish, semantic writes are refused; on seal, only a core-owned
+immutable response pin escapes. The special Gemini empty-length receipt uses
+the same terminal rule and retains replay when present. Request-local
+synchronous comparisons are non-escaping implementation borrows, not leases
+transferred across threads or callbacks.
+
+The real `native_shape_validation_noexcept_driver` is built with exceptions
+disabled and covers typed malformed inputs, identity atomicity, semantic
+transition guards, exact Count join and unresolved ownership. Generated
+relations and guarded models `JsonExchangeSafety` and `SemanticDraftSafety`
+are checked by TLC along with negative mutants. The older provider-specific
+encoder/decoder bodies, usage accumulator and wire storage still retain
+explicit exception migration debt; the shape images themselves are not yet
+exception-disabled.

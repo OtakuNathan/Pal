@@ -299,6 +299,64 @@ def main() -> int:
             (path / (base_module.stem + ".cfg")).write_text(
                 f"SPECIFICATION {specification}\nCONSTANT MaxToken=3\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=support)
+        exchange = SPEC / "JsonExchangePhase.tla"
+        exchange_safety = SPEC / "JsonExchangeSafety.tla"
+        exchange_emitter = work / exchange.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="json_exchange_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", exchange_emitter)
+        run(sys.executable, tool, "generate", "--emitter", exchange_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Joined", "Unresolved"}')
+        check(exchange, exchange.stem)
+        check(exchange_safety, exchange_safety.stem, extra_support=exchange)
+        for name, before, after, invariant, marker in (
+            ("json_body_before_head", r'/\ state="Receiving" /\ head /\ ~rejected',
+             r'/\ state \in {"WaitingHead","Receiving"}', "BodyAfterHead", "Body =="),
+            ("json_join_without_physical", r'/\ state \in {"WaitingHead","Receiving","Rejecting"} /\ physical',
+             r'/\ state \in {"WaitingHead","Receiving","Rejecting"}', "JoinedPhysical", "Join =="),
+            ("json_unresolved_loses_pin", r"/\ UNCHANGED <<head,rejected,physical,lower>>",
+             r"/\ lower'=FALSE /\ UNCHANGED <<head,rejected,physical>>", "UnresolvedRetains", "Unresolved =="),
+            ("json_reject_settles_early", r"/\ UNCHANGED <<head,physical,lower,settled>>",
+             r"/\ settled'=TRUE /\ UNCHANGED <<head,physical,lower>>", "SettlementExact", "Reject =="),
+        ):
+            path = work / name
+            path.mkdir()
+            source = exchange_safety.read_text()
+            cut = source.index(marker)
+            body = source[cut:]
+            if before not in body:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / exchange_safety.name
+            module.write_text(source[:cut] + body.replace(before, after, 1))
+            (path / "JsonExchangeSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=exchange)
+        draft = SPEC / "SemanticDraftPhase.tla"
+        draft_safety = SPEC / "SemanticDraftSafety.tla"
+        draft_emitter = work / draft.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="semantic_draft_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", draft_emitter)
+        run(sys.executable, tool, "generate", "--emitter", draft_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Sealed", "Refused"}')
+        check(draft, draft.stem)
+        check(draft_safety, draft_safety.stem, extra_support=draft)
+        for name, before, after, invariant in (
+            ("semantic_write_after_finish", r""" /\ state="Open" /\ Next /\ event'="Write" """.strip(),
+             r""" /\ state \in {"Open","Finished"} /\ state'=state /\ event'="Write" """.strip(), "WriteOpen"),
+            ("semantic_changed_finish", r'/\ reason \in {"none",r}', r'/\ TRUE', "FinishStable"),
+            ("semantic_seal_wrong_parts", r'/\ parts /\ (tools = (reason="tools"))',
+             r'/\ TRUE', "SealContent"),
+            ("semantic_empty_wrong_reason", r'/\ ~parts /\ reason="length"', r'/\ ~parts', "SealContent"),
+        ):
+            path = work / name
+            path.mkdir()
+            source = draft_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / draft_safety.name
+            module.write_text(source.replace(before, after, 1))
+            (path / "SemanticDraftSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=draft)
     return 0
 
 

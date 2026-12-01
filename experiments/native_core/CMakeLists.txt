@@ -524,6 +524,18 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_definitions(native_model_left_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
         add_test(NAME native_model_left_noexcept_test COMMAND native_model_left_noexcept_driver)
+        add_executable(native_shape_validation_noexcept_driver ir/prompt_ir.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/shape_validation_noexcept_driver.cpp)
+        target_include_directories(native_shape_validation_noexcept_driver PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/model/shapes
+            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        target_link_libraries(native_shape_validation_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread)
+        target_compile_options(native_shape_validation_noexcept_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_shape_validation_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
+        if(PAL_NATIVE_LEASE_CHECKING)
+            target_compile_definitions(native_shape_validation_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
+        endif()
+        add_test(NAME native_shape_validation_noexcept_test COMMAND native_shape_validation_noexcept_driver)
     endif()
     foreach(shape IN ITEMS openai_completion anthropic_messages openai_response gemini_interactions)
         add_library(pal_model_${shape} MODULE model/shapes/${shape}.cpp)

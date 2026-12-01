@@ -9,7 +9,7 @@ inline std::string provider_item_id(SemanticDraft const& draft, ir::Json const& 
     auto id = it->get<std::string>();
     if(!id.empty()) return id;
   }
-  return draft.response.message.message_id + ":" + std::to_string(index);
+  return draft.message_id() + ":" + std::to_string(index);
 }
 inline void validate_item_identity(SemanticDraft const& draft, ir::Json const& before, ir::Json const& after, std::size_t index) {
   if(provider_item_id(draft, before, index) != provider_item_id(draft, after, index)) throw ir::SchemaError("provider item identity changed");

@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/model_types.hpp"
 #include "legacy_ir_adapter.hpp"
+#include "shape_validation.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -248,8 +249,9 @@ template <class Converter> class ProjectionCache {
 
 public:
   template <class Validate>
-  http::Request encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate) {
-    if(!request.left) throw ir::SchemaError("missing frozen projection source");
+  std::variant<http::Request, Failure> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage,
+                                              Validate&& validate) {
+    if(!request.left) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     if(!cached_ || cached_->source != request.left) {
       // Immutable identity proves ancestry; the owner stamp alone
@@ -261,12 +263,16 @@ public:
         cursor = cursor->read([](ir::FrozenLeftData const& data) { return data.parent; });
       }
       State candidate = cursor && cached_ ? cached_->state : State{};
-      for(auto it = additions.rbegin(); it != additions.rend(); ++it)
+      for(auto it = additions.rbegin(); it != additions.rend(); ++it) {
+        std::optional<Failure> failed;
         (*it)->read([&](ir::FrozenLeftData const& data) {
-          validate(data.segment);
+          failed = validate(data.segment);
+          if(failed) return;
           Converter::append_projection(config, candidate, *data.segment);
           Converter::freeze_projection(candidate, storage);
         });
+        if(failed) return std::move(*failed);
+      }
       replacement.emplace(Entry{request.left, std::move(candidate)});
     }
     State current = replacement ? replacement->state : cached_->state;

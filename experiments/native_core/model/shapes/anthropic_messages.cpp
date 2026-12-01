@@ -68,7 +68,7 @@ struct AnthropicConverter {
         blocks = payload.at("content");
         SemanticDraft replay(m.message_id);
         for(std::size_t i = 0; i < blocks.size(); ++i) read_block(replay, blocks[i], i, false);
-        if(!equal_parts(replay.response.message.parts, m.parts)) throw Unsupported("messages replay semantics");
+        if(!replay.matches(m.parts)) throw Unsupported("messages replay semantics");
       } else if(role == "assistant") {
         if(!text.empty()) blocks.push_back({{"type", "text"}, {"text", std::move(text)}});
         for(auto const& part : m.parts)
@@ -165,7 +165,7 @@ struct AnthropicConverter {
     headers.push_back({"anthropic-version", "2023-06-01"});
     return {"POST", std::move(url), std::move(headers), body.dump()};
   }
-  static CountResult decode_count(ir::Json value) { return decode_count_value(std::move(value), "input_tokens"); }
+  static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "input_tokens"); }
   struct StreamDecoder {
     SemanticDraft draft;
     StreamUsage usage{true};
@@ -201,7 +201,7 @@ struct AnthropicConverter {
       }
       if(!started || stopped) throw ir::SchemaError("message event outside active stream");
       if(type == "content_block_start") {
-        if(open_block || draft.finish || counter(v, "index") != static_cast<std::int64_t>(blocks.size())) throw ir::SchemaError("invalid block start");
+        if(open_block || draft.finish_reason() || counter(v, "index") != static_cast<std::int64_t>(blocks.size())) throw ir::SchemaError("invalid block start");
         auto const& block = v.at("content_block");
         auto kind = block.at("type").get<std::string>();
         ObservationBatch observations;
@@ -289,9 +289,9 @@ struct AnthropicConverter {
     }
     ir::ResponseRef finish(EndpointConfig const& config) && {
       if(!stopped) throw ir::SchemaError("missing message stop");
-      SemanticDraft replay(draft.response.message.message_id);
+      SemanticDraft replay(draft.message_id());
       for(std::size_t i = 0; i < blocks.size(); ++i) read_block(replay, blocks[i], i, false);
-      if(!equal_parts(replay.response.message.parts, draft.response.message.parts)) throw ir::SchemaError("messages replay semantics changed");
+      if(!replay.matches(draft)) throw ir::SchemaError("messages replay semantics changed");
       return std::move(draft).seal(config, {{"content", std::move(blocks)}}, usage.finish());
     }
   };

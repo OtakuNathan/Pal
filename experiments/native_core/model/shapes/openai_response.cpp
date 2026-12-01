@@ -137,7 +137,7 @@ struct ResponsesConverter {
           read_item(replay, item, input.size(), false);
           input.push_back(item);
         }
-        if(!equal_parts(replay.response.message.parts, message.parts)) throw Unsupported("responses replay semantics");
+        if(!replay.matches(message.parts)) throw Unsupported("responses replay semantics");
         continue;
       }
       if(message.role == ir::Role::assistant) {
@@ -226,7 +226,7 @@ struct ResponsesConverter {
     headers.push_back({"Content-Type", "application/json"});
     return {"POST", std::move(url), std::move(headers), body.dump()};
   }
-  static CountResult decode_count(ir::Json value) { return decode_count_value(std::move(value), "input_tokens"); }
+  static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "input_tokens"); }
   struct StreamDecoder {
     SemanticDraft draft;
     StreamUsage usage{false};

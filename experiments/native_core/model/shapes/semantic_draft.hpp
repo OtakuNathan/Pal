@@ -1,0 +1,230 @@
+#pragma once
+#include "shape_validation.hpp"
+#include <algorithm>
+#define SM_DEF "semantic_draft_phase.inc"
+#include "jacquard/machine.hpp"
+
+namespace pal::native_v1::model::shapes {
+inline ir::Error semantic_error(std::string_view message) noexcept { return {ir::ErrorKind::schema, message}; }
+inline void append_text_part(std::vector<ir::Part>& parts, std::string_view text) {
+  if(text.empty()) return;
+  if(!parts.empty())
+    if(auto* previous = std::get_if<ir::Text>(&parts.back())) {
+      previous->text.append(text);
+      return;
+    }
+  parts.emplace_back(ir::Text{std::string(text)});
+}
+inline void append_reasoning_part(std::vector<ir::Part>& parts, std::string_view text, bool redacted = false) {
+  if(text.empty() && !redacted) return;
+  if(!parts.empty())
+    if(auto* previous = std::get_if<ir::Reasoning>(&parts.back()); previous && previous->redacted == redacted) {
+      previous->text.append(text);
+      return;
+    }
+  parts.emplace_back(ir::Reasoning{std::string(text), redacted});
+}
+inline bool equivalent_json(ir::Json const& left, ir::Json const& right) {
+  if(left.is_object() && right.is_object()) {
+    if(left.size() != right.size()) return false;
+    for(auto it = left.begin(); it != left.end(); ++it) {
+      auto other = right.find(it.key());
+      if(other == right.end() || !equivalent_json(*it, *other)) return false;
+    }
+    return true;
+  }
+  if(left.is_array() && right.is_array()) {
+    if(left.size() != right.size()) return false;
+    for(std::size_t i = 0; i < left.size(); ++i)
+      if(!equivalent_json(left[i], right[i])) return false;
+    return true;
+  }
+  return left == right;
+}
+inline ir::Result<bool> equal_parts_result(std::vector<ir::Part> const& left, std::vector<ir::Part> const& right) {
+  // Only ordinary assistant semantics are supported here. Normalize
+  // adjacent text/reasoning segments but never reorder a tool call.
+  auto normalize = [](std::vector<ir::Part> const& source) -> ir::Result<std::vector<ir::Part>> {
+    std::vector<ir::Part> out;
+    out.reserve(source.size());
+    for(auto const& p : source) {
+      if(auto* text = std::get_if<ir::Text>(&p)) append_text_part(out, text->text);
+      else if(auto* reason = std::get_if<ir::Reasoning>(&p)) append_reasoning_part(out, reason->text, reason->redacted);
+      else if(auto* call = std::get_if<ir::ToolCall>(&p)) out.emplace_back(*call);
+      else return semantic_error("unsupported assistant replay part");
+    }
+    return out;
+  };
+  auto ar = normalize(left);
+  if(auto* error = std::get_if<ir::Error>(&ar)) return *error;
+  auto br = normalize(right);
+  if(auto* error = std::get_if<ir::Error>(&br)) return *error;
+  auto a = std::move(std::get<0>(ar)), b = std::move(std::get<0>(br));
+  if(a.size() != b.size()) return false;
+  for(std::size_t i = 0; i < a.size(); ++i) {
+    if(a[i].index() != b[i].index()) return false;
+    if(auto* x = std::get_if<ir::Text>(&a[i])) {
+      if(x->text != std::get<ir::Text>(b[i]).text) return false;
+    } else if(auto* x = std::get_if<ir::Reasoning>(&a[i])) {
+      auto const& y = std::get<ir::Reasoning>(b[i]);
+      if(x->text != y.text || x->redacted != y.redacted) return false;
+    } else {
+      auto const& call = std::get<ir::ToolCall>(a[i]);
+      auto const& other = std::get<ir::ToolCall>(b[i]);
+      if(call.call_id != other.call_id || call.name != other.name || !equivalent_json(call.arguments, other.arguments)) return false;
+    }
+  }
+  return true;
+}
+struct SemanticDraftMachine final : jacquard::SemanticDraftPhase::Machine<SemanticDraftMachine> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, SemanticDraftMachine&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(SemanticDraftMachine::validate_rulebook());
+class SemanticDraftCore {
+  SemanticDraftMachine phase_;
+  std::optional<ir::Finish> finish_;
+  ir::Response response;
+  [[noreturn]] static void broken() noexcept {
+    std::fputs("native semantic draft invariant\n", stderr);
+    std::terminate();
+  }
+  ir::Result<ir::ResponseRef> terminal_refusal(ir::Error error) noexcept {
+    if(phase_.state() == SemanticDraftMachine::State::Open || phase_.state() == SemanticDraftMachine::State::Finished)
+      if(!phase_.dispatch<SemanticDraftMachine::Event::Refuse>()) broken();
+    return error;
+  }
+  bool writable() const noexcept { return phase_.state() == SemanticDraftMachine::State::Open; }
+  void write() noexcept {
+    if(!phase_.dispatch<SemanticDraftMachine::Event::Write>()) broken();
+  }
+  static ir::Result<std::string> identity_value(ir::Json const& object, char const* key, std::string current) {
+    if(!object.is_object()) return semantic_error("invalid provider identity object");
+    auto found = object.find(key);
+    if(found == object.end() || found->is_null()) return current;
+    if(!found->is_string()) return semantic_error("invalid provider identity");
+    auto const& value = found->get_ref<std::string const&>();
+    if(value.empty()) return current;
+    if(!current.empty() && current != value) return semantic_error("provider identity changed inside stream");
+    return value;
+  }
+  ir::Result<ir::ResponseRef> publish(ir::Response candidate) && {
+    auto result = ir::NativeValues::seal_response(std::move(candidate));
+    if(auto* failed = std::get_if<ir::Error>(&result)) return terminal_refusal(*failed);
+    if(!phase_.dispatch<SemanticDraftMachine::Event::Seal>()) broken();
+    return std::move(std::get<ir::ResponseRef>(result));
+  }
+
+public:
+  // One request-local writer, no mutable payload access at the interface.
+  // Comparisons use only synchronous, non-escaping borrows of local values.
+  SemanticDraftCore(SemanticDraftCore const&) = delete;
+  SemanticDraftCore& operator=(SemanticDraftCore const&) = delete;
+  explicit SemanticDraftCore(std::string message_id) {
+    response.message.role = ir::Role::assistant;
+    response.message.message_id = std::move(message_id);
+    response.message.metadata["committed_items"] = ir::Json::array();
+  }
+  std::string message_id() const { return response.message.message_id; }
+  std::string generation_id() const { return response.provider_generation_id; }
+  bool has_parts() const noexcept { return !response.message.parts.empty(); }
+  ir::Result<bool> matches_result(std::vector<ir::Part> const& parts) const { return equal_parts_result(response.message.parts, parts); }
+  ir::Result<bool> matches_result(SemanticDraftCore const& other) const { return matches_result(other.response.message.parts); }
+  std::optional<ir::Finish> finish_reason() const noexcept { return finish_; }
+  ir::Result<Observation> append_result(std::string delta) {
+    if(delta.empty()) return Observation(Activity{});
+    if(!writable()) return semantic_error("text after provider finish");
+    append_text_part(response.message.parts, delta);
+    write();
+    return Observation(TextDelta{std::move(delta)});
+  }
+  ir::Result<Observation> reason_result(std::string delta, bool redacted = false) {
+    if(delta.empty() && !redacted) return Observation(Activity{});
+    if(!writable()) return semantic_error("reasoning after provider finish");
+    append_reasoning_part(response.message.parts, delta, redacted);
+    write();
+    return Observation(ReasoningDelta{std::move(delta), redacted});
+  }
+  bool has_tools() const noexcept {
+    return std::any_of(response.message.parts.begin(), response.message.parts.end(), [](auto const& p) { return std::holds_alternative<ir::ToolCall>(p); });
+  }
+  ir::Result<ToolDelta> call_result(ir::ToolCall value) {
+    if(!writable()) return semantic_error("tool after provider finish");
+    if(blank(value.call_id) || blank(value.name) || !value.arguments.is_object()) return semantic_error("invalid tool call");
+    for(auto const& part : response.message.parts)
+      if(auto* tool = std::get_if<ir::ToolCall>(&part); tool && tool->call_id == value.call_id) return semantic_error("duplicate tool call id");
+    response.message.parts.emplace_back(value);
+    write();
+    return ToolDelta{std::move(value)};
+  }
+  ir::Result<ItemCommitted> commit_result(std::string id, ItemKind kind, std::optional<std::string> call_id = {}) {
+    if(phase_.state() != SemanticDraftMachine::State::Open && phase_.state() != SemanticDraftMachine::State::Finished)
+      return semantic_error("commit after semantic settlement");
+    if(blank(id) || ((kind == ItemKind::tool_call) != bool(call_id))) return semantic_error("invalid item commitment");
+    if(call_id && !std::any_of(response.message.parts.begin(), response.message.parts.end(), [&](auto const& part) {
+         auto* call = std::get_if<ir::ToolCall>(&part);
+         return call && call->call_id == *call_id;
+       }))
+      return semantic_error("unknown tool commitment");
+    auto found = response.message.metadata.find("committed_items");
+    if(found == response.message.metadata.end() || !found->is_array()) return semantic_error("invalid commitment inventory");
+    for(auto const& item : *found) {
+      auto existing = item.find("item_id");
+      if(existing == item.end() || !existing->is_string()) return semantic_error("invalid commitment inventory");
+      if(*existing == id) return semantic_error("duplicate item identity");
+    }
+    std::string_view name = kind == ItemKind::message     ? "message"
+                            : kind == ItemKind::reasoning ? "reasoning"
+                            : kind == ItemKind::tool_call ? "tool_call"
+                                                          : "unknown";
+    found->push_back({{"item_id", id}, {"item_kind", name}});
+    if(!phase_.dispatch<SemanticDraftMachine::Event::Commit>()) broken();
+    return ItemCommitted{std::move(id), kind, std::move(call_id)};
+  }
+  ir::Status identity_result(ir::Json const& object) {
+    if(phase_.state() != SemanticDraftMachine::State::Open && phase_.state() != SemanticDraftMachine::State::Finished)
+      return semantic_error("identity after semantic settlement");
+    auto id = identity_value(object, "id", response.provider_generation_id);
+    if(auto* e = std::get_if<ir::Error>(&id)) return *e;
+    auto model = identity_value(object, "model", response.returned_model);
+    if(auto* e = std::get_if<ir::Error>(&model)) return *e;
+    auto tier = identity_value(object, "service_tier", response.service_tier);
+    if(auto* e = std::get_if<ir::Error>(&tier)) return *e;
+    auto provider = identity_value(object, "provider", response.actual_provider);
+    if(auto* e = std::get_if<ir::Error>(&provider)) return *e;
+    response.provider_generation_id = std::move(std::get<std::string>(id));
+    response.returned_model = std::move(std::get<std::string>(model));
+    response.service_tier = std::move(std::get<std::string>(tier));
+    response.actual_provider = std::move(std::get<std::string>(provider));
+    if(!phase_.dispatch<SemanticDraftMachine::Event::Identity>()) broken();
+    return {};
+  }
+  ir::Status mark_result(ir::Finish value) {
+    if(finish_ && *finish_ != value) return semantic_error("provider finish changed");
+    if(!phase_.dispatch<SemanticDraftMachine::Event::Mark>()) return semantic_error("finish after semantic settlement");
+    finish_ = value;
+    return {};
+  }
+  ir::Result<ir::ResponseRef> seal_result(EndpointConfig const& config, ir::Json replay, ir::Usage usage, std::optional<ir::Json> source = {}) && {
+    if(phase_.state() != SemanticDraftMachine::State::Finished || !finish_ || response.message.parts.empty())
+      return terminal_refusal(semantic_error("stream has no completed assistant parts"));
+    if(has_tools() != (*finish_ == ir::Finish::tool_calls)) return terminal_refusal(semantic_error("tool finish contradicts semantic parts"));
+    response.finish_reason = *finish_;
+    response.message.state = ir::State::complete;
+    response.message.replay = ir::Replay{config.shape, config.endpoint_id, config.model_id, std::move(replay), std::move(source)};
+    response.usage = std::move(usage);
+    return std::move(*this).publish(std::move(response));
+  }
+  ir::Result<ir::ResponseRef> seal_empty_length_result(EndpointConfig const& config, ir::Json steps, ir::Usage usage) && {
+    if(phase_.state() != SemanticDraftMachine::State::Finished || finish_ != ir::Finish::length || !response.message.parts.empty())
+      return terminal_refusal(semantic_error("invalid empty length settlement"));
+    response.finish_reason = ir::Finish::length;
+    response.message.state = ir::State::complete;
+    if(!steps.empty()) response.message.replay = ir::Replay{config.shape, config.endpoint_id, config.model_id, {{"steps", std::move(steps)}}, {}};
+    response.usage = std::move(usage);
+    return std::move(*this).publish(std::move(response));
+  }
+};
+}
