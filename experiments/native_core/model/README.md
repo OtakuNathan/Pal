@@ -351,3 +351,15 @@ access at runtime even in Release. The normal resident is not switched to
 this ABI by this change. The generic transport archive may still include
 the older bridge exception boundaries; system-wide allocation exhaustion
 and the Python-facing bridge/build migration remain separate gates.
+
+### Provider-independent token arithmetic
+
+`budget_values.hpp` now implements the existing Python local estimator on
+typed IR, including exact default-spaced UTF-8 JSON byte length, shortest
+float display, scoped-instruction exclusion, opaque native token bounds,
+image overhead, and tool schema/description accounting. It measures JSON
+without materializing a wire string. The dedicated exception-disabled
+driver is tested against Python (including 20,000 deterministic floating
+point/Unicode JSON values). This is the arithmetic building block; the
+resident recipe/usage-boundary owner and runtime budget integration are
+still separate migration work.
