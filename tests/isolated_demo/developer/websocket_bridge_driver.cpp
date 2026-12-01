@@ -16,10 +16,17 @@ struct TraceSink final : Observer {
 };
 int main(int argc, char** argv) {
   check(argc == 3);
-  ws::Bridge bridge(2);
+  auto mode = std::string_view(argv[2]);
+  ws::Bridge bridge(mode == "bad_bridge" ? 0 : 2);
   Port port;
   TraceSink trace;
   auto created = Resident::create({2, 8, 1}, port, trace, nullptr, &bridge);
+  if(mode == "bad_bridge") {
+    check(std::get<ResidentCreateFailure>(created).code == ResidentCreateCode::service_attach);
+    check(!bridge.await_ready());
+    std::cout << "passed\n";
+    return 0;
+  }
   check(std::holds_alternative<std::unique_ptr<Resident>>(created));
   auto& resident = *std::get<std::unique_ptr<Resident>>(created);
   check(bridge.await_ready());
@@ -28,17 +35,17 @@ int main(int argc, char** argv) {
   config.proxy = http::ProxyPolicy::direct;
   auto id = bridge.stage(std::move(config));
   check(id.has_value());
-  auto mode = std::string_view(argv[2]);
   if(mode == "pre_cancel") {
     check(bridge.cancel(*id));
     check(std::holds_alternative<ws::Cancelled>(bridge.perform(*id, ws::Open{})));
   } else {
     check(std::holds_alternative<ws::Opened>(bridge.perform(*id, ws::Open{})));
     check(std::holds_alternative<ws::Sent>(bridge.perform(*id, ws::Send{{ws::MessageKind::text, "hello"}, 2000})));
-    if(mode == "cancel" || mode == "shutdown") {
+    if(mode == "cancel" || mode == "shutdown" || mode == "close_waiter") {
       std::thread cancel([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if(mode == "shutdown") resident.request_stop();
+        else if(mode == "close_waiter") check(bridge.close(*id));
         else check(bridge.cancel(*id));
       });
       check(std::holds_alternative<ws::Cancelled>(bridge.perform(*id, ws::Receive{3000})));
@@ -52,6 +59,13 @@ int main(int argc, char** argv) {
     }
   }
   check(bridge.close(*id));
+  if(mode == "close_waiter") {
+    ws::Connect replacement;
+    replacement.url = argv[1];
+    auto next = bridge.stage(std::move(replacement));
+    check(next && next->value != id->value);
+    check(bridge.close(*next));
+  }
   check(resident.stop_and_join().clean);
   std::cout << "passed\n";
 }

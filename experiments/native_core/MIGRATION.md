@@ -82,8 +82,11 @@ and the libuv handle anchor/partial initialization/drain lifecycle now
 also have generated relations and guarded positive/negative TLC checks.
 The connection wrapper and FF awaitable transfer owning submission
 capabilities rather than escaping a naked connection or receiver reference.
-The cross-thread compatibility bridge's independent operation reservation
-is a remaining lifecycle obligation. The native host/shape stream and observation phases, JSON Count exchange
+The cross-thread compatibility bridge's independent operation reservation,
+entry detachment and physical wake lifecycle are now generated as well.
+A waiting caller pins its exact record across registry erasure, and lower
+receipt ownership must join before close can erase that record. Both
+actual WebSocket translation units compile with exceptions disabled. The native host/shape stream and observation phases, JSON Count exchange
 and semantic draft also use generated relations with bounded TLC checks and
 negative mutants. The resident turn program now dispatches receipt-driven
 events through generated `TurnProgramPhase`, including the terminal release

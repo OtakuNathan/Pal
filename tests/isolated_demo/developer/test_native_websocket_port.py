@@ -289,7 +289,7 @@ def test_native_ws_idle_close_is_observed(live_session):
             connection.close(); server.shutdown(); thread.join(2)
 
 
-@pytest.mark.parametrize("mode", ["normal", "cancel", "pre_cancel", "shutdown"])
+@pytest.mark.parametrize("mode", ["normal", "cancel", "pre_cancel", "shutdown", "close_waiter"])
 def test_ws_bridge_worker(mode):
     driver = os.environ.get("PAL_NATIVE_WS_BRIDGE_DRIVER")
     if not driver:
@@ -299,7 +299,7 @@ def test_ws_bridge_worker(mode):
         seen.append(True)
         try:
             assert socket.recv(timeout=3) == "hello"
-            if mode in {"cancel", "shutdown"}:
+            if mode in {"cancel", "shutdown", "close_waiter"}:
                 release.wait(3)
             else:
                 socket.send("hello")
@@ -377,3 +377,12 @@ def test_websocket_owner_pin_survives_connection_wrapper(driver):
     result = subprocess.run([str(driver), "ws://127.0.0.1:1/test", "owner_pin"],
                             capture_output=True, text=True, timeout=8)
     assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def test_websocket_bridge_refuses_invalid_capacity_without_wake():
+    driver = os.environ.get("PAL_NATIVE_WS_BRIDGE_DRIVER")
+    if not driver:
+        pytest.skip("native WebSocket bridge driver not supplied")
+    result = subprocess.run([driver, "ws://127.0.0.1:1/test", "bad_bridge"],
+                            capture_output=True, text=True, timeout=8)
+    assert result.returncode == 0 and result.stdout.strip() == "passed", result.stderr

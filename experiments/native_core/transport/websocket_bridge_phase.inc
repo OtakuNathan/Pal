@@ -1,0 +1,18 @@
+// The bridge's one physical wake handle and permanent admission gate.
+BEGIN_MACHINE(WebSocketBridgePhase)
+  STATE(Fresh)
+  STATE(Open)
+  STATE(Closing)
+  STATE(Joined)
+  EVENT(Attach)
+  EVENT(Refuse)
+  EVENT(Stop)
+  EVENT(Closed)
+  INIT(Fresh)
+  TERMINAL(Joined)
+  ON(Fresh, Attach, Open)
+  ON(Fresh, Refuse, Joined)
+  ON(Fresh, Stop, Joined)
+  ON(Open, Stop, Closing)
+  ON(Closing, Closed, Joined)
+END_MACHINE

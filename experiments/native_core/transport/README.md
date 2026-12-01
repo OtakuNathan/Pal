@@ -237,5 +237,11 @@ after the unique Connection wrapper is destroyed. The separate generated
 handle machine owns the self-anchor from the first initialized handle
 until physical last-close, including partial initialization and asynchronously
 removed polls. `check_websocket_ownership.py` checks both generated relations,
-guarded TLC safety and nine deliberate mutations. The compatibility bridge's
-cross-thread reservation remains separate from the connection phase.
+guarded TLC safety and nine deliberate mutations. The compatibility
+bridge's independent cross-thread reservation, entry cancel/detach and
+physical wake owner are also generated and checked by
+`check_websocket_bridge.py`. The waiting caller retains its own Entry pin
+through concurrent registry close; a lower operation must physically
+deliver before erase. The wake callback retains the bridge's anchor until
+libuv confirms close. Actual loopback tests join a pending Receive during a
+concurrent close and verify that its capacity can be reused.
