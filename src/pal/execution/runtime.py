@@ -77,7 +77,7 @@ from pal.execution.result_guidance import (
     resolve_failure_guidance,
 )
 from pal.shared import ToolExecutionResult
-from pal.foundation.lifecycle_gate import WriterPreferredRWGate
+from pal.foundation.lifecycle_gate import LifecycleGatePort, WriterPreferredRWGate
 from pal.execution.logical_sessions import LogicalExecutionSessions
 from pal.execution.session_state import DEFAULT_RESULT_RETENTION_USER_TURNS
 from pal.execution.session_state import (
@@ -154,7 +154,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
     execution_sessions: LogicalExecutionSessions = field(default_factory=LogicalExecutionSessions)
     result_snapshots: ResultSnapshotStore | None = None
     lifecycle_controller: Any | None = None
-    lifecycle_gate: WriterPreferredRWGate = field(default_factory=WriterPreferredRWGate)
+    lifecycle_gate: LifecycleGatePort = field(default_factory=WriterPreferredRWGate)
     sync_executor_max_workers: int = 4
     sync_executor: ThreadPoolExecutor | None = None
     _interrupt_handles: dict[str, set[Any]] = field(default_factory=dict)

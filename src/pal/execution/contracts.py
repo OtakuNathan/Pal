@@ -16,7 +16,7 @@ from pal.execution.tool_facade import (
 from pal.shared.tool_protocol import ToolAffordance, ToolCallIR, ToolContextMessageIR, ToolExecutionResult
 
 if TYPE_CHECKING:
-    from pal.foundation.lifecycle_gate import WriterPreferredRWGate
+    from pal.foundation.lifecycle_gate import LifecycleGatePort
     from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
     from pal.execution.logical_sessions import LogicalExecutionSessions
@@ -167,7 +167,7 @@ class ExecutionProjectionPort(Protocol):
 class ExecutionRuntimePort(ExecutionProjectionPort, Protocol):
     runtime_root: Path | None
     lifecycle_controller: object | None
-    lifecycle_gate: WriterPreferredRWGate
+    lifecycle_gate: LifecycleGatePort
     sync_executor: ThreadPoolExecutor | None
     logical_state: LogicalExecutionStateBackend
     execution_sessions: LogicalExecutionSessions

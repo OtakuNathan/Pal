@@ -198,3 +198,26 @@ BEGIN_CLASS(pal_live, ExecutionRoutes)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::TargetsReceipt, const std::string&)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
+
+// Independent FF owner for the shared resident lifecycle fence.
+BEGIN_CLASS(pal_live, ExecutionGate)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(int)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::GateSubmission, int, int)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release)
+        DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::GateTicketNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abandon)
+        DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::GateTicketNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::GateSnapshot)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(int)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

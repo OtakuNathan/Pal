@@ -1,0 +1,110 @@
+#include "lifecycle_lane.hpp"
+#include <poll.h>
+#include <cstdlib>
+#include <iostream>
+#include <thread>
+#include <vector>
+#include <utility>
+#if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
+#error "Native lifecycle gate driver must compile with exceptions disabled"
+#endif
+using namespace pal::native_v1::execution;
+void check(bool value) {
+  if(!value) {
+    std::cerr << "native lifecycle gate contract failed\n";
+    std::abort();
+  }
+}
+struct ReceiptSocket {
+  int fd = -1;
+  GateTicketNumber ticket;
+  ReceiptSocket() = default;
+  ReceiptSocket(ReceiptSocket const&) = delete;
+  ReceiptSocket(ReceiptSocket&& other) noexcept : fd(std::exchange(other.fd, -1)), ticket(other.ticket) {}
+  ~ReceiptSocket() {
+    if(fd >= 0) ::close(fd);
+  }
+  void drop() noexcept {
+    if(fd >= 0) ::close(std::exchange(fd, -1));
+  }
+  bool ready(int ms) const {
+    pollfd p{fd, POLLIN, 0};
+    return ::poll(&p, 1, ms) == 1;
+  }
+  GateCode receive() const {
+    check(ready(2000));
+    unsigned char byte = 255;
+    check(::recv(fd, &byte, 1, 0) == 1);
+    return static_cast<GateCode>(byte);
+  }
+};
+ReceiptSocket request(GateLane& lane, GateMode mode) {
+  int pair[2];
+  check(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+  auto offered = lane.submit(mode, pair[1]);
+  ::close(pair[1]);
+  check(offered.code == GateCode::ok && offered.ticket.value > 0);
+  ReceiptSocket result;
+  result.fd = pair[0];
+  result.ticket = offered.ticket;
+  return result;
+}
+int main() {
+  GateLane bad(0);
+  check(bad.status() == GateCode::invalid);
+  GateLane lane(8);
+  check(lane.status() == GateCode::ok);
+  auto one = request(lane, GateMode::shared);
+  check(one.receive() == GateCode::ok);
+  auto writer = request(lane, GateMode::exclusive);
+  auto two = request(lane, GateMode::shared);
+  auto queued = lane.snapshot();
+  check(queued.code == GateCode::ok && queued.readers == 1 && queued.waiting_readers == 1 && queued.waiting_writers == 1);
+  check(!writer.ready(0) && !two.ready(0));
+  check(lane.close() == GateCode::busy);
+  check(lane.release(one.ticket) == GateCode::ok);
+  check(writer.receive() == GateCode::ok && !two.ready(0));
+  check(lane.snapshot().writer);
+  check(lane.release(writer.ticket) == GateCode::ok);
+  check(two.receive() == GateCode::ok);
+  check(lane.release(two.ticket) == GateCode::ok);
+  check(lane.release(two.ticket) == GateCode::wrong_ticket);
+  auto held = request(lane, GateMode::exclusive);
+  check(held.receive() == GateCode::ok);
+  auto lost = request(lane, GateMode::shared);
+  check(lane.snapshot().waiting_readers == 1);
+  lost.drop();
+  check(lane.release(held.ticket) == GateCode::ok);
+  auto clean = lane.snapshot();
+  check(clean.readers == 0 && !clean.writer && clean.lost_receivers == 1);
+  auto another = request(lane, GateMode::exclusive);
+  check(another.receive() == GateCode::ok);
+  auto abandoned = request(lane, GateMode::shared);
+  check(lane.abandon(abandoned.ticket) == GateCode::ok);
+  check(lane.snapshot().waiting_readers == 0);
+  check(lane.release(another.ticket) == GateCode::ok);
+  std::vector<std::thread> readers;
+  for(int i = 0; i < 4; ++i)
+    readers.emplace_back([&] {
+      for(int n = 0; n < 100; ++n) {
+        auto r = request(lane, GateMode::shared);
+        check(r.receive() == GateCode::ok);
+        check(lane.release(r.ticket) == GateCode::ok);
+      }
+    });
+  for(auto& reader : readers) reader.join();
+  check(lane.snapshot().readers == 0);
+  check(lane.close() == GateCode::ok);
+  check(lane.snapshot().code == GateCode::closed);
+  GateLane tiny(1);
+  auto only = request(tiny, GateMode::shared);
+  check(only.receive() == GateCode::ok);
+  int pair[2];
+  check(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+  check(tiny.submit(GateMode::exclusive, pair[1]).code == GateCode::full);
+  ::close(pair[0]);
+  ::close(pair[1]);
+  check(tiny.release(only.ticket) == GateCode::ok);
+  check(tiny.close() == GateCode::ok);
+  std::cout << "FF native lifecycle: writer preference, exact receipts, lost receiver and close passed\n";
+}

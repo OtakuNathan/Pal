@@ -5,6 +5,16 @@ import asyncio
 import threading
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from typing import AsyncContextManager, ContextManager, Protocol
+
+
+class LifecycleGatePort(Protocol):
+    def read(self) -> ContextManager[None]: ...
+    def write(self) -> ContextManager[None]: ...
+    def read_async(self) -> AsyncContextManager[None]: ...
+    def write_async(self) -> AsyncContextManager[None]: ...
+    def close(self) -> None: ...
+
 
 class WriterPreferredRWGate:
     """One process-wide lifecycle fence shared by sync and async tool calls."""
@@ -16,6 +26,10 @@ class WriterPreferredRWGate:
         self._waiting_writers = 0
         self._async_reader: ContextVar[asyncio.Task | None] = ContextVar("lifecycle_reader", default=None)
         self._async_writer: ContextVar[asyncio.Task | None] = ContextVar("lifecycle_writer", default=None)
+
+    def close(self) -> None:
+        # The legacy gate owns no worker or native transport to join.
+        pass
 
     @contextmanager
     def read(self):

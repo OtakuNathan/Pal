@@ -52,6 +52,13 @@ Notes:
   maps remain for discovery; callback admission and validation still use
   the existing contracts and lifecycle fence. Mount/unmount and private
   scoped generation construction preserve the selected backend.
+- native bootstrap can explicitly select `PAL_NATIVE_EXECUTION_GATE_PILOT=1`
+  for both the native route index and FF-owned lifecycle fence. Its
+  owner-local queues, writer preference and one-use tickets replace the
+  Python condition and acquisition thread-pool waits. Python compatibility
+  callers still own callback validation, binding revocation and actual
+  worker drain. The same admitted host gate survives extension adoption
+  and is explicitly closed at host shutdown.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation
   cannot release the fence early, and cancelled queued handlers do not start

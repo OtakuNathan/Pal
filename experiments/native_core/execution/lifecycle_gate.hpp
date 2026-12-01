@@ -1,0 +1,174 @@
+#pragma once
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <memory>
+#include <algorithm>
+#define SM_DEF "lifecycle_gate_phase.inc"
+#include "jacquard/machine.hpp"
+#define SM_DEF "lifecycle_ticket_phase.inc"
+#include "jacquard/machine.hpp"
+
+namespace pal::native_v1::execution {
+enum class GateMode : int { shared = 1, exclusive = 2 };
+enum class GateCode : int { ok = 0, invalid = 1, full = 2, closed = 3, wrong_ticket = 4, unavailable = 5, wrong_phase = 6, io_error = 7, busy = 8 };
+struct GateTicketNumber {
+  std::uint64_t value = 0;
+};
+struct GateSubmission {
+  GateCode code;
+  GateTicketNumber ticket;
+};
+struct GateSnapshot {
+  GateCode code = GateCode::ok;
+  std::size_t readers = 0;
+  bool writer = false;
+  std::size_t waiting_readers = 0, waiting_writers = 0;
+  std::uint64_t lost_receivers = 0;
+};
+struct GateMachine final : jacquard::ExecutionGatePhase::Machine<GateMachine> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, GateMachine&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+struct TicketMachine final : jacquard::ExecutionGateTicket::Machine<TicketMachine> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, TicketMachine&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(GateMachine::validate_rulebook());
+static_assert(TicketMachine::validate_rulebook());
+
+// Only a non-waiting transport receipt is permitted; never a user handler.
+// A failed delivery means no caller can hold the granted lease.
+class GrantNotice {
+public:
+  virtual ~GrantNotice() = default;
+  [[nodiscard]] virtual bool deliver(GateCode) noexcept = 0;
+};
+
+// All mutating calls run on one FF owner. Queue/occupancy state is not
+// shared with producers. The release path pumps the waiting writers first.
+class GateAuthority final {
+  struct Entry {
+    GateMode mode;
+    TicketMachine phase;
+    std::unique_ptr<GrantNotice> notice;
+  };
+  GateMachine phase_;
+  std::map<std::uint64_t, Entry> tickets_;
+  std::deque<std::uint64_t> readers_waiting_, writers_waiting_;
+  std::size_t readers_ = 0;
+  std::uint64_t writer_ = 0, lost_ = 0;
+  [[nodiscard]] GateCode release_one(std::uint64_t id) noexcept {
+    auto it = tickets_.find(id);
+    if(it == tickets_.end()) return GateCode::wrong_ticket;
+    auto& entry = it->second;
+    if(entry.phase.state() != TicketMachine::State::Granted) return GateCode::wrong_phase;
+    if(entry.mode == GateMode::shared) {
+      if(!readers_ || phase_.state() != GateMachine::State::Shared) return GateCode::wrong_phase;
+      auto accepted = readers_ == 1 ? phase_.dispatch<GateMachine::Event::LastReader>() : phase_.dispatch<GateMachine::Event::ReleaseReader>();
+      if(!accepted) return GateCode::wrong_phase;
+      --readers_;
+    } else {
+      if(writer_ != id || phase_.state() != GateMachine::State::Exclusive) return GateCode::wrong_phase;
+      if(!phase_.dispatch<GateMachine::Event::ReleaseWriter>()) return GateCode::wrong_phase;
+      writer_ = 0;
+    }
+    if(!entry.phase.dispatch<TicketMachine::Event::Release>()) return GateCode::wrong_phase;
+    tickets_.erase(it);
+    return GateCode::ok;
+  }
+  [[nodiscard]] GateCode grant(std::uint64_t id) noexcept {
+    auto it = tickets_.find(id);
+    if(it == tickets_.end() || it->second.phase.state() != TicketMachine::State::Queued) return GateCode::wrong_phase;
+    auto& entry = it->second;
+    if(entry.mode == GateMode::shared) {
+      bool accepted =
+          phase_.state() == GateMachine::State::Idle ? phase_.dispatch<GateMachine::Event::FirstReader>() : phase_.dispatch<GateMachine::Event::MoreReader>();
+      if(!accepted) return GateCode::wrong_phase;
+      ++readers_;
+    } else {
+      if(!phase_.dispatch<GateMachine::Event::Writer>()) return GateCode::wrong_phase;
+      writer_ = id;
+    }
+    if(!entry.phase.dispatch<TicketMachine::Event::Grant>()) return GateCode::wrong_phase;
+    auto notice = std::move(entry.notice);
+    if(notice->deliver(GateCode::ok)) return GateCode::ok;
+    ++lost_;
+    return release_one(id);
+  }
+  [[nodiscard]] GateCode pump() noexcept {
+    while(phase_.state() != GateMachine::State::Exclusive) {
+      if(!writers_waiting_.empty()) {
+        if(phase_.state() != GateMachine::State::Idle) return GateCode::ok;
+        auto id = writers_waiting_.front();
+        writers_waiting_.pop_front();
+        auto result = grant(id);
+        if(result != GateCode::ok) return result;
+      } else if(!readers_waiting_.empty()) {
+        auto id = readers_waiting_.front();
+        readers_waiting_.pop_front();
+        auto result = grant(id);
+        if(result != GateCode::ok) return result;
+      } else break;
+    }
+    return GateCode::ok;
+  }
+
+public:
+  GateAuthority() = default;
+  GateAuthority(GateAuthority const&) = delete;
+  GateAuthority& operator=(GateAuthority const&) = delete;
+  [[nodiscard]] std::size_t size() const noexcept { return tickets_.size(); }
+  [[nodiscard]] GateSnapshot snapshot() const noexcept {
+    return {GateCode::ok, readers_, bool(writer_), readers_waiting_.size(), writers_waiting_.size(), lost_};
+  }
+  [[nodiscard]] GateCode request(GateTicketNumber ticket, GateMode mode, std::unique_ptr<GrantNotice> notice) {
+    if(!notice) return GateCode::invalid;
+    if(!ticket.value || (mode != GateMode::shared && mode != GateMode::exclusive) || tickets_.contains(ticket.value)) {
+      if(!notice->deliver(GateCode::invalid)) ++lost_;
+      return GateCode::invalid;
+    }
+    tickets_.try_emplace(ticket.value, Entry{mode, {}, std::move(notice)});
+    (mode == GateMode::exclusive ? writers_waiting_ : readers_waiting_).push_back(ticket.value);
+    return pump();
+  }
+  [[nodiscard]] GateCode release(GateTicketNumber ticket) noexcept {
+    auto result = release_one(ticket.value);
+    return result == GateCode::ok ? pump() : result;
+  }
+  // Exceptional receipt-channel failure: a caller that has not entered
+  // its body may explicitly relinquish either a queued or granted lease.
+  [[nodiscard]] GateCode abandon(GateTicketNumber ticket) noexcept {
+    auto it = tickets_.find(ticket.value);
+    if(it == tickets_.end()) return GateCode::wrong_ticket;
+    if(it->second.phase.state() == TicketMachine::State::Granted) return release(ticket);
+    if(it->second.phase.state() != TicketMachine::State::Queued) return GateCode::wrong_phase;
+    auto& queue = it->second.mode == GateMode::shared ? readers_waiting_ : writers_waiting_;
+    auto found = std::find(queue.begin(), queue.end(), ticket.value);
+    if(found == queue.end()) return GateCode::wrong_phase;
+    if(!it->second.phase.dispatch<TicketMachine::Event::Refuse>()) return GateCode::wrong_phase;
+    queue.erase(found);
+    // The caller explicitly relinquished the receipt; no grant is issued.
+    tickets_.erase(it);
+    return pump();
+  }
+  // Called only after FF closes its ingress and drains accepted commands.
+  // Refuse queued leases; report, rather than pretend, any live grant.
+  [[nodiscard]] GateCode shutdown() noexcept {
+    for(auto it = tickets_.begin(); it != tickets_.end();) {
+      if(it->second.phase.state() == TicketMachine::State::Queued) {
+        if(!it->second.phase.dispatch<TicketMachine::Event::Refuse>()) return GateCode::wrong_phase;
+        if(!it->second.notice->deliver(GateCode::closed)) ++lost_;
+        it = tickets_.erase(it);
+      } else ++it;
+    }
+    readers_waiting_.clear();
+    writers_waiting_.clear();
+    return tickets_.empty() ? GateCode::ok : GateCode::busy;
+  }
+};
+}

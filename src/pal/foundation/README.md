@@ -14,7 +14,9 @@ Does not own:
 - tasking rules
 
 Exposes:
-- `WriterPreferredRWGate` (generic cancellation-safe lifecycle admission)
+- `LifecycleGatePort` (generic synchronous/asynchronous lifecycle admission)
+- `WriterPreferredRWGate` (portable cancellation-safe implementation)
+- `native_lifecycle_gate.NativeLifecycleGate` (typed native FF gate adapter)
 - `EventEnvelope`
 - `PalV2Database`
 - `sqlite_database.OwnedSqliteDatabase`
@@ -84,3 +86,11 @@ pending acquisition before releasing it, including repeated cancellation.
 An exclusive async owner can nest notifications under its writer. Upgrading an
 admitted shared call to exclusive access is rejected; callers must declare their
 exclusive or owner-managed admission at the outer boundary.
+
+The native lifecycle adapter implements the same fence contract when
+explicitly chosen at host bootstrap. The native owner holds occupancy,
+writer preference and exact ticket release; a receipt socket carries one
+typed grant or refusal. Async acquisition awaits the socket rather than
+a blocked Python thread-pool worker. Python retains task-local reentry and
+actual worker-join obligations. A busy native gate refuses to close;
+it does not discard active leases. The native lane is joined at host stop.

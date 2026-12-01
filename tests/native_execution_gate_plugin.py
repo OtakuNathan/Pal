@@ -1,0 +1,42 @@
+"""Select the native gate/dispatch for existing Execution conformance runtimes."""
+from __future__ import annotations
+
+from importlib import import_module
+import os
+from pathlib import Path
+import sys
+
+import pytest
+
+
+def pytest_configure(config):
+    path = os.environ.get("PAL_NATIVE_LIVE_DIR")
+    if not path:
+        raise RuntimeError("native gate conformance requires PAL_NATIVE_LIVE_DIR")
+    sys.path.insert(0, str(Path(path).resolve()))
+
+
+@pytest.fixture(autouse=True)
+def native_gate_runtime_selection(monkeypatch):
+    native = import_module("_pal_native_resident")
+    from pal.execution.runtime import ExecutionRuntime
+    from pal.execution.native_dispatch import native_dispatch_factory
+    from pal.foundation.lifecycle_gate import WriterPreferredRWGate
+    from pal.foundation.native_lifecycle_gate import native_lifecycle_gate
+
+    original = ExecutionRuntime.__post_init__
+    dispatch = native_dispatch_factory(native)
+    owned = []
+
+    def initialize(runtime):
+        if isinstance(runtime.lifecycle_gate, WriterPreferredRWGate):
+            runtime.lifecycle_gate = native_lifecycle_gate(native, capacity=64)
+            owned.append(runtime.lifecycle_gate)
+        if runtime.dispatch_factory is None:
+            runtime.dispatch_factory = dispatch
+        original(runtime)
+
+    monkeypatch.setattr(ExecutionRuntime, "__post_init__", initialize)
+    yield
+    for gate in reversed(owned):
+        gate.close()

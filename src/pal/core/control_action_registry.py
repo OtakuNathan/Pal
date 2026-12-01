@@ -8,7 +8,7 @@ from typing import Any
 
 from pal.control.contracts import ControlAction
 from pal.execution.tool_facade import LifecycleAccess
-from pal.foundation.lifecycle_gate import WriterPreferredRWGate
+from pal.foundation.lifecycle_gate import LifecycleGatePort
 
 ControlActionHandler = Callable[[ControlAction], Awaitable[None]]
 ControlObserver = Callable[[dict[str, Any]], Awaitable[None]]
@@ -23,7 +23,7 @@ class ControlActionSpec:
 
 @dataclass
 class ControlActionHandlerRegistry:
-    lifecycle_gate: WriterPreferredRWGate
+    lifecycle_gate: LifecycleGatePort
     handlers: dict[str, tuple[str, ControlActionSpec]] = field(default_factory=dict)
     status_providers: dict[str, Callable[[], str]] = field(default_factory=dict)
     observers: dict[str, dict[str, ControlObserver]] = field(default_factory=dict)

@@ -139,12 +139,8 @@ def test_unload_waits_for_started_local_call(local_calls, mode):
 def test_queued_local_call_cannot_enter_a_replacement(local_calls, mode, monkeypatch):
     core, host, state, ledger = local_calls
     gate = core.context.execution_runtime.lifecycle_gate
-    attempted = threading.Event()
-    acquire = gate._acquire_read
-    def read():
-        attempted.set()
-        acquire()
-    monkeypatch.setattr(gate, "_acquire_read", read)
+    from tests.lifecycle_gate_observer import observe_queued_readers
+    wait_for_reader = observe_queued_readers(gate, monkeypatch)
 
     async def run():
         service = CoreConfigurationService(host.runtime_root, gate, core.context.configuration_operations)
@@ -152,7 +148,7 @@ def test_queued_local_call_cannot_enter_a_replacement(local_calls, mode, monkeyp
         try:
             async with gate.write_async():
                 call = asyncio.create_task(invoke(core, service, mode))
-                assert await asyncio.to_thread(attempted.wait, 2)
+                await wait_for_reader(1)
                 assert host.detach("local_calls")["status"] == "ok"
                 assert host.attach("local_calls")["status"] == "ok"
             result, = await asyncio.wait_for(asyncio.gather(call, return_exceptions=True), 2)

@@ -17,10 +17,12 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
 
 
-@pytest.mark.parametrize("history_mode,execution_pilot", [
-    ("legacy", False), ("cut", False), ("payload", False), ("legacy", True), ("payload", True),
+@pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot", [
+    ("legacy", False, False), ("cut", False, False), ("payload", False, False),
+    ("legacy", True, False), ("payload", True, False),
+    ("legacy", True, True), ("payload", True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -33,7 +35,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     monkeypatch.setenv("PAL_NATIVE_HISTORY_PAYLOAD_PILOT", "1" if history_payload else "0")
     if execution_pilot and not getattr(native_module, "EXECUTION_ROUTES_ENABLED", False):
         pytest.skip("dispatch-enabled native extension required")
-    monkeypatch.setenv("PAL_NATIVE_EXECUTION_PILOT", "1" if execution_pilot else "0")
+    monkeypatch.setenv("PAL_NATIVE_EXECUTION_PILOT", "1" if execution_pilot and not gate_pilot else "0")
+    if gate_pilot and not getattr(native_module, "EXECUTION_GATE_ENABLED", False):
+        pytest.skip("gate-enabled native extension required")
+    monkeypatch.setenv("PAL_NATIVE_EXECUTION_GATE_PILOT", "1" if gate_pilot else "0")
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -87,6 +92,9 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         assert isinstance(handle.memory_service.l1_store.turns._records, NativeTurnTable) is history_payload
         from pal.execution.native_dispatch import NativeDispatch
         assert isinstance(handle.core.context.execution_runtime.registry_generation.dispatch, NativeDispatch) is execution_pilot
+        from pal.foundation.native_lifecycle_gate import NativeLifecycleGate, NativeGateError, GateCode
+        lifecycle_gate = handle.core.context.execution_runtime.lifecycle_gate
+        assert isinstance(lifecycle_gate, NativeLifecycleGate) is gate_pilot
         endpoint = _MemoryEndpoint(endpoint=EndpointConfig(endpoint_id="memory_native_http",
                                    channel_kind="memory", binding_key="memory://native-http"))
         handle.channel_runtime.register_endpoint(endpoint)
@@ -117,6 +125,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                 pass
         assert app.last_checkpoint_status == "l1_saved"
         assert bool(handle.memory_service.history_root.all_turns())
+        if gate_pilot:
+            with pytest.raises(NativeGateError) as closed:
+                lifecycle_gate.snapshot()
+            assert closed.value.code is GateCode.CLOSED
 
     try:
         asyncio.run(run())

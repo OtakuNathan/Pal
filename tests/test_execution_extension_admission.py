@@ -266,16 +266,10 @@ def test_failed_restore_staging_keeps_extension_live(execution, monkeypatch):
 def test_queued_original_and_candidate_entries_do_not_escape_swap(execution, monkeypatch, rollback):
     state = execution
     gate = state.slot.lifecycle_gate
-    acquire_read = gate._acquire_read
-    queued = threading.Event()
+    from tests.lifecycle_gate_observer import observe_queued_readers
+    wait_for_reader = observe_queued_readers(gate, monkeypatch)
     extension = ProbeExtension()
     tasks = []
-
-    def observe_read():
-        queued.set()
-        acquire_read()
-
-    monkeypatch.setattr(gate, "_acquire_read", observe_read)
 
     def activate():
         candidate = extension.candidate
@@ -291,14 +285,13 @@ def test_queued_original_and_candidate_entries_do_not_escape_swap(execution, mon
         with gate.write():
             tasks.append(asyncio.create_task(state.original.invoke_direct_tool_async(
                 new_tool_call(name="probe_execution", args={}), generation=original_generation)))
-            assert await asyncio.to_thread(queued.wait, 2)
-            queued.clear()
+            await wait_for_reader(1)
             if rollback:
                 with pytest.raises(RuntimeError, match="activation failed"):
                     state.slot.install(extension, state.context, state.owner)
             else:
                 state.slot.install(extension, state.context, state.owner)
-            assert await asyncio.to_thread(queued.wait, 2)
+            await wait_for_reader(2)
             if not rollback:
                 state.slot.uninstall(state.context, state.owner)
         for result in await asyncio.gather(*tasks):

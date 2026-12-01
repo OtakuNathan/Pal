@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from pal.control.configuration_contracts import ConfigurationOperations
-from pal.foundation.lifecycle_gate import WriterPreferredRWGate
+from pal.foundation.lifecycle_gate import LifecycleGatePort
 from pal.foundation.workers import join_owned_task
 
 from pal.foundation.sidecar import (
@@ -23,7 +23,7 @@ def configuration_endpoint(runtime_root: Path) -> SidecarEndpoint:
 @dataclass
 class CoreConfigurationService:
     runtime_root: Path
-    lifecycle_gate: WriterPreferredRWGate
+    lifecycle_gate: LifecycleGatePort
     operations: ConfigurationOperations = field(default_factory=dict)
     _server: Any = field(default=None, init=False, repr=False)
     _clients: dict[asyncio.Task, asyncio.StreamWriter] = field(default_factory=dict, init=False, repr=False)

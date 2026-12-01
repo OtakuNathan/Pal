@@ -210,17 +210,13 @@ def test_entry_withdraws_before_writer_wait_and_admitted_call_finishes(live_plug
 def test_queued_binding_fences_mount_incarnation(live_plugin, monkeypatch, change):
     core, host, provider, services, events = live_plugin
     runtime = core.context.execution_runtime
-    entered = threading.Event()
-    acquire = runtime.lifecycle_gate._acquire_read
-    def observed_acquire():
-        entered.set()
-        return acquire()
-    monkeypatch.setattr(runtime.lifecycle_gate, '_acquire_read', observed_acquire)
+    from tests.lifecycle_gate_observer import observe_queued_readers
+    wait_for_reader = observe_queued_readers(runtime.lifecycle_gate, monkeypatch)
     handle = host.generations['demo'].handle
     async def scenario():
         with runtime.lifecycle_gate.write():
             waiting = asyncio.create_task(runtime.execute_tool_async(new_tool_call(name='demo_read', args={})))
-            assert await asyncio.to_thread(entered.wait, 2)
+            await wait_for_reader(1)
             if change == 'unrelated':
                 mount_test_capability(runtime, alias='other', canonical_path='op_test_other',
                     InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=DIRECT_NONE)

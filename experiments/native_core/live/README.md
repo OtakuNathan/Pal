@@ -50,8 +50,12 @@ or payload feature refuses explicitly. See the
 The immutable native Execution route table is included in every rebuilt
 native extension. `PAL_NATIVE_EXECUTION_PILOT=1` selects this route index
 at native bootstrap, independently of the history and HTTP pilots.
-The declared capability is `EXECUTION_ROUTES_ENABLED=1`; see
-[Execution routing](../execution/README.md).
+The declared capability is `EXECUTION_ROUTES_ENABLED=1`.
+`PAL_NATIVE_EXECUTION_GATE_PILOT=1` additionally selects the separate
+host-lifetime FF/libuv lifecycle gate and requires
+`EXECUTION_GATE_ENABLED=1`. It uses typed Portal ticket receipts, a
+native owner lane and no Python acquisition pool worker.
+See [Execution routing and lifecycle](../execution/README.md).
 
 Install the resulting platform-specific wheel into an isolated interpreter for
 verification. Plain `pal run --runtime-root <private-root>` selects native

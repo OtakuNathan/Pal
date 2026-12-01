@@ -96,6 +96,7 @@ class StubRuntimeHandle:
             elif callable(shutdown_sync):
                 shutdown_sync()
                 handle.shutdown_sync = None
+        self.core.context.execution_runtime.lifecycle_gate.close()
         self.database.close()
 
 
@@ -125,13 +126,22 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    native_execution_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_PILOT") == "1"
+    native_gate_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_GATE_PILOT") == "1"
+    native_execution_requested = native_core and (native_gate_requested or os.environ.get("PAL_NATIVE_EXECUTION_PILOT") == "1")
     dispatch_factory = None
     if native_execution_requested:
         from pal.core.native_backend import load_native_extension
         from pal.execution.native_dispatch import native_dispatch_factory
         dispatch_factory = native_dispatch_factory(load_native_extension())
-    context = MainContext(execution_runtime=build_execution_runtime(dispatch_factory=dispatch_factory))
+    if native_gate_requested:
+        from pal.core.native_backend import load_native_extension
+        from pal.foundation.native_lifecycle_gate import native_lifecycle_gate
+        execution_runtime = build_execution_runtime(
+            dispatch_factory=dispatch_factory, lifecycle_gate=native_lifecycle_gate(load_native_extension()),
+        )
+    else:
+        execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory)
+    context = MainContext(execution_runtime=execution_runtime)
     native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
     native_ws_requested = native_core and os.environ.get("PAL_NATIVE_WS_PILOT") == "1"
     native_payload_requested = native_core and os.environ.get("PAL_NATIVE_HISTORY_PAYLOAD_PILOT") == "1"

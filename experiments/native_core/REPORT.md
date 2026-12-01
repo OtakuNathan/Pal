@@ -1417,3 +1417,62 @@ not Python-crossing, handler, sidecar latency, PSS or I-cache evidence.
 The route index is opt-in pending further native consumer/lifecycle
 work. No installed resident, runtime data, sidecar transport or actual
 tool permissions changed.
+
+### Native Execution lifecycle admission
+
+The optional native host gate replaces the Python condition and
+thread-pool acquisition waiters with one FF/libuv owner. Its only mutable
+business authority is owner-local: occupancy, a writer-preferred queue,
+and one-use tickets. Producer credit and closing bits protect the bounded
+FF transport, with distinct completion capacity so a full request
+queue does not prevent its owner from releasing. The Portal adapter sends
+an exact typed grant over a receipt socket; it never runs Python on the
+native owner. Undeliverable grants are reclaimed and a live gate refuses
+to close. Async task reentry and cancellation/drain behavior are
+preserved. Actual Python handler workers still join before lease release.
+The gate is a separate native thread while synchronous Python callers
+can block the Python event loop. Registry pointer publication and binding
+revocation remain one existing Python transaction; migrate them together
+rather than adding a separate crossing for each binding liveness read.
+
+Select with PAL_NATIVE_EXECUTION_GATE_PILOT=1 (also selects the immutable
+native route index) and EXECUTION_GATE_ENABLED=1. Shutdown explicitly
+joins the host gate after module shutdown. Adoption of a replacement
+Execution implementation keeps the same host gate. The portable default
+is unchanged; no live resident or sidecar was restarted or modified.
+
+Jacquard generation matched the exact emitted ExecutionGatePhase and
+ExecutionGateTicket relations. Actual TLC completed successfully:
+occupancy topology 17 generated / 7 distinct states; bounded occupancy
+safety 107 / 42; one-use ticket topology and safety each 4 / 4.
+Mutants with the wrong writer phase, queued release, released ticket
+regrant and reader bypass each violated the intended safety invariant.
+The occupancy model bounds active readers and pending writers at two;
+it does not establish arbitrary runtime guards, FF transport delivery,
+OS I/O or actual worker completion.
+
+The exception-disabled native driver passed in Release and optimized
+UBSan, including four concurrent producers, writer choice, lost receipt,
+duplicate release, abandonment, capacity-one completion and busy close.
+Native-selected existing Execution tests: 192 passed. Legacy: 184 passed,
+8 native-only skipped. Actual private native binding/runtime suite:
+45 passed. Minimal extension without HTTP or IR: 20 gate/route tests
+passed. A full HTTP/IR-enabled wheel was built and relocated (RUNPATH
+$ORIGIN); 28 gate, route and runtime/bootstrap tests passed against that
+extension. Contract mypy passed 89 files, architecture checks 21, and
+root formal inventory checks passed. The full project batches and full
+project TLC suite were not run. STL, FF and Python allocation exhaustion
+and exception-disabled compilation of the entire extension remain debt.
+
+Uncontended empty acquire+release, measured on the Ryzen 7640HS, Python
+3.13 and Release native extension. Each backend/mode ran in a distinct
+process, 500 warmup iterations plus five trials of 5,000 operations;
+median wall time per acquire+release: Python sync 1.00 us, native sync
+21.14 us, Python async 29.08 us, native async 25.03 us. The synchronous
+compatibility path now crosses to another owner and pays for its receipt
+and FF round trip; it is not a speedup. Async avoids a blocking pool
+waiter and was about 14% lower latency on this empty workload. These
+figures are not representative of tool execution latency or saturated
+admission, resident PSS, CPU use or I-cache footprint. The main purpose
+of this slice is ownership and lifecycle safety, with nonblocking
+admission under contention.
