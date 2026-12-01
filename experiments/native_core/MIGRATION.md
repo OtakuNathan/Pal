@@ -51,14 +51,16 @@ the actual Completion and Anthropic JSON/SSE decoders, including malformed
 wire values. Anthropic block transitions have generated topology and guarded
 TLC checks. The Responses and Gemini JSON/SSE decoders now use typed outcomes and
 generated item/block/step transitions with guarded TLC checks as well.
-All four decoder bodies run in an actual exception-disabled test executable;
-the shared receive callback no longer uses exception recovery. Shape encoders
-still use a temporary exception compatibility boundary, and
-regular shared IR/model modules retain one consistent JSON compilation
-mode. Allocation failure, direct native JSON/string producer admission,
-generic transport and other existing native code still need a
-bounded-allocation and exception-disabled dependency/build audit. Do not enable `JSON_NOEXCEPTION` merely to replace invalid-input
-exceptions with process aborts.
+All four complete model shape images, shared IR, registry and standalone
+model host now build in a separate consistent exception-disabled ABI mode
+(`PAL_NATIVE_MODEL_NOEXCEPT`, strict Portal closure checks and optional Lease
+checking). Request encoding and wire storage refusal return typed outcomes;
+wire JSON validates UTF-8, finite values and bounded depth before serializing.
+The normal Python-linked resident still uses the exception-enabled ABI mode,
+and allocation exhaustion, the remaining Python bridge, generic transport
+bridges and other native owners still need a bounded-allocation and
+exception-disabled dependency/build audit. Do not enable `JSON_NOEXCEPTION`
+merely to replace invalid-input exceptions with process aborts.
 
 The generated `ResidentPhase`, `WebSocketPhase`, `HistoryCutTxn` and
 `CompactRunPhase`, `TurnPublication`, `HistoryRoundPhase`,
@@ -225,8 +227,8 @@ The integration order and gates are:
    The registry and individual generation state now use scoped Lease owners,
    typed admission and loader outcomes, and generated/verified Jacquard
    lifecycles. A dedicated no-exception host and test image exercise actual
-   replacement, retirement and unload; production converter exception paths
-   remain explicit debt. The live host uses owned IO ports (ABI 8),
+   replacement, retirement and unload; the actual four shape images and
+   standalone host also have a verified exception-disabled build mode. The live host uses owned IO ports (ABI 8),
    a Lease-owned stream index, typed admission and lower join receipts.
    Generate stages the request; the first pull can submit only after the
    compatibility cancellation capability has been bound. A cancel before

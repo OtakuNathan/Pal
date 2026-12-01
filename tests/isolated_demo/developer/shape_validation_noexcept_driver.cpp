@@ -5,6 +5,7 @@
 #include "anthropic_decoder.hpp"
 #include "responses_decoder.hpp"
 #include "gemini_decoder.hpp"
+#include "frozen_projection.hpp"
 #include <type_traits>
 #include <cstdlib>
 namespace m = pal::native_v1::model;
@@ -303,6 +304,38 @@ int main() {
                     R"({"status":"completed","steps":[{"type":"function_call","id":"c","name":"f","arguments":[]} ]})",
                     R"({"status":"completed","steps":[{"type":"thought","summary":[{"type":"text","text":null}]}]})"})
       check(protocol(s::GeminiDecoder::decode(config2, parse(bad), "assistant")));
+  }
+  {
+    for(auto invalid : {std::string("\xc0\x80", 2), std::string("\xed\xa0\x80", 3), std::string("\xf4\x90\x80\x80", 4), std::string("\xe2\x82", 2)}) {
+      check(!s::valid_utf8(invalid));
+      check(std::holds_alternative<m::Failure>(s::dump_wire(ir::Json(invalid))));
+      auto object = ir::Json::object();
+      object[invalid] = 1;
+      check(std::holds_alternative<m::Failure>(s::dump_wire(object)));
+    }
+    auto valid = s::dump_wire(ir::Json{{"中文", "🐔\n"}});
+    check(std::holds_alternative<std::string>(valid) && parse(std::get<0>(valid)) == ir::Json({{"中文", "🐔\n"}}));
+    check(std::holds_alternative<m::Failure>(s::dump_wire(ir::Json(std::numeric_limits<double>::quiet_NaN()))));
+    check(std::holds_alternative<m::Failure>(s::dump_wire(ir::Json::binary({1, 2}))));
+    ir::Json deep = 0;
+    for(unsigned i = 0; i < 130; ++i) deep = ir::Json::array({std::move(deep)});
+    auto limit = s::dump_wire(deep);
+    check(std::get<m::Failure>(limit).ir_error == ir::ErrorKind::limit);
+    struct RefusingStorage final : m::WireStorage {
+      unsigned calls = 0;
+      http::UploadChunk seal(std::string) override {
+        ++calls;
+        return {};
+      }
+    } storage;
+    s::WireArray candidate;
+    candidate.tail.push_back({{"role", "user"}, {"content", "ok"}});
+    auto failure = candidate.freeze(storage);
+    check(failure && failure->kind == m::FailureKind::unavailable && candidate.frozen.empty() && candidate.frozen_items == 0);
+    s::WireWriter writer(storage);
+    writer.root(ir::Json{{"field", "ok"}}, {});
+    auto refusal = std::move(writer).finish();
+    check(std::get<m::Failure>(refusal).kind == m::FailureKind::unavailable && storage.calls == 2);
   }
   auto absent = s::validate_basic(config, {});
   check(absent && absent->kind == m::FailureKind::invalid_request && absent->ir_error == ir::ErrorKind::schema);

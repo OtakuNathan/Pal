@@ -25,6 +25,16 @@ struct SemanticFeatures {
 inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir::MessageBatch const& messages, SemanticFeatures features) {
   if(!messages) return invalid_shape_request("missing message batch");
   for(auto const& m : *messages) {
+    switch(m.role) {
+    case ir::Role::system:
+    case ir::Role::developer:
+    case ir::Role::user:
+    case ir::Role::assistant:
+    case ir::Role::tool:
+      break;
+    default:
+      return invalid_shape_request("invalid message role");
+    }
     if((m.role == ir::Role::tool && !features.tools) || m.state != ir::State::complete || m.instruction_scope != ir::Scope::persistent)
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter message feature not yet implemented");
     // Committed item evidence is local metadata, not wire authority.

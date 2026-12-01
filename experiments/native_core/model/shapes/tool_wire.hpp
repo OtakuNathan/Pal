@@ -2,24 +2,24 @@
 #include "basic_http_backend.hpp"
 
 namespace pal::native_v1::model::shapes {
-inline std::string_view thinking_wire(ir::Thinking value) {
+inline ShapeResult<std::string_view> thinking_wire(ir::Thinking value) {
   switch(value) {
   case ir::Thinking::off:
-    return "off";
+    return std::string_view("off");
   case ir::Thinking::minimal:
-    return "minimal";
+    return std::string_view("minimal");
   case ir::Thinking::low:
-    return "low";
+    return std::string_view("low");
   case ir::Thinking::medium:
-    return "medium";
+    return std::string_view("medium");
   case ir::Thinking::high:
-    return "high";
+    return std::string_view("high");
   case ir::Thinking::xhigh:
-    return "xhigh";
+    return std::string_view("xhigh");
   case ir::Thinking::max:
-    return "max";
+    return std::string_view("max");
   }
-  throw ir::SchemaError("invalid thinking level");
+  return invalid_shape_request("invalid thinking level");
 }
 // This is only used when the original provider argument string is absent;
 // native replay always keeps that original string verbatim.
@@ -46,8 +46,9 @@ inline void write_argument(std::string& out, ir::Json const& value) {
     out.push_back(']');
   } else out += value.dump();
 }
-inline std::string argument_string(ir::Json const& value) {
-  if(!value.is_object()) throw ir::SchemaError("tool arguments must be an object");
+inline ShapeResult<std::string> argument_string(ir::Json const& value) {
+  if(!value.is_object()) return invalid_shape_request("tool arguments must be an object");
+  if(auto error = validate_wire_json(value)) return request_ir_failure(*error);
   std::string out;
   write_argument(out, value);
   return out;

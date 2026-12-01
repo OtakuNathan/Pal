@@ -5,14 +5,16 @@ struct CompletionConverter {
   static constexpr char const* shape = "openai_completion";
   static constexpr SemanticFeatures features{true, true};
 
-  static ir::Json call_wire(ir::ToolCall const& call) {
-    return {{"id", call.call_id}, {"type", "function"}, {"function", {{"name", call.name}, {"arguments", argument_string(call.arguments)}}}};
+  static ShapeResult<ir::Json> call_wire(ir::ToolCall const& call) {
+    auto argument = argument_string(call.arguments);
+    if(auto* error = std::get_if<Failure>(&argument)) return std::move(*error);
+    return ir::Json{{"id", call.call_id}, {"type", "function"}, {"function", {{"name", call.name}, {"arguments", std::move(std::get<0>(argument))}}}};
   }
   struct ProjectionState {
     WireArray messages;
     bool leading = true;
   };
-  static void append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
+  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
     auto& messages = state.messages.tail;
     auto& leading = state.leading;
     for(auto const& m : batch) {
@@ -40,16 +42,18 @@ struct CompletionConverter {
         role = "assistant";
         break;
       default:
-        throw Unsupported("invalid completion role");
+        return unsupported_request("invalid completion role");
       }
       if(role != "system") leading = false;
       if(m.replay) {
         auto const& payload = m.replay->payload;
-        if(!payload.is_object() || payload.size() != 1 || !payload.contains("message")) throw Unsupported("completion replay envelope");
+        if(!payload.is_object() || payload.size() != 1 || !payload.contains("message")) return unsupported_request("completion replay envelope");
         auto const& message = payload.at("message");
         SemanticDraftCore replay(m.message_id);
-        if(auto error = read_completion_message(replay, message)) throw ir::SchemaError(*error);
-        if(!legacy_ir_value(replay.matches_result(m.parts))) throw Unsupported("completion replay semantics");
+        if(auto error = read_completion_message(replay, message)) return request_ir_failure(*error);
+        auto matched = replay.matches_result(m.parts);
+        if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+        if(!std::get<0>(matched)) return unsupported_request("completion replay semantics");
         messages.push_back(message);
         continue;
       }
@@ -57,8 +61,11 @@ struct CompletionConverter {
       for(auto const& p : m.parts) {
         if(auto* text = std::get_if<ir::Text>(&p)) {
           if(!text->text.empty()) blocks.push_back({{"type", "text"}, {"text", text->text}});
-        } else if(auto* call = std::get_if<ir::ToolCall>(&p)) calls.push_back(call_wire(*call));
-        else throw Unsupported("completion part without native replay");
+        } else if(auto* call = std::get_if<ir::ToolCall>(&p)) {
+          auto encoded = call_wire(*call);
+          if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+          calls.push_back(std::move(std::get<0>(encoded)));
+        } else return unsupported_request("completion part without native replay");
       }
       ir::Json content = blocks;
       if(role != "user") {
@@ -87,20 +94,25 @@ struct CompletionConverter {
         messages.push_back(std::move(message));
       }
     }
+    return {};
   }
-  static void freeze_projection(ProjectionState& state, WireStorage& storage) {
+  static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
     auto const& tail = state.messages.tail;
     bool seam = !tail.empty() && (tail.back().at("role") == "user" || tail.back().at("role") == "system");
-    state.messages.freeze(storage, seam, true);
+    return state.messages.freeze(storage, seam, true);
   }
-  static auto projection_splices(ProjectionState const& state) { return std::array{state.messages.splice("messages")}; }
-  static ir::Json projection_payload(EndpointConfig const& config, ir::Request const& r, ProjectionState& state) {
-    if(r.policy.thinking_budget_tokens) throw Unsupported("completion thinking budget");
+  static auto projection_splices(ProjectionState&& state) { return std::array{std::move(state.messages).take_splice("messages")}; }
+  static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& r, ProjectionState& state) {
+    if(r.policy.thinking_budget_tokens) return unsupported_request("completion thinking budget");
     auto& messages = state.messages.tail;
     if(state.messages.empty()) messages.push_back({{"role", "user"}, {"content", "Continue."}});
     ir::Json body = {{"model", config.model_id}, {"messages", std::move(state.messages.tail)}, {"max_tokens", r.policy.max_output_tokens}};
     if(r.policy.temperature) body["temperature"] = *r.policy.temperature;
-    if(r.policy.thinking_level && *r.policy.thinking_level != ir::Thinking::off) body["reasoning_effort"] = thinking_wire(*r.policy.thinking_level);
+    if(r.policy.thinking_level && *r.policy.thinking_level != ir::Thinking::off) {
+      auto effort = thinking_wire(*r.policy.thinking_level);
+      if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
+      body["reasoning_effort"] = std::get<0>(effort);
+    }
     if(!r.tools.empty()) {
       body["tools"] = ir::Json::array();
       for(auto const& tool : r.tools)
@@ -122,12 +134,16 @@ struct CompletionConverter {
     }
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
-  static http::Request encode(EndpointConfig const& config, ir::Request const& r, bool streaming) {
+  static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& r, bool streaming) {
     ProjectionState state;
-    append_projection(config, state, *r.messages);
-    auto body = projection_payload(config, r, state);
+    if(auto error = append_projection(config, state, *r.messages)) return std::move(*error);
+    auto body_result = projection_payload(config, r, state);
+    if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
+    auto body = std::move(std::get<0>(body_result));
     auto request = prepare_http(config, body, streaming);
-    request.body = body.dump();
+    auto encoded = dump_wire(body);
+    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    request.body = std::move(std::get<0>(encoded));
     return request;
   }
   using StreamDecoder = CompletionDecoder;

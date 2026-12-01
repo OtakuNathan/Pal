@@ -46,7 +46,12 @@ public:
   bool quiescent() const noexcept override { return context_->quiescent(); }
 };
 
+// JSON/Portal exception policy is part of the dynamic-image contract.
+#if defined(JSON_NOEXCEPTION)
+inline constexpr std::uint32_t module_abi = 8 | (1u << 16);
+#else
 inline constexpr std::uint32_t module_abi = 8;
+#endif
 struct ModuleV1 {
   std::uint32_t version;
   std::size_t size;

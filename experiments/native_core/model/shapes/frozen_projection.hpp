@@ -1,174 +1,220 @@
 #pragma once
 #include "pal_native/model_types.hpp"
-#include "legacy_ir_adapter.hpp"
 #include "shape_validation.hpp"
+#include "wire_json.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
 #include <iterator>
 #include <span>
-#include <stdexcept>
 
 namespace pal::native_v1::model::shapes {
 
-// Derived wire bytes never own the history cut. A splice is a borrowed
-// view over immutable chunk refs, scoped to one owner-loop assembly.
+// Derived wire bytes never own the history cut. Splices own immutable chunk
+// pins, transferred out of a request-local projection. No returned span
+// aliases a mutable cache entry.
 enum class SpliceKind { array, string };
-struct ItemSeamView {
+struct ItemSeam {
   SpliceKind kind;
-  std::string_view field;
-  std::span<http::UploadChunk const> prefix;
+  std::vector<http::UploadChunk> frozen;
+  std::size_t blocks = 0;
+  bool nonblank = false;
   std::optional<http::UploadChunk> trailing;
 };
 struct WireSplice {
-  std::string_view field;
+  std::string_view field; // static shape field
   SpliceKind kind;
-  std::span<http::UploadChunk const> prefix;
-  std::optional<ItemSeamView> first_item;
+  std::vector<http::UploadChunk> prefix;
+  std::optional<ItemSeam> first_item;
 };
-struct WireStorageRejected : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-inline http::UploadChunk seal_bytes(WireStorage& storage, std::string bytes) {
+inline ShapeResult<http::UploadChunk> seal_bytes(WireStorage& storage, std::string bytes) {
   auto sealed = storage.seal(std::move(bytes));
-  if(!sealed) throw WireStorageRejected("wire storage refused to seal chunk");
+  if(!sealed) return failure(FailureKind::unavailable, Extent::not_submitted, "wire storage refused to seal chunk");
   return sealed;
 }
 
+// A synchronous, request-local builder. The first refusal is retained and
+// explicitly returned by finish; no partial manifest can be published.
 class WireWriter {
   WireStorage& storage_;
   std::string pending_;
   std::vector<http::UploadChunk> chunks_;
+  ShapeStatus failed_;
+  void reject(Failure value) {
+    if(!failed_) failed_.emplace(std::move(value));
+  }
   void key(std::string_view name) {
-    pending_ += ir::Json(std::string(name)).dump();
-    pending_.push_back(':');
+    json(ir::Json(std::string(name)));
+    text(":");
   }
 
 public:
   explicit WireWriter(WireStorage& storage) : storage_(storage) {}
-  void text(std::string_view value) { pending_.append(value); }
-  void json(ir::Json const& value) { pending_ += value.dump(); }
-  void flush() {
-    if(!pending_.empty()) {
-      chunks_.push_back(seal_bytes(storage_, std::move(pending_)));
-      pending_.clear();
-    }
+  void text(std::string_view value) {
+    if(!failed_) pending_.append(value);
   }
-  void existing(std::span<http::UploadChunk const> refs) {
-    if(refs.empty()) return;
+  void json(ir::Json const& value) {
+    if(failed_) return;
+    auto encoded = dump_wire(value);
+    if(auto* error = std::get_if<Failure>(&encoded)) reject(std::move(*error));
+    else pending_ += std::get<0>(encoded);
+  }
+  void flush() {
+    if(failed_ || pending_.empty()) return;
+    auto sealed = seal_bytes(storage_, std::move(pending_));
+    if(auto* error = std::get_if<Failure>(&sealed)) reject(std::move(*error));
+    else chunks_.push_back(std::move(std::get<0>(sealed)));
+    pending_.clear();
+  }
+  void existing(std::vector<http::UploadChunk> const& refs) {
+    if(failed_ || refs.empty()) return;
     flush();
-    chunks_.insert(chunks_.end(), refs.begin(), refs.end());
+    if(!failed_) chunks_.insert(chunks_.end(), refs.begin(), refs.end());
   }
   void existing(http::UploadChunk const& ref) {
+    if(failed_) return;
     flush();
-    chunks_.push_back(ref);
+    if(!failed_) chunks_.push_back(ref);
   }
-  void string_value(ir::Json const& tail, std::span<http::UploadChunk const> prefix, std::optional<http::UploadChunk> const& trailing = {}) {
-    if(!tail.is_string()) throw ir::SchemaError("wire string splice type");
+  void string_value(ir::Json const& tail, std::vector<http::UploadChunk> const& prefix, std::optional<http::UploadChunk> const& trailing = {}) {
+    if(failed_) return;
+    if(!tail.is_string()) {
+      reject(invalid_shape_request("wire string splice type"));
+      return;
+    }
+    auto encoded = dump_wire(tail);
+    if(auto* error = std::get_if<Failure>(&encoded)) {
+      reject(std::move(*error));
+      return;
+    }
+    auto suffix = std::move(std::get<0>(encoded));
     text("\"");
     existing(prefix);
-    auto suffix = tail.dump();
-    pending_.append(suffix, 1, suffix.size() - 2);
+    if(!failed_) pending_.append(suffix, 1, suffix.size() - 2);
     if(trailing) existing(*trailing);
     text("\"");
   }
-  void item(ir::Json const& value, std::optional<ItemSeamView> seam = {}) {
-    if(!seam || (seam->prefix.empty() && !seam->trailing)) {
+  // A seam is a synchronous borrow of a request-owned pin inventory only.
+  void item(ir::Json const& value, ItemSeam const* seam = nullptr) {
+    if(failed_) return;
+    if(!seam || (seam->frozen.empty() && !seam->trailing)) {
       json(value);
       return;
     }
-    if(!value.is_object() || !value.contains(seam->field)) throw ir::SchemaError("missing wire seam field");
+    if(!value.is_object() || !value.contains("content")) {
+      reject(invalid_shape_request("missing wire seam field"));
+      return;
+    }
     text("{");
     bool first = true;
-    for(auto it = value.begin(); it != value.end(); ++it) {
+    for(auto it = value.begin(); it != value.end() && !failed_; ++it) {
       if(!first) text(",");
       first = false;
       key(it.key());
-      if(it.key() != seam->field) json(*it);
-      else if(seam->kind == SpliceKind::array) array_value(*it, seam->prefix);
-      else string_value(*it, seam->prefix, seam->trailing);
+      if(it.key() != "content") json(*it);
+      else if(seam->kind == SpliceKind::array) array_value(*it, seam->frozen);
+      else string_value(*it, seam->frozen, seam->trailing);
     }
     text("}");
   }
-  void array_value(ir::Json const& tail, std::span<http::UploadChunk const> prefix, std::optional<ItemSeamView> seam = {}) {
-    if(!tail.is_array()) throw ir::SchemaError("wire array splice type");
-    if(seam && tail.empty()) throw ir::SchemaError("missing wire seam item");
+  void array_value(ir::Json const& tail, std::vector<http::UploadChunk> const& prefix, ItemSeam const* seam = nullptr) {
+    if(failed_) return;
+    if(!tail.is_array()) {
+      reject(invalid_shape_request("wire array splice type"));
+      return;
+    }
+    if(seam && tail.empty()) {
+      reject(invalid_shape_request("missing wire seam item"));
+      return;
+    }
     text("[");
     existing(prefix);
-    for(std::size_t i = 0; i < tail.size(); ++i) {
+    for(std::size_t i = 0; i < tail.size() && !failed_; ++i) {
       if(!prefix.empty() || i) text(",");
-      item(tail[i], i == 0 ? seam : std::nullopt);
+      item(tail[i], i == 0 ? seam : nullptr);
     }
     text("]");
   }
   void root(ir::Json const& value, std::span<WireSplice const> splices) {
-    if(!value.is_object()) throw ir::SchemaError("wire root must be object");
+    if(!value.is_object()) {
+      reject(invalid_shape_request("wire root must be object"));
+      return;
+    }
     for(auto const& splice : splices)
-      if((!splice.prefix.empty() || splice.first_item) && !value.contains(splice.field)) throw ir::SchemaError("missing frozen wire field");
+      if((!splice.prefix.empty() || splice.first_item) && !value.contains(splice.field)) {
+        reject(invalid_shape_request("missing frozen wire field"));
+        return;
+      }
     text("{");
     bool first = true;
-    for(auto it = value.begin(); it != value.end(); ++it) {
+    for(auto it = value.begin(); it != value.end() && !failed_; ++it) {
       if(!first) text(",");
       first = false;
       key(it.key());
       auto found = std::find_if(splices.begin(), splices.end(), [&](auto const& s) { return s.field == it.key(); });
       if(found == splices.end() || (found->prefix.empty() && !found->first_item)) json(*it);
-      else if(found->kind == SpliceKind::array) array_value(*it, found->prefix, found->first_item);
+      else if(found->kind == SpliceKind::array) array_value(*it, found->prefix, found->first_item ? &*found->first_item : nullptr);
       else string_value(*it, found->prefix);
     }
     text("}");
   }
-  std::vector<http::UploadChunk> finish() && {
+  ShapeResult<std::vector<http::UploadChunk>> finish() && {
     flush();
+    if(failed_) return std::move(*failed_);
     return std::move(chunks_);
   }
 };
 
-inline void freeze_array_values(std::vector<http::UploadChunk>& out, std::size_t& frozen_count, ir::Json const& values, std::size_t count,
-                                WireStorage& storage) {
-  if(!count) return;
-  if(count > std::numeric_limits<std::size_t>::max() - frozen_count) throw ir::SchemaError("wire item count overflow");
+inline ShapeStatus freeze_array_values(std::vector<http::UploadChunk>& out, std::size_t& frozen_count, ir::Json const& values, std::size_t count,
+                                       WireStorage& storage) {
+  if(!count) return {};
+  if(!values.is_array() || count > values.size() || count > std::numeric_limits<std::size_t>::max() - frozen_count)
+    return invalid_shape_request("wire item count overflow");
   std::string bytes;
   for(std::size_t i = 0; i < count; ++i) {
     if(frozen_count || i) bytes.push_back(',');
-    bytes += values[i].dump();
+    auto encoded = dump_wire(values[i]);
+    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    bytes += std::get<0>(encoded);
   }
-  out.push_back(seal_bytes(storage, std::move(bytes)));
+  auto sealed = seal_bytes(storage, std::move(bytes));
+  if(auto* error = std::get_if<Failure>(&sealed)) return std::move(*error);
+  out.push_back(std::move(std::get<0>(sealed)));
   frozen_count += count;
+  return {};
 }
-
+inline ShapeResult<http::UploadChunk> seal_string_content(WireStorage& storage, std::string_view text) {
+  auto encoded = dump_wire(ir::Json(std::string(text)));
+  if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+  auto value = std::move(std::get<0>(encoded));
+  return seal_bytes(storage, value.substr(1, value.size() - 2));
+}
 struct WireArray {
-  struct Seam {
-    SpliceKind kind;
-    std::vector<http::UploadChunk> frozen;
-    std::size_t blocks = 0;
-    bool nonblank = false; // string prefix has a non-whitespace character
-    std::optional<http::UploadChunk> trailing;
-    ItemSeamView view() const noexcept { return {kind, "content", frozen, trailing}; }
-  };
+  using Seam = ItemSeam;
   std::vector<http::UploadChunk> frozen;
   std::size_t frozen_items = 0;
   ir::Json tail = ir::Json::array();
   std::optional<Seam> seam;
   bool empty() const noexcept { return !frozen_items && tail.empty(); }
-  std::optional<ItemSeamView> seam_view() const noexcept { return seam ? std::optional<ItemSeamView>(seam->view()) : std::nullopt; }
 
-  void freeze(WireStorage& storage, bool keep_last = false, bool string_seam = false) {
+  // Mutate only an uncommitted candidate; the caller discards it on failure.
+  ShapeStatus freeze(WireStorage& storage, bool keep_last = false, bool string_seam = false) {
+    if(!tail.is_array()) return invalid_shape_request("wire array tail type");
     auto count = tail.size() - (keep_last && !tail.empty() ? 1 : 0);
     if(count) {
-      if(count > std::numeric_limits<std::size_t>::max() - frozen_items) throw ir::SchemaError("wire item count overflow");
-      if(!seam) freeze_array_values(frozen, frozen_items, tail, count, storage);
-      else {
-        // Close the previous open item without re-reading its
-        // immutable content bytes. Its existing chunks become
-        // ordinary prefix chunks with only small new delimiters.
+      if(count > std::numeric_limits<std::size_t>::max() - frozen_items) return invalid_shape_request("wire item count overflow");
+      if(!seam) {
+        if(auto error = freeze_array_values(frozen, frozen_items, tail, count, storage)) return error;
+      } else {
         WireWriter writer(storage);
         for(std::size_t i = 0; i < count; ++i) {
           if(frozen_items || i) writer.text(",");
-          writer.item(tail[i], i == 0 ? seam_view() : std::nullopt);
+          writer.item(tail[i], i == 0 ? &*seam : nullptr);
         }
         auto pieces = std::move(writer).finish();
-        frozen.insert(frozen.end(), std::make_move_iterator(pieces.begin()), std::make_move_iterator(pieces.end()));
+        if(auto* error = std::get_if<Failure>(&pieces)) return std::move(*error);
+        auto refs = std::move(std::get<0>(pieces));
+        frozen.insert(frozen.end(), std::make_move_iterator(refs.begin()), std::make_move_iterator(refs.end()));
         frozen_items += count;
       }
       seam.reset();
@@ -176,40 +222,42 @@ struct WireArray {
     if(!keep_last || tail.empty()) {
       tail = ir::Json::array();
       seam.reset();
-      return;
+      return {};
     }
     auto last = std::move(tail.back());
     tail = ir::Json::array();
     if(last.contains("content") && last.at("content").is_array()) {
       if(!seam) seam.emplace(Seam{SpliceKind::array, {}, 0, false, {}});
-      if(seam->kind != SpliceKind::array) throw ir::SchemaError("wire seam changed kind");
+      if(seam->kind != SpliceKind::array) return invalid_shape_request("wire seam changed kind");
       auto& content = last.at("content");
-      freeze_array_values(seam->frozen, seam->blocks, content, content.size(), storage);
+      if(auto error = freeze_array_values(seam->frozen, seam->blocks, content, content.size(), storage)) return error;
       content = ir::Json::array();
     } else if(string_seam && last.contains("content") && last.at("content").is_string()) {
       if(!seam) seam.emplace(Seam{SpliceKind::string, {}, 0, false, {}});
-      if(seam->kind != SpliceKind::string) throw ir::SchemaError("wire seam changed kind");
+      if(seam->kind != SpliceKind::string) return invalid_shape_request("wire seam changed kind");
       auto& content = last.at("content").get_ref<std::string&>();
       if(!content.empty()) {
-        if(seam->trailing) throw ir::SchemaError("untrimmed system seam changed");
+        if(seam->trailing) return invalid_shape_request("untrimmed system seam changed");
         auto end = content.find_last_not_of(" \t\r\n\v\f");
-        // Trailing whitespace is independently sealed so the
-        // shape can discard that ref on a merge, without
-        // examining or copying the previous system bytes.
         auto length = end == std::string::npos ? (seam->nonblank ? 0 : content.size()) : end + 1;
-        auto seal_string = [&](std::string_view part) {
-          auto encoded = ir::Json(std::string(part)).dump();
-          return seal_bytes(storage, encoded.substr(1, encoded.size() - 2));
-        };
-        if(length) seam->frozen.push_back(seal_string(std::string_view(content).substr(0, length)));
-        if(length < content.size()) seam->trailing = seal_string(std::string_view(content).substr(length));
+        if(length) {
+          auto sealed = seal_string_content(storage, std::string_view(content).substr(0, length));
+          if(auto* error = std::get_if<Failure>(&sealed)) return std::move(*error);
+          seam->frozen.push_back(std::move(std::get<0>(sealed)));
+        }
+        if(length < content.size()) {
+          auto sealed = seal_string_content(storage, std::string_view(content).substr(length));
+          if(auto* error = std::get_if<Failure>(&sealed)) return std::move(*error);
+          seam->trailing = std::move(std::get<0>(sealed));
+        }
         if(end != std::string::npos) seam->nonblank = true;
         content.clear();
       }
     } else seam.reset();
     tail.push_back(std::move(last));
+    return {};
   }
-  WireSplice splice(std::string_view field) const noexcept { return {field, SpliceKind::array, frozen, seam_view()}; }
+  WireSplice take_splice(std::string_view field) && noexcept { return {field, SpliceKind::array, std::move(frozen), std::move(seam)}; }
 };
 struct WireString {
   std::vector<http::UploadChunk> frozen;
@@ -221,21 +269,22 @@ struct WireString {
     tail.append(value);
     seen = true;
   }
-  void freeze(WireStorage& storage) {
-    if(tail.empty()) return;
-    auto encoded = ir::Json(tail).dump();
-    frozen.push_back(seal_bytes(storage, encoded.substr(1, encoded.size() - 2)));
+  ShapeStatus freeze(WireStorage& storage) {
+    if(tail.empty()) return {};
+    auto sealed = seal_string_content(storage, tail);
+    if(auto* error = std::get_if<Failure>(&sealed)) return std::move(*error);
+    frozen.push_back(std::move(std::get<0>(sealed)));
     tail.clear();
+    return {};
   }
-  WireSplice splice(std::string_view field) const noexcept { return {field, SpliceKind::string, frozen, {}}; }
+  WireSplice take_splice(std::string_view field) && noexcept { return {field, SpliceKind::string, std::move(frozen), {}}; }
 };
-
-// Assemble only the root, current R and necessary small delimiters. Prefix
-// content and the open item's already frozen blocks are just borrowed refs.
-inline http::ChunkBody assemble_wire(ir::Json const& root, std::span<WireSplice const> splices, WireStorage& storage) {
+inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const& root, std::span<WireSplice const> splices, WireStorage& storage) {
   WireWriter writer(storage);
   writer.root(root, splices);
-  return {std::move(writer).finish()};
+  auto chunks = std::move(writer).finish();
+  if(auto* error = std::get_if<Failure>(&chunks)) return std::move(*error);
+  return http::ChunkBody{std::move(std::get<0>(chunks))};
 }
 
 template <class Converter> class ProjectionCache {
@@ -249,13 +298,10 @@ template <class Converter> class ProjectionCache {
 
 public:
   template <class Validate>
-  std::variant<http::Request, Failure> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage,
-                                              Validate&& validate) {
+  ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate) {
     if(!request.left) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     if(!cached_ || cached_->source != request.left) {
-      // Immutable identity proves ancestry; the owner stamp alone
-      // never grants reuse for a changed/reconstructed value.
       std::vector<ir::FrozenLeftRef> additions;
       auto cursor = request.left;
       while(cursor && (!cached_ || cursor != cached_->source)) {
@@ -264,27 +310,28 @@ public:
       }
       State candidate = cursor && cached_ ? cached_->state : State{};
       for(auto it = additions.rbegin(); it != additions.rend(); ++it) {
-        std::optional<Failure> failed;
-        (*it)->read([&](ir::FrozenLeftData const& data) {
-          failed = validate(data.segment);
-          if(failed) return;
-          Converter::append_projection(config, candidate, *data.segment);
-          Converter::freeze_projection(candidate, storage);
-        });
-        if(failed) return std::move(*failed);
+        // Take only the immutable owning batch pin under the read lease.
+        // Parsing and storage sealing do not extend that borrow.
+        auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
+        if(auto error = validate(batch)) return std::move(*error);
+        if(auto error = Converter::append_projection(config, candidate, *batch)) return std::move(*error);
+        if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
       }
       replacement.emplace(Entry{request.left, std::move(candidate)});
     }
     State current = replacement ? replacement->state : cached_->state;
-    Converter::append_projection(config, current, *request.messages);
-    auto root = Converter::projection_payload(config, request, current);
+    if(auto error = Converter::append_projection(config, current, *request.messages)) return std::move(*error);
+    auto payload = Converter::projection_payload(config, request, current);
+    if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
+    auto root = std::move(std::get<0>(payload));
     auto lower = Converter::prepare_http(config, root, streaming);
-    auto splices = Converter::projection_splices(current);
-    lower.chunk_body = assemble_wire(root, splices, storage);
-    // Even a failed R/policy/root assembly must retain the last valid
-    // projection. This is a derived cache, not history admission.
+    auto splices = Converter::projection_splices(std::move(current));
+    auto manifest = assemble_wire(root, splices, storage);
+    if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
+    lower.chunk_body = std::move(std::get<0>(manifest));
+    // Commit only after all validation and storage sealing have succeeded.
     if(replacement) cached_.emplace(std::move(*replacement));
     return lower;
   }
 };
-} // namespace pal::native_v1::model::shapes
+}

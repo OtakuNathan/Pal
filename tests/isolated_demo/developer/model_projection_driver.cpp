@@ -10,6 +10,7 @@
 #include <iterator>
 #include <source_location>
 #include <cstdlib>
+#include <limits>
 
 using namespace pal::native_v1;
 namespace m = pal::native_v1::model;
@@ -115,6 +116,53 @@ int main(int argc, char** argv) {
     if(config.shape.value != "openai_completion") config.model_options = {{"count_input", true}};
     check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
     auto service = registry.bind("endpoint");
+    // This uses the actual loaded shape, not a standalone serializer.
+    // Native-producer strings are admitted by typed IR construction but
+    // malformed wire text/schema must be refused before HTTP submission.
+    if(auto* incompatible = std::getenv("PAL_NATIVE_INCOMPATIBLE_MODEL_IMAGE")) {
+      check(registry.publish(incompatible, config, {http, nullptr, storage}).code == m::RegistryCode::abi_mismatch);
+    }
+    for(bool bad_schema : {false, true}) {
+      ir::Message message;
+      message.message_id = "malformed";
+      message.role = ir::Role::user;
+      message.parts.emplace_back(ir::Text{bad_schema ? "valid" : std::string("\xc0\x80", 2)});
+      ir::Request request;
+      request.messages = ir_test::take(ir::NativeValues::seal_messages({std::move(message)}));
+      request.policy.max_output_tokens = 1;
+      if(bad_schema) request.tools.push_back({"tool", "description", {{"bad", std::numeric_limits<double>::quiet_NaN()}}});
+      auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
+      auto result = run(loop, service.generate({bound, "malformed", false, 3000}));
+      auto* failed = std::get_if<m::Failure>(&result);
+      check(failed && failed->kind == m::FailureKind::invalid_request && failed->extent == m::Extent::not_submitted &&
+            failed->ir_error == ir::ErrorKind::schema);
+      check(http->admissions == 0);
+    }
+
+    {
+      ir::Message system;
+      system.message_id = "malformed-left";
+      system.role = ir::Role::system;
+      system.prompt_region = ir::Region::stable_system;
+      system.parts.emplace_back(ir::Text{std::string("\xed\xa0\x80", 3)});
+      auto batch = ir_test::take(ir::NativeValues::seal_messages({std::move(system)}));
+      auto bad_left = ir_test::take(ir::NativeValues::seal_left({"bad-incarnation", "bad-cut", 1, 1}, std::move(batch)));
+      ir::Message user;
+      user.message_id = "right";
+      user.role = ir::Role::user;
+      user.parts.emplace_back(ir::Text{"valid"});
+      ir::Request request;
+      request.messages = ir_test::take(ir::NativeValues::seal_messages({std::move(user)}));
+      request.left = std::move(bad_left);
+      request.policy.max_output_tokens = 1;
+      auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
+      auto result = run(loop, service.generate({bound, "malformed-left", false, 3000}));
+      auto* failed = std::get_if<m::Failure>(&result);
+      check(failed && failed->kind == m::FailureKind::invalid_request && failed->extent == m::Extent::not_submitted &&
+            failed->ir_error == ir::ErrorKind::schema);
+      check(http->admissions == 0);
+      http->reset();
+    }
     ir::FrozenLeftRef left;
     struct Pending {
       m::StreamId id;

@@ -29,28 +29,34 @@ struct ResponsesConverter {
   struct ProjectionState {
     WireArray input;
   };
-  static void append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
+  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
     auto& input = state.input.tail;
     for(auto const& message : batch) {
       auto text = message_text(message);
       if(message.replay) {
         auto const& payload = message.replay->payload;
         if(!payload.is_object() || payload.size() != 1 || !payload.contains("output") || !payload.at("output").is_array())
-          throw Unsupported("responses replay envelope");
+          return unsupported_request("responses replay envelope");
         SemanticDraftCore replay(message.message_id);
         for(auto const& item : payload.at("output")) {
-          (void)legacy_ir_value(read_response_item(replay, item, input.size(), false));
+          auto decoded = read_response_item(replay, item, input.size(), false);
+          if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
           input.push_back(item);
         }
-        if(!legacy_ir_value(replay.matches_result(message.parts))) throw Unsupported("responses replay semantics");
+        auto matched = replay.matches_result(message.parts);
+        if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+        if(!std::get<0>(matched)) return unsupported_request("responses replay semantics");
         continue;
       }
       if(message.role == ir::Role::assistant) {
         if(!text.empty())
           input.push_back({{"type", "message"}, {"role", "assistant"}, {"content", ir::Json::array({{{"type", "output_text"}, {"text", std::move(text)}}})}});
         for(auto const& part : message.parts)
-          if(auto* call = std::get_if<ir::ToolCall>(&part))
-            input.push_back({{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", argument_string(call->arguments)}});
+          if(auto* call = std::get_if<ir::ToolCall>(&part)) {
+            auto arguments = argument_string(call->arguments);
+            if(auto* error = std::get_if<Failure>(&arguments)) return std::move(*error);
+            input.push_back({{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", std::move(std::get<0>(arguments))}});
+          }
       } else if(message.role == ir::Role::tool) {
         for(auto const& part : message.parts) {
           auto const& result = std::get<ir::ToolResult>(part);
@@ -71,10 +77,11 @@ struct ResponsesConverter {
         if(!content.empty()) input.push_back({{"role", "user"}, {"content", std::move(content)}});
       }
     }
+    return {};
   }
-  static void freeze_projection(ProjectionState& state, WireStorage& storage) { state.input.freeze(storage); }
-  static auto projection_splices(ProjectionState const& state) { return std::array{state.input.splice("input")}; }
-  static ir::Json projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
+  static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) { return state.input.freeze(storage); }
+  static auto projection_splices(ProjectionState&& state) { return std::array{std::move(state.input).take_splice("input")}; }
+  static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
     auto& input = state.input.tail;
     if(state.input.empty()) input.push_back({{"role", "user"}, {"content", "Continue."}});
     ir::Json body = {{"model", config.model_id},
@@ -82,10 +89,13 @@ struct ResponsesConverter {
                      {"max_output_tokens", request.policy.max_output_tokens},
                      {"store", false},
                      {"include", ir::Json::array({"reasoning.encrypted_content"})}};
-    if(request.policy.thinking_budget_tokens) throw Unsupported("responses thinking budget");
+    if(request.policy.thinking_budget_tokens) return unsupported_request("responses thinking budget");
     if(request.policy.temperature) body["temperature"] = *request.policy.temperature;
-    if(request.policy.thinking_level && *request.policy.thinking_level != ir::Thinking::off)
-      body["reasoning"] = {{"effort", thinking_wire(*request.policy.thinking_level)}};
+    if(request.policy.thinking_level && *request.policy.thinking_level != ir::Thinking::off) {
+      auto effort = thinking_wire(*request.policy.thinking_level);
+      if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
+      body["reasoning"] = {{"effort", std::get<0>(effort)}};
+    }
     if(!request.tools.empty()) {
       body["tools"] = ir::Json::array();
       for(auto const& tool : request.tools) {
@@ -97,9 +107,9 @@ struct ResponsesConverter {
     }
     return body;
   }
-  static ir::Json payload(EndpointConfig const& config, ir::Request const& request) {
+  static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& request) {
     ProjectionState state;
-    append_projection(config, state, *request.messages);
+    if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
     return projection_payload(config, request, state);
   }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
@@ -113,14 +123,20 @@ struct ResponsesConverter {
     }
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
-  static http::Request encode(EndpointConfig const& config, ir::Request const& request, bool streaming) {
-    auto body = payload(config, request);
+  static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming) {
+    auto body_result = payload(config, request);
+    if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
+    auto body = std::move(std::get<0>(body_result));
     auto lower = prepare_http(config, body, streaming);
-    lower.body = body.dump();
+    auto encoded = dump_wire(body);
+    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    lower.body = std::move(std::get<0>(encoded));
     return lower;
   }
-  static http::Request encode_count(EndpointConfig const& config, ir::Request const& request) {
-    auto wire = payload(config, request);
+  static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request) {
+    auto wire_result = payload(config, request);
+    if(auto* error = std::get_if<Failure>(&wire_result)) return std::move(*error);
+    auto wire = std::move(std::get<0>(wire_result));
     ir::Json body = {{"model", wire.at("model")}, {"input", std::move(wire.at("input"))}};
     for(auto key : {"tools", "tool_choice", "reasoning"})
       if(wire.contains(key)) body[key] = std::move(wire.at(key));
@@ -129,7 +145,9 @@ struct ResponsesConverter {
     url += "/input_tokens";
     auto headers = config.headers;
     headers.push_back({"Content-Type", "application/json"});
-    return {"POST", std::move(url), std::move(headers), body.dump()};
+    auto encoded = dump_wire(body);
+    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    return http::Request{"POST", std::move(url), std::move(headers), std::move(std::get<0>(encoded))};
   }
   static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "input_tokens"); }
   using StreamDecoder = ResponsesDecoder;

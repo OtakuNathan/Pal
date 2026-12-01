@@ -1,7 +1,7 @@
 #pragma once
 #include "pal_native/model_service.hpp"
 #include "codec_values.hpp"
-#include "legacy_ir_adapter.hpp"
+#include <new>
 #include "shape_validation.hpp"
 #include "frozen_projection.hpp"
 #include "json_exchange.hpp"
@@ -15,10 +15,6 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model::shapes {
-struct Unsupported : std::invalid_argument {
-  using std::invalid_argument::invalid_argument;
-};
-
 template <class Result, class Done, class Value> portal::async_submission complete(Done& done, Value&& value) noexcept {
   done.finish(portal::async_result<Result>(Result(std::forward<Value>(value))));
   return portal::async_submission::accept();
@@ -88,7 +84,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::map<std::uint64_t, std::shared_ptr<http::Receiver>> counts;
     std::uint64_t next_id = 1, next_count = 1;
     static constexpr bool supports_count = requires(EndpointConfig const& c, ir::Request const& r, ir::Json value) {
-      { Converter::encode_count(c, r) } -> std::same_as<http::Request>;
+      { Converter::encode_count(c, r) } -> std::same_as<ShapeResult<http::Request>>;
       { Converter::decode_count(std::move(value)) } -> std::same_as<CountResult>;
     };
     enum class CountPolicy { disabled, enabled };
@@ -111,65 +107,53 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     }();
     bool quiescent() const noexcept { return streams.empty() && counts.empty(); }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
-      try {
-        if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
-        if(auto failed = validate_basic(config, cmd.request, features)) return complete<GenerateResult>(done, std::move(*failed));
-        if(!next_id || streams.size() + counts.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
-        http::Request request;
-        if(cmd.request->left) {
-          if(!wire_storage)
-            return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection requires resident wire storage"));
-          auto prepared = projection.encode(config, *cmd.request, cmd.streaming, *wire_storage,
-                                            [&](ir::MessageBatch const& segment) { return validate_messages(config, segment, features); });
-          if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
-          request = std::move(std::get<http::Request>(prepared));
-        } else request = Converter::encode(config, *cmd.request, cmd.streaming);
-        request.timeout_ms = cmd.timeout_ms;
-        std::uint64_t wire_bytes = request.body ? request.body->size() : 0;
-        if(request.chunk_body) {
-          for(auto const& chunk : request.chunk_body->chunks) {
-            if(!chunk || chunk.bytes().size() > std::numeric_limits<std::uint64_t>::max() - wire_bytes)
-              return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
-            wire_bytes += chunk.bytes().size();
-          }
+      if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
+      if(auto failed = validate_basic(config, cmd.request, features)) return complete<GenerateResult>(done, std::move(*failed));
+      if(!next_id || streams.size() + counts.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
+      ShapeResult<http::Request> prepared;
+      if(cmd.request->left) {
+        if(!wire_storage)
+          return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection requires resident wire storage"));
+        prepared = projection.encode(config, *cmd.request, cmd.streaming, *wire_storage,
+                                     [&](ir::MessageBatch const& segment) { return validate_messages(config, segment, features); });
+      } else prepared = Converter::encode(config, *cmd.request, cmd.streaming);
+      if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
+      auto request = std::move(std::get<http::Request>(prepared));
+      request.timeout_ms = cmd.timeout_ms;
+      std::uint64_t wire_bytes = request.body ? request.body->size() : 0;
+      if(request.chunk_body) {
+        for(auto const& chunk : request.chunk_body->chunks) {
+          if(!chunk || chunk.bytes().size() > std::numeric_limits<std::uint64_t>::max() - wire_bytes)
+            return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
+          wire_bytes += chunk.bytes().size();
         }
-        if(cmd.expected_wire) {
-          // The transitional compatibility proof is explicitly optional;
-          // it may materialize the chunk manifest for exact semantic parity.
-          // Native-owned projections omit the proof and never copy L bytes.
-          std::string proof_body;
-          std::string_view proof_view;
-          if(request.chunk_body) {
-            if(wire_bytes > std::numeric_limits<std::size_t>::max()) return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
-            proof_body.reserve(static_cast<std::size_t>(wire_bytes));
-            for(auto const& chunk : request.chunk_body->chunks) proof_body.append(chunk.bytes());
-            proof_view = proof_body;
-          } else if(request.body) proof_view = *request.body;
-          else return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
-          auto actual = ir::parse_json(proof_view);
-          if(!std::holds_alternative<ir::Json>(actual) || !wire_equal(std::get<ir::Json>(actual), *cmd.expected_wire))
-            return complete<GenerateResult>(
-                done, failure(FailureKind::unsupported, Extent::not_submitted, "native wire projection differs from the compatibility proof"));
-        }
-        // Prepare the entire stream slot before issuing external I/O.
-        auto id = next_id;
-        // Construct the immovable semantic writer in its stable owner slot.
-        auto [where, inserted] = streams.try_emplace(id, std::move(request), std::move(cmd.response_message_id), cmd.streaming);
-        (void)where;
-        if(!inserted) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
-        ++next_id;
-        return complete<GenerateResult>(done, StreamOpened{{id}, wire_bytes});
-      } catch(WireStorageRejected const& e) {
-        return complete<GenerateResult>(done, failure(FailureKind::unavailable, Extent::not_submitted, e.what()));
-      } catch(Unsupported const& e) {
-        return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, e.what()));
-      } catch(ir::SchemaError const& e) {
-        auto failed = failure(FailureKind::invalid_request, Extent::not_submitted, e.what());
-        failed.ir_error = e.ir_kind;
-        return complete<GenerateResult>(done, std::move(failed));
-      } catch(ir::Json::exception const&) {
-        return complete<GenerateResult>(done, failure(FailureKind::invalid_request, Extent::not_submitted, "invalid JSON request field or type"));
       }
+      if(cmd.expected_wire) {
+        // The transitional compatibility proof is explicitly optional;
+        // it may materialize the chunk manifest for exact semantic parity.
+        // Native-owned projections omit the proof and never copy L bytes.
+        std::string proof_body;
+        std::string_view proof_view;
+        if(request.chunk_body) {
+          if(wire_bytes > std::numeric_limits<std::size_t>::max()) return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
+          proof_body.reserve(static_cast<std::size_t>(wire_bytes));
+          for(auto const& chunk : request.chunk_body->chunks) proof_body.append(chunk.bytes());
+          proof_view = proof_body;
+        } else if(request.body) proof_view = *request.body;
+        else return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
+        auto actual = ir::parse_json(proof_view);
+        if(!std::holds_alternative<ir::Json>(actual) || !wire_equal(std::get<ir::Json>(actual), *cmd.expected_wire))
+          return complete<GenerateResult>(
+              done, failure(FailureKind::unsupported, Extent::not_submitted, "native wire projection differs from the compatibility proof"));
+      }
+      // Prepare the entire stream slot before issuing external I/O.
+      auto id = next_id;
+      // Construct the immovable semantic writer in its stable owner slot.
+      auto [where, inserted] = streams.try_emplace(id, std::move(request), std::move(cmd.response_message_id), cmd.streaming);
+      (void)where;
+      if(!inserted) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
+      ++next_id;
+      return complete<GenerateResult>(done, StreamOpened{{id}, wire_bytes});
     }
     template <class Done> portal::async_submission execute(Next cmd, Done done) {
       auto it = streams.find(cmd.id.value);
@@ -346,44 +330,36 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     template <class Done> portal::async_submission execute(Count cmd, Done done) {
       if constexpr(!supports_count) return complete<CountResult>(done, failure(FailureKind::unsupported));
       else {
-        try {
-          if(count_policy != CountPolicy::enabled) return complete<CountResult>(done, failure(FailureKind::unsupported));
-          if(!cmd.timeout_ms) return complete<CountResult>(done, invalid_shape_request("invalid count timeout"));
-          if(auto failed = validate_basic(config, cmd.request, features)) return complete<CountResult>(done, std::move(*failed));
-          // No incomplete R-only counter: the full projected count
-          // contract is a separate shape-specific operation.
-          if(cmd.request->left)
-            return complete<CountResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection count is not implemented"));
-          if(!next_count || streams.size() + counts.size() >= 8) return complete<CountResult>(done, failure(FailureKind::unavailable));
-          auto request = Converter::encode_count(config, *cmd.request);
-          request.timeout_ms = cmd.timeout_ms;
-          request.max_response_bytes = 1024 * 1024;
-          auto id = next_count;
-          auto settlement = [this, id, done](CountResult value, JoinState joined) mutable noexcept {
-            if(joined == JoinState::joined) counts.erase(id);
-            (void)complete<CountResult>(done, std::move(value));
-          };
-          using Exchange = JsonExchange<CountResult, Converter::decode_count, decltype(settlement)>;
-          auto exchange = std::make_shared<Exchange>(io, std::move(settlement));
-          auto [where, inserted] = counts.emplace(id, exchange);
-          if(!inserted) return complete<CountResult>(done, failure(FailureKind::unavailable));
-          auto admitted = io->submit(std::move(request));
-          if(auto* f = std::get_if<http::Failure>(&admitted)) {
-            counts.erase(where);
-            return complete<CountResult>(done, lower_failure(*f));
-          }
-          ++next_count;
-          exchange->start(std::get<http::RequestId>(admitted));
-          return portal::async_submission::accept();
-        } catch(Unsupported const& e) {
-          return complete<CountResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, e.what()));
-        } catch(ir::SchemaError const& e) {
-          auto failed = failure(FailureKind::invalid_request, Extent::not_submitted, e.what());
-          failed.ir_error = e.ir_kind;
-          return complete<CountResult>(done, std::move(failed));
-        } catch(ir::Json::exception const&) {
-          return complete<CountResult>(done, failure(FailureKind::invalid_request, Extent::not_submitted, "invalid JSON request field or type"));
+        if(count_policy != CountPolicy::enabled) return complete<CountResult>(done, failure(FailureKind::unsupported));
+        if(!cmd.timeout_ms) return complete<CountResult>(done, invalid_shape_request("invalid count timeout"));
+        if(auto failed = validate_basic(config, cmd.request, features)) return complete<CountResult>(done, std::move(*failed));
+        // No incomplete R-only counter: the full projected count
+        // contract is a separate shape-specific operation.
+        if(cmd.request->left)
+          return complete<CountResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection count is not implemented"));
+        if(!next_count || streams.size() + counts.size() >= 8) return complete<CountResult>(done, failure(FailureKind::unavailable));
+        auto prepared = Converter::encode_count(config, *cmd.request);
+        if(auto* error = std::get_if<Failure>(&prepared)) return complete<CountResult>(done, std::move(*error));
+        auto request = std::move(std::get<0>(prepared));
+        request.timeout_ms = cmd.timeout_ms;
+        request.max_response_bytes = 1024 * 1024;
+        auto id = next_count;
+        auto settlement = [this, id, done](CountResult value, JoinState joined) mutable noexcept {
+          if(joined == JoinState::joined) counts.erase(id);
+          (void)complete<CountResult>(done, std::move(value));
+        };
+        using Exchange = JsonExchange<CountResult, Converter::decode_count, decltype(settlement)>;
+        auto exchange = std::make_shared<Exchange>(io, std::move(settlement));
+        auto [where, inserted] = counts.emplace(id, exchange);
+        if(!inserted) return complete<CountResult>(done, failure(FailureKind::unavailable));
+        auto admitted = io->submit(std::move(request));
+        if(auto* f = std::get_if<http::Failure>(&admitted)) {
+          counts.erase(where);
+          return complete<CountResult>(done, lower_failure(*f));
         }
+        ++next_count;
+        exchange->start(std::get<http::RequestId>(admitted));
+        return portal::async_submission::accept();
       }
     }
   };
@@ -394,21 +370,19 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
   };
   template <class Symbol, class Contract, class Receiver, class Tuple> static auto prepare_async(std::shared_ptr<Receiver> receiver, Tuple args) {
     using Result = typename ResultOf<Contract>::type;
-    return portal::make_invocation<Result>(std::move(receiver), [args = std::move(args)](Receiver& receiver, auto done) mutable {
+    return portal::make_invocation<Result>(std::move(receiver), [args = std::move(args)](Receiver& receiver, auto done) mutable noexcept {
       return receiver.context().execute(std::move(std::get<0>(args)), std::move(done));
     });
   }
 };
 template <class Converter> Service* create_service(EndpointConfig const& config, IoPorts io) noexcept {
   using Backend = BasicHttpBackend<Converter>;
-  try {
-    if(!io.http || config.shape.value != Converter::shape || config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty()) return nullptr;
-    auto policy = Backend::context::bind_count_policy(config);
-    if(!policy) return nullptr;
-    auto ctx = std::make_shared<typename Backend::context>(config, std::move(io.http), std::move(io.wire_storage), *policy);
-    using Delegate = portal::pal_model_service<typename Backend::context>;
-    return new ServiceAdapter<Backend>(std::move(ctx), typename Delegate::object_t{});
-  } catch(...) { return nullptr; }
+  if(!io.http || config.shape.value != Converter::shape || config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty()) return nullptr;
+  auto policy = Backend::context::bind_count_policy(config);
+  if(!policy) return nullptr;
+  auto ctx = std::make_shared<typename Backend::context>(config, std::move(io.http), std::move(io.wire_storage), *policy);
+  using Delegate = portal::pal_model_service<typename Backend::context>;
+  return new(std::nothrow) ServiceAdapter<Backend>(std::move(ctx), typename Delegate::object_t{});
 }
 inline void destroy_service(Service* s) noexcept { delete s; }
 }

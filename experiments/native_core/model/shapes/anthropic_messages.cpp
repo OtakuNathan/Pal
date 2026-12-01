@@ -8,7 +8,7 @@ struct AnthropicConverter {
   struct ProjectionState {
     WireArray messages, system;
   };
-  static void append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
+  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
     auto& messages = state.messages.tail;
     auto& system = state.system.tail;
     for(auto const& m : batch) {
@@ -22,11 +22,16 @@ struct AnthropicConverter {
       if(m.replay) {
         auto const& payload = m.replay->payload;
         if(!payload.is_object() || payload.size() != 1 || !payload.contains("content") || !payload.at("content").is_array())
-          throw Unsupported("messages replay envelope");
+          return unsupported_request("messages replay envelope");
         blocks = payload.at("content");
         SemanticDraftCore replay(m.message_id);
-        for(std::size_t i = 0; i < blocks.size(); ++i) (void)legacy_ir_value(read_anthropic_block(replay, blocks[i], i, false));
-        if(!legacy_ir_value(replay.matches_result(m.parts))) throw Unsupported("messages replay semantics");
+        for(std::size_t i = 0; i < blocks.size(); ++i) {
+          auto decoded = read_anthropic_block(replay, blocks[i], i, false);
+          if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
+        }
+        auto matched = replay.matches_result(m.parts);
+        if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+        if(!std::get<0>(matched)) return unsupported_request("messages replay semantics");
       } else if(role == "assistant") {
         if(!text.empty()) blocks.push_back({{"type", "text"}, {"text", std::move(text)}});
         for(auto const& part : m.parts)
@@ -48,13 +53,16 @@ struct AnthropicConverter {
         for(auto& b : blocks) messages.back()["content"].push_back(std::move(b));
       else messages.push_back({{"role", role}, {"content", std::move(blocks)}});
     }
+    return {};
   }
-  static void freeze_projection(ProjectionState& state, WireStorage& storage) {
-    state.messages.freeze(storage, true);
-    state.system.freeze(storage);
+  static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
+    if(auto error = state.messages.freeze(storage, true)) return error;
+    return state.system.freeze(storage);
   }
-  static auto projection_splices(ProjectionState const& state) { return std::array{state.messages.splice("messages"), state.system.splice("system")}; }
-  static ir::Json projection_payload(EndpointConfig const& config, ir::Request const& r, ProjectionState& state) {
+  static auto projection_splices(ProjectionState&& state) {
+    return std::array{std::move(state.messages).take_splice("messages"), std::move(state.system).take_splice("system")};
+  }
+  static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& r, ProjectionState& state) {
     auto& messages = state.messages.tail;
     if(state.messages.empty()) messages.push_back({{"role", "user"}, {"content", "Continue."}});
     ir::Json body = {{"model", config.model_id}, {"messages", std::move(state.messages.tail)}, {"max_tokens", r.policy.max_output_tokens}};
@@ -62,12 +70,14 @@ struct AnthropicConverter {
     auto const& policy = r.policy;
     bool thinking = policy.thinking_level && *policy.thinking_level != ir::Thinking::off;
     if(policy.temperature && !thinking) body["temperature"] = *policy.temperature;
-    if(policy.thinking_level == ir::Thinking::minimal) throw Unsupported("messages minimal thinking");
+    if(policy.thinking_level == ir::Thinking::minimal) return unsupported_request("messages minimal thinking");
     if(policy.thinking_budget_tokens && (!thinking || *policy.thinking_budget_tokens < 1024 || *policy.thinking_budget_tokens >= policy.max_output_tokens))
-      throw Unsupported("messages manual thinking budget");
+      return unsupported_request("messages manual thinking budget");
     if(policy.thinking_level == ir::Thinking::off) body["thinking"] = {{"type", "disabled"}};
     else if(thinking) {
-      body["output_config"] = {{"effort", thinking_wire(*policy.thinking_level)}};
+      auto effort = thinking_wire(*policy.thinking_level);
+      if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
+      body["output_config"] = {{"effort", std::get<0>(effort)}};
       if(policy.thinking_budget_tokens) body["thinking"] = {{"type", "enabled"}, {"budget_tokens", *policy.thinking_budget_tokens}};
       else body["thinking"] = {{"type", "adaptive"}};
     }
@@ -75,15 +85,15 @@ struct AnthropicConverter {
       body["tools"] = ir::Json::array();
       for(auto const& tool : r.tools) body["tools"].push_back({{"name", tool.name}, {"description", tool.description}, {"input_schema", tool.input_schema}});
       if(policy.tool_choice != "auto" && policy.tool_choice != "omit") {
-        if(thinking && policy.tool_choice == "required") throw Unsupported("required tool choice with thinking");
+        if(thinking && policy.tool_choice == "required") return unsupported_request("required tool choice with thinking");
         body["tool_choice"] = {{"type", policy.tool_choice == "required" ? "any" : policy.tool_choice}};
       }
     }
     return body;
   }
-  static ir::Json payload(EndpointConfig const& config, ir::Request const& r) {
+  static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& r) {
     ProjectionState state;
-    append_projection(config, state, *r.messages);
+    if(auto error = append_projection(config, state, *r.messages)) return std::move(*error);
     return projection_payload(config, r, state);
   }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
@@ -99,14 +109,20 @@ struct AnthropicConverter {
     }
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
-  static http::Request encode(EndpointConfig const& config, ir::Request const& r, bool streaming) {
-    auto body = payload(config, r);
+  static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& r, bool streaming) {
+    auto body_result = payload(config, r);
+    if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
+    auto body = std::move(std::get<0>(body_result));
     auto request = prepare_http(config, body, streaming);
-    request.body = body.dump();
+    auto encoded = dump_wire(body);
+    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    request.body = std::move(std::get<0>(encoded));
     return request;
   }
-  static http::Request encode_count(EndpointConfig const& config, ir::Request const& request) {
-    auto body = payload(config, request);
+  static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request) {
+    auto body_result = payload(config, request);
+    if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
+    auto body = std::move(std::get<0>(body_result));
     body.erase("max_tokens");
     body.erase("temperature");
     auto url = trim_slash(config.base_url);
@@ -115,7 +131,9 @@ struct AnthropicConverter {
     auto headers = config.headers;
     headers.push_back({"Content-Type", "application/json"});
     headers.push_back({"anthropic-version", "2023-06-01"});
-    return {"POST", std::move(url), std::move(headers), body.dump()};
+    auto encoded = dump_wire(body);
+    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    return http::Request{"POST", std::move(url), std::move(headers), std::move(std::get<0>(encoded))};
   }
   static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "input_tokens"); }
   using StreamDecoder = AnthropicDecoder;

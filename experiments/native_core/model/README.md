@@ -56,13 +56,12 @@ python experiments/native_core/spec/check_model_registry.py \
 ctest --test-dir <native-build> -R native_model_registry_noexcept_test
 ```
 
-The dedicated no-exception driver and a real test image compile consistently
-with `-fno-exceptions`, `JSON_NOEXCEPTION` and strict Portal closure checks;
-they exercise dynamic loading, failed admission, old-stream settlement,
-foreign-owner refusal and actual unload. The existing production shape
-images still contain converter exception paths and use a separate consistent
-exception-enabled ABI build; do not interpret the test image as evidence
-that those converters are exception-free. No dynamic compilation of user
+The dedicated no-exception registry driver/test image and the complete four
+shape images with the standalone model host compile consistently with
+`-fno-exceptions`, `JSON_NOEXCEPTION` and strict Portal closure checks.
+The regular Python-linked resident still uses the separate consistent
+exception-enabled ABI mode. A mode bit in the module ABI rejects mixed
+JSON/Portal exception policies before binding the image. No dynamic compilation of user
 text, automatic module discovery, untrusted code loading or live endpoint
 activation occurs.
 
@@ -250,11 +249,9 @@ failure with the original IR error category and safe diagnostic; a malformed
 HTTP rejection body retains the provider failure and HTTP status instead of
 pretending the detail was successfully decoded. The same rule applies to
 Count. ABI 6 also covers result-returning core value operations.
-The legacy nested argument/response-seal adapter is isolated in
-`shapes/legacy_ir_adapter.hpp`: it translates typed IR failures only for the
-remaining throwing shape decoder code, with the original category retained
-at settlement. This is a migration boundary, not an exception-free model
-service claim.
+All nested argument, replay, encoding and response-seal operations now
+propagate typed results directly; the legacy exception adapter has been
+removed.
 
 ## Private build
 
@@ -335,5 +332,22 @@ together with exceptions disabled, and the shape receive callback returns
 typed failures rather than translating decoder exceptions. The unused
 throwing semantic, observation, usage and item helpers have been removed.
 
-Request encoding and wire storage still retain explicit exception migration
-debt; the complete shape images themselves are not yet exception-disabled.
+### Complete typed shape image build
+
+The common Generate/Count encoder, frozen projection and wire writer now
+return typed failures. UTF-8 (including object keys), non-finite numbers,
+non-JSON values and excessive nesting are refused before serialization.
+A wire storage refusal discards the uncommitted candidate without replacing
+the last valid cached projection. Frozen-left read authority is held only
+long enough to take an immutable batch pin; serialization occurs outside
+that lease. Splices transfer owning chunk pins from the request-local
+candidate rather than returning spans into the cache.
+
+Set `-DPAL_NATIVE_MODEL_NOEXCEPT=ON -DPAL_NATIVE_BUILD_LIVE=OFF` along with
+the normal IR/HTTP dependencies to build the actual shape images, registry,
+IR and standalone model drivers consistently without C++ exceptions and
+with strict Portal checks. `-DPAL_NATIVE_LEASE_CHECKING=ON` verifies Lease
+access at runtime even in Release. The normal resident is not switched to
+this ABI by this change. The generic transport archive may still include
+the older bridge exception boundaries; system-wide allocation exhaustion
+and the Python-facing bridge/build migration remain separate gates.

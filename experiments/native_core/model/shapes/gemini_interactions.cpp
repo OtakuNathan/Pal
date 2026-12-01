@@ -9,7 +9,7 @@ struct GeminiConverter {
     WireArray steps;
     WireString system;
   };
-  static void append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
+  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
     auto& steps = state.steps.tail;
     for(auto const& message : batch) {
       bool head = message.role == ir::Role::system || (message.role == ir::Role::developer && message.prompt_region != ir::Region::active_dynamic);
@@ -18,20 +18,23 @@ struct GeminiConverter {
       } else if(message.replay) {
         auto const& replay = message.replay->payload;
         if(!replay.is_object() || replay.size() != 1 || !replay.contains("steps") || !replay.at("steps").is_array())
-          throw Unsupported("interaction replay envelope");
+          return unsupported_request("interaction replay envelope");
         SemanticDraftCore semantic(message.message_id);
         for(auto const& step : replay.at("steps")) {
-          (void)legacy_ir_value(read_gemini_step(semantic, step, steps.size(), false));
+          auto decoded = read_gemini_step(semantic, step, steps.size(), false);
+          if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
           steps.push_back(step);
         }
-        if(!legacy_ir_value(semantic.matches_result(message.parts))) throw Unsupported("interaction replay semantics");
+        auto matched = semantic.matches_result(message.parts);
+        if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+        if(!std::get<0>(matched)) return unsupported_request("interaction replay semantics");
       } else if(message.role == ir::Role::assistant) {
         for(auto const& part : message.parts) {
           if(auto* text = std::get_if<ir::Text>(&part))
             steps.push_back({{"type", "model_output"}, {"content", ir::Json::array({{{"type", "text"}, {"text", text->text}}})}});
           else if(auto* call = std::get_if<ir::ToolCall>(&part))
             steps.push_back({{"type", "function_call"}, {"id", call->call_id}, {"name", call->name}, {"arguments", call->arguments}});
-          else throw Unsupported("interaction part without native replay");
+          else return unsupported_request("interaction part without native replay");
         }
       } else if(message.role == ir::Role::tool) {
         for(auto const& part : message.parts) {
@@ -48,17 +51,24 @@ struct GeminiConverter {
         steps.push_back({{"type", "user_input"}, {"content", std::move(content)}});
       }
     }
+    return {};
   }
-  static void freeze_projection(ProjectionState& state, WireStorage& storage) {
-    state.steps.freeze(storage);
-    state.system.freeze(storage);
+  static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
+    if(auto error = state.steps.freeze(storage)) return error;
+    return state.system.freeze(storage);
   }
-  static auto projection_splices(ProjectionState const& state) { return std::array{state.steps.splice("input"), state.system.splice("system_instruction")}; }
-  static ir::Json projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
+  static auto projection_splices(ProjectionState&& state) {
+    return std::array{std::move(state.steps).take_splice("input"), std::move(state.system).take_splice("system_instruction")};
+  }
+  static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
     ir::Json generation = {{"max_output_tokens", request.policy.max_output_tokens}};
-    if(request.policy.thinking_budget_tokens) throw Unsupported("interaction thinking budget");
+    if(request.policy.thinking_budget_tokens) return unsupported_request("interaction thinking budget");
     bool thinking = request.policy.thinking_level && *request.policy.thinking_level != ir::Thinking::off;
-    if(thinking) generation["thinking_level"] = thinking_wire(*request.policy.thinking_level);
+    if(thinking) {
+      auto effort = thinking_wire(*request.policy.thinking_level);
+      if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
+      generation["thinking_level"] = std::get<0>(effort);
+    }
     if(request.policy.temperature && !thinking) generation["temperature"] = *request.policy.temperature;
     if(!request.tools.empty() && request.policy.tool_choice != "omit")
       generation["tool_choice"] = request.policy.tool_choice == "required" ? "any" : request.policy.tool_choice;
@@ -73,9 +83,9 @@ struct GeminiConverter {
     }
     return body;
   }
-  static ir::Json payload(EndpointConfig const& config, ir::Request const& request) {
+  static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& request) {
     ProjectionState state;
-    append_projection(config, state, *request.messages);
+    if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
     return projection_payload(config, request, state);
   }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
@@ -90,52 +100,65 @@ struct GeminiConverter {
     }
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
-  static http::Request encode(EndpointConfig const& config, ir::Request const& request, bool streaming) {
-    auto body = payload(config, request);
+  static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming) {
+    auto body_result = payload(config, request);
+    if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
+    auto body = std::move(std::get<0>(body_result));
     auto lower = prepare_http(config, body, streaming);
-    lower.body = body.dump();
+    auto encoded = dump_wire(body);
+    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    lower.body = std::move(std::get<0>(encoded));
     return lower;
   }
-  static http::Request encode_count(EndpointConfig const& config, ir::Request const& request) {
-    auto wire = payload(config, request);
+  static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request) {
+    auto wire_result = payload(config, request);
+    if(auto* error = std::get_if<Failure>(&wire_result)) return std::move(*error);
+    auto wire = std::move(std::get<0>(wire_result));
     ir::Json contents = ir::Json::array();
     for(auto const& step : wire.at("input")) {
       auto kind = step.at("type").get<std::string>();
       ir::Json parts = ir::Json::array();
       std::string role;
-      auto exact_fields = [&](std::initializer_list<std::string_view> fields) {
+      auto exact_fields = [&](std::initializer_list<std::string_view> fields) -> ShapeStatus {
         for(auto it = step.begin(); it != step.end(); ++it)
           if(it.key() != "type" && it.key() != "signature" && std::find(fields.begin(), fields.end(), it.key()) == fields.end())
-            throw Unsupported("interaction count cannot project step field");
+            return unsupported_request("interaction count cannot project step field");
+        return {};
       };
       if(kind == "model_output" || kind == "user_input") {
-        exact_fields({"content"});
+        if(auto error = exact_fields({"content"})) return std::move(*error);
         role = kind == "model_output" ? "model" : "user";
+        if(!step.contains("content") || !step.at("content").is_array()) return unsupported_request("interaction count content");
         for(auto const& part : step.at("content")) {
-          if(part.size() != 2 || part.at("type") != "text") throw Unsupported("interaction count content");
+          if(!part.is_object() || part.size() != 2 || !part.contains("type") || part.at("type") != "text" || !part.contains("text") ||
+             !part.at("text").is_string())
+            return unsupported_request("interaction count content");
           parts.push_back({{"text", part.at("text")}});
         }
       } else if(kind == "function_call") {
-        exact_fields({"id", "name", "arguments"});
+        if(auto error = exact_fields({"id", "name", "arguments"})) return std::move(*error);
         role = "model";
-        auto call = legacy_ir_value(gemini_call(step));
+        auto parsed = gemini_call(step);
+        if(auto* error = std::get_if<ir::Error>(&parsed)) return request_ir_failure(*error);
+        auto call = std::move(std::get<0>(parsed));
         parts.push_back({{"functionCall", {{"id", call.call_id}, {"name", call.name}, {"args", call.arguments}}}});
       } else if(kind == "function_result") {
-        exact_fields({"call_id", "name", "result", "is_error"});
+        if(auto error = exact_fields({"call_id", "name", "result", "is_error"})) return std::move(*error);
         role = "user";
         auto const& values = step.at("result");
-        if(!values.is_array() || values.size() != 1 || values[0].size() != 2 || values[0].at("type") != "text") throw Unsupported("interaction count result");
+        if(!values.is_array() || values.size() != 1 || values[0].size() != 2 || values[0].at("type") != "text")
+          return unsupported_request("interaction count result");
         auto key = step.at("is_error").get<bool>() ? "error" : "output";
         parts.push_back({{"functionResponse", {{"id", step.at("call_id")}, {"name", step.at("name")}, {"response", {{key, values[0].at("text")}}}}}});
-      } else throw Unsupported("interaction count step");
+      } else return unsupported_request("interaction count step");
       if(step.contains("signature")) {
-        if(parts.empty()) throw Unsupported("interaction count signature without part");
+        if(parts.empty()) return unsupported_request("interaction count signature without part");
         parts[0]["thoughtSignature"] = step.at("signature");
       }
       contents.push_back({{"role", std::move(role)}, {"parts", std::move(parts)}});
     }
     if(config.model_id.empty() || config.model_id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos)
-      throw Unsupported("interaction count model path");
+      return unsupported_request("interaction count model path");
     auto model = "models/" + config.model_id;
     ir::Json generate = {{"model", model}, {"contents", std::move(contents)}};
     if(wire.contains("system_instruction") && !wire.at("system_instruction").get_ref<std::string const&>().empty())
@@ -151,7 +174,7 @@ struct GeminiConverter {
       if(mode == "any") mode = "ANY";
       else if(mode == "auto") mode = "AUTO";
       else if(mode == "none") mode = "NONE";
-      else throw Unsupported("interaction count tool choice");
+      else return unsupported_request("interaction count tool choice");
       generate["toolConfig"] = {{"functionCallingConfig", {{"mode", std::move(mode)}}}};
     }
     auto url = trim_slash(config.base_url);
@@ -160,7 +183,9 @@ struct GeminiConverter {
     auto headers = config.headers;
     headers.push_back({"Content-Type", "application/json"});
     headers.push_back({"api-revision", "2026-05-20"});
-    return {"POST", std::move(url), std::move(headers), ir::Json({{"generateContentRequest", std::move(generate)}}).dump()};
+    auto encoded = dump_wire(ir::Json{{"generateContentRequest", std::move(generate)}});
+    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    return http::Request{"POST", std::move(url), std::move(headers), std::move(std::get<0>(encoded))};
   }
   static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "totalTokens"); }
   using StreamDecoder = GeminiDecoder;
