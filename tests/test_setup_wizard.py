@@ -526,10 +526,14 @@ class TestServiceGeneration(unittest.TestCase):
     def test_generate_service_content_no_debug(self) -> None:
         from pal.wizard.cli import _generate_service_content
 
-        content = _generate_service_content(
-            pal_bin="/usr/local/bin/pal",
-            runtime_root=Path("/home/test/.pal"),
-        )
+        with patch.dict(os.environ):
+            # This case tests the default log root, not the enclosing test
+            # runner's isolated PAL_LOG_ROOT.
+            os.environ.pop("PAL_LOG_ROOT", None)
+            content = _generate_service_content(
+                pal_bin="/usr/local/bin/pal",
+                runtime_root=Path("/home/test/.pal"),
+            )
         self.assertIn("ExecStart=/usr/local/bin/pal run --runtime-root /home/test/.pal\n", content)
         self.assertIn("ExecStartPre=/usr/bin/mkdir -p /tmp/pal", content)
         self.assertNotIn("--debug-prompt", content)
