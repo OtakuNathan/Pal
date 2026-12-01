@@ -2,6 +2,7 @@
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
 #error "IR no-exceptions target compiled with exceptions enabled"
 #endif
+#include "pal_native/tool_effect.hpp"
 #include <nlohmann/json.hpp>
 #include <lease/lease.hpp>
 #if defined(PAL_NATIVE_REQUIRE_LEASE_CHECKS) && !LSE_ACCESS_CHECKING
@@ -37,7 +38,6 @@ enum class Role { system, developer, user, assistant, tool };
 enum class State { in_progress, complete, incomplete };
 enum class Scope { persistent, next_user_message };
 enum class Region { unspecified, stable_system, settled_history, active_input, active_history, active_dynamic };
-enum class Effect { none, not_started, not_applied, applied, unknown };
 enum class Thinking { off, minimal, low, medium, high, xhigh, max };
 enum class ThinkingSelection { configured, lowest_supported };
 enum class ReasoningContext { automatic, current_turn, all_turns };

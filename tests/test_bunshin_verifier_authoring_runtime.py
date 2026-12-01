@@ -591,6 +591,8 @@ def test_legacy_generation_is_private_and_borrows_visible_mount_authority():
     try:
         private = _capture_legacy_finding_generation(runtime, hidden.mounted_subtree)
         assert runtime.registry_generation is current
+        assert private.result_rules is current.result_rules
+        assert private.record_for_alias('add_finding').result_rules is current.result_rules
         assert 'add_finding' not in current.search_records
         legacy = private.record_for_alias('add_finding').binding
         visible = private.record_for_alias('visible').binding

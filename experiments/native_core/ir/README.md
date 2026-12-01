@@ -91,3 +91,9 @@ require a canonical-value/serialization admission audit (for example nonfinite
 JSON extension values or invalid UTF-8 manufactured directly in C++); the SAX
 input checks do not prove that separate boundary. This slice does not add or alter a state-machine transition
 relation.
+
+The execution result policy shares the existing `ir::Effect` enum through
+the lightweight `pal_native/tool_effect.hpp` header. Its type identity,
+layout, ordinals and provider/history serialization are unchanged. This
+does not require loading JSON or a shape module to reduce a tool result's
+effect and retry semantics.

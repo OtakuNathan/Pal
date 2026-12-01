@@ -72,8 +72,10 @@ revision and mount membership/revocation on the same FF lane. The
 Python immutable callback payload is captured under its existing
 publication lock. Native worker claim/cancel/settlement now pins the
 parent lifecycle ticket until the owner accepts actual compatibility
-executor-completion evidence. The Python callback executor, tool result
-normalization and handler validation remain migration gates. Keep the existing rollout/rollback path intact while
+executor-completion evidence. Native result rules now own the pure
+effect, kind, retry and validation-branch relation; no lifecycle state
+machine is added by this value transform. Python callback execution,
+authored validation and result payload/delivery remain migration gates. Keep the existing rollout/rollback path intact while
 retiring it.
 
 ## Cutover sequence and evidence
@@ -232,9 +234,11 @@ The integration order and gates are:
    same grant operation. The optional worker authority serializes
    queued claim, cancellation and joined settlement on the same owner;
    a worker pins its parent lifecycle ticket through actual executor
-   completion. Continue with native search/schema views, callback payload
-   ownership, actual native invocation and typed tool result normalization.
-   Preserve Python/Pydantic Facade
+   completion. The optional immutable native result plan now owns effect,
+   kind, retry and output-validation branch decisions; repeated facts reuse
+   cached native receipts. Continue with native search/schema views,
+   callback payload ownership, actual native invocation, result
+   presentation and output budgeting. Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing
    shares the Tool IR and the L1 commit contract, not a second tool protocol.

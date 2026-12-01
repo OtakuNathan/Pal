@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from pal.execution.contracts import CapabilityDescriptor
 from pal.execution.dispatch import DispatchFactory, DispatchPort, PythonDispatch
+from pal.execution.result_rules import PYTHON_RESULT_RULES, ResultRulesPort
 from pal.execution.discovery_terms import discovery_vocabulary, search_domain_catalog, tool_domain, validate_search_rules
 from pal.execution.tool_presentation import compact_input_contract, native_input_contract
 from pal.execution.tool_facade import (
@@ -79,6 +80,7 @@ class CompiledToolRecord:
     binding: BoundCapabilityAction
     is_mcp: bool = False
     requires_effect_receipt: bool = False
+    result_rules: ResultRulesPort = field(default=PYTHON_RESULT_RULES, compare=False, repr=False)
 
     @property
     def native_function(self) -> bool:
@@ -174,13 +176,14 @@ class ToolRegistryGeneration:
     mounted_subtrees: MappingProxyType
     dispatch: DispatchPort = field(compare=False, repr=False)
     dispatch_factory: DispatchFactory = field(compare=False, repr=False)
+    result_rules: ResultRulesPort = field(default=PYTHON_RESULT_RULES, compare=False, repr=False)
 
     @classmethod
-    def empty(cls, dispatch_factory: DispatchFactory | None = None) -> "ToolRegistryGeneration":
+    def empty(cls, dispatch_factory: DispatchFactory | None = None, result_rules: ResultRulesPort = PYTHON_RESULT_RULES) -> "ToolRegistryGeneration":
         return compile_registry_generation(
             generation_id=0,
             mounted_subtrees={},
-            dispatch_factory=dispatch_factory,
+            dispatch_factory=dispatch_factory, result_rules=result_rules,
         )
 
     def record_for_alias(self, alias: str) -> CompiledToolRecord | None:
@@ -197,6 +200,7 @@ def compile_registry_generation(
     generation_id: int,
     mounted_subtrees: dict[str, MountedSubtreeHandle],
     dispatch_factory: DispatchFactory | None = None,
+    result_rules: ResultRulesPort = PYTHON_RESULT_RULES,
 ) -> ToolRegistryGeneration:
     nodes: dict[str, Any] = {}
     forest_by_module: dict[str, list[str]] = {}
@@ -270,6 +274,8 @@ def compile_registry_generation(
         if binding is None:
             raise ValueError(f"missing canonical binding: {canonical_path} target={target_id}")
         record = _compile_record(descriptor, binding)
+        result_rules.prepare(record.execution, record.requires_effect_receipt)
+        record = replace(record, result_rules=result_rules)
         alias = record.alias
         if alias in alias_to_canonical:
             if alias_to_canonical[alias] != canonical_path:
@@ -462,6 +468,7 @@ def compile_registry_generation(
         mounted_subtrees=_freeze_mapping(immutable_subtrees),
         dispatch=dispatch,
         dispatch_factory=factory,
+        result_rules=result_rules,
     )
 
 

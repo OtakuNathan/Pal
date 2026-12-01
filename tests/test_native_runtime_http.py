@@ -17,14 +17,15 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
 
 
-@pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot,registry_pilot,worker_pilot", [
-    ("legacy", False, False, False, False), ("cut", False, False, False, False), ("payload", False, False, False, False),
-    ("legacy", True, False, False, False), ("payload", True, False, False, False),
-    ("legacy", True, True, False, False), ("payload", True, True, False, False),
-    ("legacy", True, True, True, False), ("payload", True, True, True, False),
-    ("legacy", True, True, True, True), ("payload", True, True, True, True),
+@pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot,registry_pilot,worker_pilot,result_pilot", [
+    ("legacy", False, False, False, False, False), ("cut", False, False, False, False, False), ("payload", False, False, False, False, False),
+    ("legacy", True, False, False, False, False), ("payload", True, False, False, False, False),
+    ("legacy", True, True, False, False, False), ("payload", True, True, False, False, False),
+    ("legacy", True, True, True, False, False), ("payload", True, True, True, False, False),
+    ("legacy", True, True, True, True, False), ("payload", True, True, True, True, False),
+    ("legacy", True, True, True, True, True), ("payload", True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -46,7 +47,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     monkeypatch.setenv("PAL_NATIVE_EXECUTION_REGISTRY_PILOT", "1" if registry_pilot and not worker_pilot else "0")
     if worker_pilot and not getattr(native_module, "EXECUTION_WORKER_ENABLED", False):
         pytest.skip("worker-enabled native extension required")
-    monkeypatch.setenv("PAL_NATIVE_EXECUTION_WORKER_PILOT", "1" if worker_pilot else "0")
+    monkeypatch.setenv("PAL_NATIVE_EXECUTION_WORKER_PILOT", "1" if worker_pilot and not result_pilot else "0")
+    if result_pilot and not getattr(native_module, "EXECUTION_RESULT_ENABLED", False):
+        pytest.skip("result-enabled native extension required")
+    monkeypatch.setenv("PAL_NATIVE_EXECUTION_RESULT_PILOT", "1" if result_pilot else "0")
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -105,6 +109,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         assert isinstance(lifecycle_gate, NativeLifecycleGate) is gate_pilot
         execution = handle.core.context.execution_runtime
         assert (execution.native_registry_owner is not None) is registry_pilot
+        from pal.execution.native_result_rules import NativeResultRules
+        assert isinstance(execution.registry_generation.result_rules, NativeResultRules) is result_pilot
         if registry_pilot:
             assert lifecycle_gate.registry_revision() == execution.registry_generation.generation_id
             assert lifecycle_gate.worker_enabled is worker_pilot
@@ -132,6 +138,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     probe = mount_test_capability(execution, alias="native_worker_probe",
                         canonical_path="op_test_native_worker_probe", InputModel=EmptyToolInput,
                         OutputModel=EmptyToolOutput, execution=DIRECT_NONE, handler=callback)
+                    assert isinstance(execution.registry_generation.record_for_alias("native_worker_probe").result_rules, NativeResultRules) is result_pilot
                     result = await execution.invoke_direct_tool_async(new_tool_call(name="native_worker_probe", args={}))
                     assert isinstance(result, CompleteResult)
                     assert len(executed) == 1 and executed[0] != main_thread

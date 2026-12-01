@@ -54,7 +54,6 @@ from pal.execution.tool_facade import (
     ToolHandlerResult,
     ToolInvocationResult,
     ToolRejectedError,
-    derive_retry_directive,
     dump_input,
     dump_output,
     rejection,
@@ -67,6 +66,7 @@ from pal.execution.tool_presentation import native_input_contract, render_tool_d
 from pal.shared.result_rendering import render_structured_for_llm
 from pal.execution.dispatch import DispatchCode, DispatchFactory, PythonDispatch
 from pal.execution.native_worker import run_native_worker
+from pal.execution.result_rules import PYTHON_RESULT_RULES, ResultFacts, ResultRoute, ResultRulesPort, ResultSource
 from pal.execution.tool_registry import (
     CompiledToolRecord,
     ToolRegistryGeneration,
@@ -135,16 +135,6 @@ def _invocation_args(
     return dump_input(validated)
 
 
-def _failure_effect_outcome(record: CompiledToolRecord, receipt: EffectReceipt | None) -> EffectOutcome:
-    if receipt is not None:
-        return receipt.outcome
-    if record.execution.effect_kind is EffectKind.NONE:
-        return EffectOutcome.NONE
-    # Read-labelled tools can still change session state, e.g. navigation or
-    # memory promotion. Only the handler can confirm that no effect occurred.
-    return EffectOutcome.UNKNOWN
-
-
 @dataclass
 class ExecutionRuntime(ExecutionRuntimePort):
     transient: bool = field(default=False, init=False)
@@ -165,6 +155,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
     _interrupt_state_lock: threading.Lock = field(default_factory=threading.Lock)
     _registry_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     dispatch_factory: DispatchFactory | None = field(default=None, kw_only=True, repr=False)
+    result_rules: ResultRulesPort = field(default=PYTHON_RESULT_RULES, kw_only=True, repr=False)
     _registry_generation: ToolRegistryGeneration = field(init=False, repr=False)
     _staged_registry_base: int | None = field(default=None, init=False, repr=False)
     _native_registry_owner: NativeLifecycleGate | None = field(default=None, init=False, repr=False)
@@ -190,6 +181,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         self._interrupt_state_lock = previous._interrupt_state_lock
         self._registry_lock = previous._registry_lock
         self.dispatch_factory = previous.dispatch_factory
+        self.result_rules = previous.result_rules
         self._registry_generation = previous.registry_generation
         self._staged_registry_base = None
         self._native_registry_owner = previous._native_registry_owner
@@ -199,7 +191,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         if isinstance(gate, NativeLifecycleGate) and gate.registry_enabled:
             self._native_registry_owner = gate
         self.dispatch_factory = self.dispatch_factory or PythonDispatch
-        self._registry_generation = ToolRegistryGeneration.empty(dispatch_factory=self.dispatch_factory)
+        self._registry_generation = ToolRegistryGeneration.empty(dispatch_factory=self.dispatch_factory, result_rules=self.result_rules)
         self.execution_sessions.state_backend = self.logical_state
         if self.result_snapshots is None:
             self.result_snapshots = ResultSnapshotStore(self.runtime_root)
@@ -585,7 +577,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 candidate = compile_registry_generation(
                     generation_id=current.generation_id + 1,
                     mounted_subtrees=mounted,
-                    dispatch_factory=current.dispatch_factory,
+                    dispatch_factory=current.dispatch_factory, result_rules=current.result_rules,
                 )
                 if retire_replaced:
                     if not self._publish_native_registry(current.generation_id, candidate):
@@ -643,7 +635,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 return []
             candidate = compile_registry_generation(
                 generation_id=current.generation_id + 1, mounted_subtrees=mounted,
-                dispatch_factory=current.dispatch_factory,
+                dispatch_factory=current.dispatch_factory, result_rules=current.result_rules,
             )
             native_committed = self._publish_native_registry(current.generation_id, candidate)
             for subtree, present in removed:
@@ -1461,18 +1453,21 @@ class ExecutionRuntime(ExecutionRuntimePort):
         affordances: list[ToolAffordance] | None = None,
         context_delivery: dict[str, Any] | None = None,
     ) -> ToolInvocationResult:
+        plan = record.result_rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(ResultSource.BUILTIN))
+        if plan.route is not ResultRoute.VALIDATE:
+            raise RuntimeError("invalid built-in result plan")
         try:
             if record.output_model is None:
                 raise TypeError("internal built-in has no OutputModel")
             validated = dump_output(validate_output(record.output_model, output))
         except (ValidationError, TypeError) as exc:
-            outcome = EffectOutcome.NONE if record.execution.effect_kind is EffectKind.NONE else EffectOutcome.NOT_APPLIED
+            outcome = plan.validation_failure_effect
             diagnostic = exception_reason(exc)
             return FailedResult(
                 error_code="output_validation_failed",
                 error=diagnostic,
                 effect=outcome,
-                retry=derive_retry_directive(record.execution, outcome),
+                retry=plan.failure_retry,
                 llm_text=(f"Built-in output failed validation for {record.alias}.\n"
                           f"Validation error:\n{diagnostic}\n"
                           "Use read_tool with view=output to inspect the output contract.\n"
@@ -1486,7 +1481,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
             )
         return CompleteResult(
             output=validated,
-            effect=EffectOutcome.NONE if record.execution.effect_kind is EffectKind.NONE else EffectOutcome.APPLIED,
+            effect=plan.effect,
             llm_text=llm_text or render_structured_for_llm(validated),
             affordances=list(affordances or ()),
             context_delivery=(
@@ -1605,11 +1600,6 @@ class ExecutionRuntime(ExecutionRuntimePort):
         result = self._normalize_invocation_result_inner(record, call, raw, budget=budget, turn_id=turn_id)
         if not result.snapshot_refs and isinstance(raw, CapabilityResult) and raw.snapshot_refs:
             result = result.model_copy(update={"snapshot_refs": tuple(raw.snapshot_refs)})
-        # A real receipt contradicting a no-effect contract is not routine
-        # success. Mark it against the actual target before any wrapper returns.
-        if (isinstance(result, CompleteResult) and result.effect == EffectOutcome.APPLIED
-                and record.execution.effect_kind == EffectKind.NONE):
-            result = result.model_copy(update={"report_effect": True})
         return result
 
     def deliver_invocation_result(
@@ -1906,7 +1896,11 @@ class ExecutionRuntime(ExecutionRuntimePort):
         if isinstance(raw, (RejectedResult, FailedResult)):
             return raw
         if isinstance(raw, CompleteResult):
-            return raw
+            plan = record.result_rules.decide(record.execution, record.requires_effect_receipt,
+                ResultFacts(ResultSource.PREVALIDATED_COMPLETE, raw.effect))
+            if plan.route is not ResultRoute.PREVALIDATED:
+                raise RuntimeError("invalid prevalidated result plan")
+            return raw.model_copy(update={"report_effect": True}) if plan.report_effect and not raw.report_effect else raw
         receipt: EffectReceipt | None = None
         affordances: list[ToolAffordance] = []
         recovery_hint = ""
@@ -1936,7 +1930,6 @@ class ExecutionRuntime(ExecutionRuntimePort):
             if isinstance(raw_receipt, EffectReceipt):
                 receipt = raw_receipt
             if raw_status != RuntimeStatus.OK:
-                outcome = _failure_effect_outcome(record, receipt)
                 # Pick the best failure guidance instead of stacking every
                 # source (§6.1): handler-provided recovery wins; the declared
                 # fallback fills the recovery hint only when nothing more
@@ -1946,12 +1939,17 @@ class ExecutionRuntime(ExecutionRuntimePort):
                     handler_affordances=affordances,
                     declared_failure_next_steps=record.guidance.failure_next_steps.strip(),
                 )
-                retry = derive_retry_directive(record.execution, outcome)
                 declared_retry = (raw_structured or {}).get("retry")
-                if isinstance(declared_retry, str) and declared_retry in {item.value for item in RetryDirective}:
-                    retry = RetryDirective(declared_retry)
-                result_type = (RejectedResult if (raw_structured or {}).get("kind") == "rejected"
-                    and outcome is EffectOutcome.NOT_STARTED else FailedResult)
+                explicit_retry = (RetryDirective(declared_retry) if isinstance(declared_retry, str)
+                                  and declared_retry in {item.value for item in RetryDirective} else None)
+                plan = record.result_rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(
+                    ResultSource.OWNER_FAILURE, receipt.outcome if receipt is not None else None,
+                    (raw_structured or {}).get("kind") == "rejected", explicit_retry,
+                ))
+                if plan.route not in {ResultRoute.REJECTED, ResultRoute.FAILED}:
+                    raise RuntimeError("invalid owner failure result plan")
+                outcome, retry = plan.effect, plan.failure_retry
+                result_type = RejectedResult if plan.route is ResultRoute.REJECTED else FailedResult
                 declared_error = (raw_structured or {}).get("error")
                 if isinstance(declared_error, str) and declared_error.strip():
                     error = diagnostic_summary(declared_error)
@@ -1986,17 +1984,15 @@ class ExecutionRuntime(ExecutionRuntimePort):
         else:
             candidate = raw
 
-        if receipt is not None:
-            outcome = receipt.outcome
-        elif record.execution.effect_kind is EffectKind.NONE:
-            outcome = EffectOutcome.NONE
-        elif record.requires_effect_receipt:
-            outcome = EffectOutcome.UNKNOWN
+        plan = record.result_rules.decide(record.execution, record.requires_effect_receipt,
+            ResultFacts(ResultSource.RETURNED, receipt.outcome if receipt is not None else None))
+        if plan.route is ResultRoute.MISSING_RECEIPT:
+            outcome = plan.effect
             return FailedResult(
                 error_code="missing_effect_receipt",
                 error=f"effectful handler for {record.alias} returned no effect receipt",
                 effect=outcome,
-                retry=derive_retry_directive(record.execution, outcome),
+                retry=plan.failure_retry,
                 llm_text=(f"Effect outcome is unknown for {record.alias}; the handler returned no effect receipt. "
                           "Reconcile before retrying.\nUnvalidated tool result:\n" + render_structured_for_llm({
                               "output": diagnostic_value(candidate), "llm_text": diagnostic_text(llm_text, limit=None),
@@ -2007,8 +2003,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 affordances=affordances,
                 context_messages=context_messages,
             )
-        else:
-            outcome = EffectOutcome.APPLIED
+        if plan.route is not ResultRoute.VALIDATE:
+            raise RuntimeError("invalid handler return result plan")
 
         try:
             if record.is_mcp:
@@ -2020,12 +2016,13 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 output_model = validate_output(record.output_model, candidate)
                 output = dump_output(output_model)
         except (ValidationError, JsonSchemaValidationError, TypeError) as exc:
+            outcome = plan.validation_failure_effect
             diagnostic = exception_report(exc)
             return self._present_output_contract_failure(FailedResult(
                 error_code="output_validation_failed",
                 error=exception_summary(exc),
                 effect=outcome,
-                retry=derive_retry_directive(record.execution, outcome),
+                retry=plan.failure_retry,
                 llm_text=(f"Tool output contract error for {record.alias}; effect={outcome.value}.\n"
                           f"Validation error:\n{diagnostic}\n"
                           "This is a tool/provider output error, not a task argument error. "
@@ -2049,7 +2046,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         rendered = llm_text or render_structured_for_llm(output)
         refs = raw.snapshot_refs if isinstance(raw, CapabilityResult) else ()
         return CompleteResult(
-            output=output, effect=outcome, llm_text=rendered,
+            output=output, effect=plan.effect, llm_text=rendered, report_effect=plan.report_effect,
             affordances=affordances, recovery_hint=recovery_hint, context_delivery=context_delivery,
             snapshot_refs=refs, replay_result_ref=call.call_id if refs else "", context_messages=context_messages,
         )
@@ -2125,10 +2122,14 @@ class ExecutionRuntime(ExecutionRuntimePort):
     @staticmethod
     def _handler_exception_result(record: CompiledToolRecord, exc: Exception) -> FailedResult:
         receipt = getattr(exc, "effect_receipt", None)
-        outcome = _failure_effect_outcome(record, receipt if isinstance(receipt, EffectReceipt) else None)
-        retry = exc.retry if isinstance(exc, ToolExecutionError) else None
-        if not isinstance(retry, RetryDirective):
-            retry = derive_retry_directive(record.execution, outcome)
+        explicit_retry = exc.retry if isinstance(exc, ToolExecutionError) else None
+        plan = record.result_rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(
+            ResultSource.HANDLER_ERROR, receipt.outcome if isinstance(receipt, EffectReceipt) else None,
+            explicit_retry=explicit_retry if isinstance(explicit_retry, RetryDirective) else None,
+        ))
+        if plan.route is not ResultRoute.FAILED:
+            raise RuntimeError("invalid handler error result plan")
+        outcome, retry = plan.effect, plan.failure_retry
         diagnostic = exception_reason(exc)
         details = dict(getattr(exc, "details", {}) or {})
         llm_text = f"{record.alias}: {diagnostic}"

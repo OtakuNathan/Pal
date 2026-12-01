@@ -126,7 +126,8 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    native_worker_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_WORKER_PILOT") == "1"
+    native_result_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_RESULT_PILOT") == "1"
+    native_worker_requested = native_core and (native_result_requested or os.environ.get("PAL_NATIVE_EXECUTION_WORKER_PILOT") == "1")
     native_registry_requested = native_core and (native_worker_requested or os.environ.get("PAL_NATIVE_EXECUTION_REGISTRY_PILOT") == "1")
     native_gate_requested = native_core and (native_registry_requested or os.environ.get("PAL_NATIVE_EXECUTION_GATE_PILOT") == "1")
     native_execution_requested = native_core and (native_gate_requested or os.environ.get("PAL_NATIVE_EXECUTION_PILOT") == "1")
@@ -135,14 +136,20 @@ def compose_runtime(
         from pal.core.native_backend import load_native_extension
         from pal.execution.native_dispatch import native_dispatch_factory
         dispatch_factory = native_dispatch_factory(load_native_extension())
+    from pal.execution.result_rules import PYTHON_RESULT_RULES, ResultRulesPort
+    result_rules: ResultRulesPort = PYTHON_RESULT_RULES
+    if native_result_requested:
+        from pal.core.native_backend import load_native_extension
+        from pal.execution.native_result_rules import native_result_rules
+        result_rules = native_result_rules(load_native_extension())
     if native_gate_requested:
         from pal.core.native_backend import load_native_extension
         from pal.foundation.native_lifecycle_gate import native_lifecycle_gate
         execution_runtime = build_execution_runtime(
-            dispatch_factory=dispatch_factory, lifecycle_gate=native_lifecycle_gate(load_native_extension(), registry=native_registry_requested, workers=native_worker_requested),
+            dispatch_factory=dispatch_factory, result_rules=result_rules, lifecycle_gate=native_lifecycle_gate(load_native_extension(), registry=native_registry_requested, workers=native_worker_requested),
         )
     else:
-        execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory)
+        execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules)
     context = MainContext(execution_runtime=execution_runtime)
     native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
     native_ws_requested = native_core and os.environ.get("PAL_NATIVE_WS_PILOT") == "1"

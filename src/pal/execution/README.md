@@ -77,6 +77,15 @@ Notes:
   returned value and raised failure settle distinctly. Python still owns
   the executor, raw payload and result normalization; notification carries
   only readiness, never an unredacted exception.
+- `PAL_NATIVE_EXECUTION_RESULT_PILOT=1` selects native immutable result
+  policy for captured registry records. The native receipt determines
+  missing receipt, failure/rejection, valid-output effect and the
+  validation-failure effect/retry branch. Authored Pydantic/MCP
+  validation still runs exactly once when required; no native decision
+  reinterprets actual owner effects or discards explicit retry guidance.
+  Cached immutable receipts contain no handler output or operation
+  identity. Handler text, error redaction, output delivery and L1
+  publication remain existing effects.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation
   cannot release the fence early, and cancelled queued handlers do not start

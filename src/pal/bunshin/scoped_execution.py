@@ -511,7 +511,7 @@ def _capture_legacy_finding_generation(runtime: ExecutionRuntime, subtree: Mount
             return compile_registry_generation(
                 generation_id=current.generation_id + 1,
                 mounted_subtrees=mounted,
-                dispatch_factory=current.dispatch_factory,
+                dispatch_factory=current.dispatch_factory, result_rules=current.result_rules,
             )
         except BaseException as error:
             runtime._discard_prepared_mount(prepared, error)
@@ -545,10 +545,12 @@ class _ExecutionOverlay:
     ) -> None:
         self.delegate = delegate
         self.verifier_authoring = verifier_authoring
+        selected_generation = delegate.registry_generation
         self.runtime = ExecutionRuntime(
             runtime_root=delegate.runtime_root,
             sync_executor=delegate.sync_executor,
-            dispatch_factory=delegate.registry_generation.dispatch_factory,
+            dispatch_factory=selected_generation.dispatch_factory,
+            result_rules=selected_generation.result_rules,
         )
         # The overlay changes only the immutable registry view. Output snapshots,
         # file delivery grants, and the user-turn clock belong to the same

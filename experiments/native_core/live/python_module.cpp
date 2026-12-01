@@ -2,6 +2,7 @@
 #include "history_cut_binding.hpp"
 #include "execution_dispatch_binding.hpp"
 #include "execution_gate_binding.hpp"
+#include "execution_result_binding.hpp"
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_binding.hpp"
 #endif
@@ -84,6 +85,7 @@ private:
 #include "history_cut_converters.hpp"
 #include "execution_dispatch_converters.hpp"
 #include "execution_gate_converters.hpp"
+#include "execution_result_converters.hpp"
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_converters.hpp"
 #endif
@@ -122,6 +124,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::HistoryCut::register_all(*state->context, module);
     portal::exports::ExecutionRoutes::register_all(*state->context, module);
     portal::exports::ExecutionGate::register_all(*state->context, module);
+    portal::exports::ExecutionResultPolicy::register_all(*state->context, module);
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
     constexpr int payload_enabled = 1;
@@ -138,7 +141,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 || PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }

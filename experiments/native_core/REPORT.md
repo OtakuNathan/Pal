@@ -1618,3 +1618,78 @@ claim. The successive full wheel extensions' .text sections were
 measured. The worker-enabled gate also reserves more FF ring slots
 for bounded completion ingress. No running resident, runtime data or
 sidecar contracts were changed or restarted.
+
+### Native immutable Tool Result settlement policy
+
+The optional PAL_NATIVE_EXECUTION_RESULT_PILOT selects native result
+rules together with the previously verified route/gate/registry/worker
+ports (EXECUTION_RESULT_ENABLED=1). A captured generation's records
+retain the selected result rules through mount, withdrawal, adoption
+and private/scoped compilation. An invalid policy is refused before
+candidate publication. The native policy itself has no FF thread,
+JSON dependency or mutable operation state.
+
+One typed ResultPlan determines the route for returned, missing-receipt,
+owner-failed/rejected, exception, built-in and prevalidated-complete
+observations. It includes the valid-output effect and the effect/retry
+for an authored output-validation failure, so there is no second
+policy interpretation on that failure. Explicit effect receipts and
+owner retry overrides preserve their meaning; output validation cannot
+establish or erase an effect. Missing required effect receipts refuse
+before running the validator. Pretyped failed/rejected results remain
+owner-authored, pretyped completions are not revalidated, and a known
+applied effect contradicting a no-effect declaration is reported.
+Pydantic/MCP author validation, raw Python payloads, diagnostics,
+presentation/redaction, delivery/budget/snapshot effects and L1
+publication remain at their existing boundaries. No sidecar changes.
+
+The existing Prompt IR ir::Effect enum moved to a lightweight header
+with its original type identity and ordinals. Portal converts exact
+discrete facts and receipts, not JSON. An immutable native policy cache
+(128) and bounded typed receipt cache (256) reuse pure plans for
+identical facts; no callback payload or per-invocation state enters
+these caches. A cache hit does not cross Portal. The portable reducer
+is a deliberately separate rollback implementation, never a native
+fallback.
+
+The stateless C++ reducer is constexpr and has no generated state
+machine. Its exception-disabled Release and optimized UBSan driver
+passed compile-time and runtime checks over 86 policy combinations and
+5,676 returned/owner failure plans. The actual Portal parity tests
+compare all 8,772 appropriate combinations across returned, owner
+failure, handler error, built-in and prevalidated sources. Invalid
+policy/fact/domain tests, exactly-once authored validation, absent
+receipt ordering, successful receipt reuse, generation propagation,
+and failed candidate retention passed. This is exhaustive for the
+declared finite value domains, not a proof of Python validator behavior
+or physical effects. No new Jacquard topology was introduced or
+changed; the earlier lifecycle TLC evidence remains applicable.
+
+Native-selected and worker-only conformance each passed 807 tests;
+portable passed 764, with 43 native-only skips. The same previously
+confirmed shell rg-no-match environment case was deselected from
+each selection (both native and portable status 127 on this machine).
+Actual private native runtime/Portal/history tests passed 98,
+including bootstrapped result-pilot selection. Minimal extension
+without HTTP or IR passed 58. Rebuilt relocated full wheel (RUNPATH
+$ORIGIN) passed 72. Because the shared effect header also serves
+shape modules, the no-exception prompt IR driver passed 30 tests;
+rebuilt shape/model service, tool/item, count and projection suites
+passed 164. The native no-exception turn table passed Release and
+UBSan. The expanded strict contract mypy inventory passed 91 source
+files, architecture checks 21, and root formal inventory passed. Full
+project test batches and full TLC were not run.
+
+Matched local 7640HS benchmark, same Release native extension and
+worker/gate/registry on both full-call paths, separate processes.
+For repeated identical result facts (3,000 warmup, five trials of
+100,000 plan decisions), portable 734.29 ns and cached native
+232.52 ns median per plan. For empty real tool invocations (300
+warmup, five trials of 3,000), portable vs native-result sync
+39.51 vs 39.14 us and async 113.17 vs 111.16 us median. The
+standalone plan figures measure warm cache reuse; the full-call
+difference is small relative to compatibility/worker costs and trial
+variation. These are not production throughput/PSS figures. The
+successive full wheel .text sections were 926,184 and 935,848 bytes
+(+9,664, about 1%); I-cache events were not measured.
+No running resident was installed, restarted or reconfigured.

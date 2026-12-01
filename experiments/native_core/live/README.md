@@ -64,6 +64,10 @@ compatibility-worker claim, cancellation and joined settlement, requiring
 `EXECUTION_WORKER_ENABLED=1`. Python callbacks remain on their actual
 executor; the same FF lane pins the admitted parent ticket until it
 accepts the actual executor-completion receipt.
+`PAL_NATIVE_EXECUTION_RESULT_PILOT=1` also selects immutable native
+result policy (requiring `EXECUTION_RESULT_ENABLED=1`): typed effect,
+result-kind and failure-retry decisions, including both authored
+output-validation branches. It shares the Prompt IR Effect enum.
 See [Execution routing and lifecycle](../execution/README.md).
 
 Install the resulting platform-specific wheel into an isolated interpreter for

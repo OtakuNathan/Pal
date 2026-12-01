@@ -174,19 +174,63 @@ The bound is one attached worker and one parent ticket; multiple
 attached workers, detached reservations, exact identities and actual
 executor completion have independent C++/Portal/runtime tests.
 
-Remaining Execution ownership: callback payloads, search/schema
-compilation, author-owned Pydantic/custom and MCP validation, the
-Python callback executor, true async effects and tool result
-normalization remain compatibility obligations. Native worker
-settlement is not the L1 commit or the physical effect receipt. There
-is no attempt to force-stop a Python thread. Sidecar Portal RPC,
-permissions and sandbox policy remain unchanged.
+## Native result policy and typed settlement plan
+
+`PAL_NATIVE_EXECUTION_RESULT_PILOT=1` selects the result policy together
+with the existing route, gate, registry and worker pilots and requires
+`EXECUTION_RESULT_ENABLED=1`. The policy itself is also independently
+usable without HTTP or History IR. The record's captured generation
+selects the result rules; replacement, implementation adoption and
+private/scoped generation compilation keep the selected backend.
+Policy compilation precedes publication, so an invalid native policy
+cannot retire an existing mount.
+
+The native immutable `ResultPolicy` compiles effect kind, idempotency,
+retry policy and receipt requirement. `ResultFacts` contains only
+discrete typed owner facts: the source of the observation, optional
+actual effect receipt, requested pre-effect rejection and optional
+owner retry directive. The plan distinguishes returned output requiring
+validation, missing receipt, failed/rejected owner result and already
+validated completion. It carries the valid-output effect and both the
+failure effect and retry decision for the validation-failure branch.
+Output validation is performed once by the authored Pydantic or MCP
+validator; it cannot reinterpret the observed effect or invent a new
+retry decision. Required missing receipts exit before output validation.
+The built-in validation branch retains its not-applied semantics.
+Author-authored typed failure/rejection results remain unchanged;
+prevalidated complete values are not revalidated and exceptional actual
+effects remain visible. Explicit owner retry directives retain their
+existing precedence. Invalid policies/facts receive explicit typed
+refusal.
+
+The lightweight shared `ir::Effect` type is the existing Prompt IR
+enum, not a parallel execution outcome enum. The Portal adapter uses
+strict numeric enum and boolean converters, no JSON reserialization.
+A bounded cache shares immutable native policies (128 entries) and
+their discrete decision receipts (256 entries); neither includes
+handler payloads, texts, identities or mutable operation state. A
+repeated identical plan needs no native crossing. Only the explicit
+portable selection uses the Python reference reducer; the native
+backend never falls back to it. The full 86 valid policy combinations
+and 8,772 source/receipt/retry cases have cross-language parity checks.
+This is a pure finite value relation, not a lifecycle state machine.
+
+Remaining Execution ownership: arbitrary Python callback payloads,
+search/schema compilation and author-owned Pydantic/custom and MCP
+validation, Python callback execution, true async effects, result
+presentation, redaction, output budgeting/snapshot delivery and L1
+commit still belong to their existing owners. Native result policy
+does not prove that an operation actually applied its effect or that
+a Python validator is correct. Sidecar Portal RPC, permissions and
+sandbox policy are unchanged.
 
 ## Verify
 
 ```sh
 cmake --build build/native-model --target native_execution_dispatch_driver
 ctest --test-dir build/native-model -R '^native_execution_dispatch_test$'
+cmake --build build/native-model --target native_execution_result_driver
+ctest --test-dir build/native-model -R '^native_execution_result_test$'
 cmake --build <ff-libuv-native-build> --target native_execution_gate_driver
 ctest --test-dir <ff-libuv-native-build> -R '^native_execution_gate_test$'
 python experiments/native_core/spec/check_execution_gate.py \
@@ -202,8 +246,9 @@ build/native-model/native_execution_dispatch_driver --benchmark
 
 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
   tests/test_native_execution_dispatch.py tests/test_native_execution_gate.py \
-  tests/test_native_execution_registry.py tests/test_native_execution_worker.py tests/test_native_runtime_http.py
-PAL_TEST_NATIVE_WORKER=1 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
+  tests/test_native_execution_registry.py tests/test_native_execution_worker.py \
+  tests/test_native_execution_result.py tests/test_native_runtime_http.py
+PAL_TEST_NATIVE_RESULT=1 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
   -p tests.native_execution_gate_plugin tests/test_capability_alias_routing.py \
   tests/test_immutable_tool_facade.py tests/test_execution_extension_admission.py tests/test_execution_cancellation.py
 ```
@@ -215,7 +260,9 @@ writer preference, exact ticket release, lost-receipt reclamation,
 queued abandonment, bounded admission and concurrent producers, stale
 publication, atomic mount replacement, private mount exclusion and exact
 grant/refusal after withdrawal, worker reservation, queued cancellation,
-invalid settlement, exact parent pinning and detached close fencing.
+invalid settlement, exact parent pinning and detached close fencing,
+typed result policies, invalid facts, explicit effect preservation and
+failure retry relations.
 The actual implementation still depends on normal STL/Portal/CPython
 allocation behavior; OOM and whole-extension exception-disabled builds
 are separate obligations. The benchmark measures only native selection
