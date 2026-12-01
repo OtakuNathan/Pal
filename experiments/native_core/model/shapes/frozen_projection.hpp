@@ -257,15 +257,6 @@ struct WireArray {
     tail.push_back(std::move(last));
     return {};
   }
-  // Keep a bounded-by-input trailing logical suffix editable for codecs
-  // that can suppress preceding items. Only sealed prefix bytes are shared.
-  ShapeStatus freeze_suffix(WireStorage& storage, std::size_t keep) {
-    if(!tail.is_array() || seam || keep > tail.size()) return invalid_shape_request("invalid editable wire suffix");
-    auto count = tail.size() - keep;
-    if(auto error = freeze_array_values(frozen, frozen_items, tail, count, storage)) return error;
-    tail.erase(tail.begin(), tail.begin() + static_cast<ir::Json::difference_type>(count));
-    return {};
-  }
   WireSplice take_splice(std::string_view field) && noexcept { return {field, SpliceKind::array, std::move(frozen), std::move(seam)}; }
 };
 struct WireString {

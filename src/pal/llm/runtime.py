@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -353,84 +353,137 @@ class LLMRuntime:
         control = LLMStreamControl()
 
         premium_submitted = False
+        direct = isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_projection
 
-        def perform():
+        def program(*, poll_native: bool):
             nonlocal premium_submitted
-            prepared = self._compile_request(endpoint, request, count_native=False)
-            source_tokens = self._count_native_input_legacy(endpoint, prepared.request, control=control, compact_source=True)
+            prepared = yield from self._compile_request_program(endpoint, request, count_native=False,
+                                                                stream_control=control, poll_native=poll_native)
+            source_tokens = yield from self._count_native_program(endpoint, prepared.request, control=control,
+                                                                  compact_source=True, poll_native=poll_native)
             if (source_tokens > (provider_input_maximum(endpoint) or physical_window(endpoint))
                     or source_tokens >= physical_window(endpoint)):
                 raise LLMRequestPreparationError("Native compact source exceeds the model context window")
-            encoded = invoker.encode_request(endpoint, prepared.request)
+            pending = None
             if next_request is not None:
-                pending = self._compile_request(endpoint, next_request, count_native=False)
-                if (pending.compact_required and
-                        self._count_native_input_legacy(endpoint, pending.request, control=control) >= pending.target_input_budget):
-                    raise LLMRequestPreparationError("Pending input already fills the next request budget")
+                pending = yield from self._compile_request_program(endpoint, next_request, count_native=False,
+                                                                    stream_control=control, poll_native=poll_native)
+                if pending.compact_required:
+                    pending_count = yield from self._count_native_program(endpoint, pending.request, control=control,
+                                                                         poll_native=poll_native)
+                    if pending_count >= pending.target_input_budget:
+                        raise LLMRequestPreparationError("Pending input already fills the next request budget")
             price = standard_input_limit(endpoint)
             above_tier = price is not None and source_tokens > price
             if above_tier and request.metadata.get("compact_includes_right_tail"):
                 raise LLMRequestPreparationError("Native compact tail exceeds the standard input tier")
-            premium_submitted = above_tier
-            compact_encoded = invoker.encode_compact_request(endpoint, prepared.request, encoded)
-            result = invoker.invoke_operation(endpoint, thaw_json(compact_encoded.payload),
-                operation="compact", extra_body=thaw_json(compact_encoded.extra_body), timeout_seconds=timeout_seconds, stream_control=control)
-            output = result.get("output")
-            # The native result may echo several old preambles. Those items
-            # belong to its returned window, not to the next compiler's
-            # independently generated logical preamble.
-            def logical_preamble(value: LLMRequestIR) -> list[dict[str, Any]]:
-                messages: list[LLMMessageIR] = []
-                for message in value.messages:
-                    if message.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER}:
-                        break
-                    messages.append(message)
-                if not messages:
-                    return []
-                preamble = invoker.encode_request(endpoint, replace(value, messages=tuple(messages)))
-                return thaw_json(preamble.payload["input"])
+
+            base = prepared.request.policy.thinking_level
+            if direct:
+                # Two read-only projection receipts come from the same shape
+                # converter as Count/Compact, never a Python wire re-encode.
+                assert isinstance(invoker, ShapeEndpointInvoker)
+                evidence = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
+                    kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native)
+                if not isinstance(evidence, NativeCompactionEvidence):
+                    raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
+                source_prefix = thaw_json(evidence.covered_prefix)
+                effective_effort = evidence.effective_effort
+                next_prefix = source_prefix
+                if pending is not None:
+                    pending_evidence = yield from invoker.native_auxiliary_program(endpoint, pending.request,
+                        kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native)
+                    if not isinstance(pending_evidence, NativeCompactionEvidence):
+                        raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
+                    next_prefix = thaw_json(pending_evidence.covered_prefix)
+                target = (pending or prepared).target_input_budget
+                if not target:
+                    raise LLMRequestPreparationError("Native compact target input budget unavailable")
+                # A refused prepare never spends the single premium attempt.
+                # The joined or uncertain submission receipt, not an eager
+                # policy flag, grants that expenditure its extent.
+                try:
+                    proposal = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
+                        kind=NativeAuxKind.COMPACT, target=target, timeout_seconds=timeout_seconds,
+                        stream_control=control, poll_native=poll_native)
+                except Exception as exc:
+                    native = exc if isinstance(exc, NativeModelError) else exc.__cause__
+                    premium_submitted = above_tier and (control.provider_started or (
+                        isinstance(native, NativeModelError) and native.failure.extent != SubmissionExtent.NOT_SUBMITTED))
+                    raise
+                premium_submitted = above_tier
+                if not isinstance(proposal, NativeCompactionProposal):
+                    raise LLMRequestPreparationError("Native compact proposal receipt is invalid")
+                output, usage = proposal.output, thaw_json(proposal.usage)
+            else:
+                # Explicit compatibility route. Never a fallback from a
+                # refused or submitted native effect.
+                encoded = invoker.encode_request(endpoint, prepared.request)
+                premium_submitted = above_tier
+                compact_encoded = invoker.encode_compact_request(endpoint, prepared.request, encoded)
+                result = invoker.invoke_operation(endpoint, thaw_json(compact_encoded.payload),
+                    operation="compact", extra_body=thaw_json(compact_encoded.extra_body),
+                    timeout_seconds=timeout_seconds, stream_control=control)
+                output, usage = result.get("output"), thaw_json(result.get("usage") or {})
+
+                def logical_preamble(value: LLMRequestIR) -> list[dict[str, Any]]:
+                    messages: list[LLMMessageIR] = []
+                    for message in value.messages:
+                        if message.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER}:
+                            break
+                        messages.append(message)
+                    if not messages:
+                        return []
+                    preamble = invoker.encode_request(endpoint, replace(value, messages=tuple(messages),
+                                                                       native_history_projection=None))
+                    return thaw_json(preamble.payload["input"])
+
+                source_prefix = logical_preamble(prepared.request)
+                next_prefix = logical_preamble(pending.request) if pending is not None else source_prefix
+                updates = [item["reasoning"]["effort"] for item in encoded.payload["input"]
+                           if item.get("type") == "configuration_update"
+                           and item.get("reasoning", {}).get("effort")]
+                effective_effort = updates[-1] if updates else None
 
             from pal.llm.compaction import compact_covered_preamble
-            source_prefix = logical_preamble(prepared.request)
-            next_prefix = logical_preamble(pending.request) if next_request is not None else source_prefix
             prefix = compact_covered_preamble(source_prefix, next_prefix)
             from pal.llm.effort_updates import EFFORT_PIN
             window = {"version": 1, "origin": native_origin(endpoint), "covered_prefix": prefix,
                       "adapter": adapter.identity}
-            base = prepared.request.policy.thinking_level
-            updates = [item["reasoning"]["effort"] for item in encoded.payload["input"]
-                       if item.get("type") == "configuration_update"
-                       and item.get("reasoning", {}).get("effort")]
-            if updates and base is not None:
+            if effective_effort is not None and base is not None:
                 window[EFFORT_PIN] = {"endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
                                      "route_origin": native_origin(endpoint),
-                    "wire_shape": endpoint.wire_shape, "base": base.value, "effective": updates[-1]}
+                    "wire_shape": endpoint.wire_shape, "base": base.value, "effective": effective_effort}
             replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id,
                 {"output": output, NATIVE_WINDOW_KEY: window})
             validate_native_window(replay)
             seed = LLMMessageIR(role=MessageRole.ASSISTANT, replay=replay,
                                 semantic_kind="conversation_continuity")
             if next_request is None:
-                successor = replace(prepared.request, messages=(seed,), metadata={
+                successor = replace(prepared.request, messages=(seed,), native_history_projection=None, metadata={
                     **prepared.request.metadata, "model_hooks_already_applied": True})
             else:
                 messages = list(next_request.messages)
                 insertion = next((i for i, m in enumerate(messages)
                     if m.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER}), len(messages))
                 messages.insert(insertion, seed)
-                successor = replace(next_request, messages=tuple(messages))
-            next_prepared = self._compile_request(endpoint, successor, count_native=False)
-            tokens = self._count_native_input_legacy(endpoint, next_prepared.request, control=control)
+                successor = replace(next_request, messages=tuple(messages), native_history_projection=None)
+            next_prepared = yield from self._compile_request_program(endpoint, successor, count_native=False,
+                                                                     stream_control=control, poll_native=poll_native)
+            tokens = yield from self._count_native_program(endpoint, next_prepared.request, control=control,
+                                                           poll_native=poll_native)
             if next_prepared.target_input_budget and tokens > next_prepared.target_input_budget:
                 raise LLMRequestPreparationError("Native compact output exceeds the next request budget")
             if self.model_adapters.get(endpoint.endpoint_id) is not adapter:
                 raise LLMRequestPreparationError("Endpoint adapter changed during compaction; retry with the current binding")
             replay = replace(replay, payload={**replay.payload, NATIVE_WINDOW_KEY: {
                 **replay.payload[NATIVE_WINDOW_KEY], "input_token_upper_bound": tokens}})
-            return replay, tokens, thaw_json(result.get("usage") or {})
+            return replay, tokens, usage
 
         try:
-            return await self._await_native_job(perform, control)
+            if direct:
+                return await _run_native_async(program(poll_native=True))
+            return await self._await_native_job(lambda: _run_native_sync(program(poll_native=False)), control)
         except Exception as exc:
             if premium_submitted:
                 raise PremiumCompactionError(str(exc)) from exc

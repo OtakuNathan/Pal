@@ -23,7 +23,7 @@ from pal.llm.ir import (
     ReasoningPartIR, TextPartIR, WireShape,
 )
 from pal.llm.native_model_service import (
-    FailureKind, NativeActivity, NativeAuxKind, NativeCancelled, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
+    FailureKind, NativeActivity, NativeAuxKind, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
     NativeFailure, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent,
 )
@@ -49,7 +49,7 @@ _LOCAL_REQUEST = frozenset({
     "turn_id", "user_context_blocks", "timeout_seconds", "stream_wall_timeout_seconds",
     "preferred_endpoint_id", "purpose", "compaction_policy", "compact_includes_right_tail",
     "model_hooks_already_applied", "single_compaction_attempt", "preferred_endpoint_source",
-    "endpoint_fallback_policy",
+    "endpoint_fallback_policy", "projection_scope_id", "transient_history",
 })
 _LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_part_index"})
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update"})
@@ -196,6 +196,10 @@ _RESPONSE_POLICY_FIELDS = frozenset({
     "sampling_policy", "supports_store", "supports_include", "supports_temperature",
     "supports_reasoning.context", "unsupported_request_parameters",
     "request_instruction_mode", "reasoning_context",
+    # These are consumed by the bound adapter, compiler, and budget owner.
+    # Prompt-cache wire controls remain independently admitted below.
+    "compaction_strategy", "continuation_mode", "allow_long_context_pricing",
+    "physical_context_window", "prompt_cache",
 })
 
 
@@ -412,18 +416,25 @@ def iterate_native_auxiliary(
     target: int = 0, timeout_seconds: float = 180.0, control: LLMStreamControl | None,
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool,
     projection_bridge: NativeProjectionBridge | None,
-) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal]:
+) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal | NativeCompactionEvidence]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
     spec = binding.spec
     if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or not _supports_native_policy(binding)):
         raise _unsupported("native auxiliary endpoint-specific policy")
     if (kind is NativeAuxKind.COUNT and binding.adapter.input_counter is None
-            or kind is NativeAuxKind.COMPACT and binding.adapter.compaction_strategy != "openai_responses"):
+            or kind in (NativeAuxKind.COMPACT, NativeAuxKind.DESCRIBE_COMPACT)
+            and binding.adapter.compaction_strategy != "openai_responses"):
         raise _unsupported("native auxiliary operation")
     if ((request.request_instructions and binding.context.wire_shape != WireShape.OPENAI_RESPONSE)
             or set(request.metadata) - _LOCAL_REQUEST):
         raise _unsupported("native auxiliary request instruction or metadata")
+    if kind is NativeAuxKind.COMPACT:
+        from pal.llm.cache_policy import resolve_mode
+        context = replace(binding.context, capabilities={**binding.context.capabilities,
+            "prompt_cache": request.metadata.get("cache_policy_selection", binding.context.capabilities.get("prompt_cache", {}))})
+        if resolve_mode(context) == "explicit":
+            raise _unsupported("native compact explicit cache controls")
     if control is not None:
         control.raise_if_cancelled()
     with admission(binding):
@@ -436,7 +447,7 @@ def iterate_native_auxiliary(
                                      native_history_projection=None)
         receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
             timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding), poll=poll, left=left)
-    if isinstance(receipt, NativeCounted):
+    if isinstance(receipt, (NativeCounted, NativeCompactionEvidence)):
         if control is not None:
             control.raise_if_cancelled()
         return receipt

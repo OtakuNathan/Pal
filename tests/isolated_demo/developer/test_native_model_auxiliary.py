@@ -514,3 +514,264 @@ def test_responses_native_window_and_effort_wire_parity(native_module, split, pr
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(native_module, monkeypatch, caplog):
+    import asyncio
+    import logging
+    from pal.llm import cache_capabilities, effort_updates, model_adapter
+    from pal.llm.compaction import NATIVE_WINDOW_KEY, native_origin
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR, ThinkingLevel
+    from pal.llm.native_model_invocation import NativeProjectionBridge, NativePull
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.shapes.base import _JSONFrame
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.shared.json_values import thaw_json
+    from tests.test_model_compaction_strategies import OperationTransport, native_output
+    from tests.test_model_switch import endpoint, Settings
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    caplog.set_level(logging.INFO, logger="pal.llm.endpoint")
+    seen = []
+    transforms = [{"id": "r1", "action": "removed", "type": "reasoning", "reason": "prefix_mismatch"}]
+    compact_output = native_output() + [{"type": "reasoning", "id": "r2", "encrypted_content": "opaque-secret"}]
+    compact_value = {"output": compact_output, "usage": {"input_tokens": 80, "output_tokens": 41},
+                     "id": "cmp_fixture", "model": "gpt-6.2-sol", "input_transformations": transforms}
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            raw = json.dumps(compact_value if self.path.endswith("/compact") else {"input_tokens": 41}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/v1"
+    ep = endpoint("endpoint", "gpt-6.2-sol", base_url=url, transport="http",
+                  capabilities_blob={}, thinking_levels_blob=["low", "high"], default_thinking_level="high")
+    counting_shape = model_adapter.counting_shape
+    supports_compact = model_adapter.supports_native_compaction
+    supports_effort = cache_capabilities.supports_effort_updates
+    monkeypatch.setattr(model_adapter, "counting_shape", lambda spec: WireShape.OPENAI_RESPONSE
+                        if spec.base_url == url else counting_shape(spec))
+    monkeypatch.setattr(model_adapter, "supports_native_compaction", lambda spec:
+                        spec.base_url == url or supports_compact(spec))
+    def local_effort(shape, model, base_url, capabilities):
+        return supports_effort(shape, model, "https://api.openai.com/v1" if base_url == url else base_url, capabilities)
+    monkeypatch.setattr(cache_capabilities, "supports_effort_updates", local_effort)
+    monkeypatch.setattr(effort_updates, "supports_effort_updates", local_effort)
+    # An independent compatibility transport captures exactly what the old
+    # Python program would send while the native route uses real loopback I/O.
+    class Legacy(OperationTransport):
+        def frames(self, endpoint, request):
+            self.requests.append(request)
+            yield _JSONFrame(0, compact_value if request.operation == "compact" else {"input_tokens": 41})
+
+    legacy_transport = Legacy()
+    legacy = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"),
+                        endpoint_invoker=ShapeEndpointInvoker(transport=legacy_transport))
+    host = NativeModelHost(native_module)
+    attempts = []
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+        native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"), endpoint_invoker=invoker)
+    invoker.configure_attempt_sink(attempts.append)
+    try:
+        base = request()
+        system, developer = (replace(m, prompt_region=PromptRegionIR.STABLE_SYSTEM) for m in base.messages[:2])
+        dated = replace(developer, parts=(TextPartIR(developer.text + "\n\nUTC context date: 2026-11-28"),))
+        user = replace(base.messages[2], prompt_region=PromptRegionIR.SETTLED_HISTORY,
+            metadata={"pal_effort_update": {"endpoint_id": "endpoint", "model_id": ep.model_id,
+                "wire_shape": WireShape.OPENAI_RESPONSE.value, "route_origin": native_origin(ep), "effort": "low"}})
+        answer = replace(base.messages[3], prompt_region=PromptRegionIR.SETTLED_HISTORY)
+        src = replace(base, messages=(system, dated, user, answer), logical_scope_id="compact",
+                      policy=replace(base.policy, thinking_level=ThinkingLevel.HIGH), request_instructions="temporary")
+        pending = replace(src, messages=(system, developer, replace(base.messages[4], prompt_region=PromptRegionIR.ACTIVE_INPUT)))
+        expected = asyncio.run(legacy.acompact_native(src, next_request=pending))
+        expected_wire = [(f"/v1/responses/{r.operation}", thaw_json(r.payload)) for r in legacy_transport.requests]
+        caplog.clear()
+        effects = []
+        original_execute = NativePull.execute
+        async def observed(effect):
+            effects.append(effect)
+            await original_execute(effect)
+        def forbidden(*args, **kwargs):
+            pytest.fail("direct native Compact entered Python wire/worker path")
+        monkeypatch.setattr(NativePull, "execute", observed)
+        monkeypatch.setattr(invoker, "encode_request", forbidden)
+        monkeypatch.setattr(invoker, "encode_compact_request", forbidden)
+        monkeypatch.setattr(invoker, "invoke_operation", forbidden)
+        monkeypatch.setattr(runtime, "_count_native_input_legacy", forbidden)
+        monkeypatch.setattr(asyncio, "to_thread", forbidden)
+        actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
+        assert actual == expected
+        assert seen == expected_wire
+        assert effects
+        replay, tokens, usage = actual
+        assert tokens == 41 and usage == compact_value["usage"]
+        marker = replay.payload[NATIVE_WINDOW_KEY]
+        assert marker["pal_effort_pin"]["effective"] == "low"
+        assert marker["covered_prefix"][1]["content"][0]["text"] == developer.text
+        assert thaw_json(replay.payload["output"]) == compact_output
+        assert not LLMMessageIR(MessageRole.ASSISTANT, replay=replay).tool_calls
+        assert len(attempts) == 1 and attempts[0].status == "success" and attempts[0].usage.input_tokens == 80
+        assert attempts[0].provider_generation_id == "cmp_fixture"
+        logs = [json.loads(r.message.split(" ", 1)[1]) for r in caplog.records
+                if r.message.startswith("llm_input_transformations ")]
+        assert len(logs) == 1 and logs[0]["input_transformations"] == transforms
+        assert logs[0]["output_reasoning_ids"] == ["r2"]
+        assert "opaque-secret" not in repr(logs)
+    finally:
+        legacy.close()
+        runtime.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("mode", ["full", "split"])
+def test_standalone_native_compaction_evidence_and_window(mode):
+    from pal.llm.ir import LLMMessageIR, MessageRole, ReplayEnvelope, ThinkingLevel
+
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model build not supplied")
+    build = Path(root).resolve()
+    driver = build / "native_model_auxiliary_driver"
+    if not driver.is_file():
+        pytest.skip("native auxiliary driver not built")
+    seen = []
+    shape = WireShape.OPENAI_RESPONSE
+    origin = "d" * 64
+    ctx = ShapeContext(shape, "endpoint", "gpt-6.2-sol", base_url="https://api.openai.com/v1", route_origin=origin)
+    options = {"count_input": True, "compact": True, "native_origin": origin, "effort_updates": True,
+               "thinking_levels": ["low", "high"], "sampling_policy": "unsupported"}
+    base = request()
+    preamble = tuple(replace(m, prompt_region=PromptRegionIR.STABLE_SYSTEM) for m in base.messages[:2])
+    prefix = codec_for_shape(shape).encode(replace(base, messages=preamble), ctx).payload["input"]
+    opaque = [{"type": "compaction", "encrypted_content": "old", "future": {"exact": True}},
+              {"type": "configuration_update", "reasoning": {"effort": "low"}}]
+    window = LLMMessageIR(MessageRole.ASSISTANT, (), message_id="window", semantic_kind="conversation_continuity",
+        replay=ReplayEnvelope(shape, "endpoint", ctx.model_id, {"output": opaque, "_pal_compaction": {
+            "version": 1, "origin": origin, "covered_prefix": prefix}}))
+    req = replace(base, messages=(*preamble, window, base.messages[-1]),
+                  policy=replace(base.policy, thinking_level=ThinkingLevel.HIGH))
+    reference = codec_for_shape(shape).encode(req, ctx).payload
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            payload = ({"output": [{"type": "compaction", "encrypted_content": "new"}]} if self.path.endswith("/compact")
+                       else {"input_tokens": 17 if len(seen) == 1 else 9})
+            raw = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        proc = subprocess.run([str(driver), str(build / "pal_model_openai_response.so"), shape.value,
+            f"http://127.0.0.1:{server.server_port}/v1", mode, ctx.model_id, json.dumps(options)],
+            input=json.dumps(request_to_payload(req), ensure_ascii=False), text=True, capture_output=True, timeout=15)
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(proc.stdout)
+        assert result["covered_prefix"] == prefix and result["effective_effort"] == "low"
+        assert result["count"] == 17 and result["compact_count"] == 9 and result["submitted"] == 3
+        assert seen[0][1] == count_payload(shape, reference)
+        compact = {"model": ctx.model_id, "input": [i for i in reference["input"] if i.get("type") != "configuration_update"]}
+        assert [r[1] for r in seen[1:]] == [compact, compact]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("case", ["premium_provider_failure", "premium_refused_prepare", "tail_above_tier"])
+def test_runtime_direct_compact_premium_requires_submission(native_module, monkeypatch, case):
+    import asyncio
+    import pal.llm.runtime as runtime_module
+    from pal.llm import model_adapter
+    from pal.llm.compaction import PremiumCompactionError
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.native_model_service import NativeModelError, NativeModelHost, SubmissionExtent
+    from pal.llm.runtime import EndpointResolver, LLMRequestPreparationError, LLMRuntime
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import endpoint, Settings
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            compact = self.path.endswith("/compact")
+            raw = b'{"error":{"message":"provider rejected"}}' if compact else b'{"input_tokens":41}'
+            self.send_response(400 if compact else 200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/v1"
+    capabilities = {"prompt_cache": {"mode": "explicit"}} if case == "premium_refused_prepare" else {}
+    ep = endpoint("endpoint", "gpt-6.2-sol", base_url=url, transport="http", capabilities_blob=capabilities,
+                  thinking_levels_blob=["off"], default_thinking_level="off")
+    monkeypatch.setattr(model_adapter, "counting_shape", lambda spec: WireShape.OPENAI_RESPONSE)
+    monkeypatch.setattr(model_adapter, "supports_native_compaction", lambda spec: True)
+    monkeypatch.setattr(runtime_module, "standard_input_limit", lambda spec: 30)
+    host = NativeModelHost(native_module)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+        native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"), endpoint_invoker=invoker)
+    req = request()
+    if case == "tail_above_tier":
+        req = replace(req, metadata={"compact_includes_right_tail": True})
+    def forbidden(*args, **kwargs):
+        pytest.fail("direct compact used compatibility path")
+    monkeypatch.setattr(invoker, "invoke_operation", forbidden)
+    monkeypatch.setattr(asyncio, "to_thread", forbidden)
+    try:
+        if case == "premium_provider_failure":
+            with pytest.raises(PremiumCompactionError):
+                asyncio.run(runtime.acompact_native(req))
+            assert seen == ["/v1/responses/input_tokens", "/v1/responses/compact"]
+        elif case == "premium_refused_prepare":
+            with pytest.raises(NativeModelError) as failed:
+                asyncio.run(runtime.acompact_native(req))
+            assert failed.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+            assert seen == ["/v1/responses/input_tokens"]
+        else:
+            with pytest.raises(LLMRequestPreparationError, match="standard input tier"):
+                asyncio.run(runtime.acompact_native(req))
+            assert seen == ["/v1/responses/input_tokens"]
+    finally:
+        runtime.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

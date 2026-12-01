@@ -98,9 +98,15 @@ and native wire projection. Responses now projects opaque windows, exact covered
 route-bound effort updates and model sampling/instructions/reasoning options
 in its native converter. Separate generation/compact wire caches preserve
 the exact logical adjacency of omitted configuration updates; frozen
-segments do not grant write permission to already sealed bytes. Full
-native compact orchestration and remaining replay admission are still migration gates. Keep the existing rollout/rollback path intact while
-retiring it.
+segments do not grant write permission to already sealed bytes. The direct
+Responses compact model operation now runs source/successor Count and
+Compact on the shared FF receipt path, with pure native logical-preamble
+and effort evidence and provider attempt reporting. No Python wire
+encode or SDK worker is used on this admitted route; Python still owns
+the window installation and cross-request budget, tier and adapter
+guards. Explicit compact cache controls, remaining replay admission and
+other shape-specific policies remain migration gates. Keep the existing
+rollout/rollback path intact while retiring it.
 
 ## Cutover sequence and evidence
 

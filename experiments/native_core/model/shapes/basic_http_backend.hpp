@@ -476,6 +476,17 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     template <class Done> portal::async_submission execute(PrepareAux cmd, Done done) {
       http::Request request;
       Operation operation;
+      if(cmd.kind == AuxKind::describe_compact) {
+        if constexpr(requires { Converter::describe_compact(config, *cmd.request); }) {
+          if(!policy.compact) return complete<AuxPrepareResult>(done, failure(FailureKind::unsupported));
+          if(auto error = validate_basic(config, cmd.request, features)) return complete<AuxPrepareResult>(done, std::move(*error));
+          if(cmd.request->left && !cmd.full_projection)
+            return complete<AuxPrepareResult>(done, unsupported_request("compact evidence requires exact projection"));
+          auto evidence = Converter::describe_compact(config, *cmd.request);
+          if(auto* error = std::get_if<Failure>(&evidence)) return complete<AuxPrepareResult>(done, std::move(*error));
+          return complete<AuxPrepareResult>(done, std::move(std::get<CompactionEvidence>(evidence)));
+        } else return complete<AuxPrepareResult>(done, failure(FailureKind::unsupported));
+      }
       if(cmd.kind == AuxKind::count) {
         auto prepared = prepare_count({std::move(cmd.request), cmd.timeout_ms, cmd.mode, cmd.full_projection});
         if(auto* error = std::get_if<Failure>(&prepared)) return complete<AuxPrepareResult>(done, std::move(*error));

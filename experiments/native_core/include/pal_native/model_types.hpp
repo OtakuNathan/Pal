@@ -41,7 +41,7 @@ struct Count {
   CountMode mode = CountMode::generation;
   bool full_projection = false;
 };
-enum class AuxKind { count, compact };
+enum class AuxKind { count, compact, describe_compact };
 struct PrepareAux {
   ir::RequestRef request;
   AuxKind kind;
@@ -100,13 +100,22 @@ struct CompactionProposal {
   // and how to install a validated continuation window.
   ir::Json output = ir::Json::array();
   ir::Json usage = ir::Json::object();
+  // Only the explicit reporting fields, never a second copy of opaque output.
+  ir::Json diagnostics = ir::Json::object();
 };
 using CompactResult = std::variant<CompactionProposal, Failure>;
 struct Counted {
   std::uint64_t input_tokens;
 };
 using CountResult = std::variant<Counted, Failure>;
-using AuxPrepareResult = std::variant<StreamOpened, Counted, Failure>;
+// Pure projection evidence. No stream, submission, history installation or
+// mutable borrow is granted by this receipt.
+struct CompactionEvidence {
+  ir::Json covered_prefix = ir::Json::array();
+  std::optional<std::string> effective_effort;
+};
+using DescribeCompactResult = std::variant<CompactionEvidence, Failure>;
+using AuxPrepareResult = std::variant<StreamOpened, Counted, Failure, CompactionEvidence>;
 using Observation = std::variant<Activity, TextDelta, ReasoningDelta, ToolDelta, ItemCommitted, Completed, Cancelled, Failure, Counted, CompactionProposal>;
 struct CancelSignalled {};
 using CancelResult = std::variant<CancelSignalled, Failure>;

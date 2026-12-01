@@ -68,7 +68,7 @@ struct HostAux {
   bool poll = false;
   std::optional<LeftAccess> left;
 };
-using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply>;
+using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence>;
 struct HostCompact {
   HostRequest input;
   std::uint64_t target = 0;
@@ -533,6 +533,15 @@ public:
       done(HostAuxResult(std::move(*error)));
       return;
     }
+    if(input.kind == AuxKind::describe_compact) {
+      auto op = service.prepare_aux({std::move(std::get<ir::RequestRef>(decoded)), input.kind, input.mode, input.target, input.input.timeout_ms, split});
+      invoke(std::move(op), Extent::not_submitted, [done = std::move(done)](AuxPrepareResult result) mutable noexcept {
+        if(auto* evidence = std::get_if<CompactionEvidence>(&result)) done(HostAuxResult(std::move(*evidence)));
+        else if(auto* failure = std::get_if<Failure>(&result)) done(HostAuxResult(std::move(*failure)));
+        else host_invariant("compact evidence unexpectedly opened stream");
+      });
+      return;
+    }
     auto number = streams_.write([service, poll = input.poll](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll); });
     if(!number) {
       done(HostAuxResult(host_failure(FailureKind::unavailable)));
@@ -546,7 +555,8 @@ public:
       } else {
         streams_.write([number](HostStreams& streams) { streams.refuse(number); });
         if(auto* counted = std::get_if<Counted>(&result)) done(HostAuxResult(*counted));
-        else done(HostAuxResult(std::move(std::get<Failure>(result))));
+        else if(auto* failure = std::get_if<Failure>(&result)) done(HostAuxResult(std::move(*failure)));
+        else host_invariant("auxiliary stream unexpectedly returned compact evidence");
       }
     });
   }
@@ -842,6 +852,7 @@ public:
                                            [](ModelHostState& state, HostGenerate input, auto done) { state.generate(std::move(input), std::move(done)); });
   }
   HostAuxResult prepare_aux(HostAux value) noexcept {
+    if(value.kind == AuxKind::describe_compact) value.poll = false;
     return open_stream<HostAuxResult>(std::move(value),
                                       [](ModelHostState& state, HostAux input, auto done) { state.prepare_aux(std::move(input), std::move(done)); });
   }

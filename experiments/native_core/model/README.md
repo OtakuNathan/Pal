@@ -392,7 +392,7 @@ The existing JSON exchange phase owns physical join for both operations.
 Responses now also implements the standalone model/input-only compact
 request behind an explicit model option, including compact-source Count.
 Its typed proposal carries validated opaque output and provider usage, not
-history installation authority. The common module ABI base is now 10
+history installation authority. The common module ABI base is now 11
 (with the existing exception-mode bit). Actual loopback tests compare
 full and split payloads with Python, verify Count cache reuse and reject
 malformed or provider-failed compact responses. The common `prepare_aux` Portal method stages uncached Count/Compact in
@@ -408,5 +408,23 @@ callers use the same program without poll effects. Auxiliary cancellation
 shares the parent's cancellation gate but not generation submission
 evidence. Tests drive actual Count→Generate, cached Count, pre-submission
 cancel and repeated post-submission cancel on a local provider, including
-an exception-disabled shape build. Full native-window policy and the
-resident compact orchestration still remain migration gates.
+an exception-disabled shape build.
+
+The direct Responses compact program now uses these same FF receipts for
+exact compact-source Count, Compact and successor Count. A pure
+`describe_compact` prepare returns typed logical-preamble/effective-effort
+evidence without reserving or opening a stream. The Python history owner
+still authorizes the window and manages its next-request/tier/adapter
+guards; it does not call the Python wire encoder or an SDK worker. Opaque
+output is appended unchanged, not interpreted as executable history.
+Covered logical preamble items are independently sealed chunks: a matching
+window can drop a suffix from its local manifest without mutating the
+shared L or serializing unchanged system bytes. Generation and compact
+source have separate derived caches; configuration updates omitted for
+compact still count as adjacency barriers. Attempt usage and safe
+transformation diagnostics remain visible. Explicit cache controls remain
+an admission gate; refused preparation does not spend a premium attempt.
+The loopback comparison covers the complete compatibility program with
+dated preamble retirement, effort pin, opaque historical calls, usage and
+transformation evidence. Remaining replay/owner policy and unsupported
+shape features still require native conformance work.

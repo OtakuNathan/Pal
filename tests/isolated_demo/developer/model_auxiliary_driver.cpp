@@ -64,12 +64,16 @@ m::Observation finish_aux(uv_loop_t& loop, m::BoundService const& service, m::Au
   std::abort();
 }
 int main(int argc, char** argv) {
-  check(argc == 5);
+  check(argc == 5 || argc == 7);
   auto raw = std::string(std::istreambuf_iterator<char>(std::cin), {});
   auto request = ir_test::take(ir::decode_request(ir_test::take(ir::parse_json(raw))));
   auto shape = std::string(argv[2]), mode = std::string(argv[4]);
   auto config = m::EndpointConfig{"endpoint", "offline", argv[3], {shape}, {}, {{"count_input", true}}};
   if(shape == "openai_response") config.model_options["compact"] = true;
+  if(argc == 7) {
+    config.model_id = argv[5];
+    config.model_options = ir_test::take(ir::parse_json(argv[6]));
+  }
   auto split = *request;
   if(mode == "split") {
     auto messages = *request->messages;
@@ -90,6 +94,14 @@ int main(int argc, char** argv) {
     m::Registry registry;
     check(bool(registry.publish(argv[1], config, {io, nullptr, storage})));
     auto service = registry.bind("endpoint");
+    if(shape == "openai_response") {
+      auto described = run(loop, service.prepare_aux({selected, m::AuxKind::describe_compact, m::CountMode::generation, 0, 3000, true}));
+      check(std::holds_alternative<m::CompactionEvidence>(described));
+      auto evidence = std::move(std::get<m::CompactionEvidence>(described));
+      out["covered_prefix"] = std::move(evidence.covered_prefix);
+      out["effective_effort"] = evidence.effective_effort ? ir::Json(*evidence.effective_effort) : ir::Json(nullptr);
+      check(io->submitted == 0);
+    }
     auto count = finish_aux(loop, service, run(loop, service.prepare_aux({selected, m::AuxKind::count, m::CountMode::generation, 0, 3000, true})));
     check(std::holds_alternative<m::Counted>(count));
     out["count"] = std::get<m::Counted>(count).input_tokens;

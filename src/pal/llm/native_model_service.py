@@ -50,6 +50,7 @@ class LeftCode(IntEnum):
 class NativeAuxKind(IntEnum):
     COUNT = 0
     COMPACT = 1
+    DESCRIBE_COMPACT = 2
 
 
 class NativeCountMode(IntEnum):
@@ -181,6 +182,13 @@ class NativeCounted:
 class NativeCompactionProposal:
     output: tuple[Mapping[str, Any], ...]
     usage: Mapping[str, Any]
+    diagnostics: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompactionEvidence:
+    covered_prefix: tuple[Mapping[str, Any], ...]
+    effective_effort: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,7 +447,7 @@ class NativeModelHost:
     def prepare_auxiliary(self, endpoint: str, request: LLMRequestIR, *, kind: NativeAuxKind,
                           mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
                           timeout_ms: int, config: NativeEndpointConfig | None = None, poll: bool = False,
-                          left: NativeLeftToken | None = None) -> NativeStreamReceipt | NativeCounted:
+                          left: NativeLeftToken | None = None) -> NativeStreamReceipt | NativeCounted | NativeCompactionEvidence:
         mount = None if config is None else self._mount_value(config)
         tagged = self._require().prepare_aux((self._request(endpoint, request, timeout_ms),
             int(kind), int(mode), target, mount, poll, left.access if left is not None else None))
@@ -450,6 +458,15 @@ class NativeModelHost:
             if kind is not NativeAuxKind.COUNT:
                 raise LLMTransportError("unexpected cached auxiliary receipt")
             return NativeCounted(int(tagged[1]))
+        if tagged[0] == 4:
+            if kind is not NativeAuxKind.DESCRIBE_COMPACT:
+                raise LLMTransportError("unexpected native compact evidence")
+            from pal.shared.json_values import freeze_json_mapping
+            payload = json.loads(tagged[1])
+            effort = payload["effective_effort"]
+            if effort is not None and not isinstance(effort, str):
+                raise LLMTransportError("invalid native effort evidence")
+            return NativeCompactionEvidence(tuple(freeze_json_mapping(item) for item in payload["covered_prefix"]), effort)
         return self._stream_receipt(_tagged(tagged), poll)
 
     @staticmethod
@@ -457,7 +474,7 @@ class NativeModelHost:
         from pal.shared.json_values import freeze_json_mapping
         payload = json.loads(value)
         return NativeCompactionProposal(tuple(freeze_json_mapping(item) for item in payload["output"]),
-                                        freeze_json_mapping(payload["usage"]))
+                                        freeze_json_mapping(payload["usage"]), freeze_json_mapping(payload["diagnostics"]))
 
     @staticmethod
     def _observation(value: Tagged) -> NativeObservation:

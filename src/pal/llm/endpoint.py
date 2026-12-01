@@ -29,7 +29,7 @@ from pal.llm.decode_diagnostics import DecodeFailureCapture
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeAuxKind, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeModelHost
+from pal.llm.native_model_service import NativeAuxKind, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeModelHost
 from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeUpdate, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
@@ -50,6 +50,7 @@ from pal.llm.transport import (
     SDKJSONTransport,
 )
 from pal.shared import LLMFinishReason
+from pal.shared.json_values import thaw_json
 
 
 CredentialResolver = Callable[[LLMEndpointSpec], str | None]
@@ -442,15 +443,67 @@ class ShapeEndpointInvoker:
         mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
         timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None,
         poll_native: bool,
-    ) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal]:
+    ) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal | NativeCompactionEvidence]:
         if self.native_model_host is None or not self.native_direct_projection:
             raise RuntimeError("native auxiliary program requires the direct model host")
         binding = self._binding(endpoint)
-        return (yield from iterate_native_auxiliary(
+        program = iterate_native_auxiliary(
             self.native_model_host, binding, request, kind=kind, mode=mode, target=target,
             timeout_seconds=timeout_seconds, control=stream_control, admission=self._native_admission,
             poll=poll_native, projection_bridge=self.native_projection_bridge,
-        ))
+        )
+        if kind is not NativeAuxKind.COMPACT:
+            return (yield from program)
+        # Report the same attempt and safe provider diagnostics as the
+        # compatibility operation, without reconstructing its wire payload.
+        from pal.llm.usage_normalization import usage_from_mapping
+        request_id = f"llm_compact_{uuid4().hex}"
+        started = time.monotonic()
+        status, error_type = "failed", ""
+        proposal: NativeCompactionProposal | None = None
+        try:
+            value = yield from program
+            if not isinstance(value, NativeCompactionProposal):
+                raise RuntimeError("invalid native compact receipt")
+            proposal = value
+            status = "success"
+            return proposal
+        except Exception as exc:
+            error_type = type(exc).__name__
+            raise
+        finally:
+            evidence = WireResponseEvidence(binding.context.wire_shape)
+            raw = proposal.usage if proposal is not None else {}
+            if proposal is not None:
+                facts = proposal.diagnostics
+                evidence.provider_generation_id = str(facts.get("id", "")).strip()
+                evidence.returned_model = str(facts.get("model", "")).strip()
+                evidence.actual_provider = str(facts.get("provider", "")).strip()
+                evidence.service_tier = str(facts.get("service_tier", "")).strip()
+                evidence.reasoning_context = str(facts.get("reasoning_context", "")).strip()
+                evidence.input_transformations = thaw_json(facts.get("input_transformations"))
+                evidence.output_reasoning_ids = tuple(facts.get("output_reasoning_ids", ()))
+            _log_input_transformations(evidence, endpoint=binding.spec, request_id=request_id,
+                operation="compact", status=status)
+            usage = usage_from_mapping(raw or None, input_accounting="inclusive_cache", final=True)
+            elapsed = time.monotonic() - started
+            logger.info("prompt_cache_usage operation=compact endpoint=%s status=%s markers=0 input=%s read=%s write=%s elapsed=%.3f",
+                        binding.spec.endpoint_id, status, usage.input_tokens if usage.has("input_tokens") else None,
+                        usage.cached_input_tokens if usage.has("cached_input_tokens") else None,
+                        usage.cache_write_input_tokens if usage.has("cache_write_input_tokens") else None, elapsed)
+            attempt = LLMAttemptResult(
+                attempt_id=request_id, endpoint_id=binding.spec.endpoint_id,
+                model_id=binding.spec.model_id, provider=binding.spec.provider,
+                status=status, usage=usage, elapsed_seconds=elapsed, error_type=error_type,
+                provider_generation_id=evidence.provider_generation_id,
+                returned_model=evidence.returned_model, actual_provider=evidence.actual_provider,
+                service_tier=evidence.service_tier, operation="compact",
+            )
+            if self.attempt_sink is not None:
+                self.attempt_sink(attempt)
+            transport = self._transport()
+            if isinstance(transport, LLMTransportAttemptReporter):
+                transport.report_attempt(endpoint, attempt)
 
     def native_response_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, timeout_seconds: float,

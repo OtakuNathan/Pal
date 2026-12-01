@@ -86,16 +86,23 @@ struct ResponsesConverter {
     std::optional<ir::Thinking> thinking;
     bool omit_updates = false;
     std::size_t suppressible = 0;
+    // These are immutable semantic comparison pins shared by the cached
+    // L and its request-local derived projection. The corresponding sealed
+    // wire chunks are independently droppable from the *local* manifest.
+    std::vector<std::shared_ptr<ir::Json const>> frozen_preamble;
   };
   static auto projection_key(ir::Request const& request) { return request.policy.thinking_level; }
   static ProjectionState projection_state(ir::Request const& request, bool omit_updates) {
-    return {WireArray{}, request.policy.thinking_level, omit_updates, 0};
+    return {WireArray{}, request.policy.thinking_level, omit_updates, 0, {}};
   }
   static void push(ProjectionState& state, ir::Json item) {
     // Preserve barriers in the original logical sequence even when the
     // compact schema omits a configuration_update from transmitted bytes.
     if(logical_preamble(item)) ++state.suppressible;
-    else state.suppressible = 0;
+    else {
+      state.suppressible = 0;
+      state.frozen_preamble.clear();
+    }
     if(!state.omit_updates || !configuration_update(item)) state.input.tail.push_back(std::move(item));
   }
   static void update(ProjectionState& state, ir::Json effort) {
@@ -129,9 +136,28 @@ struct ResponsesConverter {
     }
     auto& items = state.input.tail;
     if(prefix != marker->end() && !prefix->empty() && prefix->size() <= state.suppressible) {
-      auto begin = items.end() - static_cast<ir::Json::difference_type>(prefix->size());
-      if(std::equal(begin, items.end(), prefix->begin(), equivalent_json)) {
-        items.erase(begin, items.end());
+      auto frozen = state.frozen_preamble.size();
+      if(frozen > state.suppressible || state.suppressible - frozen > items.size()) return invalid_shape_request("responses covered preamble extent");
+      auto tail = state.suppressible - frozen;
+      auto start = state.suppressible - prefix->size();
+      bool matches = true;
+      for(std::size_t i = 0; i < prefix->size(); ++i) {
+        auto index = start + i;
+        auto const& previous = index < frozen ? *state.frozen_preamble[index] : items[items.size() - tail + index - frozen];
+        if(!equivalent_json(previous, (*prefix)[i])) {
+          matches = false;
+          break;
+        }
+      }
+      if(matches) {
+        auto remove_tail = std::min(tail, prefix->size());
+        items.erase(items.end() - static_cast<ir::Json::difference_type>(remove_tail), items.end());
+        auto remove_frozen = prefix->size() - remove_tail;
+        if(remove_frozen > frozen || remove_frozen > state.input.frozen.size() || remove_frozen > state.input.frozen_items)
+          return invalid_shape_request("responses frozen preamble extent");
+        state.frozen_preamble.resize(frozen - remove_frozen);
+        state.input.frozen.resize(state.input.frozen.size() - remove_frozen);
+        state.input.frozen_items -= remove_frozen;
         state.suppressible -= prefix->size();
       }
     }
@@ -210,9 +236,30 @@ struct ResponsesConverter {
     return {};
   }
   static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
-    // A later opaque window can cover exactly the preceding logical
-    // preamble, even when that suffix straddles several frozen segments.
-    return state.input.freeze_suffix(storage, state.suppressible);
+    // Seal all L bytes, including the suppressible suffix. Each suffix item
+    // owns its exact independent chunk (with its preceding comma), so an R
+    // window can drop matching chunks without mutating or reencoding L.
+    auto& wire = state.input;
+    auto frozen = state.frozen_preamble.size();
+    if(frozen > state.suppressible || state.suppressible - frozen > wire.tail.size() || wire.seam)
+      return invalid_shape_request("responses frozen preamble extent");
+    auto keep = state.suppressible - frozen;
+    auto count = wire.tail.size() - keep;
+    if(auto error = freeze_array_values(wire.frozen, wire.frozen_items, wire.tail, count, storage)) return error;
+    for(std::size_t i = count; i < wire.tail.size(); ++i) {
+      if(wire.frozen_items == std::numeric_limits<std::size_t>::max()) return invalid_shape_request("responses wire item count overflow");
+      auto bytes = dump_wire(wire.tail[i]);
+      if(auto* error = std::get_if<Failure>(&bytes)) return std::move(*error);
+      auto encoded = std::move(std::get<0>(bytes));
+      if(wire.frozen_items) encoded.insert(encoded.begin(), ',');
+      auto chunk = seal_bytes(storage, std::move(encoded));
+      if(auto* error = std::get_if<Failure>(&chunk)) return std::move(*error);
+      wire.frozen.push_back(std::move(std::get<0>(chunk)));
+      ++wire.frozen_items;
+      state.frozen_preamble.push_back(std::make_shared<ir::Json const>(std::move(wire.tail[i])));
+    }
+    wire.tail = ir::Json::array();
+    return {};
   }
   static auto projection_splices(ProjectionState&& state) { return std::array{std::move(state.input).take_splice("input")}; }
   static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
@@ -334,13 +381,76 @@ struct ResponsesConverter {
   static ShapeResult<http::Request> encode_compact(EndpointConfig const& config, ir::Request const& request) {
     return encode_auxiliary(config, request, prepare_compact_http, true);
   }
+  static DescribeCompactResult describe_compact(EndpointConfig const& config, ir::Request const& request) {
+    // This is a rare compaction admission operation, not a second encoder
+    // for generation. The native converter owns the projection and effort
+    // interpretation; retained batch pins are read without Python serde.
+    auto projected = payload(config, request);
+    if(auto* error = std::get_if<Failure>(&projected)) return std::move(*error);
+    CompactionEvidence evidence;
+    bool has_preamble = false, leading = true;
+    auto visit = [&](ir::MessageBatch const& segment) {
+      for(auto const& message : *segment) {
+        if(message.role != ir::Role::system && message.role != ir::Role::developer) {
+          leading = false;
+          break;
+        }
+        has_preamble = true;
+        auto text = message_text(message);
+        if(!text.empty())
+          evidence.covered_prefix.push_back({{"role", message.role == ir::Role::system ? "system" : "developer"},
+                                             {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(text)}}})}});
+      }
+    };
+    std::vector<ir::FrozenLeftRef> chain;
+    for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
+    for(auto it = chain.rbegin(); leading && it != chain.rend(); ++it) {
+      auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
+      visit(batch);
+    }
+    if(leading) visit(request.messages);
+    if(has_preamble && evidence.covered_prefix.empty()) evidence.covered_prefix.push_back({{"role", "user"}, {"content", "Continue."}});
+    if(auto error = validate_wire_json(evidence.covered_prefix)) return request_ir_failure(*error);
+    if(request.policy.thinking_level)
+      for(auto const& item : std::get<0>(projected).at("input")) {
+        if(!configuration_update(item)) continue;
+        auto reasoning = item.find("reasoning");
+        if(reasoning == item.end() || !reasoning->is_object()) continue;
+        auto effort = reasoning->find("effort");
+        if(effort == reasoning->end() || effort->is_null() || *effort == "") continue;
+        if(!declared(config, *effort)) return invalid_shape_request("invalid compact effort evidence");
+        evidence.effective_effort = effort->get<std::string>();
+      }
+    return evidence;
+  }
   static CompactResult decode_compact(ir::Json value) noexcept {
     if(!value.is_object()) return invalid_shape_response("invalid compact response object");
     if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) return provider_failure(std::move(value));
     if(!value.contains("output") || !opaque_output(value.at("output"))) return invalid_shape_response("invalid opaque compact output");
     if(present(value, "usage") && !value.at("usage").is_object()) return invalid_shape_response("invalid compact usage");
     auto usage = present(value, "usage") ? std::move(value.at("usage")) : ir::Json::object();
-    return CompactionProposal{std::move(value.at("output")), std::move(usage)};
+    ir::Json diagnostics = ir::Json::object();
+    for(auto key : {"id", "model", "provider", "service_tier"})
+      if(auto field = value.find(key); field != value.end() && field->is_string()) diagnostics[key] = *field;
+    if(auto reasoning = value.find("reasoning"); reasoning != value.end() && reasoning->is_object()) {
+      if(auto mode = reasoning->find("context"); mode != reasoning->end() && mode->is_string()) diagnostics["reasoning_context"] = *mode;
+    }
+    if(auto transforms = value.find("input_transformations"); transforms != value.end() && transforms->is_array()) {
+      auto safe = ir::Json::array();
+      for(auto const& item : *transforms) {
+        if(!item.is_object()) continue;
+        auto fields = ir::Json::object();
+        for(auto key : {"id", "action", "reason", "type"})
+          if(auto field = item.find(key); field != item.end() && field->is_string()) fields[key] = *field;
+        safe.push_back(std::move(fields));
+      }
+      diagnostics["input_transformations"] = std::move(safe);
+    }
+    auto reasoning_ids = ir::Json::array();
+    for(auto const& item : value.at("output"))
+      if(item.contains("type") && item.at("type") == "reasoning" && item.contains("id") && item.at("id").is_string()) reasoning_ids.push_back(item.at("id"));
+    diagnostics["output_reasoning_ids"] = std::move(reasoning_ids);
+    return CompactionProposal{std::move(value.at("output")), std::move(usage), std::move(diagnostics)};
   }
   static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "input_tokens"); }
   using StreamDecoder = ResponsesDecoder;
