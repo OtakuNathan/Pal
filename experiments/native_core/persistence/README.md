@@ -3,7 +3,9 @@
 This is a selected, real resident storage implementation, not the searchable
 dialogue archive or sidecar state store. Select a native resident plus
 `PAL_NATIVE_PERSISTENCE_PILOT=1`. A missing native capability is an error,
-not a fallback. New native v2 roots and explicitly imported roots are
+not a fallback. With the independently selected native L1 owner
+(`PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1`), ordinary checkpoints also require
+`HISTORY_CHECKPOINT_DELTA_ENABLED=1`. New native v2 roots and explicitly imported roots are
 supported. The current portable Python runtime reads/writes the same format;
 an unselected empty/legacy root retains v1.
 
@@ -101,13 +103,45 @@ runtime or assume retained v1 files are current.
 
 The selected native store owns its authenticated head, indexed L1 values,
 native typed delta calculation, mmap replay, encryption, publication,
-and failure states. Its Python facade passes MessagePack and typed
-receipts. The existing snapshot coordinator still collects a complete
-module snapshot from Python, including L1 compatibility serialization,
-before native delta calculation; the direct native history token/delta
-handoff remains a migration gate. The compatibility `asyncio.to_thread`
-submission remains around the blocking Portal call. Searchable dialogue
-archive, sidecar state and runtime key provisioning are unchanged.
+and failure states. With native L1 selected, checkpoint capture takes the
+following ownership path:
+
+- The resident thread owns a stable `OwnerCell<TurnTable>`. Read-only
+  lookups use scoped read Lease; stream mutation and derived cache refresh
+  (including checkpoint export) use its exclusive writer. A foreign thread
+  is refused before any Lease access. The capture contains only owning
+  values: a process-local non-reused table identity, complete ordered
+  record-token metadata, changed/new turns encoded as MessagePack, and
+  exact explicit file-reference metadata cached by turn token.
+- Python collects the other module payloads (the memory shell contains
+  an empty L1 list), retains the exported file references with the
+  existing prepared/durable snapshot ownership protocol, and passes the
+  capture bytes through Portal. No L1 compatibility decoding/encoding
+  or stable turn payload scan is required on an ordinary checkpoint.
+- The storage lane is the sole authority for its acknowledged token
+  cursor. A partial capture must match that exact table identity and
+  ordered base, with every changed turn present exactly once and no
+  extra records. It prepares shell deltas and changed-record map nodes,
+  deletes removed records, and merges already allocated nodes only
+  after the authenticated head commit. Stable records are not copied,
+  compared or reserialized; the ordered identity metadata still costs
+  linear work in the number of turns. Explicit rebase materializes the
+  full baseline; restore/reset/archives retain full snapshot semantics.
+  A committed byte-identical no-op may acknowledge newer tokens; an
+  unknown write invalidates the cursor. The next valid capture must be
+  full and re-establish the authenticated disk state. The Python cursor
+  is merely a success-receipt export hint, never a storage authority.
+- No Lease, raw reference, Python callback, or owning history object
+  crosses the storage lane. The wire format is unchanged, so the current
+  Python runtime reads the same durable recovery points.
+
+The compatibility `asyncio.to_thread` submission remains around the
+blocking Portal call. Searchable dialogue archive, sidecar state and
+runtime key provisioning are unchanged. The new TLA+ payload-guard model
+(`ResidentHistoryRevision`) checks an exact reconstructed image, the
+acknowledged base and invalidation on uncertain write; stale-base,
+missing-change and unknown-ack mutants are checked in addition to the
+generated disk phase and guarded fence model.
 
 ```sh
 python experiments/native_core/spec/check_resident_journal.py \
@@ -134,7 +168,22 @@ in ms for v1 Python / v2 Python / v2 native were 0.35 / 1.36 / 0.87
 and 0.81 / 6.33 / 9.91 respectively. Delta bytes were 305 / 267 / 267.
 Restore at 256 turns was 20.37 / 7.51 / 17.18 ms. These are synthetic
 warm snapshots with reused Python strings, not whole-process PSS or
-real turn latency. The native selected path still pays full-snapshot
-MessagePack conversion and native DOM reconstruction. Direct L1
-revision/typed delta submission is necessary before claiming a hot
-checkpoint speedup; no blanket performance improvement is claimed.
+real turn latency. That baseline was measured before direct history revision capture.
+
+For the direct revision path, run the reproducible private-root capture
+plus save benchmark (set `PYTHONPATH` to the native build and source):
+
+```sh
+python experiments/native_core/persistence/benchmark_history_delta.py --turns 32 256 --repeats 12
+```
+
+On the local SSD, the synthetic 256-turn stage-only workload measured
+2.62 / 12.81 / 8.43 / **0.56 ms** median for v1 Python, v2 Python,
+native full capture, and native revision capture respectively; draft-only
+mutations measured 2.90 / 13.27 / 8.59 / **0.66 ms**. At 32 turns the
+stage-only medians were 0.45 / 1.63 / 1.07 / **0.15 ms**. Native revision
+and v2 full capture emitted equal median delta sizes (267 bytes stage
+only, 424 bytes draft change). These measurements include L1 capture and
+synchronized writes, but exclude other module capture, transport and
+overall resident process resources; they are not a blanket runtime
+speed improvement claim.

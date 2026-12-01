@@ -117,6 +117,30 @@ int main() {
     auto decoded = decode_value(lane.read().snapshot);
     check(decoded.failure.ok() && decoded.value["sequence"] == 7);
   }
+  {
+    JournalOwner<FailOnceSync> owner(root, Key(key), false);
+    check(owner.read().sequence == 7);
+    auto shell = value;
+    auto& turns = shell["modules"]["memory"]["payload"]["l1_turns"];
+    auto turn = turns.front();
+    turns = Json::array();
+    auto key1 = Json::array({Json::array({"t", 1})}), key2 = Json::array({Json::array({"t", 2})});
+    auto full = [&](Json keys, Json record) {
+      return packed(Json{{"table", 7}, {"prior_table", 0}, {"prior", Json::array()}, {"keys", std::move(keys)}, {"changed", Json::array({std::move(record)})}});
+    };
+    check(!owner.save_history(packed(shell), full(key1, turn), false).changed);
+    turn["messages"][0]["text"] = "updated";
+    shell["stage_key"] = "history-delta";
+    auto partial = packed(Json{{"table", 7}, {"prior_table", 7}, {"prior", key1}, {"keys", key2}, {"changed", Json::array({turn})}});
+    FailOnceSync::fail = true;
+    auto unknown = owner.save_history(packed(shell), partial, false);
+    check(unknown.failure.extent == Extent::unknown && unknown.sequence == 7);
+    check(owner.save_history(packed(shell), std::move(partial), false).failure.code == Code::stale);
+    auto resumed = owner.save_history(packed(shell), full(key2, turn), false);
+    check(resumed.failure.ok() && resumed.sequence == 9);
+    auto restored = decode_value(owner.read().snapshot);
+    check(restored.failure.ok() && restored.value["modules"]["memory"]["payload"]["l1_turns"][0] == turn);
+  }
   // Malformed/deep/binary MessagePack fails without throwing or aborting.
   check(!decode_value(Bytes{0x81, 0xa1, 'x', 0xc4, 1, 0}).failure.ok());
   Bytes nested(170, 0x91);

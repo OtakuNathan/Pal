@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Protocol, TYPE_CHECKING
 
 from pal.shared.ports import PortKey
+from pal.shared.result_snapshot import ResultSnapshotRef
 
 if TYPE_CHECKING:
     from pal.memory.history_contracts import LeftSnapshot
@@ -84,8 +85,22 @@ def validate_runtime_snapshot(
     return value
 
 
+HistoryCursor = tuple[int, tuple[tuple[str, int], ...]]
+EMPTY_HISTORY_CURSOR: HistoryCursor = (0, ())
+
+
+@dataclass(frozen=True)
+class NativeHistoryCapture:
+    # Detached values. The cursor is an export hint; only the storage lane
+    # validates/adopts it as the acknowledged durable revision.
+    cursor: HistoryCursor
+    payload: bytes
+    references: tuple[ResultSnapshotRef, ...]
+
+
 class RuntimeSnapshotCoordinatorPort(Protocol):
     async def snapshot(self, identity: RuntimeSnapshotIdentity) -> dict[str, Any]: ...
+    async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeHistoryCapture]: ...
     async def restore(self, snapshot: Mapping[str, Any]) -> None: ...
     async def reset(self, reason: str) -> tuple[str, ...]: ...
 
@@ -99,6 +114,12 @@ class ResidentJournalPort(Protocol):
     def save(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool: ...
     def reset(self, snapshot: dict[str, Any]) -> bool: ...
     def close(self) -> None: ...
+
+
+class NativeResidentJournalPort(ResidentJournalPort, Protocol):
+    @property
+    def history_cursor(self) -> HistoryCursor: ...
+    def save_history(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool: ...
 
 
 class ResidentHistoryPort(Protocol):

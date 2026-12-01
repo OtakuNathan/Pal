@@ -222,10 +222,12 @@ The integration order and gates are:
    The first live [HistoryRoot cut authority](history/README.md) now owns
    incarnation, cut identity/revision/position and replacement generation
    through an opt-in typed Portal binding. C++ reservation/publish/abort
-   is Jacquard-generated; the existing physical L1 store and compact lane
-   still own their payload and business guards. Remaining: native L1
-   turn/message ownership, compact-run/accepted-batch authority and
-   production handoff to the frozen IR projection, visibility compiler,
+   is Jacquard-generated. The native compact-run owner arbitrates admission
+   and publication; the selected typed L1 table owns turn/message values,
+   visible streaming drafts and detached record publication under scoped
+   Lease access. Existing compact payload construction and business guards
+   remain Python. Remaining: production handoff to the frozen IR
+   projection, visibility compiler,
    cache marker/span ownership, provider continuation and full split Count. A replacement cold-materializes its new effective L;
    no stale content survives by matching an item count. Track submit/consumed/
    reclaim extent independently of provider acceptance, preserving libcurl
@@ -260,7 +262,7 @@ The integration order and gates are:
    stream intervals, SHA-256/fsync, preview read pins, exact-ticket
    retirement and fenced orphan sweep through FF/libuv and OpenSSL.
    Remaining: callback payload ownership, actual native invocation,
-   production native history/shape handoff and encrypted mmap persistence.
+   production native history/shape handoff.
    Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing
@@ -274,11 +276,15 @@ The integration order and gates are:
    v2, and explicit offline v1 import / verified legacy export are
    supported. No automatic migration of an existing v1 runtime, no dual
    authority, no plaintext mapped history. The native owner calculates
-   indexed deltas and owns recovery state; the snapshot coordinator still
-   serializes a complete Python module snapshot. Remaining: submit typed
-   native L1 changes directly by history revision instead of rebuilding
-   and diffing the whole snapshot, and remove the blocking compatibility
-   worker crossing. Searchable archive and sidecar storage unchanged.
+   indexed deltas and owns recovery state. When native L1 is selected,
+   checkpoint capture passes only changed turn values plus exact ordered
+   revision and reference metadata from a scoped Lease history owner;
+   the storage lane independently validates its acknowledged base and
+   installs prepared map nodes after commit, without touching stable L1
+   payloads. Explicit rebase/restore/archive boundaries remain cold full
+   materialization. Remaining: remove the blocking compatibility worker
+   crossing and migrate other resident payload owners at their own
+   boundaries. Searchable archive and sidecar storage unchanged.
 
 All gates require the matching existing Python behavior suites and native
 lifecycle/failure tests. The installed native wheel must be verified in a

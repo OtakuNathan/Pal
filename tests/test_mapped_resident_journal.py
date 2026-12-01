@@ -280,3 +280,118 @@ def test_native_missing_head_with_generation_evidence_is_not_empty(native_module
     assert exc.value.code is JournalCode.INVALID
     assert native.reset(value)
     assert native.read() == value
+
+
+def test_native_history_delta_direct_owner_portable_parity(native_module, tmp_path, monkeypatch):
+    if not getattr(native_module, "HISTORY_PAYLOAD_ENABLED", False):
+        pytest.skip("native L1 extension required")
+    import msgpack
+    from pal.memory.native_turn_storage import NativeTurnTable, native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnStore
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.shared.result_snapshot import ResultSnapshotRef
+    from pal.shared.tool_protocol import ToolResultIR, new_tool_call
+
+    store = NativeMappedJournalStore(tmp_path, native_module, history_delta=True)
+    history = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    reference = ResultSnapshotRef("ref", "/immutable", "digest", 123)
+    tool_reference = ResultSnapshotRef("tool-ref", "/tool-immutable", "digest2", 321)
+    for n in range(32):
+        user = LLMMessageIR(MessageRole.USER, (TextPartIR("冻结内容" * 1000),),
+                            message_id=f"stable-{n}", metadata={"result_snapshots": [reference.to_dict()]} if n == 0 else {})
+        turn = history.begin(f"t{n}", user_message=user)
+        if n == 0:
+            turn = turn.append(LLMMessageIR(MessageRole.ASSISTANT, (new_tool_call("call", "read", {}),), message_id="call-message"))
+            turn = turn.append_tool_result(ToolResultIR("call", "read", "result", snapshot_refs=(tool_reference,)))
+        history.replace(turn.settle())
+    history.begin("active", user_text="changing prefix")
+    message = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("draft"),), message_id="stream")
+    history.stream_assistant("active", message)
+
+    shell = snapshot()
+    shell["modules"]["memory"]["payload"]["l1_turns"] = []
+
+    def expected():
+        value = deepcopy(shell)
+        value["sequence"] = store.sequence
+        value["modules"]["memory"]["payload"]["l1_turns"] = [
+            {"turn_id": turn.turn_id, "state": turn.state.value, "revision": turn.revision,
+             "metadata": dict(turn.metadata), "messages": [message_to_payload(m) for m in turn.messages]}
+            for turn in history.turns
+        ]
+        return value
+
+    def save(changed_count, *, rebase=False, changed=True):
+        # Native export never requests any Python compatibility record.
+        with monkeypatch.context() as patches:
+            def forbidden(*args):
+                raise AssertionError("checkpoint read the compatibility turn")
+            patches.setattr(NativeTurnTable, "get", forbidden)
+            capture = history.checkpoint_native(store.history_cursor)
+        assert len(msgpack.unpackb(capture.payload, raw=False)["changed"]) == changed_count
+        assert store.save_history(shell, capture, rebase=rebase) is changed
+        assert MappedJournalStore(tmp_path, read_only=True).read() == expected()
+        return capture
+
+    initial = save(33)
+    assert initial.references == (reference, tool_reference)
+    large = store.last_bytes
+    # Stage-only persistence doesn't visit or encode any stable turn.
+    shell["stage_key"] = "new-stage"
+    save(0)
+    assert store.last_bytes < large // 100
+    save(0, changed=False)
+    history.stream_assistant("active", LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("next"),), message_id="stream"))
+    shell["stage_key"] = "draft"
+    current = save(1)
+    assert current.references == (reference, tool_reference)
+    assert store.last_bytes < large // 100
+    # Identical payload with a new revision token must still acknowledge it.
+    same = history.get("active")
+    history.restore_turn(same, expected=same)
+    save(1, changed=False)
+    save(0, changed=False)
+    # Full rebase may reconstruct the frozen values, but the capture is still incremental.
+    save(0, rebase=True)
+    removed = tuple(turn for turn in history.turns if turn.turn_id not in {"t0", "t1"})
+    history.replace_all(reversed(removed))
+    assert save(len(removed)).references == ()
+    # Full portable checkpoint invalidates the revision cursor.
+    assert store.save(expected()) is False
+    assert store.history_cursor == (0, ())
+    save(len(removed), changed=False)
+
+
+def test_native_history_delta_rejects_stale_or_incomplete_capture(native_module, tmp_path):
+    if not getattr(native_module, "HISTORY_PAYLOAD_ENABLED", False):
+        pytest.skip("native L1 extension required")
+    import msgpack
+    from dataclasses import replace
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnStore
+
+    store = NativeMappedJournalStore(tmp_path, native_module, history_delta=True)
+    history = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    history.begin("t", user_text="one")
+    shell = snapshot()
+    shell["modules"]["memory"]["payload"]["l1_turns"] = []
+    first = history.checkpoint_native(store.history_cursor)
+    assert store.save_history(shell, first)
+    base = store.history_cursor
+    history.begin("u", user_text="two")
+    delta = history.checkpoint_native(base)
+    assert store.save_history(shell, delta)
+    prior_disk = MappedJournalStore(tmp_path, read_only=True).read()
+    with pytest.raises(MappedJournalError) as exc:
+        store.save_history(shell, delta)
+    assert exc.value.code is JournalCode.STALE
+    assert store.history_cursor == (0, ())
+    complete = history.checkpoint_native(store.history_cursor)
+    broken = msgpack.unpackb(complete.payload, raw=False)
+    broken["changed"].pop()
+    with pytest.raises(MappedJournalError) as exc:
+        store.save_history(shell, replace(complete, payload=msgpack.packb(broken, use_bin_type=True)))
+    assert exc.value.code is JournalCode.INVALID
+    assert MappedJournalStore(tmp_path, read_only=True).read() == prior_disk
+    assert not store.save_history(shell, complete)

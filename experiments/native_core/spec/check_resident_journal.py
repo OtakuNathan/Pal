@@ -65,6 +65,25 @@ def main() -> int:
             module.write_text(original.replace(before, after, 1))
             (path / "ResidentJournalSafety.cfg").write_text((SPEC / "ResidentJournalSafety.cfg").read_text())
             check(module, name, support=True, invariant=invariant)
+        revision = SPEC / "ResidentHistoryRevision.tla"
+        check(revision, revision.stem)
+        revision_mutants = (
+            ("history_stale_base", r"/\ (capture.base=Empty \/ capture.base=ack)", r"/\ TRUE", "ExactImage"),
+            ("history_missing_changes", r"/\ capture.changed=Required(capture.base,capture.current)", r"/\ TRUE", "ExactImage"),
+            ("history_unknown_ack", "/\\ ack'=Empty /\\ last'=\"unknown\"", "/\\ ack'=capture.current /\\ last'=\"unknown\"", "UnknownInvalidates"),
+        )
+        original_revision = revision.read_text()
+        for name, before, after, invariant in revision_mutants:
+            path = work / name
+            path.mkdir()
+            if before not in original_revision:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / revision.name
+            module.write_text(original_revision.replace(before, after, 1))
+            # Check the intended counterexample rather than the next implied
+            # invariant reported by a different TLC state exploration order.
+            (path / "ResidentHistoryRevision.cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\n")
+            check(module, name, invariant=invariant)
     return 0
 
 

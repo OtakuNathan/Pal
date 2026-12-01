@@ -11,6 +11,8 @@ from pal.llm.serde import message_from_payload, message_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
 from pal.memory.turn_storage import L1TurnProtocolError, TurnChange, TurnReservation, TurnTableFactory
 from pal.shared.json_values import thaw_json
+from pal.shared.result_snapshot import ResultSnapshotRef
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 
 
 class TableCode(IntEnum):
@@ -35,6 +37,7 @@ class NativeTurnTableError(L1TurnProtocolError):
 
 
 class NativeTableBinding(Protocol):
+    def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def lookup(self, turn_id: str) -> tuple[int, str, int]: ...
     def read(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
@@ -97,6 +100,17 @@ class NativeTurnTable:
         self._views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
         self._round_views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
         self._message_views: WeakValueDictionary[int, LLMMessageIR] = WeakValueDictionary()
+
+    def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
+        code, diagnostic, table, keys, payload, raw_refs = self._native.checkpoint(prior)
+        _check("checkpoint", code, diagnostic)
+        # Only detached reference metadata crosses to the existing result
+        # snapshot owner. The changed turn bytes are opaque to Python.
+        references: dict[str, ResultSnapshotRef] = {}
+        for item in json.loads(raw_refs):
+            ref = ResultSnapshotRef.from_dict(item)
+            references[ref.snapshot_id] = ref
+        return NativeHistoryCapture((table, keys), payload, tuple(references.values()))
 
     def ids(self) -> tuple[str, ...]:
         code, diagnostic, keys = self._native.index()

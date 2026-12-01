@@ -13,6 +13,7 @@ from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, ReasoningPartIR
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore, _repair_replay, retain_assistant_drafts
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
@@ -109,17 +110,24 @@ class MemoryRuntimeStatePort:
         """This owner has no deferred links after all prepared states install."""
 
     def snapshot_state(self) -> Mapping[str, Any]:
+        return self._snapshot_shell([
+            {
+                "turn_id": turn.turn_id,
+                "state": turn.state.value,
+                "revision": turn.revision,
+                "metadata": thaw_json(turn.metadata),
+                "messages": [message_to_payload(message) for message in turn.messages],
+            }
+            for turn in self.service.l1_store.turns.turns
+        ])
+
+    def snapshot_native_history(self, prior: HistoryCursor) -> tuple[Mapping[str, Any], NativeHistoryCapture]:
+        capture = self.service.l1_store.turns.checkpoint_native(prior)
+        return self._snapshot_shell([]), capture
+
+    def _snapshot_shell(self, turns: list[dict[str, Any]]) -> Mapping[str, Any]:
         return {
-            "l1_turns": [
-                {
-                    "turn_id": turn.turn_id,
-                    "state": turn.state.value,
-                    "revision": turn.revision,
-                    "metadata": thaw_json(turn.metadata),
-                    "messages": [message_to_payload(message) for message in turn.messages],
-                }
-                for turn in self.service.l1_store.turns.turns
-            ],
+            "l1_turns": turns,
             "l2_entries": [_entry_to_payload(entry) for entry in self.service.l2_store.items.values()],
             "l2_top_of_mind_refs": list(self.service.l2_store.top_of_mind_refs),
             "l2_heat": {
@@ -132,23 +140,17 @@ class MemoryRuntimeStatePort:
                 }
                 for key, state in self.service.l2_store.heat_registry.items()
             },
-            "context_epoch": int(getattr(self.service, "context_epoch", 0) or 0),
+            "context_epoch": int(self.service.context_epoch or 0),
             "background_handoff_ids": sorted(self.service.background_handoff_ids),
             "compaction_receipts": {
                 receipt.op_id: _receipt_to_payload(receipt)
-                for receipt in getattr(
-                    self.service, "compaction_receipts", {}
-                ).values()
+                for receipt in self.service.compaction_receipts.values()
             },
             # H02: the two-segment authority travels with the turns — without
             # it a restored process would see every turn uncut and lose the
             # incarnation/left-generation chain the projections rebase on.
             # None only when this service never attached a root at all.
-            "history_root": (
-                self.service.history_root.owner_state()
-                if getattr(self.service, "_history_root", None) is not None
-                else None
-            ),
+            "history_root": self.service.history_owner_state_if_attached(),
         }
 
     def prepare_restore_state(self, payload: Mapping[str, Any]) -> _PreparedMemoryState:

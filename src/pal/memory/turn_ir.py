@@ -3,6 +3,7 @@ from __future__ import annotations
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.continuity import ANCHOR_KEY, Continuity
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.turn_storage import L1TurnProtocolError, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -327,6 +328,12 @@ class L1TurnStore:
         self.continuity: Continuity | None = None
         self._summary_turn_id = ""
         self.replace_all(turns)
+
+    def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
+        capture = self._records.checkpoint_native(prior)
+        if capture is None:
+            raise L1TurnProtocolError("native checkpoint requires the native L1 owner")
+        return capture
 
     def new_like(self, turns: Iterable[L1TurnIR] = ()) -> L1TurnStore:
         return L1TurnStore(turns, table_factory=self._table_factory)

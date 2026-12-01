@@ -6,6 +6,7 @@ from enum import IntEnum
 from typing import TYPE_CHECKING, Callable, Protocol
 
 from pal.llm.ir import LLMMessageIR, MessageRole
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
 if TYPE_CHECKING:
@@ -43,6 +44,7 @@ class TurnReservation:
 
 
 class TurnTable(Protocol):
+    def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None: ...
     def ids(self) -> tuple[str, ...]: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation: ...
@@ -115,6 +117,9 @@ class PythonTurnTable:
         self._positions: dict[str, int] = {}
         self._rounds: dict[str, _ActiveRound] = {}
         self._epoch = 0
+
+    def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None:
+        return None  # Explicitly unsupported on the Python table.
 
     def ids(self) -> tuple[str, ...]:
         return tuple(turn.turn_id for turn in self._records)

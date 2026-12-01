@@ -1,0 +1,165 @@
+#pragma once
+#include "values.hpp"
+
+namespace pal::native_v1::persistence {
+// Ephemeral revision identity belongs to the journal lane. Its peer's
+// receipt is only an export hint; partial writes must match this exact base.
+struct HistoryStats {
+  std::uint64_t token;
+  std::size_t nodes, bytes;
+};
+struct HistoryCursor {
+  std::uint64_t table = 0;
+  Json keys;
+  std::map<std::string, HistoryStats, std::less<>> stats;
+};
+struct HistoryPatch {
+  Json shell, updates, operations;
+  std::vector<std::string> removed;
+  HistoryCursor cursor;
+  bool partial = false;
+};
+inline Json history_shell(Json const& indexed) {
+  Json shell = Json::object();
+  for(auto it = indexed.begin(); it != indexed.end(); ++it) {
+    if(it.key() != "modules") {
+      shell.emplace(it.key(), it.value());
+      continue;
+    }
+    auto modules = Json::object();
+    for(auto mod = it->begin(); mod != it->end(); ++mod) {
+      if(mod.key() != "memory") {
+        modules.emplace(mod.key(), mod.value());
+        continue;
+      }
+      auto memory = Json::object();
+      for(auto field = mod->begin(); field != mod->end(); ++field) {
+        if(field.key() != "payload") {
+          memory.emplace(field.key(), field.value());
+          continue;
+        }
+        auto payload = Json::object();
+        for(auto part = field->begin(); part != field->end(); ++part) payload.emplace(part.key(), part.key() == "turn_records" ? Json::object() : part.value());
+        memory.emplace(field.key(), std::move(payload));
+      }
+      modules.emplace(mod.key(), std::move(memory));
+    }
+    shell.emplace(it.key(), std::move(modules));
+  }
+  return shell;
+}
+inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json const& indexed, HistoryCursor const& previous, bool base) {
+  if(!capture.is_object() || capture.size() != 5 || !capture.contains("table") || !capture.contains("prior_table") || !capture.contains("keys") ||
+     !capture.contains("prior") || !capture.contains("changed"))
+    return {{Code::invalid}};
+  auto& table = capture["table"];
+  auto& prior_table = capture["prior_table"];
+  auto& keys = capture["keys"];
+  auto& prior = capture["prior"];
+  auto& changed = capture["changed"];
+  if(!unsigned_number(table) || !table.get<std::uint64_t>() || !unsigned_number(prior_table) || !keys.is_array() || !prior.is_array() || !changed.is_array())
+    return {{Code::invalid}};
+  auto number = table.get<std::uint64_t>();
+  bool partial = prior_table.get<std::uint64_t>() != 0;
+  if(partial && (prior_table != table || previous.table != number || prior != previous.keys)) return {{Code::stale}};
+  if(!partial && !prior.empty()) return {{Code::invalid}};
+  auto* old_payload = memory_payload(indexed);
+  if(partial && (!old_payload || !old_payload->contains("turn_records") || !old_payload->at("turn_records").is_object())) return {{Code::invalid}};
+  auto* payload = memory_payload(shell);
+  if(!payload || !payload->contains("turn_records") || !payload->at("turn_records").empty()) return {{Code::invalid}};
+  HistoryPatch patch{std::move(shell), Json::object(), Json::array(), {}, {number, {}, {}}, partial};
+  payload = memory_payload(patch.shell);
+  std::set<std::string> required;
+  auto order = Json::array();
+  for(auto const& key : keys) {
+    if(!key.is_array() || key.size() != 2 || !key[0].is_string() || !unsigned_number(key[1]) || !key[1].get<std::uint64_t>()) return {{Code::invalid}};
+    auto id = key[0].get<std::string>();
+    auto token = key[1].get<std::uint64_t>();
+    auto old = previous.stats.find(id);
+    bool same = partial && old != previous.stats.end() && old->second.token == token;
+    if(id.empty() || !patch.cursor.stats.emplace(id, same ? old->second : HistoryStats{token, 0, 0}).second) return {{Code::invalid}};
+    if(!same) required.insert(id);
+    order.push_back(std::move(id));
+  }
+  for(auto& turn : changed) {
+    auto record = index_turn(std::move(turn));
+    if(!record.failure.ok()) return {record.failure};
+    auto id = record.value["turn_id"].get<std::string>();
+    if(!required.erase(id)) return {{Code::invalid}};
+    std::size_t nodes = 0;
+    if(!plain_json_impl(record.value, 5, nodes)) return {{Code::invalid}};
+    auto& stats = patch.cursor.stats.find(id)->second;
+    // Include maximum encoded string-key overhead in aggregate bounds.
+    stats.bytes = Json::to_msgpack(record.value).size() + id.size() + 5;
+    stats.nodes = nodes;
+    patch.updates.emplace(std::move(id), std::move(record.value));
+  }
+  if(!required.empty()) return {{Code::invalid}};
+  (*payload)["turn_order"] = std::move(order);
+  patch.cursor.keys = std::move(keys);
+  std::size_t nodes = 0;
+  if(!plain_json_impl(patch.shell, 0, nodes)) return {{Code::invalid}};
+  auto bytes = Json::to_msgpack(patch.shell).size() + 5;
+  if(bytes > max_record) return {{Code::overflow}};
+  for(auto const& [id, stats] : patch.cursor.stats) {
+    if(stats.nodes > max_nodes - nodes || bytes > max_record || stats.bytes > max_record - bytes) return {{Code::overflow}};
+    nodes += stats.nodes;
+    bytes += stats.bytes;
+  }
+  if(!partial) {
+    (*payload)["turn_records"] = std::move(patch.updates);
+    if(!base) patch.operations = delta(indexed, patch.shell);
+    return {{}, std::move(patch)};
+  }
+  // The hot path compares the shell and only changed records. The stable
+  // record tree is never copied, visited, or serialized.
+  auto const& old_records = old_payload->at("turn_records");
+  for(auto const& [id, stats] : previous.stats)
+    if(!patch.cursor.stats.contains(id)) patch.removed.push_back(id);
+  if(base) {
+    // An explicit rebase is a cold operation. Materialize only here.
+    auto& records = (*payload)["turn_records"];
+    for(auto const& [id, stats] : patch.cursor.stats) {
+      auto update = patch.updates.find(id);
+      if(update != patch.updates.end()) records.emplace(id, std::move(*update));
+      else {
+        auto old = old_records.find(id);
+        if(old == old_records.end()) return {{Code::invalid}};
+        records.emplace(id, *old);
+      }
+    }
+    patch.partial = false;
+    return {{}, std::move(patch)};
+  }
+  patch.operations = delta(history_shell(indexed), patch.shell);
+  Path prefix{"modules", "memory", "payload", "turn_records"};
+  for(auto const& id : patch.removed) {
+    auto path = prefix;
+    path.push_back(id);
+    patch.operations.push_back(Json::array({static_cast<unsigned>(DeltaKind::erase), std::move(path)}));
+  }
+  for(auto it = patch.updates.begin(); it != patch.updates.end(); ++it) {
+    auto path = prefix;
+    path.push_back(it.key());
+    auto old = old_records.find(it.key());
+    if(old == old_records.end()) patch.operations.push_back(Json::array({static_cast<unsigned>(DeltaKind::set), std::move(path), it.value()}));
+    else changes(*old, it.value(), path, patch.operations);
+  }
+  return {{}, std::move(patch)};
+}
+// After fsync the already allocated map nodes are moved, not copied; no
+// callback, allocation or borrowed value escapes the storage owner.
+inline void install_history(Json& indexed, HistoryPatch patch) noexcept {
+  if(patch.partial) {
+    auto* old = memory_payload(indexed);
+    auto* current = memory_payload(patch.shell);
+    auto& records = (*old)["turn_records"].get_ref<Json::object_t&>();
+    for(auto const& id : patch.removed) records.erase(id);
+    auto& updates = patch.updates.get_ref<Json::object_t&>();
+    for(auto const& [id, value] : updates) records.erase(id);
+    records.merge(updates);
+    (*current)["turn_records"] = std::move((*old)["turn_records"]);
+  }
+  indexed = std::move(patch.shell);
+}
+}

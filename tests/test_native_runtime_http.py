@@ -160,6 +160,16 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                                    channel_kind="memory", binding_key="memory://native-http"))
         handle.channel_runtime.register_endpoint(endpoint)
         app = PalRuntimeApp(handle)
+        if snapshot_pilot and history_payload:
+            from pal.memory.runtime_state import MemoryRuntimeStatePort
+            legacy_capture = MemoryRuntimeStatePort.snapshot_state
+
+            def forbid_native_full_capture(port):
+                if port.service is handle.memory_service:
+                    raise AssertionError("native resident checkpoint reserialized its Python L1 view")
+                return legacy_capture(port)
+
+            monkeypatch.setattr(MemoryRuntimeStatePort, "snapshot_state", forbid_native_full_capture)
         from pal.memory.persistence.native_journal import NativeMappedJournalStore
         assert isinstance(app.history.store, NativeMappedJournalStore) is snapshot_pilot
         task = asyncio.create_task(app.run())

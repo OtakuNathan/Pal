@@ -97,6 +97,11 @@ public:
   [[nodiscard]] Reply save(PackedValue value, bool rebase) noexcept {
     return dispatch([value = std::move(value), rebase](Journal& journal) mutable { return journal.save(std::move(value), rebase); });
   }
+  [[nodiscard]] Reply save_history(PackedValue shell, PackedValue history, bool rebase) noexcept {
+    return dispatch([shell = std::move(shell), history = std::move(history), rebase](Journal& journal) mutable {
+      return journal.save_history(std::move(shell), std::move(history), rebase);
+    });
+  }
   [[nodiscard]] Reply reset(PackedValue value) noexcept {
     return dispatch([value = std::move(value)](Journal& journal) mutable { return journal.reset(std::move(value)); });
   }

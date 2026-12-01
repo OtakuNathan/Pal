@@ -86,10 +86,10 @@ def test_portal_table_rejects_malformed_and_stale_receipts(native_module, table_
         table.read("x", -1)
     assert table.prepare(1, (payload,))[0] == TableCode.DUPLICATE
     statuses = []
-    thread = threading.Thread(target=lambda: statuses.append(table.index()[0]))
+    thread = threading.Thread(target=lambda: statuses.extend([table.index()[0], table.checkpoint((0, ()))[0]]))
     thread.start()
     thread.join(2)
-    assert statuses == [TableCode.WRONG_OWNER]
+    assert statuses == [TableCode.WRONG_OWNER, TableCode.WRONG_OWNER]
 
 
 def test_missing_payload_capability_is_explicit():

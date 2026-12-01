@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_runtime_master_key
-from pal.memory.persistence.contracts import validate_runtime_snapshot
+from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, validate_runtime_snapshot
 from pal.memory.persistence.journal_fence import HEAD_NAME, entry_exists, journal_fence, mapped_present
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack
 
@@ -17,15 +17,17 @@ class Binding(Protocol):
     def read(self) -> Receipt: ...
     def save(self, snapshot: bytes, rebase: bool) -> Receipt: ...
     def reset(self, snapshot: bytes) -> Receipt: ...
+    def save_history(self, shell: bytes, capture: bytes, rebase: bool) -> Receipt: ...
 
 
 class NativeJournalModule(Protocol):
     PERSISTENCE_V2_ENABLED: int
+    HISTORY_CHECKPOINT_DELTA_ENABLED: int
     def ResidentJournal(self, root: str, key: bytes, read_only: bool) -> Binding: ...
 
 
 class NativeMappedJournalStore:
-    def __init__(self, root: Path, module: object, *, read_only: bool = False) -> None:
+    def __init__(self, root: Path, module: object, *, read_only: bool = False, history_delta: bool = False) -> None:
         self.root = root.resolve()
         self.read_only = read_only
         module = cast(NativeJournalModule, module)
@@ -35,6 +37,13 @@ class NativeMappedJournalStore:
             raise RuntimeError("native persistence requires a v2 journal-enabled extension") from exc
         if enabled != 1:
             raise RuntimeError("native persistence requires a v2 journal-enabled extension")
+        if history_delta:
+            try:
+                history_enabled = module.HISTORY_CHECKPOINT_DELTA_ENABLED
+            except AttributeError as exc:
+                raise RuntimeError("native persistence requires a history delta-enabled extension") from exc
+            if history_enabled != 1:
+                raise RuntimeError("native persistence requires a history delta-enabled extension")
         with journal_fence(self.root, write=False) as directory:
             present = mapped_present(directory)
             legacy = entry_exists(directory, "resident_checkpoint.json") or entry_exists(directory, "resident_journal.jsonl")
@@ -47,6 +56,7 @@ class NativeMappedJournalStore:
         else:
             master = _load_or_create_runtime_master_key(self.root)
         self._binding: Binding | None = module.ResidentJournal(str(self.root), master, read_only)
+        self._history_cursor = EMPTY_HISTORY_CURSOR
         self.sequence = self.last_bytes = 0
         self.runtime_spec_hash = ""
         self._receipt(self._require_binding().status())
@@ -75,7 +85,12 @@ class NativeMappedJournalStore:
     def path(self) -> Path:
         return self.root / "data/core" / HEAD_NAME
 
+    @property
+    def history_cursor(self) -> HistoryCursor:
+        return self._history_cursor
+
     def read(self) -> dict[str, Any] | None:
+        self._history_cursor = EMPTY_HISTORY_CURSOR
         _, payload = self._receipt(self._require_binding().read())
         if not payload:
             return None
@@ -85,9 +100,18 @@ class NativeMappedJournalStore:
         return restored
 
     def save(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool:
+        self._history_cursor = EMPTY_HISTORY_CURSOR
         changed, _ = self._receipt(self._require_binding().save(_pack_native(validate_runtime_snapshot(snapshot)), rebase))
         return changed
 
+    def save_history(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
+        self._history_cursor = EMPTY_HISTORY_CURSOR
+        changed, _ = self._receipt(self._require_binding().save_history(
+            _pack_native(validate_runtime_snapshot(shell)), capture.payload, rebase))
+        self._history_cursor = capture.cursor
+        return changed
+
     def reset(self, snapshot: dict[str, Any]) -> bool:
+        self._history_cursor = EMPTY_HISTORY_CURSOR
         changed, _ = self._receipt(self._require_binding().reset(_pack_native(validate_runtime_snapshot(snapshot))))
         return changed

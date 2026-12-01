@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Mapping, Protocol, Sequence
 from pal.memory.persistence.contracts import (
     RUNTIME_SNAPSHOT_SCHEMA_VERSION as RUNTIME_SNAPSHOT_SCHEMA_VERSION,
     RuntimeSnapshotIdentity as RuntimeSnapshotIdentity,
+    HistoryCursor, NativeHistoryCapture,
     validate_runtime_snapshot as validate_runtime_snapshot,
 )
 
@@ -41,9 +42,27 @@ class RuntimeSnapshotCoordinator:
     module_registry: Any
 
     async def snapshot(self, identity: RuntimeSnapshotIdentity) -> dict[str, Any]:
+        snapshot, _ = await self._snapshot(identity, None)
+        return snapshot
+
+    async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeHistoryCapture]:
+        snapshot, capture = await self._snapshot(identity, prior)
+        if capture is None:
+            raise RuntimeError("native checkpoint requires the memory state owner")
+        return snapshot, capture
+
+    async def _snapshot(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor | None) -> tuple[dict[str, Any], NativeHistoryCapture | None]:
+        from pal.memory.runtime_state import MemoryRuntimeStatePort
+
         modules: dict[str, dict[str, Any]] = {}
+        capture = None
         for port in self._ports():
-            payload = await _maybe_await(port.snapshot_state())
+            if prior is not None and port.module_id == "memory":
+                if not isinstance(port, MemoryRuntimeStatePort):
+                    raise TypeError("native checkpoint requires the typed memory runtime state port")
+                payload, capture = port.snapshot_native_history(prior)
+            else:
+                payload = await _maybe_await(port.snapshot_state())
             if not isinstance(payload, Mapping):
                 raise TypeError(f"runtime state for {port.module_id} is not an object")
             modules[port.module_id] = {
@@ -54,7 +73,7 @@ class RuntimeSnapshotCoordinator:
             "schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION,
             **identity.to_dict(),
             "modules": modules,
-        }
+        }, capture
 
     async def restore(
         self,

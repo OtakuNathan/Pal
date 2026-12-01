@@ -139,6 +139,9 @@ END_CLASS
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 BEGIN_CLASS(pal_live, HistoryTable)
     DECL_CONSTRUCTOR(::pal::native_v1::history::TableNumber)
+    BEGIN_MEMBER_CALLABLE_GROUP(checkpoint)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCheckpoint, ::pal::native_v1::history::CheckpointCursor)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(index)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableIndex)
     END_MEMBER_CALLABLE_GROUP
@@ -416,6 +419,9 @@ BEGIN_CLASS(pal_live, ResidentJournal)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(reset)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(save_history)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::PackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(save)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, bool)

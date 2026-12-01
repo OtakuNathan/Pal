@@ -143,6 +143,23 @@ inline bool has_memory(Json const& value) {
   auto modules = value.find("modules");
   return modules != value.end() && modules->is_object() && modules->contains("memory");
 }
+inline Outcome<Json> index_turn(Json turn) {
+  if(!turn.is_object() || !nonempty(turn, "turn_id") || turn.contains("message_order") || turn.contains("message_records")) return {{Code::invalid}};
+  auto messages = turn.find("messages");
+  if(messages == turn.end() || !messages->is_array()) return {{Code::invalid}};
+  Json message_order = Json::array(), message_records = Json::object();
+  for(auto& message : *messages) {
+    if(!message.is_object() || !nonempty(message, "message_id")) return {{Code::invalid}};
+    auto key = message["message_id"].get<std::string>();
+    if(message_records.contains(key)) return {{Code::invalid}};
+    message_order.push_back(key);
+    message_records.emplace(std::move(key), std::move(message));
+  }
+  turn.erase("messages");
+  turn["message_order"] = std::move(message_order);
+  turn["message_records"] = std::move(message_records);
+  return {{}, std::move(turn)};
+}
 inline Outcome<Json> index_snapshot(Json value) {
   if(!identity(value, false)) return {{Code::invalid}};
   value.erase("sequence");
@@ -152,23 +169,12 @@ inline Outcome<Json> index_snapshot(Json value) {
   if(turns == payload->end() || !turns->is_array() || payload->contains("turn_order") || payload->contains("turn_records")) return {{Code::invalid}};
   Json order = Json::array(), records = Json::object();
   for(auto& turn : *turns) {
-    if(!turn.is_object() || !nonempty(turn, "turn_id") || turn.contains("message_order") || turn.contains("message_records")) return {{Code::invalid}};
-    auto id = turn["turn_id"].get<std::string>();
-    auto messages = turn.find("messages");
-    if(records.contains(id) || messages == turn.end() || !messages->is_array()) return {{Code::invalid}};
-    Json message_order = Json::array(), message_records = Json::object();
-    for(auto& message : *messages) {
-      if(!message.is_object() || !nonempty(message, "message_id")) return {{Code::invalid}};
-      auto key = message["message_id"].get<std::string>();
-      if(message_records.contains(key)) return {{Code::invalid}};
-      message_order.push_back(key);
-      message_records.emplace(std::move(key), std::move(message));
-    }
-    turn.erase("messages");
-    turn["message_order"] = std::move(message_order);
-    turn["message_records"] = std::move(message_records);
+    auto indexed = index_turn(std::move(turn));
+    if(!indexed.failure.ok()) return indexed;
+    auto id = indexed.value["turn_id"].get<std::string>();
+    if(records.contains(id)) return {{Code::invalid}};
     order.push_back(id);
-    records.emplace(std::move(id), std::move(turn));
+    records.emplace(std::move(id), std::move(indexed.value));
   }
   payload->erase("l1_turns");
   (*payload)["turn_order"] = std::move(order);

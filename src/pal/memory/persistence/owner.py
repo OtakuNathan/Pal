@@ -15,12 +15,12 @@ from pal.memory.persistence.archive import HistoryArchiveStore
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent
-from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort
+from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort
 from pal.llm.serde import message_from_payload
 from pal.memory.history_contracts import LeftSnapshot
 from pal.memory.contracts import MEMORY
 from pal.shared import PromptAssemblyContext, PromptFragment
-from pal.shared.result_snapshot import message_snapshot_refs
+from pal.shared.result_snapshot import ResultSnapshotRef, message_snapshot_refs
 
 LOG = logging.getLogger(__name__)
 
@@ -39,13 +39,17 @@ def snapshot_references(snapshot: dict) -> tuple:
 class ResidentHistory:
     def __init__(self, root: Path, context: Any, diagnostics: list, *,
                  coordinator: RuntimeSnapshotCoordinatorPort, spec_hash: Callable[[], str],
-                 timezone_name: str = "UTC", journal_store: ResidentJournalPort | None = None):
+                 timezone_name: str = "UTC", journal_store: ResidentJournalPort | None = None,
+                 native_history_store: NativeResidentJournalPort | None = None):
         self.root = root
         self.context = context
         self.diagnostics = diagnostics
         self.coordinator = coordinator
         self.spec_hash = spec_hash
         self.store: ResidentJournalPort = journal_store if journal_store is not None else ResidentJournalStore(root)
+        if native_history_store is not None and self.store is not native_history_store:
+            raise ValueError("native history capture and journal must share one selected owner")
+        self.native_history_store = native_history_store
         self.text_store = ConversationTextJournal(root, timezone_name)
         self.archives = HistoryArchiveStore(root, self.text_store)
         self.archive_error = ""
@@ -97,20 +101,25 @@ class ResidentHistory:
     def _spec(self) -> str:
         return self.spec_hash()
 
-    async def _capture(self, reason: str) -> dict:
+    def _capture_identity(self, reason: str) -> RuntimeSnapshotIdentity:
         # Assign the resident incarnation before serializing even when no
         # provider request has attached the lazy history owner yet.
         self.context.require_port(MEMORY).history_root.owner_state()
-        identity = RuntimeSnapshotIdentity(
+        return RuntimeSnapshotIdentity(
             logical_coroutine_id=RESIDENT_LOGICAL_COROUTINE_ID,
             workflow_id=RESIDENT_LOGICAL_COROUTINE_ID, stage_key=f"resident_{reason}",
             sequence=self.store.sequence + 1, producer_fencing_token=1,
             runtime_spec_hash=self._spec(),
         )
-        return await self.coordinator.snapshot(identity)
+
+    async def _capture(self, reason: str) -> dict:
+        return await self.coordinator.snapshot(self._capture_identity(reason))
 
     def protect(self, snapshot: dict, *, conservative: bool = False, restoring: bool = False) -> None:
-        references = {reference.snapshot_id: reference for reference in snapshot_references(snapshot)}
+        self._protect_references(snapshot_references(snapshot), conservative=conservative, restoring=restoring)
+
+    def _protect_references(self, refs: tuple[ResultSnapshotRef, ...], *, conservative: bool = False, restoring: bool = False) -> None:
+        references = {reference.snapshot_id: reference for reference in refs}
         snapshots = self.context.execution_runtime.result_snapshots
         if restoring:
             snapshots.recover_owner(self._durable_owner, references.values())
@@ -159,8 +168,14 @@ class ResidentHistory:
         snapshot = None
         references = None
         try:
-            snapshot = await self._capture(reason)
-            references = snapshot_references(snapshot)
+            native = self.native_history_store if reason not in {"compact", "archive_reconcile"} else None
+            capture = None
+            if native is not None:
+                snapshot, capture = await self.coordinator.snapshot_native_history(self._capture_identity(reason), native.history_cursor)
+                references = capture.references
+            else:
+                snapshot = await self._capture(reason)
+                references = snapshot_references(snapshot)
             snapshots.own(prepared_owner, references)
             # Only L1 references belong to a persisted recovery point.
             # Transient inventory may also contain the previous point's
@@ -169,8 +184,11 @@ class ResidentHistory:
             if execution is not None:
                 execution["payload"]["result_snapshots"] = {"refs": [ref.to_dict() for ref in references]}
             changed_spec = bool(self.store.runtime_spec_hash) and self.store.runtime_spec_hash != snapshot["runtime_spec_hash"]
-            await asyncio.to_thread(self.store.save, snapshot, rebase=rebase or changed_spec)
-            self.protect(snapshot)
+            if native is not None and capture is not None:
+                await asyncio.to_thread(native.save_history, snapshot, capture, rebase=rebase or changed_spec)
+            else:
+                await asyncio.to_thread(self.store.save, snapshot, rebase=rebase or changed_spec)
+            self._protect_references(references)
             self.status = "degraded" if self.archive_error else "saved"
             self.last_error = self.archive_error
             self.saved_at = datetime.now(timezone.utc).isoformat()
@@ -187,7 +205,7 @@ class ResidentHistory:
                 # A failed fsync may follow a successful replace. Keep
                 # files for both possible disk states until a new point
                 # is unambiguously committed.
-                self.protect(snapshot, conservative=True)
+                self._protect_references(references, conservative=True)
             self._failed("save", exc)
             return False
         finally:

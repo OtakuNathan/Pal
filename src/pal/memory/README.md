@@ -41,7 +41,12 @@ authority (`PAL_NATIVE_HISTORY_CUT_PILOT=1`). The optional
 native typed L1 base-record and streaming-round owner. Python uses weak
 immutable record/draft views, not a second owning table or round map.
 Compact candidate construction, continuity and visibility guards remain
-Python. The native owner
+Python. When native mapped resident persistence is also selected, the table
+exports revision-tagged changed turn values and explicit result-reference
+metadata rather than reconstructing Python L1 records for every checkpoint.
+The storage owner validates its independent commit cursor. The Python
+snapshot coordinator still captures other module facts.
+The native owner
 arbitrates run admission, READY candidate identity and terminal phase,
 and publishes the winning run and cut together. The facade reads those
 receipts rather than assigning phases. Borrowed contexts receive an

@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/prompt_ir.hpp"
 #include "round_phase.hpp"
+#include <atomic>
 #include <limits>
 #include <list>
 #include <map>
@@ -36,6 +37,17 @@ struct TableNumber {
 struct TurnKey {
   std::string id;
   std::uint64_t token;
+  bool operator==(TurnKey const&) const = default;
+};
+struct CheckpointCursor {
+  std::uint64_t table = 0;
+  std::vector<TurnKey> keys;
+};
+struct TableCheckpoint {
+  TableOutcome outcome;
+  CheckpointCursor cursor{};
+  std::vector<std::uint8_t> payload{};
+  std::string references{};
 };
 struct TableIndex {
   TableOutcome outcome;
@@ -130,9 +142,10 @@ using TurnResult = std::variant<Turn, TableOutcome>;
   if(phase != TurnState::active && calls.size() != results.size()) return TableOutcome{TableCode::schema, "closed turn has pending calls"};
   return Turn{std::move(id), phase, v["revision"].get<std::uint64_t>(), std::move(v["metadata"]), std::move(batch)};
 }
-[[nodiscard]] inline TableRead encode_turn(Turn const& turn) {
+using EncodedTurn = std::variant<ir::Json, TableOutcome>;
+[[nodiscard]] inline EncodedTurn encode_turn_value(Turn const& turn) {
   auto messages = ir::encode_messages(turn.messages);
-  if(auto* e = std::get_if<ir::Error>(&messages)) return {table_error(*e), {}};
+  if(auto* e = std::get_if<ir::Error>(&messages)) return table_error(*e);
   std::string_view state;
   switch(turn.state) {
   case TurnState::active:
@@ -150,7 +163,33 @@ using TurnResult = std::variant<Turn, TableOutcome>;
   }
   ir::Json value = {
       {"turn_id", turn.id}, {"state", state}, {"revision", turn.revision}, {"metadata", turn.metadata}, {"messages", std::move(std::get<ir::Json>(messages))}};
-  return {{}, value.dump()};
+  return value;
+}
+[[nodiscard]] inline TableRead encode_turn(Turn const& turn) {
+  auto value = encode_turn_value(turn);
+  if(auto* e = std::get_if<TableOutcome>(&value)) return {*e, {}};
+  return {{}, std::get<ir::Json>(value).dump()};
+}
+[[nodiscard]] inline ir::Json checkpoint_keys(std::vector<TurnKey> const& keys) {
+  auto result = ir::Json::array();
+  for(auto const& key : keys) result.push_back(ir::Json::array({key.id, key.token}));
+  return result;
+}
+// Only explicit IR references acquire durable snapshot ownership.
+[[nodiscard]] inline std::variant<ir::Json, TableOutcome> checkpoint_references(ir::Json const& turn) {
+  auto refs = ir::Json::array();
+  for(auto const& message : turn["messages"]) {
+    for(auto const& part : message["parts"])
+      if(auto found = part.find("snapshot_refs"); found != part.end())
+        for(auto const& ref : *found) refs.push_back(ref);
+    auto const& metadata = message["metadata"];
+    auto items = metadata.find("result_snapshots");
+    if(items != metadata.end()) {
+      if(!items->is_array()) return TableOutcome{TableCode::schema, "invalid result snapshot metadata"};
+      for(auto const& ref : *items) refs.push_back(ref);
+    }
+  }
+  return refs;
 }
 
 // The list owns record values; the index contains only owner-local iterators.
@@ -163,6 +202,8 @@ class TurnTable final {
     Turn turn;
     RoundMachine phase;
     std::optional<RoundDraft> draft;
+    std::uint64_t refs_token = 0;
+    ir::Json references{};
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
@@ -178,6 +219,15 @@ class TurnTable final {
     Data data;
     TurnTxn txn;
   };
+  inline static std::atomic<std::uint64_t> next_table_{1};
+  static std::uint64_t allocate_table() noexcept {
+    auto value = next_table_.load(std::memory_order_relaxed);
+    while(value && value != std::numeric_limits<std::uint64_t>::max()) {
+      if(next_table_.compare_exchange_weak(value, value + 1, std::memory_order_relaxed)) return value;
+    }
+    return 0;
+  }
+  const std::uint64_t table_id_ = allocate_table();
   const std::thread::id owner_ = std::this_thread::get_id();
   Data current_;
   std::map<std::uint64_t, Candidate> pending_;
@@ -325,6 +375,54 @@ public:
     auto batch = visible_batch(record);
     if(auto* e = std::get_if<TableOutcome>(&batch)) return {*e, {}};
     return encode_turn(Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(batch))});
+  }
+  // The table owner exclusively refreshes derived reference caches. Only
+  // detached values survive this call; no borrowed record crosses the lane.
+  [[nodiscard]] TableCheckpoint checkpoint(CheckpointCursor prior) {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(!table_id_) return {{TableCode::exhausted, "history table identity exhausted"}};
+    std::map<std::string, std::uint64_t, std::less<>> old;
+    if(prior.table == table_id_) {
+      for(auto const& key : prior.keys)
+        if(!key.token || !old.emplace(key.id, key.token).second) return {{TableCode::invalid, "invalid checkpoint cursor"}};
+    }
+    auto current = index();
+    auto changed = ir::Json::array(), refs = ir::Json::array();
+    for(auto& record : current_.records) {
+      auto previous = old.find(record.turn.id);
+      bool modified = previous == old.end() || previous->second != record.token;
+      if(modified || record.refs_token != record.token) {
+        EncodedTurn encoded;
+        if(record.draft) {
+          auto batch = visible_batch(record);
+          if(auto* err = std::get_if<TableOutcome>(&batch)) return {*err};
+          encoded = encode_turn_value(
+              Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(batch))});
+        } else encoded = encode_turn_value(record.turn);
+        if(auto* err = std::get_if<TableOutcome>(&encoded)) return {*err};
+        auto value = std::move(std::get<ir::Json>(encoded));
+        if(record.refs_token != record.token) {
+          auto references = checkpoint_references(value);
+          if(auto* err = std::get_if<TableOutcome>(&references)) return {*err};
+          record.references = std::move(std::get<ir::Json>(references));
+          record.refs_token = record.token;
+        }
+        if(modified) changed.push_back(std::move(value));
+      }
+      for(auto const& reference : record.references) refs.push_back(reference);
+    }
+    // A mismatched table identity explicitly starts a full capture, including
+    // after restore/reset. Same-table partial captures carry the exact base.
+    ir::Json payload = {{"table", table_id_},
+                        {"prior_table", prior.table == table_id_ ? table_id_ : 0},
+                        {"prior", prior.table == table_id_ ? checkpoint_keys(prior.keys) : ir::Json::array()},
+                        {"keys", checkpoint_keys(current.keys)},
+                        {"changed", std::move(changed)}};
+    auto packed = ir::Json::to_msgpack(payload);
+    auto references = refs.dump();
+    constexpr std::size_t max_capture_bytes = 256ull * 1024 * 1024;
+    if(packed.size() > max_capture_bytes || references.size() > max_capture_bytes) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+    return {{}, {table_id_, std::move(current.keys)}, std::move(packed), std::move(references)};
   }
   [[nodiscard]] TableLookup open_round(std::string const& id) const noexcept {
     auto key = lookup(id);

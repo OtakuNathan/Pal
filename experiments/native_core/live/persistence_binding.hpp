@@ -35,6 +35,10 @@ public:
     Unlock unlock;
     return lane_ ? lane_->reset(std::move(value)) : Reply{{Code::invalid}};
   }
+  Reply save_history(Packed shell, Packed history, bool rebase) noexcept {
+    Unlock unlock;
+    return lane_ ? lane_->save_history(std::move(shell), std::move(history), rebase) : Reply{{Code::invalid}};
+  }
   Reply save(Packed value, bool rebase) noexcept {
     Unlock unlock;
     return lane_ ? lane_->save(std::move(value), rebase) : Reply{{Code::invalid}};

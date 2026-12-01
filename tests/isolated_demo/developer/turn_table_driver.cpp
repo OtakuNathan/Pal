@@ -1,4 +1,5 @@
 #include "turn_table.hpp"
+#include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include <cstdlib>
 #include <iostream>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
@@ -96,8 +97,18 @@ int main() {
   check(table.read_base("R", base_token).payload == turn("R", "active", 0, "prefix"));
   check(table.stream_assistant("R", fragment("a", "invalid", ir::Role::user)).outcome.code == TableCode::schema);
   check(table.lookup("R").token.value == two.token.value);
+  auto captured = table.checkpoint({});
+  check(bool(captured.outcome) && captured.cursor.table && captured.cursor.keys.size() == 2);
+  auto export_value = ir::Json::from_msgpack(captured.payload, true, false);
+  check(export_value["changed"].size() == 2);
+  auto unchanged = table.checkpoint(captured.cursor);
+  check(bool(unchanged.outcome) && ir::Json::from_msgpack(unchanged.payload, true, false)["changed"].empty());
   auto next_round = table.stream_assistant("R", fragment("b", "third"));
   check(bool(next_round.outcome));
+  auto changed = table.checkpoint(captured.cursor);
+  auto delta_value = ir::Json::from_msgpack(changed.payload, true, false);
+  check(bool(changed.outcome) && delta_value["changed"].size() == 1 && delta_value["changed"][0]["turn_id"] == "R");
+  check(delta_value["changed"][0]["messages"].size() == 3);
   auto advanced = std::get<VisibleMessages>(table.project_messages("R", next_round.token));
   check(advanced.prefix_count == 2 && advanced.revision == 3 && advanced.base != prefix);
   check(table.stream_assistant("R", fragment("a", "late")).outcome.code == TableCode::schema);
@@ -113,5 +124,15 @@ int main() {
   check(table.index().keys.empty() && table.lookup("L").outcome.code == TableCode::missing);
   TurnTable exhausted({std::numeric_limits<std::uint64_t>::max()});
   check(exhausted.prepare(TableChange::append, {{turn("R")}}).outcome.code == TableCode::exhausted);
+  {
+    pal::native_v1::execution::OwnerCell<TurnTable> owner;
+    auto prepared = owner.write([](TurnTable& t) { return t.prepare(TableChange::append, {{turn("owned", "settled")}}); });
+    check(bool(prepared.outcome));
+    check(bool(owner.write([ticket = prepared.ticket](TurnTable& t) { return t.publish(ticket); })));
+    auto index = owner.read([](TurnTable const& t) { return t.index(); });
+    check(index.keys.size() == 1);
+    auto value = owner.write([](TurnTable& t) { return t.checkpoint({}); });
+    check(bool(value.outcome) && value.cursor.keys == index.keys);
+  }
   std::cout << "native L1 table detached publication, stale guard and rollback passed\n";
 }

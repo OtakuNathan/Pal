@@ -2039,18 +2039,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/memory/runtime_state.py:MemoryRuntimeStatePort.snapshot_state:getattr(self.service, '_history_root', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/memory/runtime_state.py:MemoryRuntimeStatePort.snapshot_state:getattr(self.service, 'compaction_receipts', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/memory/runtime_state.py:MemoryRuntimeStatePort.snapshot_state:getattr(self.service, 'context_epoch', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/memory/service.py:MemoryService.build_pack:getattr(getattr(provider, 'repository', None), 'catalog', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."

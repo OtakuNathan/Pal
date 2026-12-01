@@ -6,12 +6,55 @@ inline PyObject* number(std::uint64_t n) { return history_py_detail::checked(PyL
 inline PyObject* diagnostic(py_backend::context_t& ctx, TableOutcome const& o) {
   return py_backend::converter<std::string>::to(ctx, std::string(o.diagnostic));
 }
+inline PyObject* keys(py_backend::context_t& ctx, std::vector<TurnKey> const& values) {
+  py_backend::object_ref out(history_py_detail::checked(PyTuple_New(values.size())), py_backend::ref_policy::owned);
+  for(std::size_t i = 0; i < values.size(); ++i) {
+    py_backend::object_ref key(history_py_detail::checked(PyTuple_New(2)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(key.get(), 0, py_backend::converter<std::string>::to(ctx, values[i].id));
+    PyTuple_SET_ITEM(key.get(), 1, number(values[i].token));
+    PyTuple_SET_ITEM(out.get(), i, key.release());
+  }
+  return out.release();
+}
 inline PyObject* tokens(std::vector<std::uint64_t> const& values) {
   py_backend::object_ref tuple(history_py_detail::checked(PyTuple_New(values.size())), py_backend::ref_policy::owned);
   for(std::size_t i = 0; i < values.size(); ++i) PyTuple_SET_ITEM(tuple.get(), i, number(values[i]));
   return tuple.release();
 }
 }
+template <> struct py_backend::converter<::pal::native_v1::history::CheckpointCursor> {
+  static optional<::pal::native_v1::history::CheckpointCursor> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 2) return {};
+    auto table = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto* keys = PyTuple_GET_ITEM(value, 1);
+    if(!table || !PyTuple_CheckExact(keys)) return {};
+    CheckpointCursor out{*table, {}};
+    out.keys.reserve(PyTuple_GET_SIZE(keys));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(keys); ++i) {
+      auto* pair = PyTuple_GET_ITEM(keys, i);
+      if(!PyTuple_CheckExact(pair) || PyTuple_GET_SIZE(pair) != 2) return {};
+      auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(pair, 0));
+      auto token = history_py_detail::integer(PyTuple_GET_ITEM(pair, 1));
+      if(!id || !token) return {};
+      out.keys.push_back({std::move(*id), *token});
+    }
+    return out;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpoint> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCheckpoint const& value) {
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(6)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(value.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, value.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(value.cursor.table));
+    PyTuple_SET_ITEM(out.get(), 3, table_py_detail::keys(ctx, value.cursor.keys));
+    PyTuple_SET_ITEM(out.get(), 4,
+                     history_py_detail::checked(PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.payload.data()), value.payload.size())));
+    PyTuple_SET_ITEM(out.get(), 5, converter<std::string>::to(ctx, value.references));
+    return out.release();
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableNumber> {
   static optional<::pal::native_v1::history::TableNumber> from(context_t&, PyObject* value) {
     auto n = history_py_detail::integer(value);

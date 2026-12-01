@@ -442,6 +442,12 @@ class MemoryService:
             self._history_root = root
         return root
 
+    def history_owner_state_if_attached(self) -> dict[str, Any] | None:
+        """Capture the existing cut owner, without creating a lazy one."""
+        if self._history_root is None:
+            return None
+        return self.history_root.owner_state()
+
     def left_transcripts(self) -> list[list[L1TranscriptMessage]]:
         """Transcript view of the compressible left segment only (v3 I10)."""
 
