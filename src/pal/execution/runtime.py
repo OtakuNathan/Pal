@@ -66,6 +66,7 @@ from pal.execution.tool_presentation import native_input_contract, render_tool_d
 from pal.shared.result_rendering import render_structured_for_llm
 from pal.execution.dispatch import DispatchCode, DispatchFactory, PythonDispatch
 from pal.execution.discovery_catalog import CatalogFactory, CatalogQuery, INDEX_FIELDS
+from pal.execution.search_rank_contract import RankQuery
 from pal.execution.native_worker import run_native_worker
 from pal.execution.result_rules import PYTHON_RESULT_RULES, ResultFacts, ResultRoute, ResultRulesPort, ResultSource
 from pal.execution.output_rules import (
@@ -1226,129 +1227,153 @@ class ExecutionRuntime(ExecutionRuntimePort):
         except (TypeError, ValueError):
             limit = 3
         terms = set(tool_search_terms(query))
-        score_base = max(6, len(terms) + 1)
-        scored = []
-        near_matches = []
-        filtered_records = {}
-        known_words = set()
-        available_domains = set(selection.domains) if selection is not None else set()
-        for alias, item in records.items():
+        native_plan = None
+        if catalog is not None and catalog.ranker is not None:
             if selection is None:
-                available_domains.add(item.get("domain") or tool_domain(alias, str(item.get("module_id") or "")))
-            known_words.update(tool_search_terms(alias))
-            known_words.update(item.get("search_terms", item.get("search_objects", ())))
-            for rule in item.get("search_term_rules", ()):
-                known_words.update(rule["terms"])
-        purpose_scores = {} if browse_directory else purpose_relevance({
-            alias: item for alias, item in records.items()
-            if not domain or (item.get("domain") or tool_domain(alias, str(item.get("module_id") or ""))) == domain
-        }, terms)
-        query_matches: list[dict[str, Any]] = []
-        for alias, item in records.items():
-            item_domain = item.get("domain") or tool_domain(alias, str(item.get("module_id") or "").lower())
-            alias_text = alias.lower()
-            alias_terms = set(tool_search_terms(alias_text))
-            object_terms = query_vocabulary(item, terms)
-            object_matches = terms & object_terms
-            alias_matches = terms & alias_terms
-            matched_terms = alias_matches | object_matches
-            coverage = len(matched_terms)
-            # Preserve exact and complete structured matches before purpose retrieval.
-            if raw_query and alias == raw_query:
-                tier = 6
-            elif query and alias_text == query:
-                tier = 5
-            elif terms and (terms == alias_terms or (
-                    terms - object_terms == alias_terms - object_terms
-                    and terms & object_terms and alias_terms & object_terms)):
-                tier = 4
-            elif terms and alias_matches | object_matches == terms:
-                tier = 3
-            else:
-                tier = 0
-            if selected is not None:
-                filters_match = alias in selected
-            else:
-                filters_match = not ((domain and item_domain != domain)
-                    or (namespace and str(item.get("namespace") or "").lower() != namespace)
-                    or (family and str(item.get("family") or "").lower() != family)
-                    or (module_id and str(item.get("module_id") or "").lower() != module_id)
-                    or (tags and not tags.issubset(str(tag).lower() for tag in item.get("tags", ()))))
-            if filters_match:
-                filtered_records[alias] = item
-            if filters_match and domain:
-                directory_records.append({"alias": alias, "purpose": item.get("purpose", "")})
-            if browse_directory or (query and not terms and alias_text != query):
-                continue
-            scope_terms = set(item.get("search_scope_terms", ()))
-            scope_match = int(not scope_terms or bool(terms & scope_terms))
-            purpose_score, purpose_matches = purpose_scores.get(alias, (0.0, set()))
-            meaningful = terms - PURPOSE_STOP_WORDS
-            evidence = matched_terms | purpose_matches
-            # Purpose can establish relevance even when incidental words miss.
-            # Known actions and conditional aliases cannot be silently discarded.
-            blocked_conditions = {word for rule in item.get("search_term_rules", ())
-                                  if not terms.intersection(rule["requires_any"])
-                                  for word in rule["terms"]}
-            action_evidence = (
-                (matched_terms & ACTION_WORDS)
-                | (terms & set(tool_search_terms(alias.split('_', 1)[0])))
-                | purpose_action_evidence(alias, str(item.get("purpose") or ""), terms)
-            )
-            purpose_candidate = (
-                bool(purpose_matches - matched_terms)
-                and len(evidence & meaningful) >= 2
-                and (domain or (matched_terms - ACTION_WORDS - {item_domain})
-                     or len(purpose_matches - ACTION_WORDS) >= 2)
-                and len(evidence & meaningful) / max(1, len(meaningful)) >= .6
-                and not ((terms & ACTION_WORDS) - action_evidence)
-                and not (meaningful - evidence - {"current", "local", "exact", "valid", "requested", "specific"})
-                and not (terms & blocked_conditions)
-                and not terms.intersection({"not", "never", "without"})
-            )
-            anchored_partial = (
-                bool(domain) or bool(matched_terms - ACTION_WORDS - {item_domain})
-                or len(purpose_matches - ACTION_WORDS) >= 2
-            ) and partial_query_match(
-                terms, evidence, action_evidence, domain=domain,
-                owner=item_domain, blocked=blocked_conditions,
-            )
-            if not tier and (purpose_candidate or anchored_partial):
-                tier = 2
-            if terms and not tier:
-                missing = terms - matched_terms
-                if (filters_match and coverage + bool(domain) >= 2
-                        and fuzzy_query_matches(alias, terms, alias_terms | object_terms, missing, known_words, domain=domain)
-                        and matched_terms.intersection(item.get("search_objects", ()))):
-                    near_matches.append(((coverage, scope_match), alias, {
-                        "alias": alias, "purpose": item.get("purpose", ""),
-                        "matched_terms": sorted(matched_terms), "unmatched_terms": sorted(missing),
-                    }))
-                continue
-            query_matches.append(item)
-            if not filters_match:
-                continue
-            # This vocabulary belongs to the harness, not the model contract.
-            hit = {"alias": alias, "namespace": item.get("namespace"), "module_id": item.get("module_id"), "family": item.get("family")}
-            # Preserve structural specificity as a ranking boost.
-            rank = (max(0, tier - 4), coverage, tier, scope_match)
-            score = 0
-            for component in rank:
-                score = score * score_base + component
-            # Exact aliases retain absolute priority. For lexical candidates,
-            # purpose relevance is primary and structured coverage adds a boost.
-            if tier == 2:
-                unmatched = meaningful - evidence
-                score = max(0, round(1000 * purpose_score) + coverage * 250
-                            + scope_match * 50 - len(unmatched) * 150)
-                if unmatched:
-                    hit['matched_terms'] = sorted(evidence & meaningful)
-                    hit['unmatched_terms'] = sorted(unmatched)
-            elif tier >= 3:
-                score += 10000000 * max(1, tier - 3)
-            hit["score"] = score
-            scored.append((rank, alias, hit))
-        scored.sort(key=lambda row: (-row[-1]["score"], row[1]))
+                raise RuntimeError("native search rank has no captured visibility selection")
+            native_plan = catalog.ranker.keywords(RankQuery(
+                raw_query, query, domain, tuple(sorted(set(tool_search_terms(domain)))),
+                tuple(sorted(terms)), selection.aliases,
+            ))
+            filtered_records = {alias: records[alias] for alias in selection.aliases}
+            directory_records = [{"alias": alias, "purpose": item.get("purpose", "")}
+                                 for alias, item in filtered_records.items()] if domain else []
+            available_domains = set(selection.domains)
+            query_matches = [records[alias] for alias in native_plan.query_matches]
+            scored = []
+            for row in native_plan.rows:
+                item = records[row.alias]
+                hit = {"alias": row.alias, "namespace": item.get("namespace"),
+                       "module_id": item.get("module_id"), "family": item.get("family"), "score": row.score}
+                if row.show_evidence:
+                    hit["matched_terms"] = list(row.matched)
+                    hit["unmatched_terms"] = list(row.unmatched)
+                scored.append(((0, 0, row.tier, 0), row.alias, hit))
+            near_matches = []
+        else:
+            score_base = max(6, len(terms) + 1)
+            scored = []
+            near_matches = []
+            filtered_records = {}
+            known_words = set()
+            available_domains = set(selection.domains) if selection is not None else set()
+            for alias, item in records.items():
+                if selection is None:
+                    available_domains.add(item.get("domain") or tool_domain(alias, str(item.get("module_id") or "")))
+                known_words.update(tool_search_terms(alias))
+                known_words.update(item.get("search_terms", item.get("search_objects", ())))
+                for rule in item.get("search_term_rules", ()):
+                    known_words.update(rule["terms"])
+            purpose_scores = {} if browse_directory else purpose_relevance({
+                alias: item for alias, item in records.items()
+                if not domain or (item.get("domain") or tool_domain(alias, str(item.get("module_id") or ""))) == domain
+            }, terms)
+            query_matches: list[dict[str, Any]] = []
+            for alias, item in records.items():
+                item_domain = item.get("domain") or tool_domain(alias, str(item.get("module_id") or "").lower())
+                alias_text = alias.lower()
+                alias_terms = set(tool_search_terms(alias_text))
+                object_terms = query_vocabulary(item, terms)
+                object_matches = terms & object_terms
+                alias_matches = terms & alias_terms
+                matched_terms = alias_matches | object_matches
+                coverage = len(matched_terms)
+                # Preserve exact and complete structured matches before purpose retrieval.
+                if raw_query and alias == raw_query:
+                    tier = 6
+                elif query and alias_text == query:
+                    tier = 5
+                elif terms and (terms == alias_terms or (
+                        terms - object_terms == alias_terms - object_terms
+                        and terms & object_terms and alias_terms & object_terms)):
+                    tier = 4
+                elif terms and alias_matches | object_matches == terms:
+                    tier = 3
+                else:
+                    tier = 0
+                if selected is not None:
+                    filters_match = alias in selected
+                else:
+                    filters_match = not ((domain and item_domain != domain)
+                        or (namespace and str(item.get("namespace") or "").lower() != namespace)
+                        or (family and str(item.get("family") or "").lower() != family)
+                        or (module_id and str(item.get("module_id") or "").lower() != module_id)
+                        or (tags and not tags.issubset(str(tag).lower() for tag in item.get("tags", ()))))
+                if filters_match:
+                    filtered_records[alias] = item
+                if filters_match and domain:
+                    directory_records.append({"alias": alias, "purpose": item.get("purpose", "")})
+                if browse_directory or (query and not terms and alias_text != query):
+                    continue
+                scope_terms = set(item.get("search_scope_terms", ()))
+                scope_match = int(not scope_terms or bool(terms & scope_terms))
+                purpose_score, purpose_matches = purpose_scores.get(alias, (0.0, set()))
+                meaningful = terms - PURPOSE_STOP_WORDS
+                evidence = matched_terms | purpose_matches
+                # Purpose can establish relevance even when incidental words miss.
+                # Known actions and conditional aliases cannot be silently discarded.
+                blocked_conditions = {word for rule in item.get("search_term_rules", ())
+                                      if not terms.intersection(rule["requires_any"])
+                                      for word in rule["terms"]}
+                action_evidence = (
+                    (matched_terms & ACTION_WORDS)
+                    | (terms & set(tool_search_terms(alias.split('_', 1)[0])))
+                    | purpose_action_evidence(alias, str(item.get("purpose") or ""), terms)
+                )
+                purpose_candidate = (
+                    bool(purpose_matches - matched_terms)
+                    and len(evidence & meaningful) >= 2
+                    and (domain or (matched_terms - ACTION_WORDS - {item_domain})
+                         or len(purpose_matches - ACTION_WORDS) >= 2)
+                    and len(evidence & meaningful) / max(1, len(meaningful)) >= .6
+                    and not ((terms & ACTION_WORDS) - action_evidence)
+                    and not (meaningful - evidence - {"current", "local", "exact", "valid", "requested", "specific"})
+                    and not (terms & blocked_conditions)
+                    and not terms.intersection({"not", "never", "without"})
+                )
+                anchored_partial = (
+                    bool(domain) or bool(matched_terms - ACTION_WORDS - {item_domain})
+                    or len(purpose_matches - ACTION_WORDS) >= 2
+                ) and partial_query_match(
+                    terms, evidence, action_evidence, domain=domain,
+                    owner=item_domain, blocked=blocked_conditions,
+                )
+                if not tier and (purpose_candidate or anchored_partial):
+                    tier = 2
+                if terms and not tier:
+                    missing = terms - matched_terms
+                    if (filters_match and coverage + bool(domain) >= 2
+                            and fuzzy_query_matches(alias, terms, alias_terms | object_terms, missing, known_words, domain=domain)
+                            and matched_terms.intersection(item.get("search_objects", ()))):
+                        near_matches.append(((coverage, scope_match), alias, {
+                            "alias": alias, "purpose": item.get("purpose", ""),
+                            "matched_terms": sorted(matched_terms), "unmatched_terms": sorted(missing),
+                        }))
+                    continue
+                query_matches.append(item)
+                if not filters_match:
+                    continue
+                # This vocabulary belongs to the harness, not the model contract.
+                hit = {"alias": alias, "namespace": item.get("namespace"), "module_id": item.get("module_id"), "family": item.get("family")}
+                # Preserve structural specificity as a ranking boost.
+                rank = (max(0, tier - 4), coverage, tier, scope_match)
+                score = 0
+                for component in rank:
+                    score = score * score_base + component
+                # Exact aliases retain absolute priority. For lexical candidates,
+                # purpose relevance is primary and structured coverage adds a boost.
+                if tier == 2:
+                    unmatched = meaningful - evidence
+                    score = max(0, round(1000 * purpose_score) + coverage * 250
+                                + scope_match * 50 - len(unmatched) * 150)
+                    if unmatched:
+                        hit['matched_terms'] = sorted(evidence & meaningful)
+                        hit['unmatched_terms'] = sorted(unmatched)
+                elif tier >= 3:
+                    score += 10000000 * max(1, tier - 3)
+                hit["score"] = score
+                scored.append((rank, alias, hit))
+            scored.sort(key=lambda row: (-row[-1]["score"], row[1]))
         candidates = scored
         if not explicit_limit and scored and scored[0][0][2] >= 3:
             # A precise match should not be padded with weaker neighbours.
@@ -1398,8 +1423,14 @@ class ExecutionRuntime(ExecutionRuntimePort):
             )
         elif not scored:
             near_matches.sort(key=lambda row: (-row[0][0], -row[0][1], row[1]))
-            suggestions = [] if browse_directory else retrieval_candidates(
-                filtered_records, terms, domain=domain, fuzzy_matches=[row[2] for row in near_matches])
+            if native_plan is not None:
+                suggestions = [{"alias": row.alias, "purpose": records[row.alias].get("purpose", ""),
+                                "matched_terms": list(row.matched), "unmatched_terms": list(row.unmatched),
+                                "retrieval_sources": list(row.sources), "score": row.score}
+                               for row in native_plan.suggestions]
+            else:
+                suggestions = [] if browse_directory else retrieval_candidates(
+                    filtered_records, terms, domain=domain, fuzzy_matches=[row[2] for row in near_matches])
             if suggestions:
                 result["suggestions"] = suggestions[:min(3, limit)]
                 for suggestion in result["suggestions"]:

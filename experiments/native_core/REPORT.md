@@ -1882,3 +1882,60 @@ latency or PSS evidence. Successive relocated Release .text sizes:
 953,960 and 988,648 bytes (+34,688, about 3.64%); I-cache events were not
 measured. No live resident or sidecar was installed, restarted or
 reconfigured.
+
+## Native discovery ranking
+
+The rank pilot moves all keyword/purpose/intent score and recovery
+authority into an immutable typed C++ index. The compiler supplies the
+existing tokenization/affirmative-purpose facts, including conditional
+word rules and author intent expansions, once. The native relation
+preserves exact-alias priority, conservative structured tier admission,
+scope, blocked terms, unsupported actions, negation, partial evidence,
+purpose BM25, domain narrowing, reciprocal rank fusion and Unicode
+code-point spelling recovery. It uses the catalog's selected alias
+identities and returns typed score/tier/matched/unmatched receipts.
+Python renders selected contracts, directory labels and facets. With
+rank enabled no Python lexical vocabulary is retained by the generation.
+The tokenizer and author validators remain explicit Python inputs,
+not a hidden alternative rank implementation. No state machine was
+introduced.
+
+The 111 resident and 36 role catalog declarations yielded 1,187 authored
+query cases and 400 deterministic randomized queries. Complete final
+search result dictionaries matched the portable path in all 1,587
+cases, with additional direct keyword-stage comparisons. Negative
+tests poison the Python purpose, conditional vocabulary, partial/fuzzy
+and intent policy functions; native-selected retrieval still matches
+the expected results. Invalid selected identities and an absent rank
+capability explicitly refuse. The exception-disabled Release and UBSan
+rank driver passed; CTest 23/23 passed. The larger catalog/rank-selected
+runtime suite passed 1,349 with seven optional skips. Four complete
+local test batches passed 2,893 / 2,682 / 1,809 / 1,581
+(8,965 total, 101 skipped, zero failures). Strict mypy passed 97 source
+contracts; architecture checks passed 21. No new TLC topology was
+introduced, so the existing model verification remains unchanged.
+
+Matched local 120-tool benchmark, same Release native dispatch on both
+paths, separate processes, same authored data and five trials:
+
+| Operation | Portable | Native rank + catalog |
+| --- | ---: | ---: |
+| Visibility filter | 9.39 us | 4.09 us |
+| Read complete contract | 1.11 us | 5.89 us |
+| Warm provider batch | 10.31 us | 8.99 us |
+| Complete exact-alias search | 707.89 us | 342.90 us |
+| Domain directory | 70.52 us | 26.90 us |
+| Domain purpose search | 104.11 us | 78.55 us |
+| Fixture generation compile | 11.93 ms | 12.97 ms |
+
+The complete broad search now benefits from native ranking, instead of
+merely moving schema storage across a boundary. Individual compatibility
+JSON reads are still more expensive; future native consumers can avoid
+materialization. These are synthetic local timings, not production
+PSS, end-to-end throughput or I-cache measurements. No live resident
+or sidecar was installed, restarted or reconfigured.
+Final relocated full wheel with its packaged Python source and native
+extension passed 82 cases, including actual native HTTP bootstrap with
+the rank pilot. Successive Release extension .text sections were
+988,648 and 1,124,328 bytes (+135,680, 13.72%); I-cache event counts
+were not measured.

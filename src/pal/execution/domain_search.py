@@ -11,6 +11,7 @@ from pal.execution.discovery_terms import (
 )
 from pal.shared.tool_routing import TOOL_DISCOVERY_STOP_HINT
 from pal.execution.discovery_catalog import CatalogQuery, DiscoveryCatalogPort, INDEX_FIELDS
+from pal.execution.search_rank_contract import RankQuery
 
 
 
@@ -105,10 +106,21 @@ def search_domain(generation: Any, args: dict[str, Any], *, catalog: DiscoveryCa
     words = set(tool_search_terms(query))
     requested_alias = selection.exact_alias if selection is not None else next((alias for alias in sorted(generation.search_records) if alias.lower() == query), None)
     excluded_alias = requested_alias is not None and requested_alias not in records
-    ranked = [] if browse or excluded_alias else _rank(records, words, domain=domain)
-    exact = next((alias for alias in sorted(records) if alias.lower() == query), None)
-    if not browse and exact is not None:
-        ranked = [{"alias": exact, "score": 1, "matched_terms": sorted(words), "unmatched_terms": []}]
+    native_plan = None
+    if catalog is not None and catalog.ranker is not None:
+        if selection is None:
+            raise RuntimeError("native purpose rank has no captured visibility selection")
+        native_plan = catalog.ranker.domain(RankQuery(
+            query, query, domain, tuple(sorted(set(tool_search_terms(domain)))),
+            tuple(sorted(words)), selection.aliases,
+        ))
+        ranked = [{"alias": row.alias, "score": row.score, "matched_terms": list(row.matched),
+                   "unmatched_terms": list(row.unmatched)} for row in native_plan.rows]
+    else:
+        ranked = [] if browse or excluded_alias else _rank(records, words, domain=domain)
+        exact = next((alias for alias in sorted(records) if alias.lower() == query), None)
+        if not browse and exact is not None:
+            ranked = [{"alias": exact, "score": 1, "matched_terms": sorted(words), "unmatched_terms": []}]
 
     def contract(row: dict[str, Any]) -> dict[str, Any]:
         return {**{key: value for key, value in generation.search_records[row["alias"]].items() if key not in INDEX_FIELDS},
@@ -121,26 +133,34 @@ def search_domain(generation: Any, args: dict[str, Any], *, catalog: DiscoveryCa
             "Matches are not proof of support; check unmatched_terms and the contract before invoking."
         )
     elif domain and not browse and not excluded_alias and records:
-        # Spelling-only recovery after lexical retrieval misses. No central
-        # action/object synonym list or cross-domain correction is applied.
-        known = set().union(*(_document(record, words) for record in records.values()))
-        alternatives = {}
-        for word in sorted(words - PURPOSE_STOP_WORDS - set(tool_search_terms(domain)) - known):
-            for target in sorted(known):
-                if _one_edit_apart(word, target):
-                    for row in _rank(records, words - {word} | {target}, domain=domain):
-                        alias = row["alias"]
-                        original = _document(records[alias], words)
-                        matches = {term for term in words - PURPOSE_STOP_WORDS - {domain}
-                                   if _noun_form(term) in original}
-                        candidate = {**row, "purpose": records[alias].get("purpose", ""),
-                                     "matched_terms": sorted(matches),
-                                     "unmatched_terms": sorted(words - PURPOSE_STOP_WORDS - {domain} - matches),
-                                     "retrieval_sources": ["fuzzy"]}
-                        previous = alternatives.get(alias)
-                        if previous is None or candidate["score"] > previous["score"]:
-                            alternatives[alias] = candidate
-        suggestions = sorted(alternatives.values(), key=lambda row: (-row["score"], row["alias"]))[:min(3, limit)]
+        if native_plan is not None:
+            suggestions = [
+                {"alias": row.alias, "score": row.score, "matched_terms": list(row.matched),
+                 "unmatched_terms": list(row.unmatched), "purpose": records[row.alias].get("purpose", ""),
+                 "retrieval_sources": list(row.sources)}
+                for row in native_plan.suggestions[:min(3, limit)]
+            ]
+        else:
+            # Spelling-only recovery after lexical retrieval misses. No central
+            # action/object synonym list or cross-domain correction is applied.
+            known = set().union(*(_document(record, words) for record in records.values()))
+            alternatives = {}
+            for word in sorted(words - PURPOSE_STOP_WORDS - set(tool_search_terms(domain)) - known):
+                for target in sorted(known):
+                    if _one_edit_apart(word, target):
+                        for row in _rank(records, words - {word} | {target}, domain=domain):
+                            alias = row["alias"]
+                            original = _document(records[alias], words)
+                            matches = {term for term in words - PURPOSE_STOP_WORDS - {domain}
+                                       if _noun_form(term) in original}
+                            candidate = {**row, "purpose": records[alias].get("purpose", ""),
+                                         "matched_terms": sorted(matches),
+                                         "unmatched_terms": sorted(words - PURPOSE_STOP_WORDS - {domain} - matches),
+                                         "retrieval_sources": ["fuzzy"]}
+                            previous = alternatives.get(alias)
+                            if previous is None or candidate["score"] > previous["score"]:
+                                alternatives[alias] = candidate
+            suggestions = sorted(alternatives.values(), key=lambda row: (-row["score"], row["alias"]))[:min(3, limit)]
         if suggestions:
             result["suggestions"] = [{**row, "contract": contract(row)} for row in suggestions]
             result["usage_hint"] = "Spelling-recovery candidates include full contracts. Verify the original request before invoking; unmatched words do not establish supported features."

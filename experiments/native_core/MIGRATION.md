@@ -245,9 +245,11 @@ The integration order and gates are:
    physical snapshot store still owns capture and retention. The optional
    native discovery catalog now holds compiled full search, read-contract,
    provider schema and domain projections with exact generation identity.
-   Native visibility selection returns alias identities; compatibility
-   lexical ranking retains only its required authored metadata. Remaining:
-   native lexical/purpose/intent ranking, callback payload ownership,
+   Native visibility selection returns alias identities. Native lexical,
+   purpose, intent and spelling-recovery ranking now owns the prepared
+   token facts and returns typed ranked identities and evidence.
+   Python supplies author/tokenizer inputs and renders selected results.
+   Remaining: callback payload ownership,
    actual native invocation and snapshot persistence/ownership.
    Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,

@@ -126,7 +126,8 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    native_catalog_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_CATALOG_PILOT") == "1"
+    native_rank_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_RANK_PILOT") == "1"
+    native_catalog_requested = native_core and (native_rank_requested or os.environ.get("PAL_NATIVE_EXECUTION_CATALOG_PILOT") == "1")
     native_output_requested = native_core and (native_catalog_requested or os.environ.get("PAL_NATIVE_EXECUTION_OUTPUT_PILOT") == "1")
     native_result_requested = native_core and (native_output_requested or os.environ.get("PAL_NATIVE_EXECUTION_RESULT_PILOT") == "1")
     native_worker_requested = native_core and (native_result_requested or os.environ.get("PAL_NATIVE_EXECUTION_WORKER_PILOT") == "1")
@@ -148,7 +149,7 @@ def compose_runtime(
     if native_catalog_requested:
         from pal.core.native_backend import load_native_extension
         from pal.execution.native_catalog import native_catalog_factory
-        catalog_factory = native_catalog_factory(load_native_extension())
+        catalog_factory = native_catalog_factory(load_native_extension(), rank=native_rank_requested)
     if native_gate_requested:
         from pal.core.native_backend import load_native_extension
         from pal.foundation.native_lifecycle_gate import native_lifecycle_gate

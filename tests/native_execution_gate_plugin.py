@@ -29,7 +29,8 @@ def native_gate_runtime_selection(monkeypatch):
     original = ExecutionRuntime.__post_init__
     dispatch = native_dispatch_factory(native)
     from pal.execution.native_catalog import native_catalog_factory
-    catalog = native_catalog_factory(native) if os.environ.get("PAL_TEST_NATIVE_CATALOG") == "1" else None
+    ranking = os.environ.get("PAL_TEST_NATIVE_RANK") == "1"
+    catalog = native_catalog_factory(native, rank=ranking) if ranking or os.environ.get("PAL_TEST_NATIVE_CATALOG") == "1" else None
     output = catalog is not None or os.environ.get("PAL_TEST_NATIVE_OUTPUT") == "1"
     result = native_result_rules(native, output=output) if output or os.environ.get("PAL_TEST_NATIVE_RESULT") == "1" else None
     owned = []

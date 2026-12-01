@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol, TypeAlias
+from pal.execution.search_rank_contract import SearchRankPort
 
 
 INDEX_FIELDS = frozenset({
@@ -32,6 +33,8 @@ CatalogRecords: TypeAlias = Mapping[str, Mapping[str, Any]]
 
 
 class DiscoveryCatalogPort(Protocol):
+    @property
+    def ranker(self) -> SearchRankPort | None: ...
     @property
     def lexical_records(self) -> CatalogRecords: ...
     @property

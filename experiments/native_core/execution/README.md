@@ -267,7 +267,7 @@ and refuses invalid proof. These are stateless value transforms, not
 new lifecycle state machines.
 
 Remaining Execution ownership: arbitrary Python callback payloads,
-author-side schema compilation and lexical/purpose/intent ranking, author-owned Pydantic/custom and MCP
+author-side schema compilation and tokenization, author-owned Pydantic/custom and MCP
 validation, Python callback execution, true async effects, text
 serialization/redaction, snapshot persistence/ownership and L1
 commit. Native result/output plans do not prove physical effects
@@ -317,6 +317,37 @@ rows. Tokenization stays with the existing Unicode/Jieba owner. This
 slice is not a rewrite of the search relevance policy or a claim that
 all handler/schema ownership moved. The immutable lookup/filter
 relation introduces no lifecycle state machine.
+
+## Native discovery ranking
+
+`PAL_NATIVE_EXECUTION_RANK_PILOT=1` selects the immutable native rank
+index together with the catalog and preceding Execution pilots. The
+extension must declare `EXECUTION_RANK_ENABLED=1`. Author vocabulary,
+Unicode/Jieba tokenization and affirmative-purpose clause extraction
+remain explicit compiler inputs; query tokenization occurs once per
+request. Conditional terms, primary/alias action evidence, normalized
+purpose words and reviewed intent facts are prepared at generation
+construction. Native queries consume the catalog's exact visibility
+identities rather than independently granting access.
+
+The C++ value relation preserves the portable keyword tiers, scope
+and evidence guards, BM25 purpose score, conditional vocabulary,
+negative/unsupported action checks, intent fusion, reciprocal rank
+fusion and Unicode code-point spelling recovery. Domain search uses
+the same filtered corpus statistics and exact-alias exclusion rule.
+Native receipts contain only candidate identities, scores, tiers and
+matched/unmatched term evidence. Python attaches the existing authored
+schema payloads and presentation/facet facts. The native-selected
+generation retains only labels/purpose text needed for that presentation,
+not Python lexical vocabulary or ranking metadata. Absent/refused
+native rank receipts never invoke the portable policy.
+
+This is immutable pure computation and introduces no state machine.
+The portable/catalog-only selectors remain explicit rollback paths.
+The parity corpus compares complete observable search results for both
+resident and role-scoped declarations and additional randomized queries;
+separate tests poison every portable scoring/recovery function to
+demonstrate the native path does not call it.
 
 ## Verify
 

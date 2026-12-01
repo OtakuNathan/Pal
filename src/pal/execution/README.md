@@ -98,7 +98,9 @@ Notes:
   provider and read-tool schema projections and filters the exact captured
   generation. Python lexical ranking reads a limited metadata view; full
   projections are materialized only for selected results or compatibility
-  consumers. Provider batches use one typed Portal operation, then reuse
+  consumers. With the rank pilot, C++ owns keyword, purpose, intent and
+  spelling-recovery ranking; Python retains tokenizer inputs, authored
+  validation and selected-result rendering. Provider batches use one typed Portal operation, then reuse
   the lazily frozen compatibility schema view for that generation. Authored
   validation and the invocation admission boundary remain unchanged.
 - lifecycle protection lasts until a synchronous handler's worker exits.

@@ -17,18 +17,19 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
 
 
-@pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot,registry_pilot,worker_pilot,result_pilot,output_pilot,catalog_pilot", [
-    ("legacy", False, False, False, False, False, False, False), ("cut", False, False, False, False, False, False, False),
-    ("payload", False, False, False, False, False, False, False),
-    ("legacy", True, False, False, False, False, False, False), ("payload", True, False, False, False, False, False, False),
-    ("legacy", True, True, False, False, False, False, False), ("payload", True, True, False, False, False, False, False),
-    ("legacy", True, True, True, False, False, False, False), ("payload", True, True, True, False, False, False, False),
-    ("legacy", True, True, True, True, False, False, False), ("payload", True, True, True, True, False, False, False),
-    ("legacy", True, True, True, True, True, False, False), ("payload", True, True, True, True, True, False, False),
-    ("legacy", True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, False),
-    ("legacy", True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True),
+@pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot,registry_pilot,worker_pilot,result_pilot,output_pilot,catalog_pilot,rank_pilot", [
+    ("legacy", False, False, False, False, False, False, False, False), ("cut", False, False, False, False, False, False, False, False),
+    ("payload", False, False, False, False, False, False, False, False),
+    ("legacy", True, False, False, False, False, False, False, False), ("payload", True, False, False, False, False, False, False, False),
+    ("legacy", True, True, False, False, False, False, False, False), ("payload", True, True, False, False, False, False, False, False),
+    ("legacy", True, True, True, False, False, False, False, False), ("payload", True, True, True, False, False, False, False, False),
+    ("legacy", True, True, True, True, False, False, False, False), ("payload", True, True, True, True, False, False, False, False),
+    ("legacy", True, True, True, True, True, False, False, False), ("payload", True, True, True, True, True, False, False, False),
+    ("legacy", True, True, True, True, True, True, False, False), ("payload", True, True, True, True, True, True, False, False),
+    ("legacy", True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, False),
+    ("legacy", True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -59,7 +60,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     monkeypatch.setenv("PAL_NATIVE_EXECUTION_OUTPUT_PILOT", "1" if output_pilot and not catalog_pilot else "0")
     if catalog_pilot and not getattr(native_module, "EXECUTION_CATALOG_ENABLED", False):
         pytest.skip("catalog-enabled native extension required")
-    monkeypatch.setenv("PAL_NATIVE_EXECUTION_CATALOG_PILOT", "1" if catalog_pilot else "0")
+    monkeypatch.setenv("PAL_NATIVE_EXECUTION_CATALOG_PILOT", "1" if catalog_pilot and not rank_pilot else "0")
+    if rank_pilot and not getattr(native_module, "EXECUTION_RANK_ENABLED", False):
+        pytest.skip("rank-enabled native extension required")
+    monkeypatch.setenv("PAL_NATIVE_EXECUTION_RANK_PILOT", "1" if rank_pilot else "0")
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -121,6 +125,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         assert isinstance(execution.registry_generation.catalog, NativeDiscoveryCatalog) is catalog_pilot
         if catalog_pilot:
             assert execution.registry_generation.catalog is not None
+            assert (execution.registry_generation.catalog.ranker is not None) is rank_pilot
             assert execution.registry_generation.provider_contracts()
         assert (execution.native_registry_owner is not None) is registry_pilot
         from pal.execution.native_result_rules import NativeResultRules

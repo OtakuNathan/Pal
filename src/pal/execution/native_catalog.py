@@ -14,12 +14,15 @@ from typing import Any, Callable, Protocol, TypeAlias, cast
 
 from pal.execution.discovery_catalog import CatalogFactory, CatalogQuery, CatalogRecords, CatalogSelection, INDEX_FIELDS
 from pal.execution.immutable_values import _deep_freeze
+from pal.execution.native_search_rank import NativeSearchRank, RankConstructor, native_rank_constructor
+from pal.execution.search_rank_contract import SearchRankPort
 
 Row: TypeAlias = tuple[str, str, str, str, str, str, tuple[str, ...], str, str, str]
 Manifest: TypeAlias = tuple[int, tuple[Row, ...], str]
 Query: TypeAlias = tuple[str, str, str, str, str, tuple[str, ...]]
 _TUPLE_FIELDS = INDEX_FIELDS - {"search_term_rules", "search_domain_description"}
-_LEXICAL_FIELDS = INDEX_FIELDS | {"alias", "domain", "namespace", "family", "module_id", "tags", "purpose"}
+_LABEL_FIELDS = {"alias", "domain", "namespace", "family", "module_id", "tags", "purpose"}
+_LEXICAL_FIELDS = INDEX_FIELDS | _LABEL_FIELDS
 
 
 class CatalogCode(IntEnum):
@@ -147,7 +150,7 @@ class _CatalogMapping(Mapping[str, Mapping[str, Any]]):
 class NativeDiscoveryCatalog:
     def __init__(self, constructor: Callable[[Manifest], NativeCatalogBinding], generation: int,
                  records: CatalogRecords, provider_specs: CatalogRecords, contracts: CatalogRecords,
-                 domains: CatalogRecords) -> None:
+                 domains: CatalogRecords, rank_constructor: RankConstructor | None = None) -> None:
         aliases = tuple(sorted(records))
         if set(contracts) != set(aliases) or not set(provider_specs).issubset(aliases):
             raise CatalogError(CatalogCode.INVALID_MANIFEST)
@@ -163,12 +166,18 @@ class NativeDiscoveryCatalog:
         _code(status)
         if accepted != generation:
             raise RuntimeError("native discovery catalog generation mismatch")
+        self._ranker = NativeSearchRank(rank_constructor, generation, records) if rank_constructor is not None else None
+        fields = _LABEL_FIELDS if self._ranker is not None else _LEXICAL_FIELDS
         self._lexical: CatalogRecords = MappingProxyType({
-            alias: _deep_freeze({key: value for key, value in records[alias].items() if key in _LEXICAL_FIELDS})
+            alias: _deep_freeze({key: value for key, value in records[alias].items() if key in fields})
             for alias in aliases
         })
         self._search = _CatalogMapping(aliases, self._native, CatalogView.SEARCH)
         self._providers = _CatalogMapping(tuple(sorted(provider_specs)), self._native, CatalogView.PROVIDER)
+
+    @property
+    def ranker(self) -> SearchRankPort | None:
+        return self._ranker
 
     @property
     def lexical_records(self) -> CatalogRecords:
@@ -208,7 +217,7 @@ class NativeDiscoveryCatalog:
         return value
 
 
-def native_catalog_factory(module: object) -> CatalogFactory:
+def native_catalog_factory(module: object, *, rank: bool = False) -> CatalogFactory:
     binding = cast(NativeCatalogModule, module)
     try:
         enabled, constructor = binding.EXECUTION_CATALOG_ENABLED, binding.ExecutionCatalog
@@ -216,5 +225,6 @@ def native_catalog_factory(module: object) -> CatalogFactory:
         raise RuntimeError("native catalog pilot requires a catalog-enabled extension") from exc
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native catalog pilot requires a catalog-enabled extension")
+    rank_constructor = native_rank_constructor(module) if rank else None
     return lambda generation, records, specs, contracts, domains: NativeDiscoveryCatalog(
-        constructor, generation, records, specs, contracts, domains)
+        constructor, generation, records, specs, contracts, domains, rank_constructor)

@@ -216,6 +216,20 @@ BEGIN_CLASS(pal_live, ExecutionCatalog)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Immutable native lexical/purpose/intent ranking, with author-tokenized facts.
+BEGIN_CLASS(pal_live, ExecutionSearchRank)
+    DECL_CONSTRUCTOR(::pal::native_v1::execution::search::Manifest)
+    BEGIN_MEMBER_CALLABLE_GROUP(build_receipt)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogBuild)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(keywords)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::search::Plan, ::pal::native_v1::execution::search::Query)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(domain_rank)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::search::Plan, ::pal::native_v1::execution::search::Query)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Independent FF owner for the shared resident lifecycle fence.
 BEGIN_CLASS(pal_live, ExecutionGate)
     DECL_CONSTRUCTOR(::pal::native_v1::execution::GateConfiguration)

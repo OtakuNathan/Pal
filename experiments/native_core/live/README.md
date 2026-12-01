@@ -193,3 +193,9 @@ It is available in the minimal live extension without HTTP or History IR.
 It owns compiled schema data, not callbacks or new invocation authority.
 The Python model path caches one immutable decoded provider view per
 requested generation instead of decoding unchanged schema every round.
+
+
+`EXECUTION_RANK_ENABLED=1` exports `ExecutionSearchRank`, an immutable
+generation-local index of prepared token facts. Keyword and domain
+operations take the typed visibility selection and return ranked aliases,
+scores and evidence; no callback or sidecar payload is transferred.
