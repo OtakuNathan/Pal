@@ -199,3 +199,10 @@ requested generation instead of decoding unchanged schema every round.
 generation-local index of prepared token facts. Keyword and domain
 operations take the typed visibility selection and return ranked aliases,
 scores and evidence; no callback or sidecar payload is transferred.
+
+
+`EXECUTION_LOGICAL_ENABLED=1` adds typed logical store operations to
+the existing ExecutionGate owner lane. The Python adapter routes
+portable envelopes through typed value receipts; store and restore
+candidate identities are distinct types. All logical maps and visibility
+are owner-local, including temporary-turn stores.

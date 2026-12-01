@@ -1,5 +1,6 @@
 #pragma once
 #include "worker_authority.hpp"
+#include "logical_state.hpp"
 #include <uv.h>
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
 #include <flux_foundry/executor/uv_executor.h>
@@ -53,12 +54,15 @@ class GateLane final {
   RegistryAuthority registry_;
   GateAuthority authority_{registry_};
   WorkerAuthority workers_;
+  logical::StorePool logical_;
   GateCode init_ = GateCode::unavailable, exit_ = GateCode::ok;
   // Transport-only capacity credits and close bit in one CAS domain.
   // A quiescent close cannot transiently reject a live lease's release.
   static constexpr std::uint64_t stop = std::uint64_t{1} << 63;
-  static constexpr unsigned requests_shift = 0, completions_shift = 16, inspection_shift = 32, registry_shift = 37, workers_shift = 42;
-  static constexpr std::uint64_t field_mask(unsigned shift) noexcept { return shift == inspection_shift || shift == registry_shift ? 0x1f : 0xffff; }
+  static constexpr unsigned requests_shift = 0, completions_shift = 16, inspection_shift = 32, registry_shift = 37, workers_shift = 42, logical_shift = 58;
+  static constexpr std::uint64_t field_mask(unsigned shift) noexcept {
+    return shift == inspection_shift || shift == registry_shift || shift == logical_shift ? 0x1f : 0xffff;
+  }
   static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
   std::atomic<std::uint64_t> admission_{0}, next_{1};
   [[nodiscard]] bool closing() const noexcept { return admission_.load(std::memory_order_acquire) & stop; }
@@ -85,7 +89,7 @@ class GateLane final {
       ready_.release();
       return;
     }
-    executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + worker_capacity_ * 2 + 64, 32);
+    executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + worker_capacity_ * 2 + 96, 32);
     if(executor_->error() != 0) {
       executor_.reset();
       (void)uv_loop_close(&loop_);
@@ -100,6 +104,10 @@ class GateLane final {
     if(workers_.size()) {
       exit_ = GateCode::busy;
       std::fputs("native execution owner stopped with unjoined workers\n", stderr);
+    }
+    if(logical_.close_all() != logical::Code::ok) {
+      exit_ = GateCode::wrong_phase;
+      std::fputs("native logical owner teardown failed\n", stderr);
     }
     if(uv_loop_close(&loop_) != 0) {
       exit_ = GateCode::io_error;
@@ -128,7 +136,7 @@ class GateLane final {
     }
     receipt->done.acquire();
     return_credit(shift);
-    return receipt->result;
+    return std::move(receipt->result);
   }
   [[nodiscard]] GateCode finish(GateTicketNumber ticket, bool abandon) noexcept {
     return command<GateCode>(
@@ -172,6 +180,19 @@ public:
     if(started_ && !joined_) std::terminate();
   }
   [[nodiscard]] GateCode status() const noexcept { return init_; }
+
+  [[nodiscard]] logical::Receipt<logical::StoreNumber> logical_create() noexcept {
+    using R = logical::Receipt<logical::StoreNumber>;
+    return command<R>([this](GateAuthority&) noexcept { return logical_.create(); }, R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+  }
+  [[nodiscard]] logical::Status logical_retire(logical::StoreNumber id) noexcept {
+    using R = logical::Status;
+    return command<R>([this, id](GateAuthority&) noexcept { return logical_.retire(id); }, R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+  }
+  template <class R, class F> [[nodiscard]] R logical_call(logical::StoreNumber id, F fn) noexcept {
+    return command<R>([this, id, fn = std::move(fn)](GateAuthority&) mutable noexcept { return logical_.apply<R>(id, std::move(fn)); },
+                      R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+  }
   [[nodiscard]] GateSubmission submit(GateMode mode, int notify_fd, MountNumber mount = {}) {
     if(init_ != GateCode::ok) return {init_, {}};
     if(closing()) return {GateCode::closed, {}};

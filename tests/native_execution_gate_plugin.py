@@ -29,7 +29,8 @@ def native_gate_runtime_selection(monkeypatch):
     original = ExecutionRuntime.__post_init__
     dispatch = native_dispatch_factory(native)
     from pal.execution.native_catalog import native_catalog_factory
-    ranking = os.environ.get("PAL_TEST_NATIVE_RANK") == "1"
+    logical = os.environ.get("PAL_TEST_NATIVE_LOGICAL") == "1"
+    ranking = logical or os.environ.get("PAL_TEST_NATIVE_RANK") == "1"
     catalog = native_catalog_factory(native, rank=ranking) if ranking or os.environ.get("PAL_TEST_NATIVE_CATALOG") == "1" else None
     output = catalog is not None or os.environ.get("PAL_TEST_NATIVE_OUTPUT") == "1"
     result = native_result_rules(native, output=output) if output or os.environ.get("PAL_TEST_NATIVE_RESULT") == "1" else None
@@ -48,6 +49,12 @@ def native_gate_runtime_selection(monkeypatch):
             runtime.catalog_factory = catalog
         if result is not None and runtime.result_rules is PYTHON_RESULT_RULES:
             runtime.result_rules = result
+        if logical:
+            from pal.execution.session_state import InMemoryLogicalExecutionState
+            from pal.execution.native_logical_state import native_logical_state
+            from pal.foundation.native_lifecycle_gate import NativeLifecycleGate
+            if type(runtime.logical_state) is InMemoryLogicalExecutionState and isinstance(runtime.lifecycle_gate, NativeLifecycleGate):
+                runtime.logical_state = native_logical_state(native, runtime.lifecycle_gate)
         original(runtime)
 
     monkeypatch.setattr(ExecutionRuntime, "__post_init__", initialize)

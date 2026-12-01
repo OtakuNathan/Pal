@@ -200,6 +200,16 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_definitions(native_execution_gate_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_execution_gate_test COMMAND native_execution_gate_driver)
+
+        add_executable(native_logical_state_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/logical_state_driver.cpp)
+        target_include_directories(native_logical_state_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
+            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_logical_state_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_logical_state_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endif()
+        add_test(NAME native_logical_state_test COMMAND native_logical_state_driver)
     endif()
     if(PAL_NATIVE_JACQUARD_INCLUDE_DIR)
         add_executable(native_history_cut_driver

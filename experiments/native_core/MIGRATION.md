@@ -249,8 +249,11 @@ The integration order and gates are:
    purpose, intent and spelling-recovery ranking now owns the prepared
    token facts and returns typed ranked identities and evidence.
    Python supplies author/tokenizer inputs and renders selected results.
-   Remaining: callback payload ownership,
-   actual native invocation and snapshot persistence/ownership.
+   Native logical execution now owns semantic input clocks, result-owned
+   file grants, mutation snapshots, turn contexts and request visibility
+   on the existing FF lane, with detached typed restore candidates.
+   Remaining: callback payload ownership, actual native invocation
+   and snapshot persistence/ownership.
    Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing

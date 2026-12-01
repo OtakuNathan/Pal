@@ -126,7 +126,8 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    native_rank_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_RANK_PILOT") == "1"
+    native_logical_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_LOGICAL_PILOT") == "1"
+    native_rank_requested = native_core and (native_logical_requested or os.environ.get("PAL_NATIVE_EXECUTION_RANK_PILOT") == "1")
     native_catalog_requested = native_core and (native_rank_requested or os.environ.get("PAL_NATIVE_EXECUTION_CATALOG_PILOT") == "1")
     native_output_requested = native_core and (native_catalog_requested or os.environ.get("PAL_NATIVE_EXECUTION_OUTPUT_PILOT") == "1")
     native_result_requested = native_core and (native_output_requested or os.environ.get("PAL_NATIVE_EXECUTION_RESULT_PILOT") == "1")
@@ -153,9 +154,19 @@ def compose_runtime(
     if native_gate_requested:
         from pal.core.native_backend import load_native_extension
         from pal.foundation.native_lifecycle_gate import native_lifecycle_gate
-        execution_runtime = build_execution_runtime(
-            dispatch_factory=dispatch_factory, result_rules=result_rules, catalog_factory=catalog_factory, lifecycle_gate=native_lifecycle_gate(load_native_extension(), registry=native_registry_requested, workers=native_worker_requested),
-        )
+        module = load_native_extension()
+        gate = native_lifecycle_gate(module, registry=native_registry_requested, workers=native_worker_requested)
+        try:
+            if native_logical_requested:
+                from pal.execution.native_logical_state import native_logical_state
+                execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules,
+                    catalog_factory=catalog_factory, lifecycle_gate=gate, logical_state=native_logical_state(module, gate))
+            else:
+                execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules,
+                    catalog_factory=catalog_factory, lifecycle_gate=gate)
+        except BaseException:
+            gate.close()
+            raise
     else:
         execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules, catalog_factory=catalog_factory)
     context = MainContext(execution_runtime=execution_runtime)

@@ -2122,7 +2122,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
 
         child = copy(self)
         child.transient = True
-        child.logical_state = InMemoryLogicalExecutionState()
+        child.logical_state = self.logical_state.new_isolated()
         child.execution_sessions = LogicalExecutionSessions(state_backend=child.logical_state)
         child._interrupt_handles = {}
         child._interrupt_tasks = {}

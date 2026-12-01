@@ -1939,3 +1939,66 @@ extension passed 82 cases, including actual native HTTP bootstrap with
 the rank pilot. Successive Release extension .text sections were
 988,648 and 1,124,328 bytes (+135,680, 13.72%); I-cache event counts
 were not measured.
+
+## FF-owned logical execution state
+
+The logical pilot removes Python ownership of semantic input clocks,
+result-owned file grants and inherited/partial line coverage, mutation
+snapshots and expiry, turn contexts, and per-request visible result IDs.
+Every mutable operation runs on the existing FF ExecutionGate owner via
+bounded receipt commands. This is one owner lane, not another scheduler
+or C++ mutex. Distinct non-recycled store and restore candidate identity
+types are used at the native boundary. Scoped overlays retain their
+delegate's store; temporary turns create/retire a separate store on the
+same lane. The worker-side file RPC registry was not modified.
+
+The adapter retains only typed legacy-format parsing and value
+conversion. The Python LogicalExecutionSessions facade no longer has
+a lock or turn-context/visibility dictionaries. Native restoration
+validates and prepares a detached complete session/context bundle,
+rejects stale or repeated candidate installation, and swaps prepared
+maps without allocating in the commit. Any subsequent mutation
+invalidates a prior candidate. Visibility is transient, not restored.
+The prior portable snapshot format remains readable/writable and the
+selected backend is preserved during restore. A late mutation-snapshot
+write into a retired lifetime now explicitly refuses on both backends
+rather than retaining invisible invalid state. The file capability
+facade's reflection-based commit/fallback access was replaced by its
+explicit typed owner contract.
+
+Both generated Jacquard topology models and the two guarded TLA+
+safety models passed actual TLC using the approved pin. Three negative
+variants (late record, wrong candidate and mutation retaining a stale
+candidate) each produced the expected counterexample. These are
+bounded lifecycle/authority models, not proofs of arbitrary I/O
+effects or payload validity. The exception-disabled Release and
+optimized UBSan logical and gate drivers passed. All 24 CTest cases
+passed. Six native logical tests include 450 deterministic differential
+operations, with snapshot equality and visible/digest-specific grant
+comparisons after each operation, turn visibility/restore parity,
+concurrent owner commands, isolated store retirement and invalid raw
+receipt tests. The broad native-selected Execution/File/Bunshin
+selection passed 872 with six optional skips. All four complete local
+CI batches passed 2,780 / 2,803 / 1,809 / 1,581
+(8,973 total, 101 skipped, zero failures). Strict mypy passed 98 files,
+architecture boundary checks 21. The relocated full wheel with its
+packaged source and native extension passed 51 tests, including actual
+HTTP bootstrap selection.
+
+Matched synthetic local benchmark, identical seeded 20 retained
+result leases, separate processes on CPUs 2-5, five warmed trials:
+
+| Operation | Portable | Native + FF receipt |
+| --- | ---: | ---: |
+| Turn context | 0.976 us | 6.574 us |
+| Visible result IDs | 0.125 us | 6.860 us |
+| 20-result merged file grant | 33.457 us | 14.993 us |
+| Full checkpoint bundle | 10.524 us | 40.926 us |
+
+Simple compatibility getters and full checkpoint materialization still
+pay crossing/owner receipt overhead. Complex grant reduction benefits
+even now; native owner-local Invocation must consume its typed values
+directly to eliminate the remaining crossings. These are not production
+PSS/CPU or I-cache evidence. Successive relocated Release extension
+.text sizes were 1,124,328 and 1,393,448 bytes. No running resident or
+sidecar was installed, restarted or reconfigured.

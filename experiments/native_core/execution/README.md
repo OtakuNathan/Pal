@@ -349,6 +349,52 @@ resident and role-scoped declarations and additional randomized queries;
 separate tests poison every portable scoring/recovery function to
 demonstrate the native path does not call it.
 
+## FF-owned logical execution state
+
+`PAL_NATIVE_EXECUTION_LOGICAL_PILOT=1` selects the logical-state owner
+alongside the rank and preceding Execution pilots. The extension must
+declare `EXECUTION_LOGICAL_ENABLED=1`. The existing FF gate lane owns
+non-recycled logical-store identities and all mutable state; the added
+bounded data-command credits are part of its existing close/admission
+domain. No separate thread, Python logical lock or duplicate Python
+turn-context/visibility map is created. A transient turn receives its
+own store on the same lane; explicit retirement cannot modify its
+resident sibling. Scoped registry overlays borrow the delegate's
+actual store rather than create an unused substitute.
+
+The owner reduces semantic input clocks, result-owned file delivery
+leases, exact visible result IDs, digest selection, complete/partial
+line coverage, inherited ranges and mutation snapshot expiry. Only
+actually committed result IDs can contribute grant evidence. Python
+parses the legacy delivery envelope into typed counters/identities and
+receives value receipts; it does not reinterpret the retained grants.
+A retired lifetime denies late input, delivery and snapshot writes.
+The portable implementation also refuses the previously possible
+hidden mutation-snapshot write into a retired tombstone. The file
+facade now requires its explicit ExecutionRuntime port, rather than
+discovering a commit/fallback method through reflection. The remote
+worker's separate file registry/RPC contract is unchanged.
+
+A coherent snapshot bundle captures the logical sessions and turn
+contexts together. Restoration prepares typed session/context map
+nodes in a detached owner candidate, checks identity and context
+ownership, and atomically swaps the exact candidate's maps. Any
+intervening mutation or newer prepare discards it; stale/replayed
+install refuses. Request visibility is transient and is cleared on
+restore. No Python backend is substituted during native restore.
+A failed compatibility parse cannot alter native state; candidate
+storage is bounded to one per store and cleared by mutation/close.
+
+`logical_lifetime_phase.inc` and `logical_restore_phase.inc` emit the
+Jacquard relations used by the owner. The corresponding bounded TLA+
+models verify lifetime retirement, no late authority, candidate
+identity and mutation invalidation. Actual geometry, digest and
+parent-proof guards, and FF transport credit/join behavior remain
+runtime obligations. Physical files and result snapshot ownership
+are separate subsequent migration gates. The snapshot-compatible
+Python serialization is intentionally materialized only for checkpoint
+or inspection, not the ordinary grant path.
+
 ## Verify
 
 ```sh

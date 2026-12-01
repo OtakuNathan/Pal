@@ -550,6 +550,9 @@ class _ExecutionOverlay:
         self.runtime = ExecutionRuntime(
             runtime_root=delegate.runtime_root,
             sync_executor=delegate.sync_executor,
+            logical_state=delegate.logical_state,
+            execution_sessions=delegate.execution_sessions,
+            result_snapshots=delegate.result_snapshots,
             dispatch_factory=selected_generation.dispatch_factory,
             catalog_factory=selected_generation.catalog_factory,
             result_rules=selected_generation.result_rules,
@@ -557,9 +560,6 @@ class _ExecutionOverlay:
         # The overlay changes only the immutable registry view. Output snapshots,
         # file delivery grants, and the user-turn clock belong to the same
         # logical role session as the delegate runtime.
-        self.runtime.execution_sessions = delegate.execution_sessions
-        self.runtime.result_snapshots = delegate.result_snapshots
-        self.runtime.logical_state = delegate.logical_state
         self.runtime = delegate.project_execution_view(self.runtime)
         self._mount_allowed_generation(
             allowed_capabilities,

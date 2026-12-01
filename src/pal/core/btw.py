@@ -269,7 +269,7 @@ class BtwTurn:
                 lambda: self.snapshots.finish_turn(self.turn_id),
                 lambda: self.execution.unbind_result_history(self.memory),
                 lambda: self.llm.release_context(self.turn_id),
-                self.execution.logical_state.reset_state,
+                self.execution.logical_state.close,
             )
             for release in cleanup:
                 try:

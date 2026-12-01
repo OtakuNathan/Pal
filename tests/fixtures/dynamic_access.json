@@ -1151,42 +1151,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_capabilities.py:FileCapabilityMixin.path_delete:getattr(call.meta.get('execution_runtime'), 'result_snapshots', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/execution/file_capabilities.py:_file_tool_result:getattr(backend, 'record_delivery', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/execution/file_capabilities.py:_file_tool_result:getattr(call.meta.get('tool_call'), 'call_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/execution/file_capabilities.py:_file_tool_result:getattr(context, 'execution_lifetime_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/execution/file_capabilities.py:_file_tool_result:getattr(result, 'context_delivery', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/execution/file_capabilities.py:_file_tool_result:getattr(runtime, 'commit_tool_delivery', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/execution/file_capabilities.py:_file_tool_result:getattr(runtime, 'logical_state', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/execution/file_capabilities.py:_file_tool_result:getattr(runtime, 'result_snapshots', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/execution/file_capabilities.py:_session_file_tools:getattr(runtime, 'logical_context_for_turn', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/execution/file_read.py:FileReadTool._validate_requested_blocks:getattr(item, 'limit', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."

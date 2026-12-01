@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import cast
+from pal.execution.contracts import ExecutionRuntimePort
+from pal.execution.session_state import LogicalExecutionContext
+from pal.shared.tool_protocol import ToolCallIR
 
 from uuid import uuid4
 
@@ -214,22 +218,23 @@ def _file_tool_result(
     call: IntrospectionCall,
     *,
     defer_delivery: bool,
-    context: object,
+    context: LogicalExecutionContext,
     hints: dict[str, str],
 ) -> IntrospectionResult:
     if type(call.args.get("target", 0)) is not int or call.args.get("target", 0) != 0:
         raise ToolRejectedError("Remote file access requires the remote execution plugin.",
                                 error_code="unsupported_target")
     call = replace(call, args={key: value for key, value in call.args.items() if key != "target"})
-    runtime = call.meta.get("execution_runtime")
-    snapshots = getattr(runtime, "result_snapshots", None)
+    runtime = cast(ExecutionRuntimePort, call.meta["execution_runtime"])
+    snapshots = runtime.result_snapshots
     path = str(call.args.get("file_path") or "")
     ref = snapshots.lookup_path(path) if snapshots is not None and path else None
     if (snapshots is not None and path and snapshots.manages_path(path)
             and isinstance(tool, (FileEditTool, FileWriteTool))):
         raise ToolRejectedError("Output snapshots are immutable copies, not editable source files.", error_code="immutable_result_snapshot",
             recovery_hint="Read the original source file before editing it; output snapshots are retained evidence copies.")
-    delivery_id = getattr(call.meta.get("tool_call"), "call_id", "") or uuid4().hex
+    tool_call = call.meta.get("tool_call")
+    delivery_id = tool_call.call_id if isinstance(tool_call, ToolCallIR) else uuid4().hex
     if ref is not None:
         snapshots.retain_delivery((ref,), lifetime=context.execution_lifetime_id, call_id=delivery_id)
     try:
@@ -241,31 +246,13 @@ def _file_tool_result(
         raise
     if ref is not None:
         return replace(result, context_delivery=None, snapshot_refs=(ref,))
-    delivery = getattr(result, "context_delivery", None)
-    if defer_delivery or not isinstance(delivery, dict):
+    delivery = result.context_delivery
+    if defer_delivery or delivery is None:
         return result
-    runtime = call.meta.get("execution_runtime")
-    commit = getattr(runtime, "commit_tool_delivery", None)
-    if callable(commit):
-        direct_context_id = str(call.meta.get("direct_context_id") or "").strip()
-        commit(
-            turn_id=direct_context_id,
-            context_delivery=dict(delivery),
-            result_id=f"direct:{uuid4().hex}",
-        )
-    else:
-        backend = getattr(runtime, "logical_state", None)
-        record = getattr(backend, "record_delivery", None)
-        execution_lifetime_id = str(
-            getattr(context, "execution_lifetime_id", "") or ""
-        )
-        if callable(record) and execution_lifetime_id:
-            committed = dict(delivery)
-            committed["result_id"] = f"direct:{uuid4().hex}"
-            record(
-                execution_lifetime_id=execution_lifetime_id,
-                delivery=committed,
-            )
+    direct_context_id = str(call.meta.get("direct_context_id") or "").strip()
+    runtime.commit_tool_delivery(
+        turn_id=direct_context_id, context_delivery=dict(delivery), result_id=f"direct:{uuid4().hex}",
+    )
     return result
 
 
@@ -276,15 +263,13 @@ def _session_file_tools(owner: object, call: IntrospectionCall):
         or call.meta.get("direct_context_id")
         or ""
     ).strip()
-    runtime = call.meta.get("execution_runtime")
+    runtime = cast(ExecutionRuntimePort | None, call.meta.get("execution_runtime"))
     if not turn_id:
         raise ToolRejectedError(
             "file tools require an explicit logical turn",
             error_code="missing_execution_lifetime",
         )
-    if runtime is None or not callable(
-        getattr(runtime, "logical_context_for_turn", None)
-    ):
+    if runtime is None:
         raise ToolRejectedError(
             "file tools require the ExecutionRuntime logical-state owner",
             error_code="missing_execution_runtime",
@@ -398,7 +383,8 @@ class FileCapabilityMixin:
         )
 
     def path_delete(self, call: IntrospectionCall) -> IntrospectionResult:
-        snapshots = getattr(call.meta.get("execution_runtime"), "result_snapshots", None)
+        runtime = cast(ExecutionRuntimePort | None, call.meta.get("execution_runtime"))
+        snapshots = runtime.result_snapshots if runtime is not None else None
         path = str(call.args.get("file_path") or "")
         if snapshots is not None and path and snapshots.manages_path(path, include_parents=True, follow_final_symlink=False):
             raise ToolRejectedError("Output snapshots are retired with their context references.", error_code="immutable_result_snapshot",

@@ -89,6 +89,7 @@ private:
 #include "execution_dispatch_converters.hpp"
 #include "execution_catalog_converters.hpp"
 #include "execution_rank_converters.hpp"
+#include "execution_logical_converters.hpp"
 #include "execution_gate_converters.hpp"
 #include "execution_result_converters.hpp"
 #include "execution_output_converters.hpp"
@@ -150,9 +151,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 || PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }

@@ -21,6 +21,22 @@ all C++ code in this subtree.
   failure tests pass. Never substitute abort-on-invalid-input for a recoverable
   typed error merely to compile with exceptions disabled.
 
+## Explicit ownership and borrowing
+
+- Business interfaces transfer owning values or explicit Lease access handles.
+  Do not store or pass a naked pointer/reference across owner, module, thread,
+  callback or suspension boundaries. Do not use shared ownership merely as
+  a substitute for identifying the real owner.
+- Lease expresses read/write authority, not object lifetime. The stable owner
+  must outlive the lease; cross-thread sharing requires an explicit supported
+  Lease mode and the owner's synchronization contract.
+- Prefer scoped value/Lease interfaces for new code. A synchronous,
+  non-escaping implementation reference, mandatory STL/OS/FF/Portal ABI
+  signature, or proven hot-path view is an explicit local exception, not a
+  general borrowing permission. Never return or retain that local borrow.
+  Record existing escaping references as migration debt and remove them
+  when changing the corresponding owner contract.
+
 ## Generated state machines
 
 - All state machines must have one Jacquard specification and a generated C++

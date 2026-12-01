@@ -84,7 +84,7 @@ class NativeBtwSession:
                         lambda: services.snapshots.finish_turn(self.turn_id),
                         lambda: services.execution.unbind_result_history(services.memory),
                         lambda: services.llm.release_context(self.turn_id),
-                        services.execution.logical_state.reset_state):
+                        services.execution.logical_state.close):
             try:
                 release()
             except Exception as error:

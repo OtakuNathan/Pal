@@ -80,8 +80,8 @@ class LogicalExecutionStateTests(unittest.TestCase):
                 input_id=f"input-{index}",
                 retention_user_turns=5,
             )
-        self.assertIn("turn-1", runtime.execution_sessions._turn_contexts)
-        self.assertIn("turn-2", runtime.execution_sessions._turn_contexts)
+        self.assertIn("turn-1", runtime.execution_sessions.snapshot_contexts())
+        self.assertIn("turn-2", runtime.execution_sessions.snapshot_contexts())
 
     def test_retiring_an_unknown_explicit_lifetime_does_not_create_it(self) -> None:
         core = build_core()

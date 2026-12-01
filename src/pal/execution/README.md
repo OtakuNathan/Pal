@@ -103,6 +103,11 @@ Notes:
   validation and selected-result rendering. Provider batches use one typed Portal operation, then reuse
   the lazily frozen compatibility schema view for that generation. Authored
   validation and the invocation admission boundary remain unchanged.
+- the logical-state pilot moves semantic input clocks, result-owned file
+  grants, mutation snapshots, turn contexts and per-request visibility into
+  the existing FF owner lane. Logical snapshot bundle restore keeps the
+  selected backend and publishes one exact detached candidate; no Python
+  logical state map or lock survives on that path.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation
   cannot release the fence early, and cancelled queued handlers do not start

@@ -196,6 +196,11 @@ class NativeLifecycleGate:
         _check("snapshot", code)
         return GateSnapshot(readers, writer, waiting_readers, waiting_writers, lost)
 
+    @property
+    def native_transport(self) -> NativeGateBinding:
+        """Typed owner transport for an explicitly negotiated resident port."""
+        return self._native
+
     def close(self) -> None:
         _check("close", self._native.close(), GateCode.CLOSED)
 

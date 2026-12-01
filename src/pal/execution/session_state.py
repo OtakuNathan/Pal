@@ -368,7 +368,27 @@ class FileResultLease:
         )
 
 
+class PreparedLogicalRestore(Protocol):
+    @property
+    def turn_counts(self) -> Mapping[str, int]: ...
+    def install(self) -> None: ...
+    def discard(self) -> None: ...
+
+
 class LogicalExecutionStateBackend(Protocol):
+    def snapshot_state(self) -> dict[str, Any]: ...
+    def prepare_replacement(self, payload: dict[str, Any], *, turn_contexts: Mapping[str, LogicalExecutionContext] | None = None) -> PreparedLogicalRestore: ...
+    def snapshot_bundle(self) -> tuple[dict[str, Any], dict[str, LogicalExecutionContext]]: ...
+    def begin_turn(self, *, turn_id: str, execution_lifetime_id: str, input_id: str, retention_user_turns: int) -> LogicalExecutionContext: ...
+    def context_for_turn(self, turn_id: str, retention_user_turns: int) -> LogicalExecutionContext: ...
+    def forget_turn_context(self, turn_id: str) -> None: ...
+    def set_visible_results(self, turn_id: str, result_ids: frozenset[str]) -> None: ...
+    def projected_visible_results(self, turn_id: str) -> frozenset[str] | None: ...
+    def clear_visible_results(self, turn_id: str) -> None: ...
+    def reset_state(self) -> None: ...
+    def new_isolated(self) -> "LogicalExecutionStateBackend": ...
+    def close(self) -> None: ...
+
     def begin_input(
         self,
         *,
@@ -451,6 +471,8 @@ class InMemoryLogicalExecutionState:
 
     def __init__(self) -> None:
         self._sessions: dict[str, _SessionState] = {}
+        self._turn_contexts: dict[str, LogicalExecutionContext] = {}
+        self._visible_results: dict[str, frozenset[str]] = {}
         self._lock = threading.RLock()
 
     def begin_input(
@@ -478,6 +500,39 @@ class InMemoryLogicalExecutionState:
         with self._lock:
             state = self._sessions.setdefault(session_id, _SessionState())
             return self._context(session_id, "", state)
+
+    def begin_turn(self, *, turn_id: str, execution_lifetime_id: str, input_id: str,
+                   retention_user_turns: int) -> LogicalExecutionContext:
+        with self._lock:
+            context = self.begin_input(execution_lifetime_id=execution_lifetime_id,
+                input_id=input_id, retention_user_turns=retention_user_turns)
+            if turn_id:
+                self._turn_contexts[turn_id] = context
+            return context
+
+    def context_for_turn(self, turn_id: str, retention_user_turns: int) -> LogicalExecutionContext:
+        with self._lock:
+            context = self._turn_contexts.get(turn_id)
+            if context is not None:
+                return self.context(context.execution_lifetime_id)
+            return self.begin_turn(turn_id=turn_id, execution_lifetime_id=f"local:{turn_id}",
+                input_id=turn_id, retention_user_turns=retention_user_turns)
+
+    def forget_turn_context(self, turn_id: str) -> None:
+        with self._lock:
+            self._turn_contexts.pop(turn_id, None)
+
+    def set_visible_results(self, turn_id: str, result_ids: frozenset[str]) -> None:
+        with self._lock:
+            self._visible_results[turn_id] = result_ids
+
+    def projected_visible_results(self, turn_id: str) -> frozenset[str] | None:
+        with self._lock:
+            return self._visible_results.get(turn_id)
+
+    def clear_visible_results(self, turn_id: str) -> None:
+        with self._lock:
+            self._visible_results.pop(turn_id, None)
 
     def record_delivery(
         self,
@@ -594,6 +649,8 @@ class InMemoryLogicalExecutionState:
     ) -> None:
         with self._lock:
             state = self._sessions.setdefault(execution_lifetime_id, _SessionState())
+            if state.retired:
+                raise RuntimeError("logical execution session is retired")
             total = max(0, int(total_lines))
             state.snapshots[str(file_key)] = FileSnapshot(
                 file_key=str(file_key),
@@ -654,7 +711,8 @@ class InMemoryLogicalExecutionState:
                 }
             }
 
-    def prepare_restore_state(self, payload: dict[str, Any]) -> dict[str, _SessionState]:
+    @staticmethod
+    def prepare_restore_state(payload: dict[str, Any]) -> dict[str, _SessionState]:
         raw_sessions = payload.get("sessions")
         if not isinstance(raw_sessions, dict):
             raise ValueError("execution runtime snapshot sessions must be an object")
@@ -742,8 +800,24 @@ class InMemoryLogicalExecutionState:
                 )
             restored[normalized_session_id] = state
         for state in restored.values():
-            self._expire_file_snapshots(state)
+            InMemoryLogicalExecutionState._expire_file_snapshots(state)
         return restored
+
+    def snapshot_bundle(self) -> tuple[dict[str, Any], dict[str, LogicalExecutionContext]]:
+        with self._lock:
+            return self.snapshot_state(), dict(self._turn_contexts)
+
+    def prepare_replacement(self, payload: dict[str, Any], *,
+                            turn_contexts: Mapping[str, LogicalExecutionContext] | None = None) -> PreparedLogicalRestore:
+        parsed = self.prepare_restore_state(payload)
+        contexts = _validate_restore_contexts(parsed, turn_contexts)
+        return _PortablePreparedLogicalRestore(self, parsed, contexts)
+
+    def new_isolated(self) -> LogicalExecutionStateBackend:
+        return InMemoryLogicalExecutionState()
+
+    def close(self) -> None:
+        self.reset_state()
 
     def install_prepared_state(self, prepared: dict[str, _SessionState]) -> None:
         with self._lock:
@@ -773,6 +847,8 @@ class InMemoryLogicalExecutionState:
     def reset_state(self) -> None:
         with self._lock:
             self._sessions.clear()
+            self._turn_contexts.clear()
+            self._visible_results.clear()
 
     @staticmethod
     def _context(session_id: str, input_id: str, state: _SessionState) -> LogicalExecutionContext:
@@ -904,6 +980,40 @@ class InMemoryLogicalExecutionState:
                 else "delivery"
             ),
         )
+
+
+@dataclass(frozen=True)
+class _PortablePreparedLogicalRestore:
+    backend: InMemoryLogicalExecutionState
+    sessions: dict[str, _SessionState]
+    contexts: dict[str, LogicalExecutionContext]
+
+    @property
+    def turn_counts(self) -> Mapping[str, int]:
+        return {key: state.current_user_turn for key, state in self.sessions.items()}
+
+    def install(self) -> None:
+        with self.backend._lock:
+            self.backend._sessions = self.sessions
+            self.backend._turn_contexts = self.contexts
+            self.backend._visible_results.clear()
+
+    def discard(self) -> None:
+        # A detached portable value has no live store authority.
+        pass
+
+
+def _validate_restore_contexts(
+    sessions: Mapping[str, _SessionState],
+    contexts: Mapping[str, LogicalExecutionContext] | None,
+) -> dict[str, LogicalExecutionContext]:
+    restored = dict(contexts or {})
+    for turn_id, context in restored.items():
+        state = sessions.get(context.execution_lifetime_id)
+        if (not turn_id or not context.execution_lifetime_id or not context.input_id
+                or state is None or context.current_user_turn > state.current_user_turn):
+            raise ValueError("execution runtime snapshot turn context has no owning lifetime")
+    return restored
 
 
 def content_digest(content: str) -> str:

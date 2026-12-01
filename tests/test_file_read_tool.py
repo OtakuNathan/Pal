@@ -343,6 +343,14 @@ class ProtocolTests(unittest.TestCase):
     class _LogicalRuntime:
         def __init__(self) -> None:
             self.logical_state = InMemoryLogicalExecutionState()
+            self.result_snapshots = None
+
+        def commit_tool_delivery(self, *, turn_id, context_delivery, result_id):
+            context = self.logical_context_for_turn(turn_id)
+            self.logical_state.record_delivery(
+                execution_lifetime_id=context.execution_lifetime_id,
+                delivery={**context_delivery, "result_id": result_id},
+            )
 
         def logical_context_for_turn(self, turn_id: str):
             lifetime = f"test:{turn_id}"

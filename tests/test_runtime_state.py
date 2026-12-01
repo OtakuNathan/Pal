@@ -195,9 +195,9 @@ class RuntimeStateTests(unittest.TestCase):
                 payload = dict(ExecutionRuntimeStatePort(source).snapshot_state())
                 port = ExecutionRuntimeStatePort(restored)
                 port.install_prepared_state(port.prepare_restore_state(payload))
-                self.assertEqual(restored.execution_sessions._turn_contexts["turn-1"], context)
+                self.assertEqual(restored.execution_sessions.snapshot_contexts()["turn-1"], context)
                 port.reset_state("soft_reset")
-                self.assertEqual(restored.execution_sessions._turn_contexts, {})
+                self.assertEqual(restored.execution_sessions.snapshot_contexts(), {})
                 self.assertEqual(restored.logical_state.snapshot_state(), {"sessions": {}})
             finally:
                 source.shutdown()
