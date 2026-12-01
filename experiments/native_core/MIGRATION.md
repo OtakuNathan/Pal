@@ -61,7 +61,9 @@ code still need explicit
 Jacquard topology/conformance/TLC coverage before production admission under
 the new rule. Separate stateless value transformations and payload guards
 from transition authority. This list identifies known debt, not an exhaustive
-machine inventory. Keep the existing rollout/rollback path intact while
+machine inventory. The optional immutable native Execution dispatch
+index does not introduce a state machine; its Python binding admission,
+worker lifetime fence, and handler validation remain migration gates. Keep the existing rollout/rollback path intact while
 retiring it.
 
 ## Cutover sequence and evidence

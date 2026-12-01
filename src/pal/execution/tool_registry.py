@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel
 
 from pal.execution.contracts import CapabilityDescriptor
+from pal.execution.dispatch import DispatchFactory, DispatchPort, PythonDispatch
 from pal.execution.discovery_terms import discovery_vocabulary, search_domain_catalog, tool_domain, validate_search_rules
 from pal.execution.tool_presentation import compact_input_contract, native_input_contract
 from pal.execution.tool_facade import (
@@ -136,18 +137,20 @@ class FrozenCapabilityIndex:
     aliases: MappingProxyType
     by_module: MappingProxyType
     by_canonical: MappingProxyType
+    dispatch: DispatchPort = field(compare=False, repr=False)
 
     def canonical_path_for(self, alias: str) -> str:
         normalized = str(alias or "").strip()
-        return str(self.aliases.get(normalized) or normalized)
+        return self.dispatch.canonical(normalized)
 
 
 @dataclass(frozen=True)
 class FrozenBoundActionIndex:
     actions: MappingProxyType
+    dispatch: DispatchPort = field(compare=False, repr=False)
 
     def get(self, canonical_path: str, target_id: str) -> BoundCapabilityAction | None:
-        return self.actions.get((canonical_path, target_id))
+        return self.dispatch.binding(canonical_path, target_id)
 
 
 @dataclass(frozen=True)
@@ -169,17 +172,20 @@ class ToolRegistryGeneration:
     search_records: MappingProxyType
     provider_specs: MappingProxyType
     mounted_subtrees: MappingProxyType
+    dispatch: DispatchPort = field(compare=False, repr=False)
+    dispatch_factory: DispatchFactory = field(compare=False, repr=False)
 
     @classmethod
-    def empty(cls) -> "ToolRegistryGeneration":
+    def empty(cls, dispatch_factory: DispatchFactory | None = None) -> "ToolRegistryGeneration":
         return compile_registry_generation(
             generation_id=0,
             mounted_subtrees={},
+            dispatch_factory=dispatch_factory,
         )
 
     def record_for_alias(self, alias: str) -> CompiledToolRecord | None:
         normalized = str(alias or "").strip()
-        return self.direct_aliases.get(normalized) or self.indirect_aliases.get(normalized)
+        return self.dispatch.select(normalized, None)[1]
 
     def project_llm_text(self, value: object) -> str:
         translations = _unambiguous_alias_translations(self.capability_index.aliases)
@@ -190,6 +196,7 @@ def compile_registry_generation(
     *,
     generation_id: int,
     mounted_subtrees: dict[str, MountedSubtreeHandle],
+    dispatch_factory: DispatchFactory | None = None,
 ) -> ToolRegistryGeneration:
     nodes: dict[str, Any] = {}
     forest_by_module: dict[str, list[str]] = {}
@@ -423,6 +430,12 @@ def compile_registry_generation(
     }
     frozen_records = _freeze_mapping(immutable_descriptors)
     frozen_by_module = _freeze_sequence_mapping(descriptor_by_module)
+    frozen_direct = _freeze_mapping(direct_aliases)
+    frozen_indirect = _freeze_mapping(indirect_aliases)
+    frozen_bindings = _freeze_mapping(immutable_bindings)
+    frozen_specs = _freeze_mapping(provider_specs)
+    factory = dispatch_factory or PythonDispatch
+    dispatch = factory(generation_id, frozen_direct, frozen_indirect, frozen_bindings, frozen_specs)
     return ToolRegistryGeneration(
         generation_id=generation_id,
         generation_hash=generation_hash,
@@ -430,22 +443,25 @@ def compile_registry_generation(
             nodes=_freeze_mapping(immutable_nodes),
             by_module=_freeze_sequence_mapping(forest_by_module),
         ),
-        canonical_bindings=FrozenBoundActionIndex(actions=_freeze_mapping(immutable_bindings)),
+        canonical_bindings=FrozenBoundActionIndex(actions=frozen_bindings, dispatch=dispatch),
         capability_index=FrozenCapabilityIndex(
             records=frozen_records,
             aliases=_freeze_mapping(alias_to_canonical),
             by_module=frozen_by_module,
             by_canonical=_freeze_sequence_mapping(by_canonical),
+            dispatch=dispatch,
         ),
         capability_registry=FrozenCapabilityRegistry(
             descriptors=frozen_records,
             by_module=frozen_by_module,
         ),
-        direct_aliases=_freeze_mapping(direct_aliases),
-        indirect_aliases=_freeze_mapping(indirect_aliases),
+        direct_aliases=frozen_direct,
+        indirect_aliases=frozen_indirect,
         search_records=_freeze_mapping(search_records),
-        provider_specs=_freeze_mapping(provider_specs),
+        provider_specs=frozen_specs,
         mounted_subtrees=_freeze_mapping(immutable_subtrees),
+        dispatch=dispatch,
+        dispatch_factory=factory,
     )
 
 

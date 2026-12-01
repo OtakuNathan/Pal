@@ -65,6 +65,7 @@ from pal.execution.tool_facade import (
 from pal.shared.diagnostics import diagnostic_text, diagnostic_value, diagnostic_summary, exception_report, exception_summary, exception_reason, diagnostic_reason
 from pal.execution.tool_presentation import native_input_contract, render_tool_definition, render_tool_search
 from pal.shared.result_rendering import render_structured_for_llm
+from pal.execution.dispatch import DispatchCode, DispatchFactory, PythonDispatch
 from pal.execution.tool_registry import (
     CompiledToolRecord,
     ToolRegistryGeneration,
@@ -160,11 +161,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
     _interrupt_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     _interrupt_state_lock: threading.Lock = field(default_factory=threading.Lock)
     _registry_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
-    _registry_generation: ToolRegistryGeneration = field(
-        default_factory=ToolRegistryGeneration.empty,
-        init=False,
-        repr=False,
-    )
+    dispatch_factory: DispatchFactory | None = field(default=None, kw_only=True, repr=False)
+    _registry_generation: ToolRegistryGeneration = field(init=False, repr=False)
 
     def adopt_host_state(self, previous: ExecutionRuntime) -> None:
         """Transfer framework-owned session state at a fenced implementation swap.
@@ -186,9 +184,12 @@ class ExecutionRuntime(ExecutionRuntimePort):
         self._interrupt_tasks = previous._interrupt_tasks
         self._interrupt_state_lock = previous._interrupt_state_lock
         self._registry_lock = previous._registry_lock
+        self.dispatch_factory = previous.dispatch_factory
         self._registry_generation = previous._registry_generation
 
     def __post_init__(self) -> None:
+        self.dispatch_factory = self.dispatch_factory or PythonDispatch
+        self._registry_generation = ToolRegistryGeneration.empty(dispatch_factory=self.dispatch_factory)
         self.execution_sessions.state_backend = self.logical_state
         if self.result_snapshots is None:
             self.result_snapshots = ResultSnapshotStore(self.runtime_root)
@@ -535,6 +536,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
             candidate = compile_registry_generation(
                 generation_id=current.generation_id + 1,
                 mounted_subtrees=mounted,
+                dispatch_factory=current.dispatch_factory,
             )
             if retire_replaced:
                 previous = current.mounted_subtrees.get(subtree.module_id)
@@ -582,6 +584,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 return []
             candidate = compile_registry_generation(
                 generation_id=current.generation_id + 1, mounted_subtrees=mounted,
+                dispatch_factory=current.dispatch_factory,
             )
             for subtree, present in removed:
                 present.admission.live = False
@@ -682,7 +685,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
     ) -> ToolInvocationResult:
         captured = generation or self._registry_generation
         return self._invoke_tool_record_sync(
-            captured, call, invocation_mode=self._model_invocation_mode(captured, call),
+            captured, call, invocation_mode=None,
             allow_tools=allow_tools, budget=budget, turn_id=turn_id,
         )
 
@@ -693,24 +696,16 @@ class ExecutionRuntime(ExecutionRuntimePort):
     ) -> ToolInvocationResult:
         captured = generation or self._registry_generation
         return await self._invoke_tool_record_async(
-            captured, call, invocation_mode=self._model_invocation_mode(captured, call),
+            captured, call, invocation_mode=None,
             allow_tools=allow_tools, budget=budget, turn_id=turn_id,
         )
-
-    @staticmethod
-    def _model_invocation_mode(generation: ToolRegistryGeneration, call: ToolCallIR) -> InvocationMode:
-        # Only published native functions may route an indirect record without
-        # call_tool. Guessed, unexposed indirect aliases still reject as before.
-        if call.name in generation.provider_specs and call.name in generation.indirect_aliases:
-            return InvocationMode.INDIRECT
-        return InvocationMode.DIRECT
 
     def _invoke_tool_record_sync(
         self,
         generation: ToolRegistryGeneration,
         call: ToolCallIR,
         *,
-        invocation_mode: InvocationMode,
+        invocation_mode: InvocationMode | None,
         allow_tools: bool,
         budget: ToolCallBudget | None,
         turn_id: str | None,
@@ -730,7 +725,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         generation: ToolRegistryGeneration,
         call: ToolCallIR,
         *,
-        invocation_mode: InvocationMode,
+        invocation_mode: InvocationMode | None,
         allow_tools: bool,
         budget: ToolCallBudget | None,
         turn_id: str | None,
@@ -791,7 +786,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         generation: ToolRegistryGeneration,
         call: ToolCallIR,
         *,
-        invocation_mode: InvocationMode,
+        invocation_mode: InvocationMode | None,
         allow_tools: bool,
         budget: ToolCallBudget | None,
         turn_id: str | None,
@@ -811,7 +806,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         generation: ToolRegistryGeneration,
         call: ToolCallIR,
         *,
-        invocation_mode: InvocationMode,
+        invocation_mode: InvocationMode | None,
         allow_tools: bool,
         budget: ToolCallBudget | None,
         turn_id: str | None,
@@ -889,16 +884,21 @@ class ExecutionRuntime(ExecutionRuntimePort):
         generation: ToolRegistryGeneration,
         call: ToolCallIR,
         *,
-        invocation_mode: InvocationMode,
+        invocation_mode: InvocationMode | None,
     ) -> CompiledToolRecord | RejectedResult:
         alias = str(call.name or "").strip()
-        expected = generation.direct_aliases if invocation_mode is InvocationMode.DIRECT else generation.indirect_aliases
-        wrong = generation.indirect_aliases if invocation_mode is InvocationMode.DIRECT else generation.direct_aliases
-        record = expected.get(alias)
-        if record is not None:
+        if invocation_mode is None:
+            status, record, invocation_mode = generation.dispatch.select_model(call.name, alias)
+        else:
+            status, record = generation.dispatch.select(alias, invocation_mode)
+        if status is DispatchCode.OK:
+            if record is None:
+                raise RuntimeError("execution route receipt has no record")
             return record
-        wrong_record = wrong.get(alias)
-        if wrong_record is not None:
+        if status is DispatchCode.WRONG_MODE:
+            if record is None:
+                raise RuntimeError("execution wrong-mode receipt has no record")
+            wrong_record = record
             if invocation_mode is InvocationMode.DIRECT:
                 affordance = ToolAffordance(
                     tool="call_tool",
@@ -918,6 +918,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 affordances=[affordance],
                 details={"correct_invocation_mode": wrong_record.execution.invocation_mode.value},
             )
+        if status is not DispatchCode.UNKNOWN_ALIAS:
+            raise RuntimeError("unexpected execution route refusal")
         return rejection(
             "unknown_tool",
             f"unknown tool alias: {alias}",
@@ -975,13 +977,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         binding = generation.canonical_bindings.get(record.canonical_path, target_name)
         if binding is not None:
             return binding
-        available_names = sorted(
-            {
-                candidate_target
-                for candidate_path, candidate_target in generation.canonical_bindings.actions
-                if candidate_path == record.canonical_path and candidate_target != SINGLETON_TARGET
-            }
-        )
+        available_names = list(generation.dispatch.targets(record.canonical_path))
         discovery_alias = _target_discovery_alias(record.binding.descriptor)
         discovery_record = generation.record_for_alias(discovery_alias) if discovery_alias else None
         affordances: list[ToolAffordance] = []
@@ -2335,13 +2331,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 ),
                 "target_id",
             )
-            instance_targets = sorted(
-                {
-                    candidate_target
-                    for candidate_path, candidate_target in captured.canonical_bindings.actions
-                    if candidate_path == call.name and candidate_target != SINGLETON_TARGET
-                }
-            )
+            instance_targets = list(captured.dispatch.targets(call.name))
             if instance_targets:
                 return _target_name_required_result(
                     canonical_path=call.name,

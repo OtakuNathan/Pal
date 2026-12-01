@@ -1,5 +1,6 @@
 #include "live_session.hpp"
 #include "history_cut_binding.hpp"
+#include "execution_dispatch_binding.hpp"
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_binding.hpp"
 #endif
@@ -80,6 +81,7 @@ private:
 #include "portal/portal.h"
 #include "portal/backends/python.h"
 #include "history_cut_converters.hpp"
+#include "execution_dispatch_converters.hpp"
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_converters.hpp"
 #endif
@@ -116,6 +118,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     state->context = new portal::py_backend::export_context_t(module);
     portal::exports::LiveSession::register_all(*state->context, module);
     portal::exports::HistoryCut::register_all(*state->context, module);
+    portal::exports::ExecutionRoutes::register_all(*state->context, module);
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
     constexpr int payload_enabled = 1;
@@ -130,7 +133,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     if(PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 || PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }

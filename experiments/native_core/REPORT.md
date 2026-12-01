@@ -1363,3 +1363,57 @@ test observed zero Python historical protocol scans on native selection.
 Next mount effective visibility/projection and the model service on this
 typed base/draft surface so the remaining Python conversion is not on
 the hot path. No installed resident, runtime data or sidecar changed.
+
+### Native Execution dispatch generation
+
+This execution tranche moves the immutable routing relation, not the
+author-authored handler. DispatchIndex validates a typed generation
+manifest and owns average-O(1) alias and canonical/target indexes.
+Direct/indirect and exact published native-function model selection
+return typed receipts, including wrong-mode and unknown outcomes.
+Model intent and alias slot are selected in one native lookup and one
+Portal crossing. Target discovery uses the precompiled sorted target
+group. Slots are checked against the same generation's Python record
+and binding tuples; a native refusal never falls back to the Python
+routing maps. The maps remain read-only descriptive inputs for discovery
+and the existing Python generation compiler.
+
+Native bootstrap selects this backend explicitly with
+PAL_NATIVE_EXECUTION_PILOT=1 and EXECUTION_ROUTES_ENABLED=1. It is
+available in both a minimal native extension and an HTTP/IR-enabled
+extension. Registry mount/replacement/withdrawal compiles its candidate
+with the current generation's selected factory before publishing; a
+failed candidate leaves the old authority intact. In-process Bunshin
+scoped/private generation compilation and implementation adoption
+retain that factory. An old route snapshot remains readable but the
+unchanged live-admission check still rejects a withdrawn handler.
+A new regression initially caught a missing factory propagation in
+unmount; that path was fixed and the full selected suite rerun.
+There is no new native state machine here: the table is immutable.
+The existing Python binding admission, lifecycle gate, worker drain,
+author-specific Pydantic/MCP validators, handler/output effects and
+sidecar RPC are not silently replaced. A native lifecycle migration
+requires its own generated Jacquard topology and actual TLC checks.
+
+The standalone route driver passed exception-disabled Release and UBSan,
+including malformed/duplicate manifests, exact model mode, immutable
+old generations and concurrent read-only calls. The final native-selected
+Execution conformance suite passed 174 tests; the legacy suite passed
+165 with 9 native-only skips. The actual private native runtime/Portal
+suite passed 42 tests, including independent native Execution selection
+and selection together with native history in real bootstrap/loopback
+tests. A separate build with both IR and HTTP disabled passed the 10
+direct native route tests. The additional model-function visibility test
+also passed against the actual Runtime; the relocated native wheel
+passed 16 route/bootstrap tests. Contract mypy passed 89 files, architecture
+checks passed 21, and existing formal inventory passed. No new TLC proof
+is claimed for unchanged Python lifecycle machinery.
+
+Local Release route benchmark on the 7640HS, one million deterministic
+existing-alias queries per case: at 100 aliases, direct 8.64 ns and
+model select 8.59 ns per query; at 10,000 aliases, direct 11.53 ns and
+model select 11.73 ns. These are native immutable lookup timings only,
+not Python-crossing, handler, sidecar latency, PSS or I-cache evidence.
+The route index is opt-in pending further native consumer/lifecycle
+work. No installed resident, runtime data, sidecar transport or actual
+tool permissions changed.

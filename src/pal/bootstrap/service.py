@@ -125,7 +125,13 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    context = MainContext(execution_runtime=build_execution_runtime())
+    native_execution_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_PILOT") == "1"
+    dispatch_factory = None
+    if native_execution_requested:
+        from pal.core.native_backend import load_native_extension
+        from pal.execution.native_dispatch import native_dispatch_factory
+        dispatch_factory = native_dispatch_factory(load_native_extension())
+    context = MainContext(execution_runtime=build_execution_runtime(dispatch_factory=dispatch_factory))
     native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
     native_ws_requested = native_core and os.environ.get("PAL_NATIVE_WS_PILOT") == "1"
     native_payload_requested = native_core and os.environ.get("PAL_NATIVE_HISTORY_PAYLOAD_PILOT") == "1"

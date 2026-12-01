@@ -135,12 +135,21 @@ if(PAL_NATIVE_BUILD_LIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/history)
+        ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution)
     target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
 endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
     enable_testing()
+    add_executable(native_execution_dispatch_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_dispatch_driver.cpp)
+    target_include_directories(native_execution_dispatch_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)
+    target_link_libraries(native_execution_dispatch_driver PRIVATE pthread)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(native_execution_dispatch_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_execution_dispatch_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
+    add_test(NAME native_execution_dispatch_test COMMAND native_execution_dispatch_driver)
     if(PAL_NATIVE_JACQUARD_INCLUDE_DIR)
         add_executable(native_history_cut_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/history_cut_driver.cpp)

@@ -47,6 +47,12 @@ and streaming-round authority together; an unavailable declared round
 or payload feature refuses explicitly. See the
 [history migration](../history/README.md) for its limitations.
 
+The immutable native Execution route table is included in every rebuilt
+native extension. `PAL_NATIVE_EXECUTION_PILOT=1` selects this route index
+at native bootstrap, independently of the history and HTTP pilots.
+The declared capability is `EXECUTION_ROUTES_ENABLED=1`; see
+[Execution routing](../execution/README.md).
+
 Install the resulting platform-specific wheel into an isolated interpreter for
 verification. Plain `pal run --runtime-root <private-root>` selects native
 when the compatible extension is present; `--python-core` explicitly selects

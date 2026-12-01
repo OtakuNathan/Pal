@@ -45,6 +45,13 @@ Notes:
 - each attach or detach compiles forest, bindings, aliases, search records, and
   provider contracts into one `ToolRegistryGeneration`, then atomically swaps
   one pointer
+- native bootstrap can explicitly select `PAL_NATIVE_EXECUTION_PILOT=1`.
+  The selected immutable dispatch port resolves aliases/modes (including
+  exact native-function exposure), canonical bindings and available targets
+  using the native generation's typed slot receipts. Descriptive Python
+  maps remain for discovery; callback admission and validation still use
+  the existing contracts and lifecycle fence. Mount/unmount and private
+  scoped generation construction preserve the selected backend.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation
   cannot release the fence early, and cancelled queued handlers do not start

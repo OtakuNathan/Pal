@@ -171,3 +171,30 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 #endif
+
+// Immutable generation-scoped routing. Tokens identify compatibility
+// callback slots; no handler, validation policy or sidecar RPC is exported.
+BEGIN_CLASS(pal_live, ExecutionRoutes)
+    DECL_CONSTRUCTOR(::pal::native_v1::execution::Manifest)
+    BEGIN_MEMBER_CALLABLE_GROUP(build_receipt)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::BuildReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resolve)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::RouteReceipt, const std::string&, int)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(select_model)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::ModelRouteReceipt, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(model_mode)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::RouteReceipt, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(binding)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::BindingReceipt, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(canonical)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CanonicalReceipt, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(targets)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::TargetsReceipt, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

@@ -509,6 +509,7 @@ def _capture_legacy_finding_generation(runtime: ExecutionRuntime, subtree: Mount
         return compile_registry_generation(
             generation_id=current.generation_id + 1,
             mounted_subtrees=mounted,
+            dispatch_factory=current.dispatch_factory,
         )
 
 
@@ -542,6 +543,7 @@ class _ExecutionOverlay:
         self.runtime = ExecutionRuntime(
             runtime_root=delegate.runtime_root,
             sync_executor=delegate.sync_executor,
+            dispatch_factory=delegate.registry_generation.dispatch_factory,
         )
         # The overlay changes only the immutable registry view. Output snapshots,
         # file delivery grants, and the user-turn clock belong to the same
