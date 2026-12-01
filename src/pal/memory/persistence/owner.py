@@ -57,8 +57,7 @@ class ResidentHistory:
         self.saved_at: str | None = None
         self.last_save_ms = 0.0
         self.total_write_bytes = 0
-        self._durable_owner = object()
-        self._durable_refs: dict = {}
+        self._durable_owner = self.context.execution_runtime.result_snapshots.new_owner()
         self._streams: dict[str, dict] = {}
         self._notice_sent = False
 
@@ -109,12 +108,15 @@ class ResidentHistory:
         )
         return await self.coordinator.snapshot(identity)
 
-    def protect(self, snapshot: dict, *, conservative: bool = False) -> None:
+    def protect(self, snapshot: dict, *, conservative: bool = False, restoring: bool = False) -> None:
         references = {reference.snapshot_id: reference for reference in snapshot_references(snapshot)}
-        if conservative:
-            references = {**self._durable_refs, **references}
-        self.context.execution_runtime.result_snapshots.own(self._durable_owner, references.values())
-        self._durable_refs = references
+        snapshots = self.context.execution_runtime.result_snapshots
+        if restoring:
+            snapshots.recover_owner(self._durable_owner, references.values())
+        elif conservative:
+            snapshots.extend_owner(self._durable_owner, references.values())
+        else:
+            snapshots.own(self._durable_owner, references.values())
 
     def submitted(self) -> None:
         # Send receipts run on the owner loop. No SDK thread or per-fragment
@@ -152,7 +154,7 @@ class ResidentHistory:
             return False
         started = time.monotonic()
         snapshots = self.context.execution_runtime.result_snapshots
-        prepared_owner = object()
+        prepared_owner = snapshots.new_owner()
         snapshot = None
         references = None
         try:
@@ -238,8 +240,8 @@ class ResidentHistory:
                 self.finish_partial_stream(turn_id)
             coordinator = self.coordinator
             before = await self._capture("before_reset")
-            owner = object()
             snapshots = self.context.execution_runtime.result_snapshots
+            owner = snapshots.new_owner()
             snapshots.own(owner, snapshot_references(before))
             previous_sequence = self.store.sequence
             operation_id = "reset-" + uuid4().hex

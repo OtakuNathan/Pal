@@ -252,8 +252,12 @@ The integration order and gates are:
    Native logical execution now owns semantic input clocks, result-owned
    file grants, mutation snapshots, turn contexts and request visibility
    on the existing FF lane, with detached typed restore candidates.
-   Remaining: callback payload ownership, actual native invocation
-   and snapshot persistence/ownership.
+   Native result snapshot authority now owns immutable file identities,
+   successor transfer, request/durable/restore retention, pending delivery,
+   and exact retirement claims on that same FF owner. Read and write
+   paths use scoped Lease access with no Python ownership map.
+   Remaining: callback payload ownership, actual native invocation,
+   physical snapshot I/O and encrypted persistence.
    Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing

@@ -9,6 +9,7 @@ struct GateWithoutGil {
   ~GateWithoutGil() { PyEval_RestoreThread(state); }
 };
 namespace logical = ::pal::native_v1::execution::logical;
+namespace snapshots = ::pal::native_v1::execution::snapshots;
 class ExecutionGate {
   ::pal::native_v1::execution::GateLane lane_;
   using Ticket = ::pal::native_v1::execution::GateTicketNumber;
@@ -121,6 +122,18 @@ public:
   logical::Status logical_reset(logical::StoreNumber id) noexcept {
     GateWithoutGil unlock;
     return lane_.logical_call<logical::Status>(id, [](logical::Store& s) noexcept { return s.reset(); });
+  }
+  snapshots::Receipt<snapshots::LedgerNumber> result_snapshot_create(std::string root) noexcept {
+    GateWithoutGil unlock;
+    return lane_.snapshot_create(std::move(root));
+  }
+  snapshots::Status result_snapshot_retire(snapshots::LedgerNumber id) noexcept {
+    GateWithoutGil unlock;
+    return lane_.snapshot_retire(id);
+  }
+  snapshots::Response result_snapshot_apply(snapshots::LedgerNumber id, snapshots::Command request) noexcept {
+    GateWithoutGil unlock;
+    return lane_.snapshot_apply(id, std::move(request));
   }
   ::pal::native_v1::execution::GateSubmission submit(int mode, int fd) { return lane_.submit(static_cast<::pal::native_v1::execution::GateMode>(mode), fd); }
   ::pal::native_v1::execution::GateSubmission submit_bound(int mode, int fd, Mount mount) {

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
     from pal.execution.logical_sessions import LogicalExecutionSessions
-    from pal.execution.result_snapshots import ResultSnapshotStore
+    from pal.execution.result_snapshots import ResultSnapshotStorePort
     from pal.execution.session_state import LogicalExecutionContext, LogicalExecutionStateBackend
     from pal.execution.tool_registry import ToolRegistryGeneration
     from pal.memory.contracts import MemoryServicePort
@@ -171,7 +171,7 @@ class ExecutionRuntimePort(ExecutionProjectionPort, Protocol):
     sync_executor: ThreadPoolExecutor | None
     logical_state: LogicalExecutionStateBackend
     execution_sessions: LogicalExecutionSessions
-    result_snapshots: ResultSnapshotStore | None
+    result_snapshots: ResultSnapshotStorePort | None
 
     @property
     def registry_generation(self) -> ToolRegistryGeneration: ...

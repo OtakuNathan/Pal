@@ -108,6 +108,13 @@ Notes:
   the existing FF owner lane. Logical snapshot bundle restore keeps the
   selected backend and publishes one exact detached candidate; no Python
   logical state map or lock survives on that path.
+- `PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT=1` also selects native snapshot
+  ownership on that lane. Typed file identities and owner categories,
+  pending delivery, atomic successor transfer, restore pins and exact
+  retirement tickets are authoritative in C++; Python keeps only history
+  listener registration and physical file effects. Ordinary retention cannot
+  recreate a retired identity. The portable checkpoint format and sidecar
+  boundary are unchanged.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation
   cannot release the fence early, and cancelled queued handlers do not start

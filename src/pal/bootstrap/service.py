@@ -126,7 +126,8 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    native_logical_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_LOGICAL_PILOT") == "1"
+    native_snapshot_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT") == "1"
+    native_logical_requested = native_core and (native_snapshot_requested or os.environ.get("PAL_NATIVE_EXECUTION_LOGICAL_PILOT") == "1")
     native_rank_requested = native_core and (native_logical_requested or os.environ.get("PAL_NATIVE_EXECUTION_RANK_PILOT") == "1")
     native_catalog_requested = native_core and (native_rank_requested or os.environ.get("PAL_NATIVE_EXECUTION_CATALOG_PILOT") == "1")
     native_output_requested = native_core and (native_catalog_requested or os.environ.get("PAL_NATIVE_EXECUTION_OUTPUT_PILOT") == "1")
@@ -159,8 +160,14 @@ def compose_runtime(
         try:
             if native_logical_requested:
                 from pal.execution.native_logical_state import native_logical_state
+                from pal.execution.result_snapshots import ResultSnapshotStore
+                snapshot_factory = ResultSnapshotStore
+                if native_snapshot_requested:
+                    from pal.execution.native_result_snapshots import native_snapshot_factory
+                    snapshot_factory = native_snapshot_factory(module, gate)
                 execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules,
-                    catalog_factory=catalog_factory, lifecycle_gate=gate, logical_state=native_logical_state(module, gate))
+                    catalog_factory=catalog_factory, lifecycle_gate=gate, logical_state=native_logical_state(module, gate),
+                    snapshot_store_factory=snapshot_factory)
             else:
                 execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules,
                     catalog_factory=catalog_factory, lifecycle_gate=gate)

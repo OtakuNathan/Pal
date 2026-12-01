@@ -6,7 +6,8 @@ from pal.execution.turn_io_contracts import TURN_IO, TurnIOPort
 
 import hashlib
 
-from pal.execution.result_snapshots import ResultSnapshotStore, render_snapshot_hint, snapshot_hint_variants
+from pal.execution.result_snapshots import (ResultSnapshotStore, ResultSnapshotStorePort, SnapshotStoreFactory,
+    render_snapshot_hint, snapshot_hint_variants)
 
 from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR
 from pal.shared.registration import RegistrationKey, OwnerRelation, OwnershipEvent, owner_relation, reduce_ownership
@@ -152,7 +153,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
         default_factory=InMemoryLogicalExecutionState
     )
     execution_sessions: LogicalExecutionSessions = field(default_factory=LogicalExecutionSessions)
-    result_snapshots: ResultSnapshotStore | None = None
+    result_snapshots: ResultSnapshotStorePort | None = None
+    snapshot_store_factory: SnapshotStoreFactory = field(default=ResultSnapshotStore, kw_only=True, repr=False)
     lifecycle_controller: Any | None = None
     lifecycle_gate: LifecycleGatePort = field(default_factory=WriterPreferredRWGate)
     sync_executor_max_workers: int = 4
@@ -174,12 +176,17 @@ class ExecutionRuntime(ExecutionRuntimePort):
         Plugin-owned fields stay with their implementation. Keep this explicit so
         adding an implementation field cannot silently make it transferable.
         """
+        if self.result_snapshots is not previous.result_snapshots:
+            if self.result_snapshots.references():
+                raise RuntimeError("Cannot adopt host state over a candidate with live output snapshots")
+            self.result_snapshots.close()
         self.activity_decorator = previous.activity_decorator
         self.provider_registry = previous.provider_registry
         self.runtime_root = previous.runtime_root
         self.logical_state = previous.logical_state
         self.execution_sessions = previous.execution_sessions
         self.result_snapshots = previous.result_snapshots
+        self.snapshot_store_factory = previous.snapshot_store_factory
         self.lifecycle_controller = previous.lifecycle_controller
         self.lifecycle_gate = previous.lifecycle_gate
         self.sync_executor_max_workers = previous.sync_executor_max_workers
@@ -203,7 +210,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         self._registry_generation = ToolRegistryGeneration.empty(dispatch_factory=self.dispatch_factory, result_rules=self.result_rules, catalog_factory=self.catalog_factory)
         self.execution_sessions.state_backend = self.logical_state
         if self.result_snapshots is None:
-            self.result_snapshots = ResultSnapshotStore(self.runtime_root)
+            self.result_snapshots = self.snapshot_store_factory(self.runtime_root)
         if self.sync_executor is None:
             self.sync_executor = ThreadPoolExecutor(
                 max_workers=self.sync_executor_max_workers,
@@ -2138,8 +2145,14 @@ class ExecutionRuntime(ExecutionRuntimePort):
         root = Path(root)
         if self.result_snapshots.references():
             raise RuntimeError("Cannot move runtime storage while output snapshots are live")
+        candidate = self.snapshot_store_factory(root)
+        try:
+            self.result_snapshots.close()
+        except BaseException:
+            candidate.close()
+            raise
         self.runtime_root = root
-        self.result_snapshots = ResultSnapshotStore(root)
+        self.result_snapshots = candidate
 
 
     @staticmethod

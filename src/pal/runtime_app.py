@@ -198,7 +198,7 @@ class PalRuntimeApp:
             expected_spec = self._runtime_spec_hash()
             if str(snapshot.get("runtime_spec_hash") or "") != expected_spec:
                 snapshot = self._upgrade_compatible_snapshot(snapshot, expected_spec)
-            self.history.protect(snapshot)
+            self.history.protect(snapshot, restoring=True)
             prepared = _interrupt_active_resident_turns(snapshot)
             await RuntimeSnapshotCoordinator(
                 self.handle.core.context.module_registry

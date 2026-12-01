@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import Any, Callable, ContextManager, Iterable, Mapping, Protocol, TYPE_CHECKING
 import hashlib
 import logging
 import os
@@ -14,13 +17,135 @@ from pal.execution.file_state import resolve_path_entry
 from pal.execution.output_rules import OMISSION_MARKER, PYTHON_OUTPUT_RULES, render_preview
 from pal.shared.result_snapshot import ResultSnapshotRef, turn_snapshot_refs
 
+if TYPE_CHECKING:
+    from pal.memory.history_contracts import HistoryReadPort
+
 LOG = logging.getLogger(__name__)
 
 
-class ResultSnapshotStore:
+class SnapshotOwnerKind(IntEnum):
+    HISTORY = 1
+    REQUEST = 2
+    NAMED = 3
+    LOAN = 4
+    RESTORE = 5
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotOwner:
+    kind: SnapshotOwnerKind
+    scope: str
+    turn: str = ""
+
+
+class ResultSnapshotStorePort(Protocol):
+    root: Path
+    def new_owner(self) -> SnapshotOwner: ...
+    def capture(self, text: str, *, call_id: str, lifetime: str, coverage: str = "unknown") -> ResultSnapshotRef: ...
+    def capture_chunks(self, chunks: Iterable[bytes], *, call_id: str, lifetime: str, coverage: str = "unknown") -> ResultSnapshotRef: ...
+    def validate_reference(self, ref: ResultSnapshotRef) -> None: ...
+    def manages_path(self, path: str | os.PathLike[str], *, include_parents: bool = False, follow_final_symlink: bool = True) -> bool: ...
+    def lookup_path(self, path: str | os.PathLike[str]) -> ResultSnapshotRef | None: ...
+    def references(self) -> tuple[ResultSnapshotRef, ...]: ...
+    def own(self, owner: SnapshotOwner | str, refs: Iterable[ResultSnapshotRef]) -> None: ...
+    def recover_owner(self, owner: SnapshotOwner, refs: Iterable[ResultSnapshotRef]) -> None: ...
+    def extend_owner(self, owner: SnapshotOwner, refs: Iterable[ResultSnapshotRef]) -> None: ...
+    def release(self, owner: SnapshotOwner | str) -> None: ...
+    def retain_delivery(self, refs: Iterable[ResultSnapshotRef], *, lifetime: str, call_id: str) -> None: ...
+    def finish_delivery(self, *, lifetime: str, call_id: str) -> None: ...
+    def finish_references(self, refs: Iterable[ResultSnapshotRef]) -> None: ...
+    def bind_history(self, history: HistoryReadPort) -> None: ...
+    def unbind_history(self, history: HistoryReadPort) -> None: ...
+    def pin_history_request(self, history: HistoryReadPort, turn_id: str) -> None: ...
+    def lease_request(self, turn_id: str) -> SnapshotOwner: ...
+    def finish_turn(self, turn_id: str) -> None: ...
+    def pin(self, refs: Iterable[ResultSnapshotRef]) -> ContextManager[None]: ...
+    def detach_histories(self) -> None: ...
+    def reset_transient(self) -> None: ...
+    def discard_pending(self) -> None: ...
+    def reap(self) -> None: ...
+    def snapshot_state(self) -> Mapping[str, Any]: ...
+    def restore_refs(self, payload: Mapping[str, Any]) -> None: ...
+    def finish_restore(self) -> None: ...
+    def close(self) -> None: ...
+
+
+SnapshotStoreFactory = Callable[[Path | None], ResultSnapshotStorePort]
+
+
+class SnapshotFileEffects:
     def __init__(self, runtime_root: Path | None = None):
         self.root = ((Path(runtime_root) / "data" / "result-snapshots") if runtime_root
                      else Path(tempfile.mkdtemp(prefix="pal-result-snapshots-")))
+
+    @staticmethod
+    def new_owner() -> SnapshotOwner:
+        return SnapshotOwner(SnapshotOwnerKind.NAMED, uuid4().hex)
+
+    def capture(self, text: str, *, call_id: str, lifetime: str, coverage: str = "unknown") -> ResultSnapshotRef:
+        return self.capture_chunks((text.encode("utf-8"),), call_id=call_id, lifetime=lifetime, coverage=coverage)
+
+    def capture_chunks(self, chunks: Iterable[bytes], *, call_id: str, lifetime: str, coverage: str = "unknown") -> ResultSnapshotRef:
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        identity = uuid4().hex
+        path = self.root / (identity + ".txt")
+        temporary = self.root / (identity + ".pending")
+        digest, size = hashlib.sha256(), 0
+        created = published = False
+        try:
+            with temporary.open("xb") as output:
+                created = True
+                os.chmod(temporary, 0o600)
+                for chunk in chunks:
+                    output.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+                output.flush()
+                os.fsync(output.fileno())
+            os.chmod(temporary, 0o400)
+            # Never overwrite a file identity or clean up an entry that this
+            # particular capture did not create.
+            os.link(temporary, path)
+            published = True
+            temporary.unlink()
+        except BaseException:
+            if created:
+                temporary.unlink(missing_ok=True)
+            if published:
+                path.unlink(missing_ok=True)
+            raise
+        ref = ResultSnapshotRef(identity, str(path.resolve()), digest.hexdigest(), size, call_id, coverage)
+        # Publication may have committed before receipt conversion failed.
+        # Never unlink a possibly owned file on an unknown outcome.
+        self._publish_capture(ref, lifetime=lifetime, call_id=call_id)
+        return ref
+
+    def _publish_capture(self, ref: ResultSnapshotRef, *, lifetime: str, call_id: str) -> None:
+        raise NotImplementedError("snapshot ownership backend must publish a capture")
+
+    def manages_path(self, path, *, include_parents=False, follow_final_symlink=True) -> bool:
+        candidate = Path(path).expanduser().resolve() if follow_final_symlink else resolve_path_entry(path)
+        roots = (self.root.resolve(), resolve_path_entry(self.root))
+        return any(candidate.is_relative_to(root) or (include_parents and root.is_relative_to(candidate))
+                   for root in roots)
+
+    def validate_reference(self, ref: ResultSnapshotRef) -> None:
+        self._validate_path(ref)
+
+    def close(self) -> None:
+        pass
+
+    def _validate_path(self, ref):
+        expected = self.root.resolve() / (ref.snapshot_id + ".txt")
+        if (len(ref.snapshot_id) != 32 or any(c not in "0123456789abcdef" for c in ref.snapshot_id)
+                or Path(ref.path) != expected
+                or expected.is_symlink()):
+            raise ValueError("invalid result snapshot path")
+
+
+class ResultSnapshotStore(SnapshotFileEffects):
+    def __init__(self, runtime_root: Path | None = None):
+        super().__init__(runtime_root)
         self._refs: dict[str, ResultSnapshotRef] = {}
         self._owners: dict[object, set[str]] = {}
         self._pending: dict[tuple[str, str], set[str]] = {}
@@ -32,46 +157,15 @@ class ResultSnapshotStore:
         # notification cannot reconstruct an earlier missed ownership change.
         self._reclamation_disabled = False
 
-    def capture(self, text: str, *, call_id: str, lifetime: str, coverage: str = "unknown") -> ResultSnapshotRef:
-        return self.capture_chunks((text.encode("utf-8"),), call_id=call_id, lifetime=lifetime, coverage=coverage)
-
-    def capture_chunks(self, chunks, *, call_id: str, lifetime: str, coverage: str = "unknown") -> ResultSnapshotRef:
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        identity = uuid4().hex
-        path = self.root / (identity + ".txt")
-        temporary = self.root / (identity + ".pending")
-        digest, size = hashlib.sha256(), 0
-        try:
-            with temporary.open("xb") as output:
-                os.chmod(temporary, 0o600)
-                for chunk in chunks:
-                    output.write(chunk)
-                    digest.update(chunk)
-                    size += len(chunk)
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temporary, path)
-            os.chmod(path, 0o400)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            path.unlink(missing_ok=True)
-            raise
-        ref = ResultSnapshotRef(identity, str(path.resolve()), digest.hexdigest(), size, call_id, coverage)
+    def _publish_capture(self, ref: ResultSnapshotRef, *, lifetime: str, call_id: str) -> None:
         with self._lock:
-            self._refs[identity] = ref
-            self._pending.setdefault((lifetime, call_id), set()).add(identity)
-        return ref
+            self._refs[ref.snapshot_id] = ref
+            self._pending.setdefault((lifetime, call_id), set()).add(ref.snapshot_id)
 
     def lookup_path(self, path) -> ResultSnapshotRef | None:
         resolved = str(Path(path).expanduser().resolve())
         with self._lock:
             return next((r for r in self._refs.values() if r.path == resolved), None)
-
-    def manages_path(self, path, *, include_parents=False, follow_final_symlink=True) -> bool:
-        candidate = Path(path).expanduser().resolve() if follow_final_symlink else resolve_path_entry(path)
-        roots = (self.root.resolve(), resolve_path_entry(self.root))
-        return any(candidate.is_relative_to(root) or (include_parents and root.is_relative_to(candidate))
-                   for root in roots)
 
     def pin_history_request(self, history, turn_id: str) -> None:
         self.bind_history(history)
@@ -81,9 +175,9 @@ class ResultSnapshotStore:
             self.own(("request", turn_id), (self._refs[i] for i in ids))
             self.reap()
 
-    def lease_request(self, turn_id: str) -> object:
+    def lease_request(self, turn_id: str) -> SnapshotOwner:
         """Transfer the request's readable snapshots to an independent consumer."""
-        owner = object()
+        owner = self.new_owner()
         with self._lock:
             ids = self._owners.get(("request", turn_id), ())
             self.own(owner, (self._refs[i] for i in ids))
@@ -106,6 +200,15 @@ class ResultSnapshotStore:
                 self._owners[owner] = {ref.snapshot_id for ref in refs}
             else:
                 self._owners.pop(owner, None)
+
+    def recover_owner(self, owner: SnapshotOwner, refs: Iterable[ResultSnapshotRef]) -> None:
+        self.own(owner, refs)
+
+    def extend_owner(self, owner: SnapshotOwner, refs: Iterable[ResultSnapshotRef]) -> None:
+        with self._lock:
+            retained = {key: self._refs[key] for key in self._owners.get(owner, ())}
+            retained.update((ref.snapshot_id, ref) for ref in refs)
+            self.own(owner, retained.values())
 
     def release(self, owner: object) -> None:
         with self._lock:
@@ -219,19 +322,12 @@ class ResultSnapshotStore:
 
     @contextmanager
     def pin(self, refs):
-        owner = object()
+        owner = self.new_owner()
         self.own(owner, refs)
         try:
             yield
         finally:
             self.release(owner)
-
-    def _validate_path(self, ref):
-        expected = self.root.resolve() / (ref.snapshot_id + ".txt")
-        if (len(ref.snapshot_id) != 32 or any(c not in "0123456789abcdef" for c in ref.snapshot_id)
-                or Path(ref.path) != expected
-                or expected.is_symlink()):
-            raise ValueError("invalid result snapshot path")
 
     def reap(self) -> None:
         with self._lock:

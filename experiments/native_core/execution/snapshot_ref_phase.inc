@@ -1,0 +1,13 @@
+BEGIN_MACHINE(SnapshotRefPhase)
+  STATE(Live)
+  STATE(Retiring)
+  STATE(Retired)
+  EVENT(Claim)
+  EVENT(Retry)
+  EVENT(Finish)
+  INIT(Live)
+  TERMINAL(Retired)
+  ON(Live, Claim, Retiring)
+  ON(Retiring, Retry, Live)
+  ON(Retiring, Finish, Retired)
+END_MACHINE

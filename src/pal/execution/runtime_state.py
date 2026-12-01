@@ -54,7 +54,7 @@ class ExecutionRuntimeStatePort:
         try:
             from pal.shared.result_snapshot import ResultSnapshotRef
             for item in dict(value.get("result_snapshots") or {}).get("refs", ()):
-                self.runtime.result_snapshots._validate_path(ResultSnapshotRef.from_dict(item))
+                self.runtime.result_snapshots.validate_reference(ResultSnapshotRef.from_dict(item))
         except BaseException:
             prepared.discard()
             raise

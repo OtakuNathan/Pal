@@ -408,6 +408,58 @@ authority discipline, not a claim that arbitrary owning wrapper values
 cannot conceal raw aliases. The pinned Lease headers are required by
 every live native build, including the no-HTTP/no-IR extension.
 
+
+## Result snapshot authority
+
+`PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT=1` selects the existing native execution
+ports, plus the typed result-snapshot ledger on the same FF owner.
+The ledger has no Python shadow reference/owner/pending map. Each stable
+ledger is uniquely owned by the lane and protected by its `OwnerCell`:
+lookup, inventory and conservative-state observations take read Lease access;
+publication, retirement and owner transfer take exclusive access. No access
+token leaves the FF command. History callbacks keep only their registration
+identity and translate old/new immutable turn values into one transfer.
+
+Capture and explicit durable recovery are the only new-identity admission
+paths; ordinary own/retain must find an existing live identity. Content
+identity (path, digest, size) cannot change through retention. Named owners,
+history roots/turns, pending delivery, request owners, independent request
+loans, and restore pins are separate types/categories. A transfer commits all
+successors before dropping predecessors. A failed history transfer enters
+the conservative phase in that same native command. A file's retirement
+requires an unowned identity, a generated Live -> Retiring transition and
+a non-recycled ticket. A Retiring identity cannot acquire new owners; exact
+settlement either retires it or returns it to Live for retry. Failed physical
+unlink does not erase the reference. A closed ledger has no outstanding
+retirement tickets. Durable recovery is a distinct fenced import boundary,
+not a way for ordinary retention to recreate a retired file.
+
+The Python bridge still does the physical file effects (bounded chunks,
+SHA-256, fsync, publication, unlink and startup orphan scan). It cannot
+unilaterally authorize a managed unlink. File publication uses exclusive
+temporary creation and no-replace final linkage; cleanup touches only entries
+created by that capture. A receipt of uncertain publication never permits
+deleting a potentially retained copy. The checkpoint representation remains
+`{"refs": [...]}` and the sidecar store/RPC remains unchanged. Native physical
+I/O and the encrypted mmap journal remain subsequent migration work.
+
+Generated `SnapshotRefPhase` and `SnapshotLedgerPhase` correspond to the
+production Jacquard relations. `SnapshotOwnershipSafety` checks bounded owner
+retention, atomic transfer, no acquisition during retirement, conservative
+disable, exact ticket settlement and joined close. The checker verifies
+generated conformance and real TLC runs, including six deliberate guard
+mutants. These models abstract filesystem effects, arbitrary payloads,
+and the exclusive restore boundary; they do not prove disk behavior.
+
+```sh
+python experiments/native_core/spec/check_snapshot_ledger.py \
+  --jacquard <pinned-jacquard-checkout> --jar <approved-tla2tools.jar> \
+  --output <private-verification-directory>
+ctest --test-dir <ff-libuv-native-build> -R '^native_snapshot_ledger_test$'
+PAL_TEST_NATIVE_SNAPSHOT=1 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
+  -p tests.native_execution_gate_plugin tests/test_result_snapshots.py tests/test_native_result_snapshots.py
+```
+
 ## Verify
 
 ```sh
@@ -455,3 +507,13 @@ allocation behavior; OOM and whole-extension exception-disabled builds
 are separate obligations. The benchmark measures only native selection
 out of an already built immutable table, not handler latency or the
 Python compatibility crossing.
+
+The local Debian release candidate passed a 420-operation deterministic
+Python/native file-lifetime differential (including exact bytes) plus
+the shared result snapshot scenarios, failure/claim replay, immutable
+content conflict, concurrent independent loans and checkpoint restore
+tests. In a sequential lookup microbenchmark that includes canonical path
+resolution and the Portal crossing, the median was 20.87 vs 25.79 us
+(Python vs native, 500 retained files), and 64.09 vs 26.41 us (5000 files).
+This demonstrates the lookup scaling and the small-inventory bridge cost,
+not a whole-runtime speed or memory claim.

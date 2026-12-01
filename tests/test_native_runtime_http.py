@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
@@ -17,20 +18,21 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
 
 
-@pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot,registry_pilot,worker_pilot,result_pilot,output_pilot,catalog_pilot,rank_pilot,logical_pilot", [
-    ("legacy", False, False, False, False, False, False, False, False, False), ("cut", False, False, False, False, False, False, False, False, False),
-    ("payload", False, False, False, False, False, False, False, False, False),
-    ("legacy", True, False, False, False, False, False, False, False, False), ("payload", True, False, False, False, False, False, False, False, False),
-    ("legacy", True, True, False, False, False, False, False, False, False), ("payload", True, True, False, False, False, False, False, False, False),
-    ("legacy", True, True, True, False, False, False, False, False, False), ("payload", True, True, True, False, False, False, False, False, False),
-    ("legacy", True, True, True, True, False, False, False, False, False), ("payload", True, True, True, True, False, False, False, False, False),
-    ("legacy", True, True, True, True, True, False, False, False, False), ("payload", True, True, True, True, True, False, False, False, False),
-    ("legacy", True, True, True, True, True, True, False, False, False), ("payload", True, True, True, True, True, True, False, False, False),
-    ("legacy", True, True, True, True, True, True, True, False, False), ("payload", True, True, True, True, True, True, True, False, False),
-    ("legacy", True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, False),
-    ("legacy", True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True),
+@pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot,registry_pilot,worker_pilot,result_pilot,output_pilot,catalog_pilot,rank_pilot,logical_pilot,snapshot_pilot", [
+    ("legacy", False, False, False, False, False, False, False, False, False, False), ("cut", False, False, False, False, False, False, False, False, False, False),
+    ("payload", False, False, False, False, False, False, False, False, False, False),
+    ("legacy", True, False, False, False, False, False, False, False, False, False), ("payload", True, False, False, False, False, False, False, False, False, False),
+    ("legacy", True, True, False, False, False, False, False, False, False, False), ("payload", True, True, False, False, False, False, False, False, False, False),
+    ("legacy", True, True, True, False, False, False, False, False, False, False), ("payload", True, True, True, False, False, False, False, False, False, False),
+    ("legacy", True, True, True, True, False, False, False, False, False, False), ("payload", True, True, True, True, False, False, False, False, False, False),
+    ("legacy", True, True, True, True, True, False, False, False, False, False), ("payload", True, True, True, True, True, False, False, False, False, False),
+    ("legacy", True, True, True, True, True, True, False, False, False, False), ("payload", True, True, True, True, True, True, False, False, False, False),
+    ("legacy", True, True, True, True, True, True, True, False, False, False), ("payload", True, True, True, True, True, True, True, False, False, False),
+    ("legacy", True, True, True, True, True, True, True, True, False, False), ("payload", True, True, True, True, True, True, True, True, False, False),
+    ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
+    ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -68,6 +70,9 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     if logical_pilot and not getattr(native_module, "EXECUTION_LOGICAL_ENABLED", False):
         pytest.skip("logical-enabled native extension required")
     monkeypatch.setenv("PAL_NATIVE_EXECUTION_LOGICAL_PILOT", "1" if logical_pilot else "0")
+    if snapshot_pilot and not getattr(native_module, "EXECUTION_SNAPSHOT_ENABLED", False):
+        pytest.skip("snapshot-enabled native extension required")
+    monkeypatch.setenv("PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT", "1" if snapshot_pilot else "0")
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -127,6 +132,13 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         execution = handle.core.context.execution_runtime
         from pal.execution.native_logical_state import NativeLogicalState
         assert isinstance(execution.logical_state, NativeLogicalState) is logical_pilot
+        from pal.execution.native_result_snapshots import NativeResultSnapshotStore
+        assert isinstance(execution.result_snapshots, NativeResultSnapshotStore) is snapshot_pilot
+        if snapshot_pilot:
+            ref = execution.result_snapshots.capture("native runtime evidence", call_id="receipt", lifetime="probe")
+            assert execution.result_snapshots.lookup_path(ref.path) == ref
+            execution.result_snapshots.finish_delivery(lifetime="probe", call_id="receipt")
+            assert not Path(ref.path).exists()
         from pal.execution.native_catalog import NativeDiscoveryCatalog
         assert isinstance(execution.registry_generation.catalog, NativeDiscoveryCatalog) is catalog_pilot
         if catalog_pilot:

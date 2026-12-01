@@ -1,0 +1,12 @@
+BEGIN_MACHINE(SnapshotLedgerPhase)
+  STATE(Active)
+  STATE(Conservative)
+  STATE(Closed)
+  EVENT(Disable)
+  EVENT(Close)
+  INIT(Active)
+  TERMINAL(Closed)
+  ON(Active, Disable, Conservative)
+  ON(Active, Close, Closed)
+  ON(Conservative, Close, Closed)
+END_MACHINE

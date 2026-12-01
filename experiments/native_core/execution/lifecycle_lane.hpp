@@ -1,6 +1,7 @@
 #pragma once
 #include "worker_authority.hpp"
 #include "logical_state.hpp"
+#include "snapshot_ledger.hpp"
 #include <uv.h>
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
 #include <flux_foundry/executor/uv_executor.h>
@@ -55,6 +56,7 @@ class GateLane final {
   GateAuthority authority_{registry_};
   WorkerAuthority workers_;
   logical::StorePool logical_;
+  snapshots::Pool snapshots_;
   GateCode init_ = GateCode::unavailable, exit_ = GateCode::ok;
   // Transport-only capacity credits and close bit in one CAS domain.
   // A quiescent close cannot transiently reject a live lease's release.
@@ -104,6 +106,10 @@ class GateLane final {
     if(workers_.size()) {
       exit_ = GateCode::busy;
       std::fputs("native execution owner stopped with unjoined workers\n", stderr);
+    }
+    if(snapshots_.close_all() != snapshots::Code::ok) {
+      exit_ = GateCode::busy;
+      std::fputs("native snapshot owner teardown failed\n", stderr);
     }
     if(logical_.close_all() != logical::Code::ok) {
       exit_ = GateCode::wrong_phase;
@@ -196,6 +202,21 @@ public:
   template <class R, class F> [[nodiscard]] R logical_read(logical::StoreNumber id, F fn) noexcept {
     return command<R>([this, id, fn = std::move(fn)](GateAuthority&) mutable noexcept { return logical_.inspect<R>(id, std::move(fn)); },
                       R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+  }
+  [[nodiscard]] snapshots::Receipt<snapshots::LedgerNumber> snapshot_create(std::string root) noexcept {
+    using R = snapshots::Receipt<snapshots::LedgerNumber>;
+    return command<R>([this, root = std::move(root)](GateAuthority&) mutable noexcept { return snapshots_.create(std::move(root)); },
+                      R{snapshots::Code::closed}, R{snapshots::Code::full}, logical_shift);
+  }
+  [[nodiscard]] snapshots::Status snapshot_retire(snapshots::LedgerNumber id) noexcept {
+    using R = snapshots::Status;
+    return command<R>([this, id](GateAuthority&) noexcept { return snapshots_.retire(id); }, R{snapshots::Code::closed}, R{snapshots::Code::full},
+                      logical_shift);
+  }
+  [[nodiscard]] snapshots::Response snapshot_apply(snapshots::LedgerNumber id, snapshots::Command request) noexcept {
+    using R = snapshots::Response;
+    return command<R>([this, id, request = std::move(request)](GateAuthority&) mutable noexcept { return snapshots_.apply(id, std::move(request)); },
+                      R{snapshots::Code::closed}, R{snapshots::Code::full}, logical_shift);
   }
   [[nodiscard]] GateSubmission submit(GateMode mode, int notify_fd, MountNumber mount = {}) {
     if(init_ != GateCode::ok) return {init_, {}};

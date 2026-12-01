@@ -1,5 +1,6 @@
 """Immutable output copies follow explicit L1 ownership, not elapsed turns."""
 from tests.core_factory import build_core
+from tests.test_native_live_bridge import native_module  # noqa: F401
 import asyncio
 import json
 from dataclasses import replace
@@ -22,14 +23,31 @@ from tests.capability_fixture import mount_test_capability
 from tests.test_immutable_tool_facade import _echo_kwargs
 
 
+@pytest.fixture(params=["python", "native"])
+def snapshot_store(request):
+    if request.param == "python":
+        yield ResultSnapshotStore
+        return
+    module = request.getfixturevalue("native_module")
+    if not getattr(module, "EXECUTION_SNAPSHOT_ENABLED", False):
+        pytest.skip("snapshot-enabled native extension not built")
+    from pal.execution.native_result_snapshots import native_snapshot_factory
+    from pal.foundation.native_lifecycle_gate import native_lifecycle_gate
+    gate = native_lifecycle_gate(module, registry=True, workers=True)
+    try:
+        yield native_snapshot_factory(module, gate)
+    finally:
+        gate.close()
+
+
 def result_turn(ref, identity="t"):
     return L1TurnIR(turn_id=identity, state=L1TurnState.SETTLED, messages=(LLMMessageIR(
         role=MessageRole.USER, parts=(TextPartIR("output copy"),),
         metadata={"result_snapshots": [ref.to_dict()]}),))
 
 
-def test_l1_transfer_multiple_owners_and_inflight_pin(tmp_path):
-    store = ResultSnapshotStore(tmp_path)
+def test_l1_transfer_multiple_owners_and_inflight_pin(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path)
     memory = MemoryService()
     history = memory.l1_store.turns
     store.bind_history(history)
@@ -46,8 +64,8 @@ def test_l1_transfer_multiple_owners_and_inflight_pin(tmp_path):
     assert not path.exists()
 
 
-def test_atomic_summary_transfer_does_not_unlink_retained_file(tmp_path):
-    store = ResultSnapshotStore(tmp_path)
+def test_atomic_summary_transfer_does_not_unlink_retained_file(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path)
     memory = MemoryService()
     history = memory.l1_store.turns
     store.bind_history(history)
@@ -64,8 +82,8 @@ def test_atomic_summary_transfer_does_not_unlink_retained_file(tmp_path):
 
 
 @pytest.mark.parametrize("consumer_count", [1, 2])
-def test_request_leases_survive_compaction_and_turn_completion(tmp_path, consumer_count):
-    store = ResultSnapshotStore(tmp_path)
+def test_request_leases_survive_compaction_and_turn_completion(tmp_path, consumer_count, snapshot_store):
+    store = snapshot_store(tmp_path)
     history = MemoryService().l1_store.turns
     ref = store.capture("shell input", call_id="source", lifetime="s")
     history.append(result_turn(ref))
@@ -90,8 +108,8 @@ def test_request_leases_survive_compaction_and_turn_completion(tmp_path, consume
 
 
 @pytest.mark.parametrize("turn_id", ["", "missing"])
-def test_empty_request_lease_does_not_retain_other_snapshots(tmp_path, turn_id):
-    store = ResultSnapshotStore(tmp_path)
+def test_empty_request_lease_does_not_retain_other_snapshots(tmp_path, turn_id, snapshot_store):
+    store = snapshot_store(tmp_path)
     history = MemoryService().l1_store.turns
     ref = store.capture("history input", call_id="source", lifetime="s")
     history.append(result_turn(ref))
@@ -104,8 +122,8 @@ def test_empty_request_lease_does_not_retain_other_snapshots(tmp_path, turn_id):
     assert not store.references()
 
 
-def test_uncommitted_result_is_deleted_and_text_paths_are_not_owners(tmp_path):
-    store = ResultSnapshotStore(tmp_path)
+def test_uncommitted_result_is_deleted_and_text_paths_are_not_owners(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path)
     memory = MemoryService()
     store.bind_history(memory.l1_store.turns)
     ref = store.capture("copy", call_id="c", lifetime="s")
@@ -115,8 +133,8 @@ def test_uncommitted_result_is_deleted_and_text_paths_are_not_owners(tmp_path):
     assert not Path(ref.path).exists()
 
 
-def test_replayed_finish_is_idempotent_and_unicode_bytes_are_exact(tmp_path):
-    store = ResultSnapshotStore(tmp_path)
+def test_replayed_finish_is_idempotent_and_unicode_bytes_are_exact(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path)
     ref = store.capture("中文😀\r\n", call_id="c", lifetime="s")
     store.own("consumer", (ref,))
     for _ in range(3):
@@ -126,8 +144,8 @@ def test_replayed_finish_is_idempotent_and_unicode_bytes_are_exact(tmp_path):
     assert not Path(ref.path).exists()
 
 
-def test_snapshot_reference_roundtrips_without_becoming_provider_content(tmp_path):
-    store = ResultSnapshotStore(tmp_path)
+def test_snapshot_reference_roundtrips_without_becoming_provider_content(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path)
     ref = store.capture("evidence", call_id="c", lifetime="s")
     message = LLMMessageIR(role=MessageRole.TOOL, parts=(ToolResultIR(
         call_id="c", name="echo", content="preview", snapshot_refs=(ref,)),))
@@ -136,8 +154,8 @@ def test_snapshot_reference_roundtrips_without_becoming_provider_content(tmp_pat
     assert restored.text == "preview"
 
 
-def test_capture_streams_observes_exact_boundaries_and_never_aliases_live_file(tmp_path):
-    store = ResultSnapshotStore(tmp_path / "runtime")
+def test_capture_streams_observes_exact_boundaries_and_never_aliases_live_file(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path / "runtime")
     source = tmp_path / "stdout"
     source.write_bytes(b"oldNEWlater")
     ref = capture_stream_files(store, [("stdout", str(source), 3, 6)], call_id="c", lifetime="s")
@@ -166,8 +184,8 @@ def test_generic_result_spills_exact_text_and_keeps_machine_control(tmp_path):
         runtime.shutdown()
 
 
-def test_compaction_accepts_only_source_references_and_keeps_typed_ownership(tmp_path):
-    store = ResultSnapshotStore(tmp_path)
+def test_compaction_accepts_only_source_references_and_keeps_typed_ownership(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path)
     memory = MemoryService()
     ref = store.capture("source", call_id="c", lifetime="s")
     memory.l1_store.turns.append(result_turn(ref))
@@ -185,11 +203,11 @@ def test_compaction_accepts_only_source_references_and_keeps_typed_ownership(tmp
         policy.validate_checkpoint(json.dumps(payload), snapshot)
 
 
-def test_restore_preserves_live_reference_and_collects_orphans(tmp_path):
-    first = ResultSnapshotStore(tmp_path)
+def test_restore_preserves_live_reference_and_collects_orphans(tmp_path, snapshot_store):
+    first = snapshot_store(tmp_path)
     ref = first.capture("saved", call_id="c", lifetime="s")
     orphan = first.capture("unused", call_id="o", lifetime="s")
-    second = ResultSnapshotStore(tmp_path)
+    second = snapshot_store(tmp_path)
     second.restore_refs(first.snapshot_state())
     memory = MemoryService()
     memory.l1_store.turns.append(result_turn(ref))
@@ -199,8 +217,8 @@ def test_restore_preserves_live_reference_and_collects_orphans(tmp_path):
     assert not Path(orphan.path).exists()
 
 
-def test_invalid_reference_rejects_before_l1_replacement(tmp_path):
-    store = ResultSnapshotStore(tmp_path)
+def test_invalid_reference_rejects_before_l1_replacement(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path)
     memory = MemoryService()
     history = memory.l1_store.turns
     store.bind_history(history)
@@ -214,8 +232,8 @@ def test_invalid_reference_rejects_before_l1_replacement(tmp_path):
     assert Path(ref.path).read_text() == 'keep'
 
 
-def test_restore_detaches_old_root_and_collects_only_managed_files(tmp_path):
-    store = ResultSnapshotStore(tmp_path)
+def test_restore_detaches_old_root_and_collects_only_managed_files(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path)
     old, new = MemoryService(), MemoryService()
     ref = store.capture('old', call_id='c', lifetime='s')
     old.l1_store.turns.append(result_turn(ref))
@@ -491,3 +509,37 @@ def test_component_snapshot_never_substitutes_for_full_budgeted_result(tmp_path,
         assert Path(body.path).read_text() == 'body'
     finally:
         runtime.shutdown()
+
+
+def test_capture_collision_never_overwrites_or_removes_other_identity(tmp_path, snapshot_store, monkeypatch):
+    from uuid import UUID
+    store = snapshot_store(tmp_path)
+    monkeypatch.setattr("pal.execution.result_snapshots.uuid4", lambda: UUID(int=17))
+    ref = store.capture("existing bytes", call_id="old", lifetime="s")
+    with pytest.raises(FileExistsError):
+        store.capture("replacement", call_id="new", lifetime="s")
+    assert store.references() == (ref,)
+    assert Path(ref.path).read_text() == "existing bytes"
+    temporary = Path(ref.path).with_suffix(".pending")
+    temporary.write_bytes(b"other capture")
+    with pytest.raises(FileExistsError):
+        store.capture("replacement", call_id="new", lifetime="s")
+    assert temporary.read_bytes() == b"other capture"
+    assert Path(ref.path).read_text() == "existing bytes"
+
+
+def test_uncertain_checkpoint_retains_both_durable_generations(tmp_path, snapshot_store):
+    store = snapshot_store(tmp_path)
+    first = store.capture("old checkpoint", call_id="old", lifetime="s")
+    second = store.capture("new checkpoint", call_id="new", lifetime="s")
+    owner = store.new_owner()
+    store.own(owner, (first,))
+    store.extend_owner(owner, (second,))
+    store.discard_pending()
+    assert store.references() == (first, second)
+    store.own(owner, (second,))
+    store.reap()
+    assert not Path(first.path).exists()
+    assert Path(second.path).exists()
+    store.release(owner)
+    assert not store.references()

@@ -305,6 +305,15 @@ BEGIN_CLASS(pal_live, ExecutionGate)
     BEGIN_MEMBER_CALLABLE_GROUP(logical_reset)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_create)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::Receipt<::pal::native_v1::execution::snapshots::LedgerNumber>, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_retire)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::Status, ::pal::native_v1::execution::snapshots::LedgerNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::Response, ::pal::native_v1::execution::snapshots::LedgerNumber, ::pal::native_v1::execution::snapshots::Command)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::GateSubmission, int, int)
     END_MEMBER_CALLABLE_GROUP
