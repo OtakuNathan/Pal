@@ -53,7 +53,7 @@ exceptions with process aborts.
 
 The generated `ResidentPhase`, `WebSocketPhase`, `HistoryCutTxn` and
 `CompactRunPhase`, `TurnPublication`, `HistoryRoundPhase`,
-`ExecutionGatePhase` and `ExecutionGateTicket` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
+`ExecutionGatePhase`, `ExecutionGateTicket` and `ExecutionMountPhase` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
 connection/admission phase is generated and guard-tested; its operation
 reservation, result delivery and libuv close-handle ownership are separate
 lifecycle obligations. The handwritten turn `Stage` transitions in
@@ -66,9 +66,11 @@ machine inventory. The optional immutable native Execution dispatch
 index does not introduce a state machine. Its optional FF-owned native
 lifecycle gate moves occupancy, writer preference and one-use ticket
 authority into the generated relations above; bounded safety models and
-negative cases pass TLC. The registry pointer/revocation transaction,
-actual Python worker completion and handler validation remain migration
-gates. Keep the existing rollout/rollback path intact while
+negative cases pass TLC. The optional registry authority now commits
+revision and mount membership/revocation on the same FF lane. The
+Python immutable callback payload is captured under its existing
+publication lock; actual worker completion and handler validation
+remain migration gates. Keep the existing rollout/rollback path intact while
 retiring it.
 
 ## Cutover sequence and evidence
@@ -221,12 +223,12 @@ The integration order and gates are:
    as exclusive TLS/socket owner. Portal TCP ring remains for Portal wire
    transports, not an extra in-process serialization layer. Python fragment
    contributors, L2/L3 policy and sidecar RPC remain extension boundaries.
-5. **Execution:** the optional native immutable dispatch generation and
-   FF-owned lifecycle gate are implemented and verified. Continue with
-   one owner transaction for registry publication and binding withdrawal,
-   precompiled alias/search/schema views, invocation, cancellation and
-   joined settlement. The gate already handles admission and lease
-   release; Python still joins actual handler workers before release. Preserve Python/Pydantic Facade
+5. **Execution:** the optional native immutable dispatch generation,
+   FF-owned lifecycle gate and atomic registry revision/mount publication
+   are implemented and verified. A guarded tool admits its mount in the
+   same grant operation. Continue with native search/schema views,
+   callback payload ownership, invocation, cancellation and joined
+   settlement. Python still joins actual handler workers before release. Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing
    shares the Tool IR and the L1 commit contract, not a second tool protocol.

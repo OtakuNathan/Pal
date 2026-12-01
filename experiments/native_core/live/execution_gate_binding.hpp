@@ -11,11 +11,41 @@ struct GateWithoutGil {
 class ExecutionGate {
   ::pal::native_v1::execution::GateLane lane_;
   using Ticket = ::pal::native_v1::execution::GateTicketNumber;
+  using Mount = ::pal::native_v1::execution::MountNumber;
+  using Update = ::pal::native_v1::execution::RegistryUpdate;
 
 public:
   explicit ExecutionGate(unsigned capacity) : lane_(capacity) {}
   int status() const noexcept { return static_cast<int>(lane_.status()); }
   ::pal::native_v1::execution::GateSubmission submit(int mode, int fd) { return lane_.submit(static_cast<::pal::native_v1::execution::GateMode>(mode), fd); }
+  ::pal::native_v1::execution::GateSubmission submit_bound(int mode, int fd, Mount mount) {
+    if(!mount.value) return {::pal::native_v1::execution::GateCode::wrong_mount, {}};
+    return lane_.submit(static_cast<::pal::native_v1::execution::GateMode>(mode), fd, mount);
+  }
+  ::pal::native_v1::execution::MountReceipt prepare_mount() noexcept {
+    GateWithoutGil unlock;
+    return lane_.prepare_mount();
+  }
+  ::pal::native_v1::execution::RegistryReceipt publish_registry(Update update) noexcept {
+    GateWithoutGil unlock;
+    return lane_.publish(std::move(update));
+  }
+  ::pal::native_v1::execution::RegistryReceipt registry_snapshot() noexcept {
+    GateWithoutGil unlock;
+    return lane_.registry_snapshot();
+  }
+  int admit_mount(Mount mount) noexcept {
+    GateWithoutGil unlock;
+    return static_cast<int>(lane_.admit_mount(mount));
+  }
+  int activate_private(Mount mount) noexcept {
+    GateWithoutGil unlock;
+    return static_cast<int>(lane_.activate_private(mount));
+  }
+  int revoke_mount(Mount mount) noexcept {
+    GateWithoutGil unlock;
+    return static_cast<int>(lane_.revoke_mount(mount));
+  }
   int release(Ticket ticket) noexcept {
     GateWithoutGil unlock;
     return static_cast<int>(lane_.release(ticket));

@@ -131,7 +131,14 @@ def test_channel_mutation_waits_for_admitted_execution_before_entering(name, mon
         with runtime.lifecycle_gate.read():
             attempted.clear()
             future = executor.submit(runtime.call_registered, CapabilityCall(name="op_test_lifecycle", args={}))
-            assert attempted.wait(2)
+            if runtime.native_registry_owner is not None:
+                from time import monotonic, sleep
+                deadline = monotonic() + 2
+                while runtime.native_registry_owner.snapshot().waiting_writers != 1 and monotonic() < deadline:
+                    sleep(0.001)
+                assert runtime.native_registry_owner.snapshot().waiting_writers == 1
+            else:
+                assert attempted.wait(2)
             entered_while_reader_active = entered.wait(0.02)
         assert future.result(timeout=2) == "done"
     assert not entered_while_reader_active, "channel teardown ran concurrently with an admitted execution"
@@ -165,7 +172,14 @@ def test_queued_registered_call_cannot_adopt_a_replacements_lock_policy(monkeypa
             with runtime.lifecycle_gate.write():
                 future = executor.submit(runtime.call_registered,
                     CapabilityCall(name="op_test_replaceable", args={}))
-                assert waiting.wait(2)
+                if runtime.native_registry_owner is not None:
+                    from time import monotonic, sleep
+                    deadline = monotonic() + 2
+                    while runtime.native_registry_owner.snapshot().waiting_readers != 1 and monotonic() < deadline:
+                        sleep(0.001)
+                    assert runtime.native_registry_owner.snapshot().waiting_readers == 1
+                else:
+                    assert waiting.wait(2)
                 runtime.unmount_subtree(old)
                 mount_test_capability(runtime, **options, execution=INDIRECT_LIFECYCLE,
                                       handler=lambda _: invoked.append("replacement"))

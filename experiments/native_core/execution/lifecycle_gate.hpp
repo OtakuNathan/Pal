@@ -1,4 +1,5 @@
 #pragma once
+#include "registry_authority.hpp"
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -10,22 +11,6 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::execution {
-enum class GateMode : int { shared = 1, exclusive = 2 };
-enum class GateCode : int { ok = 0, invalid = 1, full = 2, closed = 3, wrong_ticket = 4, unavailable = 5, wrong_phase = 6, io_error = 7, busy = 8 };
-struct GateTicketNumber {
-  std::uint64_t value = 0;
-};
-struct GateSubmission {
-  GateCode code;
-  GateTicketNumber ticket;
-};
-struct GateSnapshot {
-  GateCode code = GateCode::ok;
-  std::size_t readers = 0;
-  bool writer = false;
-  std::size_t waiting_readers = 0, waiting_writers = 0;
-  std::uint64_t lost_receivers = 0;
-};
 struct GateMachine final : jacquard::ExecutionGatePhase::Machine<GateMachine> {
   struct Rules {
     template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, GateMachine&) const noexcept { return true; }
@@ -54,9 +39,11 @@ public:
 class GateAuthority final {
   struct Entry {
     GateMode mode;
+    MountNumber mount;
     TicketMachine phase;
     std::unique_ptr<GrantNotice> notice;
   };
+  RegistryAuthority& registry_;
   GateMachine phase_;
   std::map<std::uint64_t, Entry> tickets_;
   std::deque<std::uint64_t> readers_waiting_, writers_waiting_;
@@ -85,6 +72,15 @@ class GateAuthority final {
     auto it = tickets_.find(id);
     if(it == tickets_.end() || it->second.phase.state() != TicketMachine::State::Queued) return GateCode::wrong_phase;
     auto& entry = it->second;
+    if(entry.mount.value) {
+      auto code = registry_.admit(entry.mount);
+      if(code != GateCode::ok) {
+        if(!entry.phase.dispatch<TicketMachine::Event::Refuse>()) return GateCode::wrong_phase;
+        if(!entry.notice->deliver(code)) ++lost_;
+        tickets_.erase(it);
+        return GateCode::ok;
+      }
+    }
     if(entry.mode == GateMode::shared) {
       bool accepted =
           phase_.state() == GateMachine::State::Idle ? phase_.dispatch<GateMachine::Event::FirstReader>() : phase_.dispatch<GateMachine::Event::MoreReader>();
@@ -119,20 +115,20 @@ class GateAuthority final {
   }
 
 public:
-  GateAuthority() = default;
+  explicit GateAuthority(RegistryAuthority& registry) noexcept : registry_(registry) {}
   GateAuthority(GateAuthority const&) = delete;
   GateAuthority& operator=(GateAuthority const&) = delete;
   [[nodiscard]] std::size_t size() const noexcept { return tickets_.size(); }
   [[nodiscard]] GateSnapshot snapshot() const noexcept {
     return {GateCode::ok, readers_, bool(writer_), readers_waiting_.size(), writers_waiting_.size(), lost_};
   }
-  [[nodiscard]] GateCode request(GateTicketNumber ticket, GateMode mode, std::unique_ptr<GrantNotice> notice) {
+  [[nodiscard]] GateCode request(GateTicketNumber ticket, GateMode mode, std::unique_ptr<GrantNotice> notice, MountNumber mount = {}) {
     if(!notice) return GateCode::invalid;
     if(!ticket.value || (mode != GateMode::shared && mode != GateMode::exclusive) || tickets_.contains(ticket.value)) {
       if(!notice->deliver(GateCode::invalid)) ++lost_;
       return GateCode::invalid;
     }
-    tickets_.try_emplace(ticket.value, Entry{mode, {}, std::move(notice)});
+    tickets_.try_emplace(ticket.value, Entry{mode, mount, {}, std::move(notice)});
     (mode == GateMode::exclusive ? writers_waiting_ : readers_waiting_).push_back(ticket.value);
     return pump();
   }

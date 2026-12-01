@@ -208,6 +208,27 @@ BEGIN_CLASS(pal_live, ExecutionGate)
     BEGIN_MEMBER_CALLABLE_GROUP(submit)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::GateSubmission, int, int)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_bound)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::GateSubmission, int, int, ::pal::native_v1::execution::MountNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_mount)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::MountReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(publish_registry)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::RegistryReceipt, ::pal::native_v1::execution::RegistryUpdate)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(registry_snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::RegistryReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(admit_mount)
+        DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::MountNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(activate_private)
+        DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::MountNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(revoke_mount)
+        DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::MountNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(release)
         DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::GateTicketNumber)
     END_MEMBER_CALLABLE_GROUP

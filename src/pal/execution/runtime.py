@@ -78,6 +78,8 @@ from pal.execution.result_guidance import (
 )
 from pal.shared import ToolExecutionResult
 from pal.foundation.lifecycle_gate import LifecycleGatePort, WriterPreferredRWGate
+from pal.foundation.native_lifecycle_gate import GateCode, GateMode, NativeGateError, NativeLifecycleGate, NativeMountAdmission
+from pal.shared.capability_forest import BindingAdmissionPort
 from pal.execution.logical_sessions import LogicalExecutionSessions
 from pal.execution.session_state import DEFAULT_RESULT_RETENTION_USER_TURNS
 from pal.execution.session_state import (
@@ -163,6 +165,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
     _registry_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     dispatch_factory: DispatchFactory | None = field(default=None, kw_only=True, repr=False)
     _registry_generation: ToolRegistryGeneration = field(init=False, repr=False)
+    _staged_registry_base: int | None = field(default=None, init=False, repr=False)
+    _native_registry_owner: NativeLifecycleGate | None = field(default=None, init=False, repr=False)
 
     def adopt_host_state(self, previous: ExecutionRuntime) -> None:
         """Transfer framework-owned session state at a fenced implementation swap.
@@ -185,9 +189,14 @@ class ExecutionRuntime(ExecutionRuntimePort):
         self._interrupt_state_lock = previous._interrupt_state_lock
         self._registry_lock = previous._registry_lock
         self.dispatch_factory = previous.dispatch_factory
-        self._registry_generation = previous._registry_generation
+        self._registry_generation = previous.registry_generation
+        self._staged_registry_base = None
+        self._native_registry_owner = previous._native_registry_owner
 
     def __post_init__(self) -> None:
+        gate = self.lifecycle_gate
+        if isinstance(gate, NativeLifecycleGate) and gate.registry_enabled:
+            self._native_registry_owner = gate
         self.dispatch_factory = self.dispatch_factory or PythonDispatch
         self._registry_generation = ToolRegistryGeneration.empty(dispatch_factory=self.dispatch_factory)
         self.execution_sessions.state_backend = self.logical_state
@@ -286,24 +295,36 @@ class ExecutionRuntime(ExecutionRuntimePort):
             self.sync_executor = None
 
     @property
+    def native_registry_owner(self) -> NativeLifecycleGate | None:
+        owner = self._native_registry_owner
+        if owner is not None and self.lifecycle_gate is not owner:
+            raise RuntimeError("native registry and lifecycle gate owners cannot diverge")
+        return owner
+
+    @property
     def registry_generation(self) -> ToolRegistryGeneration:
+        if self.native_registry_owner is not None:
+            # Only protects the immutable Python callback/metadata payload
+            # from the native commit-to-receipt window, not liveness.
+            with self._registry_lock:
+                return self._registry_generation
         return self._registry_generation
 
     @property
     def capability_registry(self):
-        return self._registry_generation.capability_registry
+        return self.registry_generation.capability_registry
 
     @property
     def capability_forest(self):
-        return self._registry_generation.forest
+        return self.registry_generation.forest
 
     @property
     def compiled_capability_index(self):
-        return self._registry_generation.capability_index
+        return self.registry_generation.capability_index
 
     @property
     def bound_action_index(self):
-        return self._registry_generation.canonical_bindings
+        return self.registry_generation.canonical_bindings
 
     @property
     def turn_io(self) -> TurnIOPort | None:
@@ -440,12 +461,12 @@ class ExecutionRuntime(ExecutionRuntimePort):
         self.result_snapshots.finish_delivery(lifetime=context.execution_lifetime_id, call_id=result_ref)
 
     def list_tool_specs(self) -> list[dict[str, Any]]:
-        generation = self._registry_generation
+        generation = self.registry_generation
         records = {**generation.direct_aliases, **generation.indirect_aliases}
         return [self._tool_spec_from_record(records[alias]) for alias in sorted(records)]
 
     def get_tool_spec(self, name: str) -> dict[str, Any] | None:
-        record = self._registry_generation.record_for_alias(str(name or "").strip())
+        record = self.registry_generation.record_for_alias(str(name or "").strip())
         if record is None:
             return None
         return self._tool_spec_from_record(record)
@@ -522,6 +543,30 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 handle.mounted_subtree.search_record_ids.extend(dynamic.search_record_ids)
             return
 
+    def _publish_native_registry(self, expected: int, candidate: ToolRegistryGeneration) -> bool:
+        owner = self.native_registry_owner
+        if owner is None:
+            return False
+        mounts: list[NativeMountAdmission] = []
+        for subtree in candidate.mounted_subtrees.values():
+            mount = subtree.admission
+            if not isinstance(mount, NativeMountAdmission):
+                raise NativeGateError("publish registry mount type", GateCode.WRONG_MOUNT)
+            mounts.append(mount)
+        owner.publish_registry(expected, candidate.generation_id, tuple(mounts))
+        return True
+
+    def publish_staged_registry(self) -> bool:
+        """Commit the staged extension surface at the same boundary as the slot swap."""
+        with self._registry_lock:
+            expected = self._staged_registry_base
+            if expected is None:
+                return False
+            if not self._publish_native_registry(expected, self._registry_generation):
+                raise RuntimeError("staged native registry lost its owner")
+            self._staged_registry_base = None
+            return True
+
     def mount_subtree(self, handle: "ModuleHandle", *, retire_replaced: bool = True) -> list[str]:
         subtree = handle.mounted_subtree
         if subtree is None:
@@ -529,19 +574,30 @@ class ExecutionRuntime(ExecutionRuntimePort):
         with self._registry_lock:
             if subtree.mounted:
                 return [descriptor.name for descriptor in subtree.descriptors]
+            if self._staged_registry_base is not None:
+                raise RuntimeError("cannot modify an uncommitted registry generation")
             current = self._registry_generation
             prepared = self._prepared_subtree(subtree)
-            mounted = dict(current.mounted_subtrees)
-            mounted[subtree.module_id] = prepared
-            candidate = compile_registry_generation(
-                generation_id=current.generation_id + 1,
-                mounted_subtrees=mounted,
-                dispatch_factory=current.dispatch_factory,
-            )
-            if retire_replaced:
-                previous = current.mounted_subtrees.get(subtree.module_id)
-                if previous is not None:
-                    previous.admission.live = False
+            try:
+                mounted = dict(current.mounted_subtrees)
+                mounted[subtree.module_id] = prepared
+                candidate = compile_registry_generation(
+                    generation_id=current.generation_id + 1,
+                    mounted_subtrees=mounted,
+                    dispatch_factory=current.dispatch_factory,
+                )
+                if retire_replaced:
+                    if not self._publish_native_registry(current.generation_id, candidate):
+                        previous = current.mounted_subtrees.get(subtree.module_id)
+                        if previous is not None:
+                            previous.admission.live = False
+                elif self.native_registry_owner is not None:
+                    # A prepared candidate is uncallable until ExecutionSlot
+                    # commits it. Do not revoke the existing owner by staging.
+                    self._staged_registry_base = current.generation_id
+            except BaseException as error:
+                self._discard_prepared_mount(prepared, error)
+                raise
             self._registry_generation = candidate
             subtree.bound_actions[:] = prepared.bound_actions
             subtree.admission = prepared.admission
@@ -564,6 +620,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
     def unmount_subtrees(self, handles) -> list[str]:
         """Withdraw a dependency closure atomically, revoking its admission."""
         with self._registry_lock:
+            if self._staged_registry_base is not None:
+                raise RuntimeError("cannot modify an uncommitted registry generation")
             current = self._registry_generation
             mounted = dict(current.mounted_subtrees)
             removed = []
@@ -586,21 +644,37 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 generation_id=current.generation_id + 1, mounted_subtrees=mounted,
                 dispatch_factory=current.dispatch_factory,
             )
+            native_committed = self._publish_native_registry(current.generation_id, candidate)
             for subtree, present in removed:
-                present.admission.live = False
+                if not native_committed:
+                    present.admission.live = False
                 subtree.mounted = False
             self._registry_generation = candidate
             return [name for subtree, _ in removed for name in subtree.search_record_ids]
 
-    def _prepared_subtree(self, subtree: MountedSubtreeHandle) -> MountedSubtreeHandle:
+    def _prepared_subtree(self, subtree: MountedSubtreeHandle, *, private: bool = False) -> MountedSubtreeHandle:
         prepared = MountedSubtreeHandle(module_id=subtree.module_id)
-        prepared.nodes.extend(subtree.nodes)
-        prepared.descriptors.extend(subtree.descriptors)
-        prepared.bound_actions.extend(replace(action, admission=prepared.admission) for action in subtree.bound_actions)
-        prepared.node_ids.extend(subtree.node_ids)
-        prepared.bound_action_keys.extend(subtree.bound_action_keys)
-        prepared.search_record_ids.extend(subtree.search_record_ids)
+        owner = self.native_registry_owner
+        if owner is not None:
+            prepared.admission = owner.prepare_mount(private=private)
+        try:
+            prepared.nodes.extend(subtree.nodes)
+            prepared.descriptors.extend(subtree.descriptors)
+            prepared.bound_actions.extend(replace(action, admission=prepared.admission) for action in subtree.bound_actions)
+            prepared.node_ids.extend(subtree.node_ids)
+            prepared.bound_action_keys.extend(subtree.bound_action_keys)
+            prepared.search_record_ids.extend(subtree.search_record_ids)
+        except BaseException as error:
+            self._discard_prepared_mount(prepared, error)
+            raise
         return prepared
+
+    @staticmethod
+    def _discard_prepared_mount(prepared: MountedSubtreeHandle, error: BaseException) -> None:
+        try:
+            prepared.admission.live = False
+        except Exception as cleanup:
+            error.add_note(f"Prepared mount cleanup failed: {cleanup}")
 
     def invoke_direct_tool(
         self,
@@ -611,7 +685,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         turn_id: str | None = None,
         generation: ToolRegistryGeneration | None = None,
     ) -> ToolInvocationResult:
-        captured = generation or self._registry_generation
+        captured = generation or self.registry_generation
         return self._invoke_tool_record_sync(
             captured,
             call,
@@ -630,7 +704,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         turn_id: str | None = None,
         generation: ToolRegistryGeneration | None = None,
     ) -> ToolInvocationResult:
-        captured = generation or self._registry_generation
+        captured = generation or self.registry_generation
         return self._invoke_tool_record_sync(
             captured,
             call,
@@ -649,7 +723,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         turn_id: str | None = None,
         generation: ToolRegistryGeneration | None = None,
     ) -> ToolInvocationResult:
-        captured = generation or self._registry_generation
+        captured = generation or self.registry_generation
         return await self._invoke_tool_record_async(
             captured,
             call,
@@ -668,7 +742,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         turn_id: str | None = None,
         generation: ToolRegistryGeneration | None = None,
     ) -> ToolInvocationResult:
-        captured = generation or self._registry_generation
+        captured = generation or self.registry_generation
         return await self._invoke_tool_record_async(
             captured,
             call,
@@ -683,7 +757,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         budget: ToolCallBudget | None = None, turn_id: str | None = None,
         generation: ToolRegistryGeneration | None = None,
     ) -> ToolInvocationResult:
-        captured = generation or self._registry_generation
+        captured = generation or self.registry_generation
         return self._invoke_tool_record_sync(
             captured, call, invocation_mode=None,
             allow_tools=allow_tools, budget=budget, turn_id=turn_id,
@@ -694,7 +768,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         budget: ToolCallBudget | None = None, turn_id: str | None = None,
         generation: ToolRegistryGeneration | None = None,
     ) -> ToolInvocationResult:
-        captured = generation or self._registry_generation
+        captured = generation or self.registry_generation
         return await self._invoke_tool_record_async(
             captured, call, invocation_mode=None,
             allow_tools=allow_tools, budget=budget, turn_id=turn_id,
@@ -761,11 +835,9 @@ class ExecutionRuntime(ExecutionRuntimePort):
         if isinstance(binding, RejectedResult):
             return binding
         try:
-            gate = self._invocation_gate(record.execution)
-            with gate:
-                unavailable = self._admit_record_binding(record, binding)
-                if unavailable is not None:
-                    return unavailable
+            with self._binding_gate_sync(record.execution, binding.admission) as admitted:
+                if not admitted:
+                    return self._withdrawn_record_binding(record)
                 raw = self._call_record_sync(
                     record, binding, call, validated, turn_id, budget, allow_tools
                 )
@@ -842,11 +914,9 @@ class ExecutionRuntime(ExecutionRuntimePort):
         if isinstance(binding, RejectedResult):
             return binding
         try:
-            gate = self._invocation_gate(record.execution, asynchronous=True)
-            async with gate:
-                unavailable = self._admit_record_binding(record, binding)
-                if unavailable is not None:
-                    return unavailable
+            async with self._binding_gate_async(record.execution, binding.admission) as admitted:
+                if not admitted:
+                    return self._withdrawn_record_binding(record)
                 raw = await self._call_record_async(
                     record, binding, call, validated, turn_id, budget, allow_tools
                 )
@@ -862,13 +932,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
         except Exception as exc:
             return self._handler_exception_result(record, exc)
 
-    def _admit_record_binding(self, record, binding) -> RejectedResult | None:
-        # The read lease plus this live-authority check is admission. Withdrawal
-        # revokes the same token under this lock; admitted calls retain their
-        # lease through worker completion, even after their entry is withdrawn.
-        with self._registry_lock:
-            if binding.admission.live:
-                return None
+    @staticmethod
+    def _withdrawn_record_binding(record: CompiledToolRecord) -> RejectedResult:
         return rejection(
             "unknown_tool",
             f"tool entry was withdrawn before admission: {record.alias}",
@@ -1559,7 +1624,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         """
         result = self._normalize_invocation_result(record, call, raw, budget=budget, turn_id=turn_id)
         return self._finalize_invocation_result(
-            self._registry_generation, call, result, budget=budget, turn_id=turn_id
+            self.registry_generation, call, result, budget=budget, turn_id=turn_id
         )
 
     def _finalize_invocation_result(
@@ -2178,7 +2243,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         budget: ToolCallBudget | None = None,
         turn_id: str | None = None,
     ) -> ToolExecutionResult:
-        captured = self._registry_generation
+        captured = self.registry_generation
         invocation = self.invoke_model_tool(
             call,
             allow_tools=allow_tools,
@@ -2212,7 +2277,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         budget: ToolCallBudget | None = None,
         turn_id: str | None = None,
     ) -> ToolExecutionResult:
-        captured = self._registry_generation
+        captured = self.registry_generation
         invocation = await self.invoke_model_tool_async(
             call,
             allow_tools=allow_tools,
@@ -2253,28 +2318,59 @@ class ExecutionRuntime(ExecutionRuntimePort):
             return self.lifecycle_gate.write_async() if asynchronous else self.lifecycle_gate.write()
         return self.lifecycle_gate.read_async() if asynchronous else self.lifecycle_gate.read()
 
+    @staticmethod
+    def _native_binding_mode(semantics) -> GateMode | None:
+        if semantics.lifecycle_access is LifecycleAccess.OWNER_MANAGED:
+            return None
+        return GateMode.EXCLUSIVE if semantics.lifecycle_access is LifecycleAccess.EXCLUSIVE else GateMode.SHARED
+
+    @contextlib.contextmanager
+    def _binding_gate_sync(self, semantics, admission: BindingAdmissionPort):
+        owner = self.native_registry_owner
+        if owner is not None:
+            if not isinstance(admission, NativeMountAdmission):
+                raise NativeGateError("binding admission type", GateCode.WRONG_MOUNT)
+            with owner.binding_sync(self._native_binding_mode(semantics), admission) as admitted:
+                yield admitted
+            return
+        with self._invocation_gate(semantics):
+            with self._registry_lock:
+                admitted = admission.live
+            yield admitted
+
+    @contextlib.asynccontextmanager
+    async def _binding_gate_async(self, semantics, admission: BindingAdmissionPort):
+        owner = self.native_registry_owner
+        if owner is not None:
+            if not isinstance(admission, NativeMountAdmission):
+                raise NativeGateError("binding admission type", GateCode.WRONG_MOUNT)
+            async with owner.binding_async(self._native_binding_mode(semantics), admission) as admitted:
+                yield admitted
+            return
+        async with self._invocation_gate(semantics, asynchronous=True):
+            with self._registry_lock:
+                admitted = admission.live
+            yield admitted
+
     def _registered_invocation(self, call: CapabilityCall) -> tuple[CapabilityCall, BoundCapabilityAction | CapabilityResult]:
         with self._registry_lock:
-            generation = self._registry_generation
+            generation = self.registry_generation
             canonical = generation.capability_index.canonical_path_for(call.name)
             captured = CapabilityCall(name=canonical, args=dict(call.args), meta=dict(call.meta))
             return captured, self._resolve_binding(captured, generation=generation)
 
-    def _registered_admission_error(self, call: CapabilityCall, bound: BoundCapabilityAction) -> CapabilityResult | None:
-        with self._registry_lock:
-            if not bound.admission.live:
-                return CapabilityResult(status=RuntimeStatus.ERROR, text=f"unknown capability: {call.name}",
-                                        llm_text=f"unknown capability: {call.name}")
-        return None
+    @staticmethod
+    def _registered_admission_error(call: CapabilityCall) -> CapabilityResult:
+        return CapabilityResult(status=RuntimeStatus.ERROR, text=f"unknown capability: {call.name}",
+                                llm_text=f"unknown capability: {call.name}")
 
     def call_registered(self, call: CapabilityCall) -> CapabilityResult:
         call, bound = self._registered_invocation(call)
         if isinstance(bound, CapabilityResult):
             return bound
-        with self._invocation_gate(bound.descriptor.execution):
-            error = self._registered_admission_error(call, bound)
-            if error is not None:
-                return error
+        with self._binding_gate_sync(bound.descriptor.execution, bound.admission) as admitted:
+            if not admitted:
+                return self._registered_admission_error(call)
             result = bound.callable(call)
             if inspect.isawaitable(result):
                 raise RuntimeError(f"capability requires async execution: {call.name}")
@@ -2284,10 +2380,9 @@ class ExecutionRuntime(ExecutionRuntimePort):
         call, bound = self._registered_invocation(call)
         if isinstance(bound, CapabilityResult):
             return bound
-        async with self._invocation_gate(bound.descriptor.execution, asynchronous=True):
-            error = self._registered_admission_error(call, bound)
-            if error is not None:
-                return error
+        async with self._binding_gate_async(bound.descriptor.execution, bound.admission) as admitted:
+            if not admitted:
+                return self._registered_admission_error(call)
             if bound.async_callable is not None:
                 result = bound.async_callable(call)
                 return await result if inspect.isawaitable(result) else result
@@ -2300,7 +2395,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         *,
         generation: ToolRegistryGeneration | None = None,
     ) -> BoundCapabilityAction | CapabilityResult:
-        captured = generation or self._registry_generation
+        captured = generation or self.registry_generation
         singleton = captured.canonical_bindings.get(call.name, SINGLETON_TARGET)
         if singleton is not None:
             return singleton

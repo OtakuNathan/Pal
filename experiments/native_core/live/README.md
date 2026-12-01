@@ -55,6 +55,10 @@ The declared capability is `EXECUTION_ROUTES_ENABLED=1`.
 host-lifetime FF/libuv lifecycle gate and requires
 `EXECUTION_GATE_ENABLED=1`. It uses typed Portal ticket receipts, a
 native owner lane and no Python acquisition pool worker.
+`PAL_NATIVE_EXECUTION_REGISTRY_PILOT=1` also selects native revision
+publication and binding withdrawal on that same lane, requiring
+`EXECUTION_REGISTRY_ENABLED=1`. It checks a mount at the guarded
+ticket grant rather than issuing a second liveness command.
 See [Execution routing and lifecycle](../execution/README.md).
 
 Install the resulting platform-specific wheel into an isolated interpreter for

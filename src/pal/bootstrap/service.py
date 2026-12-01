@@ -126,7 +126,8 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    native_gate_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_GATE_PILOT") == "1"
+    native_registry_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_REGISTRY_PILOT") == "1"
+    native_gate_requested = native_core and (native_registry_requested or os.environ.get("PAL_NATIVE_EXECUTION_GATE_PILOT") == "1")
     native_execution_requested = native_core and (native_gate_requested or os.environ.get("PAL_NATIVE_EXECUTION_PILOT") == "1")
     dispatch_factory = None
     if native_execution_requested:
@@ -137,7 +138,7 @@ def compose_runtime(
         from pal.core.native_backend import load_native_extension
         from pal.foundation.native_lifecycle_gate import native_lifecycle_gate
         execution_runtime = build_execution_runtime(
-            dispatch_factory=dispatch_factory, lifecycle_gate=native_lifecycle_gate(load_native_extension()),
+            dispatch_factory=dispatch_factory, lifecycle_gate=native_lifecycle_gate(load_native_extension(), registry=native_registry_requested),
         )
     else:
         execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory)

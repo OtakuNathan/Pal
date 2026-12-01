@@ -22,8 +22,8 @@ than silently falling back to its old route dictionaries.
 Enable `PAL_NATIVE_EXECUTION_PILOT=1` on a native resident. The
 `EXECUTION_ROUTES_ENABLED=1` capability is part of the ordinary compiled
 native extension, independent of HTTP and IR feature selection. Bootstrap
-refuses an absent feature explicitly. Registry construction and its
-atomic Python pointer publication are unchanged; the selected route
+refuses an absent feature explicitly. On the route-only selection, registry construction and
+Python pointer publication are unchanged; the selected route
 factory is carried through mount/unmount, implementation adoption, and
 in-process Bunshin private/scoped generation compilation. Old generation
 snapshots retain their immutable route data but cannot revive revoked
@@ -74,15 +74,66 @@ The bounded model does not prove FF delivery, arbitrary payload guards,
 OS receipt delivery, or actual worker completion: those require native
 and compatibility behavior tests.
 
-The remaining Execution effects deliberately stay with their current
-owners: Python registry pointer publication and binding revocation,
-author-owned Pydantic/custom and MCP schema validation, handlers,
-output normalization, sidecar Portal RPC and Python worker completion.
-The native gate fences those effects, not a second registry or permission
-authority. Registry publication and revocation should migrate together,
-rather than introducing a separate synchronous crossing for every
-binding liveness read. Discovery maps remain immutable descriptive
-generation projections. No sidecar or sandbox policy changes.
+## Atomic native registry publication
+
+`PAL_NATIVE_EXECUTION_REGISTRY_PILOT=1` selects the route index, lifecycle
+gate and registry authority together, requiring
+`EXECUTION_REGISTRY_ENABLED=1`. Route-only and gate-only selection remain
+independent compatibility paths. There is no fallback on an absent
+native capability.
+
+The same FF lane owns the monotonic committed revision, issued mount
+identities, and complete current membership. A fresh mount begins
+Prepared and is not callable. The Python compiler still builds an
+immutable `ToolRegistryGeneration` with the native route index and
+callback/descriptor payloads. The owner validates the expected revision,
+candidate successor and complete unique mount identities before
+preparing a replacement relation. Publication activates its prepared
+mounts and retires removed identities in a single owner command; failure
+does not change revision, membership or old admission. Explicit withdrawal
+of a failed owner can keep its metadata until rebuild but never revive
+it by retaining it. Retired identities are never reused and do not need
+a growing historical tombstone map.
+
+The compatibility layer retains the immutable Python generation payload,
+not a second liveness bit or revision CAS. It captures and publishes
+that payload under the existing registry lock (needed while the Portal
+receipt crosses without the GIL). The native owner never touches Python
+objects or acquires this lock. Extension staging is uncallable until
+committed; a concurrent publication makes its base stale. Activation
+rollback compiles fresh mount identities against the currently committed
+generation, retaining unrelated intervening publications. Adoption
+keeps the host owner. A stale module handle cannot retire its replacement.
+The optional private generation path activates a distinct Private token
+without changing the host revision and retains borrowed mount identities;
+private tokens cannot become published mounts. Independently constructed
+scoped runtimes retain their own backend selection.
+
+The normal guarded tool submits its mount identity along with the
+lifecycle ticket. Grant-time admission checks that identity in the
+same FF operation: there is no second per-tool `live` probe or native
+round trip on this path. A queued withdrawn mount gets a typed refusal
+and never acquires occupancy. A grant before withdrawal retains its
+lease until its actual worker exits. Same-task nested or owner-managed
+calls check their exact mount on the same lane without requesting a
+second lease. A terminal refusal retires the ticket, including when
+cancellation and withdrawal coincide. Foreign owners, stale revisions,
+invalid manifests and withdrawn mounts remain distinct failures.
+
+`mount_phase.inc` is the Jacquard lifecycle for Prepared, Published,
+Private and terminal Revoked. The emitted TLA+ relation and two
+business safety models check irreversible withdrawal, valid membership,
+atomic retirement, revision CAS and grant-time liveness. The registry
+model bounds two issued identities and two committed revisions; actual
+FF, Portal, compiler payloads and worker completion are separate
+runtime obligations. The repeatable verifier runs TLC and four
+intentional counterexample cases.
+
+Remaining Execution ownership: the native route/registry/gate relation
+does not yet own the Python callback payload, search/schema compilation,
+author-owned Pydantic/custom and MCP validation, handlers, output
+normalization or joined worker completion. Sidecar Portal RPC,
+permissions and sandbox policy are unchanged.
 
 ## Verify
 
@@ -94,11 +145,15 @@ ctest --test-dir <ff-libuv-native-build> -R '^native_execution_gate_test$'
 python experiments/native_core/spec/check_execution_gate.py \
   --jacquard <pinned-jacquard-checkout> --jar <approved-tla2tools.jar> \
   --output <private-verification-directory>
+python experiments/native_core/spec/check_execution_registry.py \
+  --jacquard <pinned-jacquard-checkout> --jar <approved-tla2tools.jar> \
+  --output <private-verification-directory>
 build/native-model/native_execution_dispatch_driver --benchmark
 
 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
-  tests/test_native_execution_dispatch.py tests/test_native_execution_gate.py tests/test_native_runtime_http.py
-PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
+  tests/test_native_execution_dispatch.py tests/test_native_execution_gate.py \
+  tests/test_native_execution_registry.py tests/test_native_runtime_http.py
+PAL_TEST_NATIVE_REGISTRY=1 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
   -p tests.native_execution_gate_plugin tests/test_capability_alias_routing.py \
   tests/test_immutable_tool_facade.py tests/test_execution_extension_admission.py
 ```
@@ -107,7 +162,9 @@ The independent drivers compile with exceptions disabled and optimizer
 and UBSan checks. They cover manifest rejection, exact model/direct
 routing, immutable old generations and simultaneous read-only lookups,
 writer preference, exact ticket release, lost-receipt reclamation,
-queued abandonment, bounded admission and concurrent producers.
+queued abandonment, bounded admission and concurrent producers, stale
+publication, atomic mount replacement, private mount exclusion and exact
+grant/refusal after withdrawal.
 The actual implementation still depends on normal STL/Portal/CPython
 allocation behavior; OOM and whole-extension exception-disabled builds
 are separate obligations. The benchmark measures only native selection

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import weakref
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -25,6 +27,14 @@ class GateCode(IntEnum):
     WRONG_PHASE = 6
     IO_ERROR = 7
     BUSY = 8
+    WITHDRAWN = 9
+    CONFLICT = 10
+    WRONG_MOUNT = 11
+
+
+_TERMINAL_GRANT_REFUSALS = frozenset({
+    GateCode.INVALID, GateCode.CLOSED, GateCode.WITHDRAWN, GateCode.WRONG_MOUNT,
+})
 
 
 class NativeGateError(RuntimeError):
@@ -50,10 +60,18 @@ class NativeGateBinding(Protocol):
     def abandon(self, ticket: int) -> int: ...
     def snapshot(self) -> tuple[int, int, bool, int, int, int]: ...
     def close(self) -> int: ...
+    def prepare_mount(self) -> tuple[int, int]: ...
+    def publish_registry(self, update: tuple[int, int, tuple[int, ...]]) -> tuple[int, int]: ...
+    def registry_snapshot(self) -> tuple[int, int]: ...
+    def admit_mount(self, mount: int) -> int: ...
+    def activate_private(self, mount: int) -> int: ...
+    def revoke_mount(self, mount: int) -> int: ...
+    def submit_bound(self, mode: int, fd: int, mount: int) -> tuple[int, int]: ...
 
 
 class NativeGateModule(Protocol):
     EXECUTION_GATE_ENABLED: int
+    EXECUTION_REGISTRY_ENABLED: int
     ExecutionGate: Callable[[int], NativeGateBinding]
 
 
@@ -67,6 +85,35 @@ def _check(operation: str, value: int, *accepted: GateCode) -> GateCode:
     return code
 
 
+class NativeMountAdmission:
+    """Opaque mount identity. No mutable Python liveness bit."""
+
+    __slots__ = ("_owner", "_number", "__weakref__")
+
+    def __init__(self, owner: NativeLifecycleGate, number: int) -> None:
+        self._owner = owner
+        self._number = number
+
+    @property
+    def live(self) -> bool:
+        return self._owner.mount_live(self)
+
+    @live.setter
+    def live(self, value: bool) -> None:
+        if value:
+            raise RuntimeError("a native mount cannot be revived by assignment")
+        self._owner.revoke_mount(self)
+
+
+def _retire_private(owner: NativeLifecycleGate, number: int) -> None:
+    # There is no published generation retaining a private mount. An old
+    # private snapshot keeps its token (and thus its owner) alive until GC.
+    try:
+        _check("retire private mount", owner._native.revoke_mount(number), GateCode.CLOSED)
+    except Exception:
+        logging.getLogger(__name__).exception("native private mount cleanup failed")
+
+
 class NativeLifecycleGate:
     """One native lane for the host fence, not a Python condition or pool waiter.
 
@@ -75,11 +122,16 @@ class NativeLifecycleGate:
     semantics; a cancelled waiting task never enters its handler body.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeGateBinding], capacity: int = 1024) -> None:
+    def __init__(self, constructor: Callable[[int], NativeGateBinding], capacity: int = 1024, *, registry_enabled: bool = False) -> None:
         self._native = constructor(capacity)
+        self._registry_enabled = registry_enabled
         _check("initialize", self._native.status())
         self._async_reader: ContextVar[asyncio.Task | None] = ContextVar("native_lifecycle_reader", default=None)
         self._async_writer: ContextVar[asyncio.Task | None] = ContextVar("native_lifecycle_writer", default=None)
+
+    @property
+    def registry_enabled(self) -> bool:
+        return self._registry_enabled
 
     def snapshot(self) -> GateSnapshot:
         code, readers, writer, waiting_readers, waiting_writers, lost = self._native.snapshot()
@@ -89,10 +141,57 @@ class NativeLifecycleGate:
     def close(self) -> None:
         _check("close", self._native.close(), GateCode.CLOSED)
 
-    def _submit(self, mode: GateMode) -> tuple[int, socket.socket]:
+    def _mount_number(self, mount: NativeMountAdmission) -> int:
+        if not self.registry_enabled or mount._owner is not self:
+            raise NativeGateError("mount owner", GateCode.WRONG_MOUNT)
+        return mount._number
+
+    def prepare_mount(self, *, private: bool = False) -> NativeMountAdmission:
+        if not self.registry_enabled:
+            raise NativeGateError("prepare mount", GateCode.UNAVAILABLE)
+        code, number = self._native.prepare_mount()
+        _check("prepare mount", code)
+        if number <= 0:
+            raise RuntimeError("native registry returned an invalid mount identity")
+        token = NativeMountAdmission(self, number)
+        if private:
+            try:
+                _check("activate private mount", self._native.activate_private(number))
+            except BaseException as error:
+                try:
+                    self.revoke_mount(token)
+                except Exception as cleanup:
+                    error.add_note(f"Private mount cleanup failed: {cleanup}")
+                raise
+            finalizer = weakref.finalize(token, _retire_private, self, number)
+            finalizer.atexit = False
+        return token
+
+    def publish_registry(self, expected: int, candidate: int, mounts: tuple[NativeMountAdmission, ...]) -> None:
+        ids = tuple(self._mount_number(mount) for mount in mounts)
+        code, generation = self._native.publish_registry((expected, candidate, ids))
+        _check("publish registry", code)
+        if generation != candidate:
+            raise RuntimeError("native registry publication receipt mismatch")
+
+    def registry_revision(self) -> int:
+        code, generation = self._native.registry_snapshot()
+        _check("registry revision", code)
+        return generation
+
+    def mount_live(self, mount: NativeMountAdmission) -> bool:
+        code = _check("admit mount", self._native.admit_mount(self._mount_number(mount)),
+                      GateCode.WITHDRAWN, GateCode.CLOSED)
+        return code is GateCode.OK
+
+    def revoke_mount(self, mount: NativeMountAdmission) -> None:
+        _check("revoke mount", self._native.revoke_mount(self._mount_number(mount)), GateCode.CLOSED)
+
+    def _submit(self, mode: GateMode, mount: NativeMountAdmission | None = None) -> tuple[int, socket.socket]:
         reader, writer = socket.socketpair()
         try:
-            code, ticket = self._native.submit(int(mode), writer.fileno())
+            code, ticket = (self._native.submit(int(mode), writer.fileno()) if mount is None else
+                            self._native.submit_bound(int(mode), writer.fileno(), self._mount_number(mount)))
             _check("submit", code)
             if ticket <= 0:
                 raise RuntimeError("native lifecycle gate returned an invalid ticket")
@@ -109,6 +208,13 @@ class NativeLifecycleGate:
             raise NativeGateError("grant receipt", GateCode.IO_ERROR)
         _check("grant", data[0])
 
+    @staticmethod
+    def _terminal_refusal(data: bytes) -> bool:
+        # A typed refusal is emitted only after the owner has retired
+        # the ticket. Do not send an abandon command after this receipt:
+        # a quiescent host could already have closed its ingress.
+        return len(data) == 1 and data[0] in _TERMINAL_GRANT_REFUSALS
+
     def _release(self, ticket: int) -> None:
         _check("release", self._native.release(ticket))
 
@@ -117,11 +223,13 @@ class NativeLifecycleGate:
         # receipt. WRONG_TICKET is terminal for this exact identity.
         _check("abandon", self._native.abandon(ticket), GateCode.WRONG_TICKET)
 
-    def _acquire(self, mode: GateMode) -> int:
-        ticket, reader = self._submit(mode)
+    def _acquire(self, mode: GateMode, mount: NativeMountAdmission | None = None) -> int:
+        ticket, reader = self._submit(mode, mount)
         kept = False
         try:
-            self._accept(reader.recv(1))
+            data = reader.recv(1)
+            kept = self._terminal_refusal(data)
+            self._accept(data)
             kept = True
             return ticket
         finally:
@@ -154,8 +262,8 @@ class NativeLifecycleGate:
                 continue
         return acquisition.result()
 
-    async def _acquire_async(self, mode: GateMode) -> int:
-        ticket, reader = self._submit(mode)
+    async def _acquire_async(self, mode: GateMode, mount: NativeMountAdmission | None = None) -> int:
+        ticket, reader = self._submit(mode, mount)
         kept_or_released = False
         try:
             reader.setblocking(False)
@@ -164,12 +272,15 @@ class NativeLifecycleGate:
                 data = await asyncio.shield(acquisition)
             except asyncio.CancelledError as cancelled:
                 try:
-                    self._accept(await self._drain(acquisition))
+                    data = await self._drain(acquisition)
+                    kept_or_released = self._terminal_refusal(data)
+                    self._accept(data)
                     self._release(ticket)
                     kept_or_released = True
                 except BaseException as failure:
                     raise cancelled from failure
                 raise
+            kept_or_released = self._terminal_refusal(data)
             self._accept(data)
             kept_or_released = True
             return ticket
@@ -209,7 +320,51 @@ class NativeLifecycleGate:
             self._release(ticket)
 
 
-def native_lifecycle_gate(module: object, *, capacity: int = 1024) -> NativeLifecycleGate:
+    @contextmanager
+    def binding_sync(self, mode: GateMode | None, mount: NativeMountAdmission):
+        if mode is None:
+            yield self.mount_live(mount)
+            return
+        try:
+            ticket = self._acquire(mode, mount)
+        except NativeGateError as exc:
+            if exc.code is not GateCode.WITHDRAWN:
+                raise
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            self._release(ticket)
+
+    @asynccontextmanager
+    async def binding_async(self, mode: GateMode | None, mount: NativeMountAdmission):
+        task = asyncio.current_task()
+        if mode is GateMode.EXCLUSIVE and self._async_reader.get() is task:
+            raise RuntimeError("A shared lifecycle call cannot acquire exclusive access")
+        if (mode is None or self._async_writer.get() is task or
+                (mode is GateMode.SHARED and self._async_reader.get() is task)):
+            # Reentry already holds a ticket. Its new binding must still
+            # be checked, but taking another read could deadlock a writer.
+            yield self.mount_live(mount)
+            return
+        try:
+            ticket = await self._acquire_async(mode, mount)
+        except NativeGateError as exc:
+            if exc.code is not GateCode.WITHDRAWN:
+                raise
+            yield False
+            return
+        owner = self._async_reader if mode is GateMode.SHARED else self._async_writer
+        token = owner.set(task)
+        try:
+            yield True
+        finally:
+            owner.reset(token)
+            self._release(ticket)
+
+
+def native_lifecycle_gate(module: object, *, capacity: int = 1024, registry: bool = False) -> NativeLifecycleGate:
     binding = cast(NativeGateModule, module)
     try:
         enabled = binding.EXECUTION_GATE_ENABLED
@@ -218,4 +373,11 @@ def native_lifecycle_gate(module: object, *, capacity: int = 1024) -> NativeLife
         raise RuntimeError("native lifecycle pilot requires a gate-enabled native extension") from exc
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native lifecycle pilot requires a gate-enabled native extension")
-    return NativeLifecycleGate(constructor, capacity)
+    if registry:
+        try:
+            registry_enabled = binding.EXECUTION_REGISTRY_ENABLED
+        except AttributeError as exc:
+            raise RuntimeError("native registry pilot requires a registry-enabled native extension") from exc
+        if registry_enabled != 1:
+            raise RuntimeError("native registry pilot requires a registry-enabled native extension")
+    return NativeLifecycleGate(constructor, capacity, registry_enabled=registry)

@@ -1476,3 +1476,69 @@ figures are not representative of tool execution latency or saturated
 admission, resident PSS, CPU use or I-cache footprint. The main purpose
 of this slice is ownership and lifecycle safety, with nonblocking
 admission under contention.
+
+### Native Execution registry publication and guarded mount admission
+
+The new opt-in PAL_NATIVE_EXECUTION_REGISTRY_PILOT selects the existing
+native route/gate ports plus generation revision and mount authority on
+the *same* FF owner lane (EXECUTION_REGISTRY_ENABLED=1). There is no
+second worker or per-binding Python live flag. The native owner issues
+non-recycled mount numbers; a complete candidate membership is validated
+against the expected revision and successor before an atomic swap of
+the relation. Prepared mounts are uncallable; private mounts cannot
+enter the published set. A revoked current member may remain as
+descriptive metadata but is never reactivated. Removed and discarded
+identities are reclaimed rather than stored forever. Python retains the
+immutable callback/schema payload and its existing capture/publication
+lock; the native transaction is the logical authority, not a second
+mutable Python registry. This does not transfer the callback/schema
+objects or the compiler itself to C++.
+
+The ordinary guarded invocation now submits its mount together with
+its existing gate ticket. The owner checks the mount when granting
+the lease, so queued withdrawal refuses without a handler admission
+or another liveness round trip. Already granted leases drain normally;
+a terminal refusal needs no abandon command. Nested/owner-managed
+calls require an exact mount check but do not acquire a second lease.
+Extension staging is prepared only; stale-base publication is refused.
+Failed-activation restoration uses fresh tokens and the current
+generation, including unrelated intervening mounts. A private snapshot
+on a selected native runtime can borrow current tokens without publishing
+a new revision. Independently created scoped runtimes keep their
+own backend selection. Sidecar RPC and policy are unchanged.
+
+Jacquard emission matched ExecutionMountPhase. Actual TLC passed the
+phase topology (6 generated / 4 distinct), the single-token safety
+model (6 / 6), and the atomic registry model (1319 / 297). The last
+model bounds two issued tokens and two committed revisions. It composes
+two instances of the generated relation and checks revision CAS,
+membership coherence, atomic withdrawal, no revival and grant-time
+liveness. The four mutants (revival, stale CAS, omitted withdrawal,
+stale grant) produced the expected counterexamples. The four earlier
+gate/ticket TLC models and their four mutant checks also passed.
+This is not a proof of arbitrary runtime guards, transport delivery,
+Python payload identity or worker completion.
+
+The -fno-exceptions native gate/registry driver passed Release and
+optimized UBSan. Registry-selected existing and new conformance cases:
+444 passed; gate-only selection: 444 passed; portable selection:
+423 passed, 21 native-only skips. Real private native runtime and
+Portal tests: 61 passed; minimal extension without HTTP/IR: 34 passed.
+The rebuilt, relocated full HTTP/IR-enabled wheel (RUNPATH $ORIGIN)
+passed 44 direct gate, registry, route and loopback/bootstrap tests.
+Contract mypy passed 89 files, architecture checks 21, and root formal
+inventory passed. The full project test batches and full project TLC
+suite were not run. Normal STL/Portal/CPython allocation failure and
+whole-extension exception-disabled builds remain explicit debt.
+
+Matched local no-op direct tool invocation, both modes using the
+same Release native extension and native dispatch: 300 warmup calls,
+five trials of 3,000 calls in separate processes on the 7640HS. Median
+wall time per invocation: gate-only sync 41.14 us, registry sync
+38.23 us; gate-only async 90.57 us, registry async 85.96 us. The
+fixture includes Python validation and the existing worker join,
+but no real tool I/O. These are small local improvements, not a
+claim for production throughput or PSS. For the two successive full
+wheel extensions, .text was 864,232 and 907,496 bytes respectively
+(+43,264 bytes, about 5%); I-cache events were not measured.
+No running host was restarted or installed configuration modified.

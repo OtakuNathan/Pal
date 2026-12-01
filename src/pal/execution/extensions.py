@@ -74,6 +74,10 @@ class ExecutionSlot:
                 with previous._registry_lock:
                     # Restore with fresh tokens; a captured failed candidate
                     # or retired original entry must never become live again.
+                    # Native publication revision is monotonic across implementation
+                    # swaps, and unrelated published mounts must survive rollback.
+                    if self._current is candidate:
+                        previous.adopt_host_state(candidate)
                     subtree = saved[2]
                     restored = replace(handle, introspection_provider=saved[0], runtime_state_port=saved[1],
                                        mounted_subtree=(replace(subtree, bound_actions=list(subtree.bound_actions),
@@ -140,7 +144,12 @@ class ExecutionSlot:
     def _publish(self, context, handle, runtime, staged, published):
         # The shared registry lock makes withdrawal and the implementation
         # switch one admission boundary; admitted calls retain their own lease.
-        self._retire(handle.mounted_subtree)
+        native_committed = runtime.publish_staged_registry()
+        if native_committed:
+            if handle.mounted_subtree is not None:
+                handle.mounted_subtree.mounted = False
+        else:
+            self._retire(handle.mounted_subtree)
         self._current = runtime
         handle.introspection_provider = staged.introspection_provider
         handle.runtime_state_port = staged.runtime_state_port

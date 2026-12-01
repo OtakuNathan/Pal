@@ -24,7 +24,7 @@ from pal.execution.tool_facade import (
     compile_tool_description,
     model_validation_schema,
 )
-from pal.shared.capability_forest import BindingAdmission, BoundCapabilityAction, MountedSubtreeHandle, SINGLETON_TARGET
+from pal.shared.capability_forest import BindingAdmissionPort, BoundCapabilityAction, MountedSubtreeHandle, SINGLETON_TARGET
 
 
 class FrozenDict(dict):
@@ -127,7 +127,7 @@ class FrozenMountedSubtree:
     node_ids: tuple[str, ...]
     bound_action_keys: tuple[tuple[str, str], ...]
     search_record_ids: tuple[str, ...]
-    admission: BindingAdmission
+    admission: BindingAdmissionPort
     mounted: bool = True
 
 

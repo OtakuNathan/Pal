@@ -38,10 +38,10 @@ struct ReceiptSocket {
     return static_cast<GateCode>(byte);
   }
 };
-ReceiptSocket request(GateLane& lane, GateMode mode) {
+ReceiptSocket request(GateLane& lane, GateMode mode, MountNumber mount = {}) {
   int pair[2];
   check(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
-  auto offered = lane.submit(mode, pair[1]);
+  auto offered = lane.submit(mode, pair[1], mount);
   ::close(pair[1]);
   check(offered.code == GateCode::ok && offered.ticket.value > 0);
   ReceiptSocket result;
@@ -106,5 +106,39 @@ int main() {
   ::close(pair[1]);
   check(tiny.release(only.ticket) == GateCode::ok);
   check(tiny.close() == GateCode::ok);
+  GateLane registry(8);
+  check(registry.registry_snapshot().generation == 0);
+  auto old = registry.prepare_mount(), kept = registry.prepare_mount(), fresh = registry.prepare_mount(), private_mount = registry.prepare_mount();
+  check(old.code == GateCode::ok && kept.code == GateCode::ok && fresh.code == GateCode::ok && private_mount.code == GateCode::ok);
+  check(registry.admit_mount(old.mount) == GateCode::withdrawn);
+  check(registry.publish({0, 1, {old.mount, kept.mount}}).code == GateCode::ok);
+  check(registry.admit_mount(old.mount) == GateCode::ok && registry.admit_mount(kept.mount) == GateCode::ok);
+  check(registry.activate_private(private_mount.mount) == GateCode::ok);
+  check(registry.publish({1, 2, {private_mount.mount}}).code == GateCode::wrong_phase);
+  check(registry.publish({0, 1, {fresh.mount}}).code == GateCode::conflict);
+  check(registry.publish({1, 2, {fresh.mount, fresh.mount}}).code == GateCode::invalid);
+  check(registry.registry_snapshot().generation == 1 && registry.admit_mount(old.mount) == GateCode::ok);
+  // A grant already issued before revocation remains a lease owned by
+  // that worker. A queued call to the same incarnation must be refused.
+  auto admitted = request(registry, GateMode::shared, old.mount);
+  check(admitted.receive() == GateCode::ok);
+  auto fence = request(registry, GateMode::exclusive);
+  auto stale = request(registry, GateMode::shared, old.mount);
+  check(registry.snapshot().waiting_readers == 1 && registry.snapshot().waiting_writers == 1);
+  check(registry.publish({1, 2, {kept.mount, fresh.mount}}).code == GateCode::ok);
+  check(registry.admit_mount(old.mount) == GateCode::withdrawn && registry.admit_mount(fresh.mount) == GateCode::ok);
+  check(registry.admit_mount(kept.mount) == GateCode::ok && registry.admit_mount(private_mount.mount) == GateCode::ok);
+  check(registry.publish({2, 3, {old.mount}}).code == GateCode::wrong_mount);
+  check(registry.snapshot().readers == 1 && registry.release(admitted.ticket) == GateCode::ok);
+  check(fence.receive() == GateCode::ok);
+  check(registry.release(fence.ticket) == GateCode::ok);
+  check(stale.receive() == GateCode::withdrawn && registry.release(stale.ticket) == GateCode::wrong_ticket);
+  check(registry.revoke_mount(kept.mount) == GateCode::ok);
+  check(registry.publish({2, 3, {kept.mount}}).code == GateCode::ok);
+  check(registry.admit_mount(kept.mount) == GateCode::withdrawn && registry.admit_mount(fresh.mount) == GateCode::withdrawn);
+  check(registry.revoke_mount(private_mount.mount) == GateCode::ok);
+  check(registry.activate_private(private_mount.mount) == GateCode::wrong_mount);
+  check(registry.snapshot().readers == 0 && registry.close() == GateCode::ok);
+
   std::cout << "FF native lifecycle: writer preference, exact receipts, lost receiver and close passed\n";
 }

@@ -185,6 +185,29 @@ def test_activation_rollback_uses_fresh_original_admission(execution, asynchrono
     assert extension.closed == [extension.candidate]
 
 
+def test_activation_failure_preserves_unrelated_intervening_publication(execution):
+    state = execution
+    extension = ProbeExtension()
+
+    def fail_activation():
+        mount_test_capability(
+            state.slot, alias="during_activation", canonical_path="op_activation_probe",
+            module_id="other_activation", InputModel=EmptyToolInput, OutputModel=ProbeOutput,
+            handler=lambda _: {"owner": "during"}, execution=DIRECT_NONE,
+        )
+        raise RuntimeError("activation failed after unrelated publication")
+
+    extension.activate_callback = fail_activation
+    with pytest.raises(RuntimeError, match="activation failed after"):
+        state.slot.install(extension, state.context, state.owner)
+    assert state.slot.implementation is state.original
+    assert_owner(invoke(state.slot), "original")
+    assert_owner(invoke(state.slot, alias="during_activation"), "during")
+    native = state.slot.native_registry_owner
+    if native is not None:
+        assert native.registry_revision() == state.slot.registry_generation.generation_id
+
+
 @pytest.mark.parametrize("fail_cleanup", [False, True])
 def test_uninstall_restores_before_extension_cleanup(execution, fail_cleanup):
     state = execution

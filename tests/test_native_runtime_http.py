@@ -17,12 +17,13 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
 
 
-@pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot", [
-    ("legacy", False, False), ("cut", False, False), ("payload", False, False),
-    ("legacy", True, False), ("payload", True, False),
-    ("legacy", True, True), ("payload", True, True),
+@pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot,registry_pilot", [
+    ("legacy", False, False, False), ("cut", False, False, False), ("payload", False, False, False),
+    ("legacy", True, False, False), ("payload", True, False, False),
+    ("legacy", True, True, False), ("payload", True, True, False),
+    ("legacy", True, True, True), ("payload", True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -38,7 +39,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     monkeypatch.setenv("PAL_NATIVE_EXECUTION_PILOT", "1" if execution_pilot and not gate_pilot else "0")
     if gate_pilot and not getattr(native_module, "EXECUTION_GATE_ENABLED", False):
         pytest.skip("gate-enabled native extension required")
-    monkeypatch.setenv("PAL_NATIVE_EXECUTION_GATE_PILOT", "1" if gate_pilot else "0")
+    monkeypatch.setenv("PAL_NATIVE_EXECUTION_GATE_PILOT", "1" if gate_pilot and not registry_pilot else "0")
+    if registry_pilot and not getattr(native_module, "EXECUTION_REGISTRY_ENABLED", False):
+        pytest.skip("registry-enabled native extension required")
+    monkeypatch.setenv("PAL_NATIVE_EXECUTION_REGISTRY_PILOT", "1" if registry_pilot else "0")
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -95,6 +99,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         from pal.foundation.native_lifecycle_gate import NativeLifecycleGate, NativeGateError, GateCode
         lifecycle_gate = handle.core.context.execution_runtime.lifecycle_gate
         assert isinstance(lifecycle_gate, NativeLifecycleGate) is gate_pilot
+        execution = handle.core.context.execution_runtime
+        assert (execution.native_registry_owner is not None) is registry_pilot
+        if registry_pilot:
+            assert lifecycle_gate.registry_revision() == execution.registry_generation.generation_id
         endpoint = _MemoryEndpoint(endpoint=EndpointConfig(endpoint_id="memory_native_http",
                                    channel_kind="memory", binding_key="memory://native-http"))
         handle.channel_runtime.register_endpoint(endpoint)

@@ -94,3 +94,11 @@ typed grant or refusal. Async acquisition awaits the socket rather than
 a blocked Python thread-pool worker. Python retains task-local reentry and
 actual worker-join obligations. A busy native gate refuses to close;
 it does not discard active leases. The native lane is joined at host stop.
+
+When the optional native registry capability is selected, the adapter
+carries opaque mount identities and revision/membership receipts to the
+same FF owner. A guarded lease embeds the mount identity in its submit
+request; reentry or owner-managed admission can request a mount check
+without a second lease. The adapter never interprets the tool surface,
+callback or permission contract. Terminal refusal needs no second
+abandon command.

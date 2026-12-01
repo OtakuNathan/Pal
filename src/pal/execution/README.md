@@ -59,6 +59,15 @@ Notes:
   callers still own callback validation, binding revocation and actual
   worker drain. The same admitted host gate survives extension adoption
   and is explicitly closed at host shutdown.
+- `PAL_NATIVE_EXECUTION_REGISTRY_PILOT=1` selects those two ports plus
+  the native registry authority. Revision CAS, activating prepared mounts
+  and irreversible withdrawal share one FF command. The Python compiler
+  retains immutable callback/schema/metadata payloads and their publication
+  lock, not a second mount liveness bit. Ordinary guarded invocations
+  check the captured mount identity in the grant operation. Extension
+  staging cannot retire the current mount; restoration uses fresh
+  identities and the current revision. A private snapshot on the
+  selected owner does not publish a new host generation.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation
   cannot release the fence early, and cancelled queued handlers do not start

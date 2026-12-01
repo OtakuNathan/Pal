@@ -50,12 +50,13 @@ class GateLane final {
   bool started_ = false, joined_ = false;
   std::binary_semaphore ready_{0};
   std::optional<Executor> executor_;
-  GateAuthority authority_;
+  RegistryAuthority registry_;
+  GateAuthority authority_{registry_};
   GateCode init_ = GateCode::unavailable, exit_ = GateCode::ok;
   // Transport-only capacity credits and close bit in one CAS domain.
   // A quiescent close cannot transiently reject a live lease's release.
   static constexpr std::uint64_t stop = std::uint64_t{1} << 63;
-  static constexpr unsigned requests_shift = 0, completions_shift = 16, inspection_shift = 32;
+  static constexpr unsigned requests_shift = 0, completions_shift = 16, inspection_shift = 32, registry_shift = 48;
   static constexpr std::uint64_t mask = 0xffff;
   static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
   std::atomic<std::uint64_t> admission_{0}, next_{1};
@@ -83,7 +84,7 @@ class GateLane final {
       ready_.release();
       return;
     }
-    executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + 32, 32);
+    executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + 64, 32);
     if(executor_->error() != 0) {
       executor_.reset();
       (void)uv_loop_close(&loop_);
@@ -100,10 +101,9 @@ class GateLane final {
       std::fputs("native execution gate loop close failed\n", stderr);
     }
   }
-  template <class R, class F> [[nodiscard]] R command(F fn, R closed, R busy, bool completion) noexcept {
+  template <class R, class F> [[nodiscard]] R command(F fn, R closed, R busy, unsigned shift) noexcept {
     if(init_ != GateCode::ok || closing()) return closed;
-    auto shift = completion ? completions_shift : inspection_shift;
-    if(!reserve(shift, completion ? capacity_ : 16)) return closing() ? closed : busy;
+    if(!reserve(shift, shift == completions_shift ? capacity_ : 16)) return closing() ? closed : busy;
     struct Receipt {
       std::binary_semaphore done{0};
       R result;
@@ -134,7 +134,7 @@ class GateLane final {
           return_credit(requests_shift, before - after);
           return code;
         },
-        GateCode::closed, GateCode::full, true);
+        GateCode::closed, GateCode::full, completions_shift);
   }
   [[nodiscard]] GateCode force_stop() noexcept {
     if(!started_ || joined_) return exit_;
@@ -167,7 +167,7 @@ public:
     if(started_ && !joined_) std::terminate();
   }
   [[nodiscard]] GateCode status() const noexcept { return init_; }
-  [[nodiscard]] GateSubmission submit(GateMode mode, int notify_fd) {
+  [[nodiscard]] GateSubmission submit(GateMode mode, int notify_fd, MountNumber mount = {}) {
     if(init_ != GateCode::ok) return {init_, {}};
     if(closing()) return {GateCode::closed, {}};
     if(mode != GateMode::shared && mode != GateMode::exclusive) return {GateCode::invalid, {}};
@@ -197,9 +197,9 @@ public:
       return_credit(requests_shift);
       return {GateCode::unavailable, {}};
     }
-    Task task{[this, ticket, mode, sink = std::move(sink)]() mutable noexcept {
+    Task task{[this, ticket, mode, mount, sink = std::move(sink)]() mutable noexcept {
       auto before = authority_.size();
-      auto code = authority_.request(ticket, mode, std::move(sink));
+      auto code = authority_.request(ticket, mode, std::move(sink), mount);
       if(code != GateCode::ok && code != GateCode::invalid) {
         std::fprintf(stderr, "native execution gate reduction failed (status %d)\n", static_cast<int>(code));
         auto shutdown = authority_.shutdown();
@@ -217,7 +217,27 @@ public:
   [[nodiscard]] GateCode abandon(GateTicketNumber ticket) noexcept { return finish(ticket, true); }
   [[nodiscard]] GateSnapshot snapshot() noexcept {
     return command<GateSnapshot>([](GateAuthority& owner) noexcept { return owner.snapshot(); }, GateSnapshot{GateCode::closed}, GateSnapshot{GateCode::full},
-                                 false);
+                                 inspection_shift);
+  }
+  [[nodiscard]] MountReceipt prepare_mount() noexcept {
+    return command<MountReceipt>([this](GateAuthority&) noexcept { return registry_.prepare(); }, {GateCode::closed, {}}, {GateCode::full, {}}, registry_shift);
+  }
+  [[nodiscard]] RegistryReceipt publish(RegistryUpdate update) noexcept {
+    return command<RegistryReceipt>([this, update = std::move(update)](GateAuthority&) noexcept { return registry_.publish(update); }, {GateCode::closed},
+                                    {GateCode::full}, registry_shift);
+  }
+  [[nodiscard]] RegistryReceipt registry_snapshot() noexcept {
+    return command<RegistryReceipt>([this](GateAuthority&) noexcept { return registry_.snapshot(); }, {GateCode::closed}, {GateCode::full}, registry_shift);
+  }
+  [[nodiscard]] GateCode admit_mount(MountNumber mount) noexcept {
+    return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_.admit(mount); }, GateCode::closed, GateCode::full, registry_shift);
+  }
+  [[nodiscard]] GateCode activate_private(MountNumber mount) noexcept {
+    return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_.activate_private(mount); }, GateCode::closed, GateCode::full,
+                             registry_shift);
+  }
+  [[nodiscard]] GateCode revoke_mount(MountNumber mount) noexcept {
+    return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_.revoke(mount); }, GateCode::closed, GateCode::full, registry_shift);
   }
   [[nodiscard]] GateCode close() noexcept {
     if(init_ != GateCode::ok) return init_;

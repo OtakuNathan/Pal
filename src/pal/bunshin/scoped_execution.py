@@ -505,12 +505,17 @@ def _capture_legacy_finding_generation(runtime: ExecutionRuntime, subtree: Mount
     with runtime._registry_lock:
         current = runtime.registry_generation
         mounted = dict(current.mounted_subtrees)
-        mounted[subtree.module_id] = runtime._prepared_subtree(subtree)
-        return compile_registry_generation(
-            generation_id=current.generation_id + 1,
-            mounted_subtrees=mounted,
-            dispatch_factory=current.dispatch_factory,
-        )
+        prepared = runtime._prepared_subtree(subtree, private=True)
+        mounted[subtree.module_id] = prepared
+        try:
+            return compile_registry_generation(
+                generation_id=current.generation_id + 1,
+                mounted_subtrees=mounted,
+                dispatch_factory=current.dispatch_factory,
+            )
+        except BaseException as error:
+            runtime._discard_prepared_mount(prepared, error)
+            raise
 
 
 def _scoped_tool_destination(name: str, workspace: dict[str, Any], primary: Any, legacy: Any) -> Any:
