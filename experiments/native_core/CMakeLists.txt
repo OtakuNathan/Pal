@@ -129,6 +129,7 @@ if(PAL_NATIVE_BUILD_APP)
 endif()
 
 if(PAL_NATIVE_BUILD_LIVE)
+    find_package(nlohmann_json 3.11 REQUIRED)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
@@ -137,8 +138,8 @@ if(PAL_NATIVE_BUILD_LIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution)
-    target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto)
+        ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/persistence)
+    target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto nlohmann_json::nlohmann_json)
 endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
@@ -191,6 +192,7 @@ if(PAL_NATIVE_BUILD_TESTS)
 
 
     if(PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
+        find_package(nlohmann_json 3.11 REQUIRED)
         pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
         find_library(PAL_NATIVE_LIBUV_LIBRARY uv REQUIRED)
         find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -224,6 +226,18 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_definitions(native_snapshot_ledger_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_snapshot_ledger_test COMMAND native_snapshot_ledger_driver)
+
+        add_executable(native_resident_journal_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/resident_journal_driver.cpp)
+        target_include_directories(native_resident_journal_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+            ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        target_link_libraries(native_resident_journal_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto nlohmann_json::nlohmann_json)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_resident_journal_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_resident_journal_driver PRIVATE JSON_NOEXCEPTION)
+        endif()
+        add_test(NAME native_resident_journal_test COMMAND native_resident_journal_driver)
+
 
         foreach(snapshot_target IN ITEMS native_snapshot_file_io_driver native_snapshot_capture_driver)
             string(REPLACE "native_" "" snapshot_source "${snapshot_target}")

@@ -405,3 +405,19 @@ BEGIN_CLASS(pal_live, ExecutionOutputRules)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::MetadataPlan, ::pal::native_v1::execution::PresentationFacts)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
+
+BEGIN_CLASS(pal_live, ResidentJournal)
+    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::persistence::PackedValue, bool)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(reset)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(save)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, bool)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

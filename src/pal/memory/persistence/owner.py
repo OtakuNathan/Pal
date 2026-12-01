@@ -14,7 +14,8 @@ from pal.memory.persistence.conversation import ConversationHistoryReference, Co
 from pal.memory.persistence.archive import HistoryArchiveStore
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
-from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity
+from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent
+from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort
 from pal.llm.serde import message_from_payload
 from pal.memory.history_contracts import LeftSnapshot
 from pal.memory.contracts import MEMORY
@@ -38,13 +39,13 @@ def snapshot_references(snapshot: dict) -> tuple:
 class ResidentHistory:
     def __init__(self, root: Path, context: Any, diagnostics: list, *,
                  coordinator: RuntimeSnapshotCoordinatorPort, spec_hash: Callable[[], str],
-                 timezone_name: str = "UTC"):
+                 timezone_name: str = "UTC", journal_store: ResidentJournalPort | None = None):
         self.root = root
         self.context = context
         self.diagnostics = diagnostics
         self.coordinator = coordinator
         self.spec_hash = spec_hash
-        self.store = ResidentJournalStore(root)
+        self.store: ResidentJournalPort = journal_store if journal_store is not None else ResidentJournalStore(root)
         self.text_store = ConversationTextJournal(root, timezone_name)
         self.archives = HistoryArchiveStore(root, self.text_store)
         self.archive_error = ""
@@ -167,7 +168,7 @@ class ResidentHistory:
             execution = snapshot["modules"].get("execution")
             if execution is not None:
                 execution["payload"]["result_snapshots"] = {"refs": [ref.to_dict() for ref in references]}
-            changed_spec = self.store.state is not None and self.store.state["runtime_spec_hash"] != snapshot["runtime_spec_hash"]
+            changed_spec = bool(self.store.runtime_spec_hash) and self.store.runtime_spec_hash != snapshot["runtime_spec_hash"]
             await asyncio.to_thread(self.store.save, snapshot, rebase=rebase or changed_spec)
             self.protect(snapshot)
             self.status = "degraded" if self.archive_error else "saved"
@@ -264,13 +265,35 @@ class ResidentHistory:
                 # a corrupt old journal. Ordinary saves never overwrite it.
                 if not self.restore_failed:
                     await asyncio.to_thread(self.store.save, empty)
-                await asyncio.to_thread(self.store.save, empty, rebase=True)
+                    await asyncio.to_thread(self.store.save, empty, rebase=True)
+                else:
+                    await asyncio.to_thread(self.store.reset, empty)
                 self.protect(empty)
                 self.restore_failed = False
                 self.status, self.last_error = "saved", ""
                 self.saved_at = datetime.now(timezone.utc).isoformat()
                 await self._publish_pending(empty)
             except Exception as exc:
+                if isinstance(exc, MappedJournalError) and exc.extent is WriteExtent.UNKNOWN:
+                    # A head rename may have reached the disk. Resolve its
+                    # authenticated cursor before deciding whether to roll
+                    # back the already-applied in-memory reset.
+                    try:
+                        actual = await asyncio.to_thread(self.store.read)
+                    except Exception:
+                        self.protect(before, conservative=True)
+                        if reset_started:
+                            self.protect(empty, conservative=True)
+                        self.restore_failed = True
+                        self._failed("reset_uncertain", exc)
+                        raise
+                    if actual is not None and self.store.sequence > previous_sequence:
+                        if {k: v for k, v in actual.items() if k != "sequence"} != {k: v for k, v in empty.items() if k != "sequence"}:
+                            self.protect(actual, conservative=True)
+                            self.protect(empty, conservative=True)
+                            self.restore_failed = True
+                            self._failed("reset_uncertain", exc)
+                            raise ValueError("visible reset receipt does not match the requested snapshot") from exc
                 if self.store.sequence > previous_sequence:
                     self.protect(empty)
                     self.restore_failed = False

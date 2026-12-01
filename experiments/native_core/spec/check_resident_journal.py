@@ -1,0 +1,72 @@
+"""Verify generated journal lifecycle, authenticated cursor and writer fence."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+SPEC = Path(__file__).resolve().parent
+DSL = SPEC.parent / "persistence"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jacquard", type=Path, required=True)
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cxx", default="c++")
+    args = parser.parse_args()
+    jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
+    tool = jacquard / "tools/tla.py"
+    expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
+        parser.error("TLC jar does not match the approved project pin")
+
+    def run(*command):
+        subprocess.run([str(arg) for arg in command], check=True)
+
+    topology = SPEC / "ResidentJournalPhase.tla"
+    safety = SPEC / "ResidentJournalSafety.tla"
+
+    def check(module, name, *, support=False, invariant=None):
+        command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
+                   "--output", output / name, "--workers", "1", "--heap", "128m", "--timeout", "60"]
+        if support:
+            command += ["--support-module", topology]
+        if invariant is not None:
+            command += ["--kind", "mutant", "--expect-invariant", invariant]
+        run(*command)
+
+    with tempfile.TemporaryDirectory(prefix="pal-journal-tlc-") as temp:
+        work = Path(temp)
+        executable = work / topology.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="journal_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", executable)
+        run(sys.executable, tool, "generate", "--emitter", executable, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(topology, topology.stem)
+        check(safety, safety.stem, support=True)
+        mutants = (
+            ("stale_writer", 'state="Ready" /\\ cursor=visible /\\ readers=0', 'state="Ready" /\\ readers=0', "ExactCommit"),
+            ("reader_fence", 'state="Ready" /\\ cursor=visible /\\ readers=0', 'state="Ready" /\\ cursor=visible', "WriterFenced"),
+            ("uncertain_cursor", 'UNCHANGED <<cursor,durable,readers>>', "cursor'=visible' /\\ UNCHANGED <<durable,readers>>", "UnknownKeepsCursor"),
+            ("unauthorized_reset", '/\\ operator\n       /\\ authorized', '/\\ authorized', "ResetAuthorized"),
+        )
+        original = safety.read_text()
+        for name, before, after, invariant in mutants:
+            path = work / name
+            path.mkdir()
+            if before not in original:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / safety.name
+            module.write_text(original.replace(before, after, 1))
+            (path / "ResidentJournalSafety.cfg").write_text((SPEC / "ResidentJournalSafety.cfg").read_text())
+            check(module, name, support=True, invariant=invariant)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

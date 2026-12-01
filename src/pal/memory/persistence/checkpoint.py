@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from pal.memory.persistence.contracts import validate_runtime_snapshot
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
+from pal.memory.persistence.journal_fence import HEAD_NAME, entry_exists, journal_fence, mapped_present
 
 
 RESIDENT_CHECKPOINT_SCHEMA_VERSION = "1"
@@ -51,12 +52,19 @@ class ResidentCheckpointStore:
 
     runtime_root: Path
     read_only: bool = False
+    key_root: Path | None = None  # Explicit offline export under the source deployment key.
 
     @property
     def path(self) -> Path:
         return self.runtime_root / "data" / "core" / "resident_checkpoint.json"
 
     def read(self) -> dict[str, Any] | None:
+        with journal_fence(self.runtime_root, write=False) as directory:
+            if mapped_present(directory):
+                raise ResidentCheckpointError("mapped resident journal is authoritative; legacy base read refused")
+            return self._read_locked()
+
+    def _read_locked(self) -> dict[str, Any] | None:
         if not self.path.is_file():
             return None
         try:
@@ -66,7 +74,7 @@ class ResidentCheckpointStore:
         envelope = _normalize_envelope(raw)
         try:
             private = EncryptedJsonEnvelopeCodec(
-                runtime_root=self.runtime_root,
+                runtime_root=self.key_root or self.runtime_root,
                 purpose=RESIDENT_CHECKPOINT_KEY_PURPOSE, read_only=self.read_only,
             ).decrypt(str(envelope["ciphertext"]))
         except ValueError as exc:
@@ -93,6 +101,14 @@ class ResidentCheckpointStore:
         return normalized
 
     def publish(self, snapshot: Mapping[str, Any]) -> Path:
+        if self.read_only:
+            raise ResidentCheckpointError("resident checkpoint is read-only")
+        with journal_fence(self.runtime_root, write=True) as directory:
+            if mapped_present(directory):
+                raise ResidentCheckpointError("mapped resident journal is authoritative; legacy publish refused")
+            return self._publish_locked(snapshot)
+
+    def _publish_locked(self, snapshot: Mapping[str, Any]) -> Path:
         normalized = validate_runtime_snapshot(snapshot)
         if normalized["logical_coroutine_id"] != RESIDENT_LOGICAL_COROUTINE_ID:
             raise ResidentCheckpointError("resident checkpoint has the wrong identity")
@@ -102,7 +118,7 @@ class ResidentCheckpointStore:
             "sequence": int(normalized["sequence"]),
             "runtime_spec_hash": str(normalized["runtime_spec_hash"]),
             "ciphertext": EncryptedJsonEnvelopeCodec(
-                runtime_root=self.runtime_root,
+                runtime_root=self.key_root or self.runtime_root,
                 purpose=RESIDENT_CHECKPOINT_KEY_PURPOSE,
             ).encrypt({"runtime_snapshot": normalized}),
         }
@@ -131,9 +147,14 @@ class ResidentCheckpointStore:
         return target
 
     def consume(self) -> None:
-        with contextlib.suppress(FileNotFoundError):
-            self.path.unlink()
-            _fsync_directory(self.path.parent)
+        if self.read_only:
+            raise ResidentCheckpointError("resident checkpoint is read-only")
+        with journal_fence(self.runtime_root, write=True) as directory:
+            if mapped_present(directory):
+                raise ResidentCheckpointError("mapped resident journal is authoritative; legacy consume refused")
+            with contextlib.suppress(FileNotFoundError):
+                self.path.unlink()
+                _fsync_directory(self.path.parent)
 
 
 def _normalize_envelope(value: object) -> dict[str, Any]:

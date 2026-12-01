@@ -5,104 +5,30 @@ journal is retired, so either side of a process loss remains replayable.
 """
 from __future__ import annotations
 
-from copy import deepcopy
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from pal.memory.persistence.checkpoint import ResidentCheckpointError, ResidentCheckpointStore, _fsync_directory
 from pal.memory.persistence.contracts import validate_runtime_snapshot
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
+from pal.memory.persistence.journal_values import _indexed, _snapshot, _changes, _apply
+from pal.memory.persistence.journal_fence import HEAD_NAME, entry_exists, journal_fence, mapped_present
+
+if TYPE_CHECKING:
+    from pal.memory.persistence.mapped_journal import MappedJournalStore
 
 JOURNAL_VERSION = 1
 JOURNAL_KEY_PURPOSE = "pal_resident_journal_v1"
 
 
-def _indexed(snapshot: dict) -> dict:
-    value = deepcopy(snapshot)
-    value.pop("sequence", None)
-    memory = value["modules"].get("memory")
-    if memory is not None:
-        payload = memory["payload"]
-        turns = payload.pop("l1_turns")
-        payload["turn_order"] = [turn["turn_id"] for turn in turns]
-        payload["turn_records"] = {}
-        for turn in turns:
-            messages = turn.pop("messages")
-            turn["message_order"] = [message["message_id"] for message in messages]
-            turn["message_records"] = {message["message_id"]: message for message in messages}
-            payload["turn_records"][turn["turn_id"]] = turn
-    return value
 
 
-def _snapshot(indexed: dict, sequence: int) -> dict:
-    value = deepcopy(indexed)
-    value["sequence"] = sequence
-    memory = value["modules"].get("memory")
-    if memory is not None:
-        payload = memory["payload"]
-        records = payload.pop("turn_records")
-        order = payload.pop("turn_order")
-        if len(order) != len(set(order)) or set(order) != set(records):
-            raise ResidentCheckpointError("journal turn order is invalid")
-        turns = []
-        for key in order:
-            turn = records[key]
-            messages = turn.pop("message_records")
-            message_order = turn.pop("message_order")
-            if len(message_order) != len(set(message_order)) or set(message_order) != set(messages):
-                raise ResidentCheckpointError("journal message order is invalid")
-            turn["messages"] = [messages[message_id] for message_id in message_order]
-            turns.append(turn)
-        payload["l1_turns"] = turns
-    return validate_runtime_snapshot(value)
-
-
-def _changes(old: Any, new: Any, path: tuple[str, ...] = ()) -> list[dict]:
-    if old == new:
-        return []
-    if isinstance(old, dict) and isinstance(new, dict):
-        result = [{"op": "delete", "path": [*path, key]} for key in sorted(old.keys() - new.keys())]
-        for key in sorted(new):
-            if key not in old:
-                result.append({"op": "set", "path": [*path, key], "value": new[key]})
-            else:
-                result.extend(_changes(old[key], new[key], (*path, key)))
-        return result
-    if isinstance(old, list) and isinstance(new, list) and new[:len(old)] == old:
-        return [{"op": "append", "path": list(path), "value": new[len(old):]}]
-    return [{"op": "set", "path": list(path), "value": new}]
-
-
-def _apply(value: dict, operations: list) -> None:
-    for operation in operations:
-        if not isinstance(operation, dict):
-            raise ResidentCheckpointError("invalid journal operation")
-        path = operation.get("path")
-        kind = operation.get("op")
-        fields = {"op", "path"} if kind == "delete" else {"op", "path", "value"}
-        if (set(operation) != fields or kind not in {"set", "delete", "append"}
-                or not isinstance(path, list) or not path or any(not isinstance(key, str) for key in path)):
-            raise ResidentCheckpointError("invalid journal operation")
-        parent = value
-        for key in path[:-1]:
-            parent = parent[key]
-            if not isinstance(parent, dict):
-                raise ResidentCheckpointError("invalid journal path")
-        key = path[-1]
-        if kind == "delete":
-            del parent[key]
-        elif kind == "append":
-            if not isinstance(parent[key], list) or not isinstance(operation["value"], list):
-                raise ResidentCheckpointError("invalid journal append")
-            parent[key].extend(operation["value"])
-        else:
-            parent[key] = operation["value"]
-
-
-class ResidentJournalStore:
+class LegacyResidentJournalStore:
     def __init__(self, runtime_root: Path, *, read_only: bool = False):
+        self.root = runtime_root
+        self.read_only = read_only
         self.base = ResidentCheckpointStore(runtime_root, read_only=read_only)
         self.path = runtime_root / "data" / "core" / "resident_journal.jsonl"
         self.codec = EncryptedJsonEnvelopeCodec(runtime_root, JOURNAL_KEY_PURPOSE, read_only=read_only)
@@ -112,8 +38,18 @@ class ResidentJournalStore:
         self.last_bytes = 0
         self._uncertain = False
 
+    @property
+    def runtime_spec_hash(self) -> str:
+        return self.state["runtime_spec_hash"] if self.state is not None else ""
+
     def read(self) -> dict | None:
-        snapshot = self.base.read()
+        with journal_fence(self.root, write=False) as directory:
+            if mapped_present(directory):
+                raise ResidentCheckpointError("mapped resident journal is authoritative; reopen the store")
+            return self._read_locked()
+
+    def _read_locked(self) -> dict | None:
+        snapshot = self.base._read_locked()
         if snapshot is None:
             if self.path.exists() and self.path.stat().st_size:
                 raise ResidentCheckpointError("resident journal has no base checkpoint")
@@ -162,11 +98,19 @@ class ResidentJournalStore:
         return restored
 
     def save(self, snapshot: dict, *, rebase: bool = False) -> bool:
+        if self.read_only:
+            raise ResidentCheckpointError("resident journal is read-only")
+        with journal_fence(self.root, write=True) as directory:
+            if mapped_present(directory):
+                raise ResidentCheckpointError("mapped resident journal is authoritative; legacy write refused")
+            return self._save_locked(snapshot, rebase=rebase)
+
+    def _save_locked(self, snapshot: dict, *, rebase: bool) -> bool:
         if self._uncertain:
             # replace/fsync can fail after new bytes became visible. Re-read
             # the actual disk cursor and publish a fresh synchronized base;
             # otherwise a retry could reuse a covered sequence and lose R.
-            self.read()
+            self._read_locked()
             rebase = True
         try:
             saved = self._save(snapshot, rebase=rebase)
@@ -186,7 +130,7 @@ class ResidentJournalStore:
         sequence = self.sequence + 1
         snapshot = {**snapshot, "sequence": sequence}
         if rebase or self.state is None:
-            self.base.publish(snapshot)
+            self.base._publish_locked(snapshot)
             # Publish updates our cursor even if retiring the superseded log
             # fails. Its covered records remain valid on the next restore.
             self.state, self.sequence = state, sequence
@@ -229,7 +173,27 @@ class ResidentJournalStore:
         self.last_bytes = len(line)
         return True
 
+    def close(self) -> None:
+        pass
+
+    def reset(self, snapshot: dict) -> bool:
+        return self.save(snapshot, rebase=True)
+
     def _retire_journal(self) -> None:
         self.path.unlink(missing_ok=True)
         _fsync_directory(self.path.parent)
         self.tail_offset = None
+
+
+def open_resident_journal(runtime_root: Path, *, read_only: bool = False) -> LegacyResidentJournalStore | MappedJournalStore:
+    """Negotiate the authoritative format; native mode is explicitly selected."""
+    with journal_fence(runtime_root, write=False) as directory:
+        mapped = mapped_present(directory)
+    if mapped:
+        from pal.memory.persistence.mapped_journal import MappedJournalStore
+        return MappedJournalStore(runtime_root, read_only=read_only)
+    return LegacyResidentJournalStore(runtime_root, read_only=read_only)
+
+
+# Existing public callers continue to open the authoritative resident store.
+ResidentJournalStore = open_resident_journal

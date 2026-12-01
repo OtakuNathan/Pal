@@ -73,6 +73,9 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     if snapshot_pilot and not getattr(native_module, "EXECUTION_SNAPSHOT_ENABLED", False):
         pytest.skip("snapshot-enabled native extension required")
     monkeypatch.setenv("PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT", "1" if snapshot_pilot else "0")
+    if snapshot_pilot and not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("mapped native persistence required for combined native candidate")
+    monkeypatch.setenv("PAL_NATIVE_PERSISTENCE_PILOT", "1" if snapshot_pilot else "0")
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -157,6 +160,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                                    channel_kind="memory", binding_key="memory://native-http"))
         handle.channel_runtime.register_endpoint(endpoint)
         app = PalRuntimeApp(handle)
+        from pal.memory.persistence.native_journal import NativeMappedJournalStore
+        assert isinstance(app.history.store, NativeMappedJournalStore) is snapshot_pilot
         task = asyncio.create_task(app.run())
         try:
             async with asyncio.timeout(30):
@@ -209,6 +214,26 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
             except asyncio.CancelledError:
                 pass
         assert app.last_checkpoint_status == "l1_saved"
+        if snapshot_pilot:
+            from pal.memory.persistence.journal import ResidentJournalStore
+            recovered = ResidentJournalStore(tmp_path / "runtime", read_only=True).read()
+            assert recovered and recovered["sequence"] == app.history.store.sequence
+            assert recovered["modules"]["memory"]["payload"]["l1_turns"]
+            # Current Python resident can restore and durably rebase the
+            # exact native file format without invoking the native extension.
+            from pal.runtime_app import build_runtime_app
+            from pal.memory.persistence.mapped_journal import MappedJournalStore
+            rollback = build_runtime_app(tmp_path / "runtime", native_core=False)
+            try:
+                assert isinstance(rollback.history.store, MappedJournalStore)
+                await rollback._restore_checkpoint_async()
+                assert rollback.last_checkpoint_status == "restored", rollback.last_checkpoint_error
+                assert rollback.history.store.sequence > recovered["sequence"]
+                assert rollback.handle.memory_service.history_root.all_turns()
+            finally:
+                await rollback.handle.stop_async()
+                rollback.history.store.close()
+
         assert bool(handle.memory_service.history_root.all_turns())
         if gate_pilot:
             with pytest.raises(NativeGateError) as closed:

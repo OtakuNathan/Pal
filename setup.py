@@ -30,11 +30,12 @@ class NativeResidentBuild(build_ext):
             "PAL_NATIVE_BUILD_HTTP": "ON" if http_enabled else "OFF",
             "PAL_NATIVE_BUILD_IR": "ON" if payload_enabled else "OFF",
         }
-        if http_enabled or payload_enabled:
+        if value := os.environ.get("PAL_NATIVE_NLOHMANN_JSON_DIR"):
+            optional["nlohmann_json_DIR"] = str(Path(value).resolve())
+        if http_enabled:
             for variable, cmake_name in (
                 ("PAL_NATIVE_CURL_INCLUDE_DIR", "PAL_NATIVE_CURL_INCLUDE_DIR"),
                 ("PAL_NATIVE_CURL_LIBRARY", "PAL_NATIVE_CURL_LIBRARY"),
-                ("PAL_NATIVE_NLOHMANN_JSON_DIR", "nlohmann_json_DIR"),
             ):
                 if value := os.environ.get(variable):
                     optional[cmake_name] = str(Path(value).resolve())

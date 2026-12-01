@@ -265,16 +265,20 @@ The integration order and gates are:
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing
    shares the Tool IR and the L1 commit contract, not a second tool protocol.
-6. **Persistence:** versioned, mmap-readable encrypted segment records with
-   MessagePack payload; OpenSSL authenticated block encryption, separate
-   purpose keys and per-segment non-reused nonces. Append-only journal,
-   authenticated committed sequences, atomic synchronized baseline publish,
-   old generations pinned until readers drain. Persist typed deltas instead
-   of repeatedly diffing a full Python snapshot. Current Python/native
-   backends both read/write the versioned format under one writer fence;
-   v1 import and offline verified legacy export are required. No automatic
-   migration of a real runtime root, no dual authority, no plaintext mapped
-   history. Searchable archive and sidecar storage unchanged.
+6. **Persistence:** the production-selectable v2 [mapped journal](persistence/README.md)
+   now uses authenticated committed heads, mmap ciphertext-only reads,
+   MessagePack typed set/delete/append records, OpenSSL AES-GCM with
+   purpose-separated keys and per-attempt derived record keys/nonces,
+   exclusive writer fence, synchronized baseline publication and joined
+   old-generation retirement. The existing Python runtime can read/write
+   v2, and explicit offline v1 import / verified legacy export are
+   supported. No automatic migration of an existing v1 runtime, no dual
+   authority, no plaintext mapped history. The native owner calculates
+   indexed deltas and owns recovery state; the snapshot coordinator still
+   serializes a complete Python module snapshot. Remaining: submit typed
+   native L1 changes directly by history revision instead of rebuilding
+   and diffing the whole snapshot, and remove the blocking compatibility
+   worker crossing. Searchable archive and sidecar storage unchanged.
 
 All gates require the matching existing Python behavior suites and native
 lifecycle/failure tests. The installed native wheel must be verified in a

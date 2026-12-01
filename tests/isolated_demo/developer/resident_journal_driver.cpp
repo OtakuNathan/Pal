@@ -1,0 +1,131 @@
+#include "lane.hpp"
+#include <array>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <source_location>
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+#error "resident journal must compile with exceptions disabled"
+#endif
+using namespace pal::native_v1::persistence;
+void check(bool ok, std::source_location location = std::source_location::current()) {
+  if(!ok) {
+    std::cerr << "resident journal invariant failed at " << location.line() << "\n";
+    std::abort();
+  }
+}
+Json snapshot(std::string text, std::string stage = "round") {
+  Json message = {{"message_id", "m"}, {"text", std::move(text)}};
+  Json turn = {{"turn_id", "t"}, {"messages", Json::array({std::move(message)})}};
+  return {{"schema_version", "1"},
+          {"logical_coroutine_id", "pal:resident"},
+          {"workflow_id", "pal:resident"},
+          {"stage_key", std::move(stage)},
+          {"sequence", 1},
+          {"producer_fencing_token", 1},
+          {"runtime_spec_hash", "spec"},
+          {"modules", {{"memory", {{"payload", {{"l1_turns", Json::array({std::move(turn)})}}}}}}}};
+}
+PackedValue packed(Json value) {
+  auto result = encode_value(value);
+  check(result.failure.ok());
+  return {std::move(result.value)};
+}
+struct FailOnceSync {
+  inline static bool fail = false;
+  static int sync(int dir) noexcept {
+    if(std::exchange(fail, false)) {
+      errno = EIO;
+      return -1;
+    }
+    return ::fsync(dir);
+  }
+};
+int main() {
+  std::array<char, 48> scratch{};
+  std::snprintf(scratch.data(), scratch.size(), "/tmp/pal-mapped-journal-XXXXXX");
+  auto root = ::mkdtemp(scratch.data());
+  check(root != nullptr);
+  Hash key{};
+  key.fill(0x23);
+  JournalOwner<FailOnceSync> a(root, Key(key), false);
+  check(a.read().failure.ok());
+  auto value = snapshot(std::string(20000, 'q') + "secret-plaintext-marker");
+  auto base = a.save(packed(value), false);
+  check(base.failure.ok() && base.failure.extent == Extent::committed && base.sequence == 1 && base.changed);
+  Journal b(root, Key(key), false);
+  check(b.read().sequence == 1);
+  auto changed = value;
+  changed["stage_key"] = "changed";
+  auto delta = a.save(packed(changed), false);
+  check(delta.failure.ok() && delta.sequence == 2 && delta.last_bytes < base.last_bytes / 5);
+  check(b.save(packed(changed), false).failure.code == Code::stale);
+  check(b.read().sequence == 2);
+  check(a.save(packed(changed), false).changed == false);
+  {
+    auto reader = directory(root, false);
+    check(reader.failure.ok());
+    check(a.save(packed(value), false).failure.code == Code::busy);
+    auto head = read_head(reader.value.get(), Key(key));
+    check(head.failure.ok() && head.value);
+    auto name = log_name(head.value->generation);
+    std::ifstream encrypted(std::string(root) + "/data/core/" + name, std::ios::binary);
+    std::string ciphertext{std::istreambuf_iterator<char>(encrypted), std::istreambuf_iterator<char>()};
+    check(ciphertext.find("secret-plaintext-marker") == std::string::npos);
+  }
+  // A real rename occurred but directory synchronization failed.
+  FailOnceSync::fail = true;
+  auto uncertain = a.save(packed(value), false);
+  check(uncertain.failure.code == Code::uncertain && uncertain.failure.extent == Extent::unknown && uncertain.sequence == 2);
+  // Reload the actual authenticated cursor, rebase, and never reuse seq 3.
+  auto recovered = a.save(packed(changed), false);
+  check(recovered.failure.ok() && recovered.sequence == 4);
+  std::string old_name;
+  {
+    auto dir = directory(root, true);
+    check(dir.failure.ok());
+    auto head = read_head(dir.value.get(), Key(key));
+    check(head.failure.ok() && head.value);
+    old_name = log_name(head.value->generation);
+    Descriptor out(::openat(dir.value.get(), old_name.c_str(), O_WRONLY | O_APPEND));
+    check(out.valid());
+    check(::write(out.get(), "uncommitted", 11) == 11);
+  }
+  check(a.read().sequence == 4);
+  check(a.save(packed(value), false).sequence == 5);
+  {
+    auto dir = directory(root, true);
+    check(dir.failure.ok());
+    auto head = read_head(dir.value.get(), Key(key));
+    check(head.failure.ok() && head.value);
+    Descriptor out(::openat(dir.value.get(), old_name.c_str(), O_RDWR));
+    unsigned char byte = 0;
+    check(::pread(out.get(), &byte, 1, record_header_size) == 1);
+    byte ^= 1;
+    check(::pwrite(out.get(), &byte, 1, record_header_size) == 1);
+  }
+  check(a.read().failure.code == Code::authentication);
+  check(a.save(packed(changed), true).failure.code == Code::authentication);
+  check(a.reset(packed(changed)).sequence == 6);
+  check(std::filesystem::exists(std::string(root) + "/data/core/" + old_name));
+  {
+    Lane lane(root, Key(key), false);
+    check(lane.status().ok() && lane.read().sequence == 6);
+    auto result = lane.save(packed(value), false);
+    check(result.failure.ok() && result.sequence == 7);
+    auto decoded = decode_value(lane.read().snapshot);
+    check(decoded.failure.ok() && decoded.value["sequence"] == 7);
+  }
+  // Malformed/deep/binary MessagePack fails without throwing or aborting.
+  check(!decode_value(Bytes{0x81, 0xa1, 'x', 0xc4, 1, 0}).failure.ok());
+  Bytes nested(170, 0x91);
+  nested.push_back(0xc0);
+  check(!decode_value(std::move(nested)).failure.ok());
+  check(!decode_value(Bytes{0xa1, 0xff}).failure.ok());
+  check(!decode_value(Bytes{0x82, 0xa1, 'x', 1, 0xa1, 'x', 2}).failure.ok());
+  std::error_code error;
+  std::filesystem::remove_all(root, error);
+  check(!error);
+  std::cout << "native FF mmap journal, authentication, exact cursor and uncertain recovery verified\n";
+}

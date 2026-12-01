@@ -1,0 +1,282 @@
+"""Actual native/portable resident v2 disk parity, not a mocked codec."""
+from __future__ import annotations
+
+from copy import deepcopy
+import os
+from pathlib import Path
+from random import Random
+
+import pytest
+
+from pal.memory.persistence.checkpoint import ResidentCheckpointStore, ResidentCheckpointError
+from pal.memory.persistence.journal import ResidentJournalStore, LegacyResidentJournalStore
+from pal.memory.persistence.journal_fence import HEAD_NAME, journal_fence
+from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent
+from pal.memory.persistence.mapped_journal import MappedJournalStore, _read_head
+from pal.memory.persistence.native_journal import NativeMappedJournalStore
+from pal.foundation.encryption import _read_runtime_master_key
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+def snapshot(text: str = "secret plaintext marker") -> dict:
+    return {"schema_version": "1", "logical_coroutine_id": "pal:resident",
+            "workflow_id": "pal:resident", "stage_key": "round", "sequence": 1,
+            "producer_fencing_token": 1, "runtime_spec_hash": "test-spec",
+            "modules": {"memory": {"schema_version": "1", "payload": {
+                "l1_turns": [{"turn_id": "t0", "messages": [{"message_id": "m0", "text": text}]}],
+                "cursor": {"count": 0}}}, "execution": {"payload": {"items": []}}}}
+
+
+def disk_head(root: Path):
+    key = _read_runtime_master_key(root / "data/security/runtime_state.key")
+    with journal_fence(root, write=False) as directory:
+        return _read_head(directory, key)
+
+
+@pytest.fixture(params=["python", "native"])
+def backend(request, tmp_path):
+    if request.param == "python":
+        return MappedJournalStore(tmp_path)
+    module = request.getfixturevalue("native_module")
+    if not getattr(module, "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("native journal extension required")
+    return NativeMappedJournalStore(tmp_path, module)
+
+
+def test_mapped_committed_extent_stale_writer_and_rebase(backend, tmp_path):
+    value = snapshot("secret marker" * 30000)
+    assert backend.read() is None
+    assert backend.save(value)
+    first_bytes = backend.last_bytes
+    stale = ResidentJournalStore(tmp_path)
+    assert stale.read() == value
+    value["stage_key"] = "next"
+    assert backend.save(value)
+    assert backend.sequence == 2 and backend.last_bytes < first_bytes // 100
+    value["sequence"] = 2
+    with pytest.raises(MappedJournalError, match="stale"):
+        stale.save(value)
+    assert stale.read() == value
+    assert not backend.save(value)
+    old = disk_head(tmp_path)
+    log = tmp_path / "data/core" / old.log_name
+    assert b"secret marker" not in log.read_bytes()
+    with log.open("ab") as output:
+        output.write(b"uncommitted non-record tail")
+    assert backend.read() == value
+    value["stage_key"] = "third"
+    assert backend.save(value)
+    value["sequence"] = 3
+    assert log.stat().st_size == disk_head(tmp_path).extent
+    assert ResidentJournalStore(tmp_path).read() == value
+    assert backend.save(value, rebase=True)
+    assert backend.sequence == 4
+    assert not log.exists()
+
+
+def test_mapped_corruption_blocks_ordinary_rebase_until_explicit_reset(backend, tmp_path):
+    value = snapshot()
+    assert backend.save(value)
+    old = disk_head(tmp_path)
+    log = tmp_path / "data/core" / old.log_name
+    damaged = bytearray(log.read_bytes())
+    damaged[105] ^= 1
+    log.write_bytes(damaged)
+    head_path = tmp_path / "data/core" / HEAD_NAME
+    original_head = head_path.read_bytes()
+    with pytest.raises(ResidentCheckpointError):
+        backend.read()
+    with pytest.raises(ResidentCheckpointError):
+        backend.save(value, rebase=True)
+    assert head_path.read_bytes() == original_head
+    assert log.read_bytes() == damaged
+    empty = snapshot("")
+    assert backend.reset(empty)
+    assert backend.sequence == 2
+    empty["sequence"] = 2
+    assert ResidentJournalStore(tmp_path).read() == empty
+    assert log.exists() and log.read_bytes() == damaged
+
+
+def test_native_portable_cross_write_random_order_and_deltas(native_module, tmp_path):
+    if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("native journal extension required")
+    native = NativeMappedJournalStore(tmp_path, native_module)
+    portable = MappedJournalStore(tmp_path)
+    value = snapshot()
+    assert native.save(value)
+    rng = Random(11029)
+    for index in range(1, 100):
+        stores = (portable, native) if index % 2 else (native, portable)
+        assert stores[0].read() == value
+        turns = value["modules"]["memory"]["payload"]["l1_turns"]
+        choice = rng.randrange(5)
+        if choice == 0:
+            turns.append({"turn_id": f"t{index}", "messages": [{"message_id": f"m{index}", "text": "中文😀" * 32}]})
+        elif choice == 1 and turns:
+            turns[rng.randrange(len(turns))]["messages"].append({"message_id": f"m{index}", "text": str(index)})
+        elif choice == 2 and len(turns) > 1:
+            del turns[rng.randrange(len(turns))]
+        elif choice == 3:
+            turns.reverse()
+        else:
+            value["modules"]["execution"]["payload"]["items"].append({"idx": index, "flag": bool(index % 2)})
+        value["stage_key"] = f"stage-{index}"
+        assert stores[0].save(value, rebase=(index % 17 == 0))
+        value["sequence"] = index + 1
+        assert stores[1].read() == value
+
+
+def test_native_writer_refuses_read_fence_and_legacy_bypass(native_module, tmp_path):
+    if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("native journal extension required")
+    native = NativeMappedJournalStore(tmp_path, native_module)
+    legacy = LegacyResidentJournalStore(tmp_path)
+    value = snapshot()
+    assert native.save(value)
+    with journal_fence(tmp_path, write=False):
+        with pytest.raises(MappedJournalError) as exc:
+            native.save(value, rebase=True)
+        assert exc.value.code is JournalCode.BUSY
+    with pytest.raises(ResidentCheckpointError, match="legacy write refused"):
+        legacy.save(value)
+    with pytest.raises(ResidentCheckpointError, match="legacy publish refused"):
+        ResidentCheckpointStore(tmp_path).publish(value)
+    assert native.read() == value
+
+
+def test_explicit_legacy_import_and_verified_export_for_source_key(native_module, tmp_path):
+    from scripts.migrate_resident_journal import import_legacy, export_legacy
+    source = tmp_path / "source"
+    source.mkdir()
+    legacy = LegacyResidentJournalStore(source)
+    value = snapshot()
+    legacy.save(value)
+    value["stage_key"] = "legacy-delta"
+    legacy.save(value)
+    value["sequence"] = 2
+    original_base = legacy.base.path.read_bytes()
+    native = NativeMappedJournalStore(source, native_module)
+    with pytest.raises(MappedJournalError, match="legacy_present"):
+        native.read()
+    assert import_legacy(source) == 2
+    assert legacy.base.path.read_bytes() == original_base
+    assert native.read() == value
+    destination = tmp_path / "export"
+    assert export_legacy(source, destination) == 2
+    assert ResidentCheckpointStore(destination, read_only=True, key_root=source).read() == value
+    assert not (destination / "data/security/runtime_state.key").exists()
+    assert ResidentJournalStore(source).read() == value
+
+
+def test_portable_unknown_head_publication_resolves_cursor(tmp_path, monkeypatch):
+    store = MappedJournalStore(tmp_path)
+    value = snapshot()
+    assert store.save(value)
+    sync = os.fsync
+    replaced = False
+    replace = os.replace
+
+    def mark_replace(*args, **kwargs):
+        nonlocal replaced
+        replace(*args, **kwargs)
+        if args[1] == HEAD_NAME:
+            replaced = True
+
+    def fail_after_replace(fd):
+        if replaced:
+            raise OSError(5, "injected head directory sync failure")
+        sync(fd)
+
+    value["stage_key"] = "unknown"
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fail_after_replace)
+        patch.setattr(os, "replace", mark_replace)
+        with pytest.raises(MappedJournalError) as exc:
+            store.save(value)
+        assert exc.value.extent is WriteExtent.UNKNOWN
+        assert store.sequence == 1
+    value["stage_key"] = "after"
+    assert store.save(value)
+    assert store.sequence == 3
+    value["sequence"] = 3
+    assert ResidentJournalStore(tmp_path).read() == value
+
+
+def test_mapped_read_only_empty_root_does_not_create_state(tmp_path):
+    root = tmp_path / "untouched"
+    store = MappedJournalStore(root, read_only=True)
+    assert store.read() is None
+    assert not root.exists()
+
+
+def test_authenticated_head_and_committed_truncation_are_not_tail_recovery(backend, tmp_path):
+    value = snapshot()
+    assert backend.save(value)
+    head_path = tmp_path / "data/core" / HEAD_NAME
+    intact = head_path.read_bytes()
+    damaged = bytearray(intact)
+    damaged[47] ^= 1  # authenticated sequence
+    head_path.write_bytes(damaged)
+    with pytest.raises(ResidentCheckpointError):
+        backend.read()
+    with pytest.raises(ResidentCheckpointError):
+        backend.save(value, rebase=True)
+    assert head_path.read_bytes() == damaged
+    head_path.write_bytes(intact)
+    assert backend.read() == value  # explicit successful read clears fault
+    head = disk_head(tmp_path)
+    log = tmp_path / "data/core" / head.log_name
+    os.truncate(log, head.extent - 1)
+    with pytest.raises(ResidentCheckpointError):
+        backend.read()
+    assert head_path.read_bytes() == intact
+    assert log.stat().st_size == head.extent - 1
+
+
+def test_native_readonly_empty_and_joined_close(native_module, tmp_path):
+    if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("native journal extension required")
+    root = tmp_path / "untouched"
+    owner = NativeMappedJournalStore(root, native_module, read_only=True)
+    assert owner.read() is None
+    assert not root.exists()
+    with pytest.raises(MappedJournalError, match="unavailable"):
+        owner.save(snapshot())
+    owner.close()
+    with pytest.raises(MappedJournalError, match="unavailable"):
+        owner.read()
+
+
+def test_missing_v2_head_never_selects_stale_legacy_after_import(tmp_path):
+    from scripts.migrate_resident_journal import import_legacy
+    value = snapshot()
+    legacy = LegacyResidentJournalStore(tmp_path)
+    assert legacy.save(value)
+    assert import_legacy(tmp_path) == 1
+    head = tmp_path / "data/core" / HEAD_NAME
+    head.unlink()
+    recovered = ResidentJournalStore(tmp_path)
+    assert isinstance(recovered, MappedJournalStore)
+    with pytest.raises(ResidentCheckpointError):
+        recovered.read()
+    with pytest.raises(ResidentCheckpointError):
+        legacy.save(value)
+    assert recovered.reset(value)
+    assert recovered.read() == value
+
+
+def test_native_missing_head_with_generation_evidence_is_not_empty(native_module, tmp_path):
+    if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("native journal extension required")
+    from scripts.migrate_resident_journal import import_legacy
+    value = snapshot()
+    assert LegacyResidentJournalStore(tmp_path).save(value)
+    assert import_legacy(tmp_path) == 1
+    (tmp_path / "data/core" / HEAD_NAME).unlink()
+    native = NativeMappedJournalStore(tmp_path, native_module)
+    with pytest.raises(MappedJournalError) as exc:
+        native.read()
+    assert exc.value.code is JournalCode.INVALID
+    assert native.reset(value)
+    assert native.read() == value

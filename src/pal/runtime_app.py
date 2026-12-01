@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import contextlib
 import logging
 from copy import deepcopy
@@ -99,11 +100,17 @@ class PalRuntimeApp:
         core = self.handle.core
         identity = core.context.port_registry.get("identity:identity")
         preferences = identity.get_preferences() if identity is not None else None
+        journal_store = None
+        if isinstance(core, NativeCoreHost) and os.environ.get("PAL_NATIVE_PERSISTENCE_PILOT") == "1":
+            from pal.core.native_backend import load_native_extension
+            from pal.memory.persistence.native_journal import NativeMappedJournalStore
+            journal_store = NativeMappedJournalStore(self._runtime_root(), load_native_extension())
         self.history = ResidentHistory(
             self._runtime_root(), core.context, core.state.diagnostics,
             coordinator=RuntimeSnapshotCoordinator(core.context.module_registry),
             spec_hash=self._runtime_spec_hash,
             timezone_name=(preferences.timezone if preferences is not None else None) or "UTC",
+            journal_store=journal_store,
         )
         core.context.port_registry.register(RESIDENT_HISTORY, self.history)
         core.context.prompt_fragment_registry.register(ResidentHistoryPromptProvider(self._runtime_root()))
@@ -188,6 +195,7 @@ class PalRuntimeApp:
             with contextlib.suppress(Exception):
                 await self._shutdown_task
             await self.handle.stop_async()
+            self.history.store.close()
 
     async def _restore_checkpoint_async(self) -> None:
         try:

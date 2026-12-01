@@ -80,6 +80,13 @@ Interaction rule:
   checkpoint without a model call. Startup restores working state before
   endpoints start; unfinished execution becomes interrupted context and is not
   replayed. This is boundary-driven persistence, not timer-driven compaction
+- `PAL_NATIVE_PERSISTENCE_PILOT=1` on a native resident selects the v2
+  authenticated mmap journal: native FF storage owner, OpenSSL record
+  encryption, MessagePack typed deltas, atomic authenticated head and one
+  writer fence. The current portable backend reads/writes the same format.
+  Legacy roots require explicit offline import; v2 recovery never falls
+  back to stale legacy files. See `experiments/native_core/persistence/README.md`.
+  Direct native history-token delta submission is still a migration gate.
 - Startup accepts older schemas only when every state port declares them readable
   and the saved contract hash matches the recorded module schemas and resident
   identity. Successful restore rebases to current schemas before normal writes;
