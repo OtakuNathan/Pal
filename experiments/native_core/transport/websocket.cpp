@@ -1,5 +1,6 @@
 #include "pal_native/websocket.hpp"
 #include "curl_common.hpp"
+#include "websocket_phase.hpp"
 #include <curl/websockets.h>
 #include <uv.h>
 #include <array>
@@ -13,7 +14,8 @@ namespace pal::native_v1::ws {
 using namespace transport_detail;
 using http::FailureKind;
 struct Connection::State : std::enable_shared_from_this<State> {
-  enum class Phase { fresh, upgrading, open, closed };
+  using Phase = phase_detail::ConnectionPhase::State;
+  using Event = phase_detail::ConnectionPhase::Event;
   struct Poll {
     uv_poll_t handle{};
     State* owner;
@@ -22,11 +24,11 @@ struct Connection::State : std::enable_shared_from_this<State> {
   uv_loop_t& loop;
   const std::thread::id owner = std::this_thread::get_id();
   Connect config;
-  Phase phase = Phase::fresh;
+  phase_detail::ConnectionPhase phase;
   CURLM* multi = nullptr;
   CURL* easy = nullptr;
   curl_slist* headers = nullptr;
-  bool added = false, stopping = false, wake_ready = false, timer_ready = false, deadline_ready = false;
+  bool added = false, wake_ready = false, timer_ready = false, deadline_ready = false;
   uv_async_t wake{};
   uv_timer_t timer{}, deadline{};
   std::map<curl_socket_t, Poll*> polls;
@@ -92,9 +94,9 @@ struct Connection::State : std::enable_shared_from_this<State> {
       return uv_poll_start(&it->second->handle, events, [](uv_poll_t* h, int status, int ev) noexcept {
                auto* p = static_cast<Poll*>(h->data);
                auto& s = *p->owner;
-               if(s.phase == Phase::upgrading)
+               if(s.phase.state() == Phase::Upgrading)
                  s.multi_action(p->fd, status < 0 ? CURL_CSELECT_ERR : ((ev & UV_READABLE ? CURL_CSELECT_IN : 0) | (ev & UV_WRITABLE ? CURL_CSELECT_OUT : 0)));
-               else if(s.phase == Phase::open) {
+               else if(s.phase.state() == Phase::Open) {
                  (void)uv_poll_stop(h);
                  if(status < 0) s.fail(FailureKind::network, status);
                  else s.notify();
@@ -152,8 +154,10 @@ struct Connection::State : std::enable_shared_from_this<State> {
     if(timer_ready && !uv_is_closing(reinterpret_cast<uv_handle_t*>(&timer))) uv_close(reinterpret_cast<uv_handle_t*>(&timer), handle_closed);
     if(deadline_ready && !uv_is_closing(reinterpret_cast<uv_handle_t*>(&deadline))) uv_close(reinterpret_cast<uv_handle_t*>(&deadline), handle_closed);
   }
-  void detach() noexcept {
-    phase = Phase::closed;
+  [[nodiscard]] bool detach() noexcept {
+    // The generated total relation closes admission before physical
+    // detach effects. Do not re-enter dispatch from any I/O callback.
+    const bool transitioned = phase.dispatch<Event::Detach>();
     while(!polls.empty()) remove_poll(polls.begin()->first);
     if(timer_ready) (void)uv_timer_stop(&timer);
     if(deadline_ready) (void)uv_timer_stop(&deadline);
@@ -174,6 +178,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
     socket = CURL_SOCKET_BAD;
     while(!polls.empty()) remove_poll(polls.begin()->first);
     if(timer_ready) (void)uv_timer_stop(&timer);
+    return transitioned;
   }
   void finish(Result value) noexcept {
     if(!receiver || result) return;
@@ -184,9 +189,10 @@ struct Connection::State : std::enable_shared_from_this<State> {
     notify();
   }
   void fail(FailureKind kind, int code = 0) noexcept {
-    auto extent = phase == Phase::open ? (action && std::holds_alternative<Send>(*action) ? Extent::send_uncertain : Extent::connected) : Extent::not_connected;
+    auto extent =
+        phase.state() == Phase::Open ? (action && std::holds_alternative<Send>(*action) ? Extent::send_uncertain : Extent::connected) : Extent::not_connected;
     Failure f{kind, extent, code};
-    detach();
+    if(!detach()) f.kind = FailureKind::internal;
     terminal = f;
     finish(f);
   }
@@ -256,7 +262,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
            curl_multi_setopt(multi, CURLMOPT_TIMERFUNCTION, timer_cb) == CURLM_OK && curl_multi_setopt(multi, CURLMOPT_TIMERDATA, this) == CURLM_OK;
   }
   void begin_open() noexcept {
-    if(phase != Phase::fresh) {
+    if(phase.state() != Phase::Fresh) {
       finish(Failure{FailureKind::invalid_request, Extent::not_connected});
       return;
     }
@@ -266,7 +272,10 @@ struct Connection::State : std::enable_shared_from_this<State> {
         fail(FailureKind::invalid_request);
         return;
       }
-      phase = Phase::upgrading;
+      if(!phase.dispatch<Event::Begin>()) {
+        fail(FailureKind::internal);
+        return;
+      }
       if(!configure()) {
         fail(FailureKind::unavailable);
         return;
@@ -280,7 +289,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
     } catch(...) { fail(FailureKind::internal); }
   }
   void multi_action(curl_socket_t fd, int bits) noexcept {
-    if(phase != Phase::upgrading) return;
+    if(phase.state() != Phase::Upgrading) return;
     int running = 0;
     auto rc = curl_multi_socket_action(multi, fd, bits, &running);
     if(rc != CURLM_OK) {
@@ -291,19 +300,20 @@ struct Connection::State : std::enable_shared_from_this<State> {
     while(auto* msg = curl_multi_info_read(multi, &left)) {
       if(msg->msg != CURLMSG_DONE) continue;
       auto code = msg->data.result;
-      if(code == CURLE_OK && status == 101 && curl_easy_getinfo(easy, CURLINFO_ACTIVESOCKET, &socket) == CURLE_OK && socket != CURL_SOCKET_BAD) {
+      bool active_socket = false;
+      if(code == CURLE_OK && status == 101) active_socket = curl_easy_getinfo(easy, CURLINFO_ACTIVESOCKET, &socket) == CURLE_OK && socket != CURL_SOCKET_BAD;
+      if(phase.dispatch(phase_detail::ConnectionPhase::UpgradeEvidence{code == CURLE_OK, status, active_socket, added})) {
         // Keep the connect-only easy handle added to multi for its
         // entire connection lifetime. The handshake poll is retired.
         while(!polls.empty()) remove_poll(polls.begin()->first);
         (void)uv_timer_stop(&timer);
-        phase = Phase::open;
         finish(Opened{std::move(incoming)});
         return;
       }
       if(status >= 200 && status != 101 && !callback_failure) {
         auto rejected = Rejected{status, std::move(incoming), std::move(rejection_body), code == CURLE_OK};
-        detach();
-        finish(std::move(rejected));
+        if(!detach()) finish(Failure{FailureKind::internal, Extent::not_connected});
+        else finish(std::move(rejected));
         return;
       }
       fail(callback_failure.value_or(code == CURLE_OPERATION_TIMEDOUT ? FailureKind::timeout : FailureKind::network), static_cast<int>(code));
@@ -351,7 +361,10 @@ struct Connection::State : std::enable_shared_from_this<State> {
       // local terminal even if the peer cannot receive the echo.
       size_t n = 0;
       (void)curl_ws_send(easy, payload.data(), payload.size(), &n, 0, CURLWS_CLOSE);
-      detach();
+      if(!detach()) {
+        fail(FailureKind::internal);
+        return;
+      }
       terminal.emplace(Closed{value.code, std::move(value.reason)});
       if(receiver && action && std::holds_alternative<Receive>(*action)) {
         finish(std::move(*terminal));
@@ -373,7 +386,10 @@ struct Connection::State : std::enable_shared_from_this<State> {
           return;
         }
         if(rc == CURLE_GOT_NOTHING) {
-          detach();
+          if(!detach()) {
+            fail(FailureKind::internal);
+            return;
+          }
           terminal.emplace(Closed{});
           if(receiver && action && std::holds_alternative<Receive>(*action)) finish(Closed{});
           return;
@@ -430,7 +446,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
       auto* r = std::exchange(receiver, nullptr);
       r->resume(std::move(value));
     }
-    if(stopping) {
+    if(phase.state() == Phase::Stopping) {
       close_handles();
       return;
     }
@@ -441,11 +457,11 @@ struct Connection::State : std::enable_shared_from_this<State> {
         return;
       }
       if(std::holds_alternative<Probe>(*action)) {
-        finish(Available{phase == Phase::open});
+        finish(Available{phase.state() == Phase::Open});
         notify();
         return;
       }
-      if(phase != Phase::open) {
+      if(phase.state() != Phase::Open) {
         if(terminal) {
           finish(std::move(*terminal));
           terminal.reset();
@@ -479,21 +495,26 @@ struct Connection::State : std::enable_shared_from_this<State> {
         }
       }
     }
-    if(phase == Phase::open) {
+    if(phase.state() == Phase::Open) {
       if(action && std::holds_alternative<Send>(*action)) drive_send();
       else if(!result) drive_read();
     }
   }
   void shutdown() noexcept {
-    if(stopping) return;
-    stopping = true;
-    if(phase == Phase::open && (!action || !std::holds_alternative<Send>(*action))) {
+    const bool was_open = phase.state() == Phase::Open;
+    // The generated relation closes admission permanently. A repeated
+    // Stop has no successor and is an idempotent shutdown request.
+    if(!phase.dispatch<Event::Stop>()) return;
+    if(was_open && (!action || !std::holds_alternative<Send>(*action))) {
       size_t n = 0;
       const char bytes[] = {3, static_cast<char>(232)};
       (void)curl_ws_send(easy, bytes, sizeof(bytes), &n, 0, CURLWS_CLOSE);
     }
-    detach();
-    if(receiver && !result) finish(Cancelled{});
+    const bool detached = detach();
+    if(receiver && !result) {
+      if(detached) finish(Cancelled{});
+      else finish(Failure{FailureKind::internal, Extent::not_connected});
+    }
     if(receiver) notify();
     else close_handles();
   }
@@ -502,7 +523,7 @@ Connection::Connection(uv_loop_t& loop, Connect config) : state_(std::make_share
 Connection::~Connection() { shutdown(); }
 Admission Connection::submit(Action action, Receiver& receiver) noexcept {
   auto& s = *state_;
-  if(!s.on_owner() || s.stopping) return Admission::closed;
+  if(!s.on_owner() || s.phase.state() == State::Phase::Stopping) return Admission::closed;
   if(s.receiver) return Admission::busy;
   s.action.emplace(std::move(action));
   s.receiver = &receiver;

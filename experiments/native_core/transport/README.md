@@ -54,7 +54,9 @@ provider prefix ID, or claim whole-Pal memory/CPU savings.
 
 ## Build
 
-Supply the existing pinned FF/Jacquard/Portal source roots. This opt-in target
+Supply the existing pinned FF/Jacquard/Portal source roots. Jacquard is now
+required for the HTTP/WebSocket transport target itself (not only resident
+integration drivers), because the connection phase is generated. This opt-in target
 requires libcurl >= 8.14 built with OpenSSL and asynchronous DNS, libuv, and
 nlohmann/json >= 3.11 for the transitional Portal envelope. CMake never fetches
 dependencies. On Debian the initial development host lacked the libcurl and
@@ -69,7 +71,8 @@ cmake -S experiments/native_core -B build/native-http \
   -DPAL_NATIVE_FF_INCLUDE_DIR=<ff> \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-include>
 cmake --build build/native-http --target native_http_port_driver \
-  native_http_resident_driver native_http_bridge_driver -j2
+  native_http_resident_driver native_http_bridge_driver \
+  native_ws_phase_driver native_ws_port_driver native_ws_bridge_driver -j1
 PAL_NATIVE_HTTP_DRIVER="$PWD/build/native-http/native_http_port_driver" \
 PAL_NATIVE_HTTP_RESIDENT_DRIVER="$PWD/build/native-http/native_http_resident_driver" \
 PAL_NATIVE_HTTP_BRIDGE_DRIVER="$PWD/build/native-http/native_http_bridge_driver" \
@@ -135,3 +138,42 @@ rejection body; incomplete bodies are explicitly marked (no invented quota
 or authentication detail, no second request to recover a missing body).
 Provider-specific upgrade error fidelity is therefore still an activation
 gate. Both pilots remain off by default.
+
+
+## Generated WebSocket connection phase
+
+`websocket_phase.inc` is the single phase topology for the real Connection
+owner. Jacquard's generated machine owns Fresh, Upgrading, Open, detached
+Closed and permanently admission-closed Stopping. No handwritten assignment
+changes the phase; the old separate stopping boolean is gone. The only
+Upgrading-to-Open event carries typed evidence (Curl success, HTTP 101,
+active socket, attached easy handle). The rulebook guard checks every
+field. All Curl/libuv/receiver effects occur outside dispatch; the complete
+Detach/Stop relation is checked at compile time. Closed cannot begin a new
+upgrade, and Stopping cannot regain admission. Repeat Stop is a rejected
+idempotent request, not a second cleanup or completion.
+
+The pure phase driver builds with exceptions disabled and enumerates the
+five states, Begin/Detach/Stop and all sixteen handshake evidence
+combinations, plus a delayed successful receipt after Stop. Real
+FF/libuv loopback tests exercise pre-upgrade cancellation, duplicate
+Open, rejection/peer-close terminal behavior, busy and permanently closed
+admission and successful reuse of the still-open socket.
+
+```sh
+python experiments/native_core/spec/check_websocket_phase.py \
+  --jacquard <pinned-jacquard-source-root> --jar <approved-tla2tools.jar> \
+  --output /tmp/pal-ws-formal
+PAL_NATIVE_WS_PHASE_DRIVER="$PWD/build/native-http/native_ws_phase_driver" \
+PAL_NATIVE_WS_DRIVER="$PWD/build/native-http/native_ws_port_driver" \
+PAL_NATIVE_WS_BRIDGE_DRIVER="$PWD/build/native-http/native_ws_bridge_driver" \
+  python -m pytest -q tests/isolated_demo/developer/test_native_websocket_port.py
+```
+
+The formal check compares the committed emitter output with the DSL, runs
+the generated phase safety model and a history-flag lifecycle model, and
+requires counterexamples from generated early-upgrade, closed-reopen and
+stopped-admission-reopen mutants. TLA+ verifies the accepted event ordering, not actual Curl return
+codes or arbitrary runtime guards. This is the connection/admission phase,
+not yet a formal proof of all operation slot/receiver/callback and physical
+libuv handle lifecycle, nor an exception-free transport build.

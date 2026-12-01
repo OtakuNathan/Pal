@@ -51,10 +51,13 @@ generic transport and other existing native code still need a
 bounded-allocation and exception-disabled dependency/build audit. Do not enable `JSON_NOEXCEPTION` merely to replace invalid-input
 exceptions with process aborts.
 
-The existing generated `ResidentPhase` relation and TLA+ module are a start,
-not a blanket proof of the core. The handwritten turn `Stage` transitions
-in `kernel/resident.cpp`, WebSocket lifecycle in `transport/websocket.cpp`,
-and shape stream decoder/admission/settlement lifecycle code need explicit
+The generated `ResidentPhase` and `WebSocketPhase` relations and their TLA+
+models are a start, not a blanket proof of the core. The WebSocket
+connection/admission phase is generated and guard-tested; its operation
+reservation, result delivery and libuv close-handle ownership are separate
+lifecycle obligations. The handwritten turn `Stage` transitions in
+`kernel/resident.cpp` and shape stream decoder/admission/settlement lifecycle
+code still need explicit
 Jacquard topology/conformance/TLC coverage before production admission under
 the new rule. Separate stateless value transformations and payload guards
 from transition authority. This list identifies known debt, not an exhaustive

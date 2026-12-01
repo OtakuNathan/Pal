@@ -191,6 +191,7 @@ endif()
 # Independent, provider-blind transport target. Explicit shared library
 # overrides allow isolated builds without installing system development files.
 if(PAL_NATIVE_BUILD_HTTP)
+    pal_native_require(PAL_NATIVE_JACQUARD_INCLUDE_DIR "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")
     if(PAL_NATIVE_CURL_INCLUDE_DIR AND PAL_NATIVE_CURL_LIBRARY)
         add_library(pal_native_curl UNKNOWN IMPORTED)
         set_target_properties(pal_native_curl PROPERTIES
@@ -204,7 +205,8 @@ if(PAL_NATIVE_BUILD_HTTP)
     add_library(pal_native_http STATIC transport/http.cpp transport/http_bridge.cpp
         transport/websocket.cpp transport/websocket_bridge.cpp)
     set_target_properties(pal_native_http PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(pal_native_http PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(pal_native_http PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+        PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/transport)
     target_link_libraries(pal_native_http PUBLIC pal_native_curl ${PAL_NATIVE_LIBUV_LIBRARY})
 endif()
 
@@ -218,6 +220,15 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/websocket_port_driver.cpp)
     target_include_directories(native_ws_port_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
     target_link_libraries(native_ws_port_driver PRIVATE pal_native_http pthread)
+    add_executable(native_ws_phase_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/websocket_phase_driver.cpp)
+    target_include_directories(native_ws_phase_driver PRIVATE
+        ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/transport)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(native_ws_phase_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_ws_phase_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
+    add_test(NAME native_ws_phase_test COMMAND native_ws_phase_driver)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)

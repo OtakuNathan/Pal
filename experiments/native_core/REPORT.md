@@ -1071,3 +1071,46 @@ the standalone no-exceptions result is not an OOM guarantee. Native-created
 open JSON/string values still need a separate canonical serialization admission
 audit; the tested SAX boundary does not prove that native producer contract.
 No production wheel rebuild, live activation, provider calls or sidecar changes.
+
+### Jacquard-generated WebSocket connection/admission phase
+
+The actual libcurl WebSocket owner now holds a generated
+`ConnectionPhase` rather than a mutable handwritten phase enum plus
+an independent stopping flag. One Jacquard DSL defines Fresh, Upgrading,
+Open, detached Closed and admission-closed Stopping. A typed successful
+upgrade event carries Curl completion, HTTP 101, active socket and
+attached-handle evidence; its explicit runtime guard must accept all
+four fields. Dispatch never calls Curl/libuv or a receiver. The generated
+machine commits the phase before effects and all teardown events are
+checked for totality at compile time. Repeated Stop cannot reopen
+admission or duplicate cleanup. The separate operation slot/result/close
+handle lifecycle remains explicit migration debt, as do the existing
+transport exception paths.
+
+The standalone phase driver really compiles with `-fno-exceptions`,
+checks 95 state/event/receipt combinations and exercises delayed
+successful upgrade after Stop. CTest passes. The generated
+WebSocketPhase.tla/cfg exactly match the pinned Jacquard emitter;
+TLC 1.7.4 passed the structural model (13 generated, 6 distinct) and
+the lifecycle history model (21 generated, 12 distinct), with no
+unfinished states. Three generated DSL mutants produced the required
+`OpenAfterVerified`, `DetachedNoReopen` and `StoppedAbsorbing`
+counterexamples. This proves the accepted-event topology and declared
+history invariants; it does not magically prove Curl or business guards.
+The repeatable verifier checks the approved TLC jar hash and generates
+all mutants in private temporary files.
+
+Release and optimized UBSan (halt-on-error) each passed all 36 standalone
+HTTP/WS/FF/resident/bridge tests, with 16 Portal-live cases initially
+skipped because a matching private live module was not supplied.
+The Release private Portal live module was then rebuilt successfully
+and the expanded suite passed all 52 tests without skips. The UBSan
+run did not load that non-sanitized live module. Existing Portal CPython
+type initializer compiler warnings remain visible. New loopback tests
+exercise fresh probe, pre-upgrade cancel/busy admission, duplicate Open,
+upgrade refusal, peer close, delayed handshake shutdown, permanently
+closed admission and the same still-open connection's usability.
+Root formal inventory/generated checks also passed; full project TLC
+and the unrelated model-service suite were not rerun in this tranche.
+The private module was neither installed nor activated; no running Pal,
+runtime root, sidecar or real provider was touched.

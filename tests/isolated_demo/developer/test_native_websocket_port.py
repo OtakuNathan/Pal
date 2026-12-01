@@ -317,3 +317,57 @@ def test_ws_bridge_worker(mode):
                 assert not seen
         finally:
             release.set(); server.shutdown(); thread.join(2)
+
+
+def test_generated_websocket_phase_contract():
+    binary = os.environ.get("PAL_NATIVE_WS_PHASE_DRIVER")
+    if not binary:
+        pytest.skip("generated WebSocket phase driver not built")
+    result = subprocess.run([binary], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.strip() == "95 phase/event/evidence cases passed"
+
+
+@pytest.mark.parametrize("mode", ["fresh_probe", "pre_cancel", "duplicate_open",
+                                  "rejected_terminal", "peer_terminal", "handshake_cancel"])
+def test_websocket_phase_admission_and_irreversible_detach(driver, mode):
+    seen = []
+    release = threading.Event()
+
+    def process_request(socket, request):
+        seen.append(request.path)
+        if mode == "rejected_terminal":
+            return socket.respond(401, "offline refusal")
+        if mode == "handshake_cancel":
+            release.wait(3)
+        return None
+
+    def handler(socket):
+        try:
+            if mode == "duplicate_open":
+                assert socket.recv(timeout=3) == "hello"
+                socket.send("still open")
+                release.wait(3)
+            elif mode == "peer_terminal":
+                socket.close(1000, "done")
+            elif mode == "handshake_cancel":
+                # A delayed handshake must not restore client authority.
+                release.wait(3)
+            else:
+                pytest.fail(f"unexpected admitted handshake in {mode}")
+        except ConnectionClosed:
+            pass
+
+    with serve(handler, "127.0.0.1", 0, process_request=process_request, close_timeout=.5) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            result = subprocess.run([str(driver), f"ws://127.0.0.1:{server.socket.getsockname()[1]}/phase", mode],
+                                    capture_output=True, text=True, timeout=8)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            assert result.stdout.strip() == "passed"
+            assert seen == ([] if mode in {"fresh_probe", "pre_cancel"} else ["/phase"])
+        finally:
+            release.set()
+            server.shutdown()
+            thread.join(2)

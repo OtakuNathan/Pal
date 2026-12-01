@@ -13,6 +13,16 @@ void check(bool b, std::source_location l = std::source_location::current()) {
     std::abort();
   }
 }
+struct NeverReceiver final : Receiver {
+  void resume(Result&&) noexcept override { check(false); }
+};
+struct PreCancelReceiver final : Receiver {
+  unsigned calls = 0;
+  void resume(Result&& value) noexcept override {
+    check(std::holds_alternative<Cancelled>(value));
+    check(++calls == 1);
+  }
+};
 struct Test {
   Connection& socket;
   flux_foundry::uv_executor& ff;
@@ -27,6 +37,10 @@ struct Test {
       timer_open = false;
     }
     socket.shutdown();
+    socket.shutdown(); // repeated Stop must have no further effects
+    NeverReceiver never;
+    check(socket.submit(Open{}, never) == Admission::closed);
+    check(socket.submit(Probe{}, never) == Admission::closed);
     ff.close();
   }
   void issue(Action action) noexcept {
@@ -41,6 +55,94 @@ struct Test {
     make_runner(std::move(owner))(Command{&socket, std::move(action)});
   }
   void receive(Result value) noexcept {
+    using FailureKind = pal::native_v1::http::FailureKind;
+    if(mode == "fresh_probe") {
+      if(step++ == 0) {
+        check(std::get<Available>(value).open == false);
+        issue(Send{{MessageKind::text, "not submitted"}, 1000});
+      } else {
+        auto* f = std::get_if<Failure>(&value);
+        check(f && f->kind == FailureKind::closed && f->extent == Extent::not_connected);
+        stop();
+      }
+      return;
+    }
+    if(mode == "duplicate_open") {
+      switch(step++) {
+      case 0:
+        check(std::holds_alternative<Opened>(value));
+        issue(Open{});
+        break;
+      case 1: {
+        auto* f = std::get_if<Failure>(&value);
+        check(f && f->kind == FailureKind::invalid_request);
+        issue(Probe{});
+        break;
+      }
+      case 2:
+        check(std::get<Available>(value).open);
+        issue(Send{{MessageKind::text, "hello"}, 2000});
+        break;
+      case 3:
+        check(std::holds_alternative<Sent>(value));
+        issue(Receive{2000});
+        break;
+      case 4: {
+        auto* m = std::get_if<Message>(&value);
+        check(m && m->bytes == "still open");
+        stop();
+        break;
+      }
+      default:
+        check(false);
+      }
+      return;
+    }
+    if(mode == "rejected_terminal" || mode == "peer_terminal") {
+      switch(step++) {
+      case 0:
+        if(mode == "rejected_terminal") {
+          auto* rejected = std::get_if<Rejected>(&value);
+          check(rejected && rejected->status == 401);
+          ++step;
+          issue(Probe{});
+        } else {
+          check(std::holds_alternative<Opened>(value));
+          issue(Receive{2000});
+        }
+        break;
+      case 1: {
+        auto* closed = std::get_if<Closed>(&value);
+        check(closed && closed->code == 1000 && closed->reason == "done");
+        issue(Probe{});
+        break;
+      }
+      case 2:
+        check(!std::get<Available>(value).open);
+        issue(Open{});
+        break;
+      case 3: {
+        auto* f = std::get_if<Failure>(&value);
+        check(f && f->kind == FailureKind::invalid_request && f->extent == Extent::not_connected);
+        issue(Receive{2000});
+        break;
+      }
+      case 4: {
+        auto* f = std::get_if<Failure>(&value);
+        check(f && f->kind == FailureKind::closed && f->extent == Extent::not_connected);
+        stop();
+        break;
+      }
+      default:
+        check(false);
+      }
+      return;
+    }
+    if(mode == "handshake_cancel") {
+      check(std::holds_alternative<Cancelled>(value));
+      stop();
+      return;
+    }
     if(auto* f = std::get_if<Failure>(&value)) {
       std::cerr << "failure " << static_cast<int>(f->kind) << " code " << f->transport_code << " extent " << static_cast<int>(f->extent) << "\n";
       check((mode == "limit" && f->kind == pal::native_v1::http::FailureKind::limit) ||
@@ -118,14 +220,29 @@ int main(int argc, char** argv) {
     if(std::string_view(argv[2]) == "limit") config.max_message_bytes = 10;
     Connection connection(loop, std::move(config));
     Test test{connection, ff, argv[2]};
-    if(test.mode == "cancel") {
-      check(uv_timer_init(&loop, &test.timer) == 0);
-      test.timer_open = true;
-      test.timer.data = &test;
-      uv_timer_start(&test.timer, [](uv_timer_t* h) noexcept { static_cast<Test*>(h->data)->socket.shutdown(); }, 100, 0);
+    if(test.mode == "pre_cancel") {
+      PreCancelReceiver receiver;
+      NeverReceiver never;
+      check(connection.submit(Open{}, receiver) == Admission::queued);
+      check(connection.submit(Probe{}, never) == Admission::busy);
+      connection.shutdown();
+      connection.shutdown();
+      check(connection.submit(Open{}, never) == Admission::closed);
+      ff.close();
+      uv_run(&loop, UV_RUN_DEFAULT);
+      check(receiver.calls == 1);
+    } else {
+      if(test.mode == "cancel" || test.mode == "handshake_cancel") {
+        check(uv_timer_init(&loop, &test.timer) == 0);
+        test.timer_open = true;
+        test.timer.data = &test;
+        uv_timer_start(
+            &test.timer, [](uv_timer_t* h) noexcept { static_cast<Test*>(h->data)->socket.shutdown(); }, test.mode == "handshake_cancel" ? 500 : 100, 0);
+      }
+      if(test.mode == "fresh_probe") test.issue(Probe{});
+      else test.issue(Open{});
+      uv_run(&loop, UV_RUN_DEFAULT);
     }
-    test.issue(Open{});
-    uv_run(&loop, UV_RUN_DEFAULT);
   }
   uv_run(&loop, UV_RUN_DEFAULT);
   check(uv_loop_close(&loop) == 0);
