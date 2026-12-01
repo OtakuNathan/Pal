@@ -67,5 +67,11 @@ struct WebSocketIo {
     virtual std::unique_ptr<SocketIo> stage(ws::Connect)=0;
     virtual ~WebSocketIo()=default;
 };
-struct IoPorts { HttpIo* http=nullptr; WebSocketIo* websocket=nullptr; };
+// The resident seals byte storage, independently of the HTTP transport.
+// Images borrow this factory; returned refs have resident-owned deleters.
+struct WireStorage {
+    virtual http::UploadChunk seal(std::string)=0;
+    virtual ~WireStorage()=default;
+};
+struct IoPorts { HttpIo* http=nullptr; WebSocketIo* websocket=nullptr; WireStorage* wire_storage=nullptr; };
 }

@@ -26,7 +26,30 @@ message batch without copying it across invocations. A reserve hint is capped
 and means expected *messages*, not a context window token/byte guarantee.
 
 See the [model service boundary](../model/README.md) for the first consumers
-of these values. Actual L1/history ownership, incremental L/R projection,
-all provider codec semantics and integration with the production Resident
-remain subsequent steps. Do not claim a whole-Pal memory saving from an
+of these values, including the derived frozen L/R projection described
+below. Actual L1/history ownership, full provider codec semantics and
+integration with the production Resident remain subsequent steps. Do not claim a whole-Pal memory saving from an
 isolated typed value roundtrip.
+
+
+## Frozen effective L and current R
+
+A native `Request` optionally carries a `FrozenLeftRef`; when present its
+`messages` batch is R only. Each L node has a cut/incarnation/generation
+stamp and a sealed closed-message segment, plus a reference to its previous
+immutable node. A promotion publishes a new descendant, checking monotonic
+cut identity and closed tool protocol only for the new segment. Replacement
+or reset publishes a distinct root. Node depth is bounded; the derived
+view is not a second HistoryRoot writer.
+
+The native core creates the owning control block. Each node has one stable
+Lease read domain and exposes only scoped `read` callbacks; returned values
+are restricted to scalar or owning value types. A read lease expresses
+access, while the immutable Ref pins lifetime. No module-local deleter or
+mutable alias becomes history ownership. Actual L1 promotion/install/reset
+authority, accepted-message identity across segments, and the effective
+compiler visibility boundary remain with the existing history owner until
+production integration.
+
+Only the explicit canonical `encode_request` compatibility/debug path
+flattens the chain. Native request admission and hot Generate do not.

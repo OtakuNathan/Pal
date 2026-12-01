@@ -950,3 +950,66 @@ No production wheel rebuild or runtime activation, no sidecar changes,
 no full project batches or full TLC run. Native Compact, multimodal and
 model-specific policies, production mounting and L1 history authority
 remain migration gates.
+
+### Scoped frozen L/R wire projection
+
+The isolated native effective-request handoff now uses immutable, stamped L
+segment chains and a current R message batch. The native core owns each
+control block and the stable Lease read domain; access and lifetime remain
+separate. The existing shape bindings compile only newly seen L segments
+into resident-owned immutable wire chunks. Warm generation reuses those
+chunks directly through the generic libcurl cursor. Adjacent role merges
+retain already encoded content blocks; Completion system whitespace that
+can be trimmed is stored separately. A replacement or rebind rebuilds its
+new projection. Publication is transactional through successful R/root
+assembly; an injected storage refusal returns unavailable/not_submitted,
+preserves the last cache and never starts transport.
+
+The Release and optimized UBSan (halt-on-error) builds each passed all 160
+focused native tests, including 24 L/R tests
+covering all four shapes, closed tool segments, same-stamp replacement,
+promotion, large boundary items, replay of old requests during replacement,
+provenance and failure paths. The UBSan build also enables the pinned Lease's access checking through
+consistent NDEBUG removal; a compile-time guard rejects a disabled check.
+The initial attempt to override Lease's internal macro emitted a redefinition
+warning and was stopped/reconfigured, not counted as checked evidence.
+The new split requests match full native
+requests byte for byte, and decoded bodies match the supported Python codec
+behavior. The selected Python regression passed 269 tests and 134 subtests
+(two dependency deprecation warnings); contract mypy passed 89 files and
+formal inventory/generated checks passed. The existing, unchanged
+Jacquard ResidentPhase specification matched its generator and passed TLC
+1.7.4 (11 generated, 5 distinct reachable states, 0 queued). This is a
+structural phase proof, not full TLC of all native lifecycles.
+
+Local Generate-admission benchmark on the same Linux AArch64 machine,
+Release build, five alternating cold/warm pairs per shape. The fixture is
+approximately 1.64 MB with a small dynamic R; all complete upload bodies
+are byte-identical. Time excludes fixture IR JSON parsing and provider
+response; it includes the local model/transport admission and test chunk
+identity tracking. These are medians, not end-to-end agent speed:
+
+| Shape | Full wire bytes | Warm reused bytes | Warm newly sealed bytes | Cold CPU ms | Warm CPU ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gemini Interactions | 1,635,783 | 1,635,191 | 592 | 18.343 | 0.172 |
+| OpenAI Completion | 1,635,723 | 1,635,153 | 570 | 19.322 | 0.175 |
+| OpenAI Responses | 1,635,902 | 1,635,274 | 628 | 20.186 | 0.205 |
+| Anthropic Messages | 1,635,696 | 1,635,172 | 524 | 18.568 | 0.208 |
+
+The full HTTP body still goes over the network. The current cache copies
+a manifest of references, not the frozen payload bytes. No new claims about
+whole-Pal PSS, provider cache hits, network bytes or hardware I-cache misses.
+This is a derived effective L/R projection, not native HistoryRoot/L1
+authority, the production visibility/compiler or compact-install receipt.
+Cache markers/span ownership, provider continuation, full split Count,
+production mounting and complete converter policy parity remain gates.
+
+The target native-core contract now requires explicit typed outcomes,
+exception-disabled compilation and every state machine generated from
+Jacquard with corresponding passing TLC. Current exception-driven schema
+validation/JSON boundaries and handwritten lifecycle states remain debt;
+they are not certified by this test run. The IR has checked human-readable
+clang-format output, and compact/human formatter configs support the
+single-source review branch workflow. No production wheel rebuild or runtime
+activation, no sidecar changes, no full project test batches or full native
+life-cycle TLC run.

@@ -41,11 +41,12 @@ struct AnthropicConverter {
         if(commit) observations.add(draft.commit(call_id?*call_id:provider_item_id(draft,block,index),kind,call_id));
         return observations;
     }
-    static ir::Json payload(EndpointConfig const& config,ir::Request const& r) {
-        ir::Json messages=ir::Json::array(),system=ir::Json::array();
-        for(auto const& m:*r.messages) {
+    struct ProjectionState { WireArray messages,system; };
+    static void append_projection(EndpointConfig const&,ProjectionState& state,std::vector<ir::Message> const& batch) {
+        auto& messages=state.messages.tail; auto& system=state.system.tail;
+        for(auto const& m:batch) {
             ir::Json blocks=ir::Json::array(); auto text=message_text(m);
-            if(messages.empty()&&(m.role==ir::Role::system||(m.role==ir::Role::developer&&m.prompt_region!=ir::Region::active_dynamic))) {
+            if(state.messages.empty()&&(m.role==ir::Role::system||(m.role==ir::Role::developer&&m.prompt_region!=ir::Region::active_dynamic))) {
                 if(!text.empty()) system.push_back({{"type","text"},{"text",std::move(text)}});
                 continue;
             }
@@ -77,9 +78,18 @@ struct AnthropicConverter {
             if(!messages.empty()&&messages.back()["role"]==role) for(auto& b:blocks) messages.back()["content"].push_back(std::move(b));
             else messages.push_back({{"role",role},{"content",std::move(blocks)}});
         }
-        if(messages.empty()) messages.push_back({{"role","user"},{"content","Continue."}});
-        ir::Json body={{"model",config.model_id},{"messages",std::move(messages)},{"max_tokens",r.policy.max_output_tokens}};
-        if(!system.empty()) body["system"]=std::move(system);
+    }
+    static void freeze_projection(ProjectionState& state,WireStorage& storage) {
+        state.messages.freeze(storage,true); state.system.freeze(storage);
+    }
+    static auto projection_splices(ProjectionState const& state) {
+        return std::array{state.messages.splice("messages"),state.system.splice("system")};
+    }
+    static ir::Json projection_payload(EndpointConfig const& config,ir::Request const& r,ProjectionState& state) {
+        auto& messages=state.messages.tail;
+        if(state.messages.empty()) messages.push_back({{"role","user"},{"content","Continue."}});
+        ir::Json body={{"model",config.model_id},{"messages",std::move(state.messages.tail)},{"max_tokens",r.policy.max_output_tokens}};
+        if(!state.system.empty()) body["system"]=std::move(state.system.tail);
         auto const& policy=r.policy;
         bool thinking=policy.thinking_level&&*policy.thinking_level!=ir::Thinking::off;
         if(policy.temperature&&!thinking) body["temperature"]=*policy.temperature;
@@ -102,12 +112,19 @@ struct AnthropicConverter {
         }
         return body;
     }
-    static http::Request encode(EndpointConfig const& config,ir::Request const& r,bool streaming) {
-        auto body=payload(config,r);
+    static ir::Json payload(EndpointConfig const& config,ir::Request const& r) {
+        ProjectionState state; append_projection(config,state,*r.messages);
+        return projection_payload(config,r,state);
+    }
+    static http::Request prepare_http(EndpointConfig const& config,ir::Json& body,bool streaming) {
         auto url=trim_slash(config.base_url); if(!url.ends_with("/v1")) url+="/v1"; url+="/messages";
         auto headers=config.headers; headers.push_back({"Content-Type","application/json"}); headers.push_back({"anthropic-version","2023-06-01"});
         if(streaming) { body["stream"]=true; headers.push_back({"Accept","text/event-stream"}); }
-        return {"POST",std::move(url),std::move(headers),body.dump(),streaming?http::Framing::auto_sse:http::Framing::bytes};
+        return {"POST",std::move(url),std::move(headers),std::nullopt,streaming?http::Framing::auto_sse:http::Framing::bytes};
+    }
+    static http::Request encode(EndpointConfig const& config,ir::Request const& r,bool streaming) {
+        auto body=payload(config,r);
+        auto request=prepare_http(config,body,streaming); request.body=body.dump(); return request;
     }
     static ir::Finish finish_reason(std::string const& value,bool has_tools) {
         if(value=="end_turn"||value=="stop_sequence"||value=="tool_use")

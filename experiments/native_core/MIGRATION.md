@@ -12,9 +12,11 @@ The isolated executable is the migration harness, not the deployment entrypoint.
   Use its execution/continuation primitives for native asynchronous work; do not
   introduce a second resident scheduler. A Python coroutine may run on its
   owning interpreter loop and return one typed completion to FF.
-- **Jacquard** owns declarative state/event topology. Business guards, payload
-  invariants and effects are modeled separately when needed; generated TLA+
-  structural checks do not claim to prove arbitrary C++ guards.
+- **Jacquard** owns every state machine: generate the C++ transition relation
+  from one specification and verify its declared properties with TLA+/TLC.
+  Business guards, payload invariants and effects remain explicit runtime
+  obligations; structural checks do not prove arbitrary C++ guards.
+  Inventory-only checks are not TLC verification.
 - **Portal** supplies typed cross-language and RPC boundaries. Runtime scheduling
   and domain semantics are not Portal responsibilities. Owner-local references
   are preferred to moving full prompts, model streams or Python objects across
@@ -27,6 +29,34 @@ The isolated executable is the migration harness, not the deployment entrypoint.
   bounded admission, and a defined cancellation/close disposition precede an
   implementation. JSON at an IR boundary is acceptable where a typed contract
   defines the schema and ownership; it must not become a second business IR.
+- **No C++ exceptions in the target native core.** Fallible operations return
+  typed outcomes, retain failure extent and never hide failures as success.
+  Prepare/validate/no-fail-commit and RAII replace exception-driven recovery.
+  The existing throwing native candidates (including IR/JSON conversion) and
+  any handwritten lifecycle machines are explicit migration debt. Production
+  admission requires exception-disabled build evidence and Jacquard/TLC checks,
+  not just a successful build of the current candidate. See [contributor
+  rules](AGENTS.md).
+
+## Native conformance gates
+
+The exception-free and generated-machine rules apply to the target, including
+all migrated resident C++ modules. This branch is not yet conformant:
+the IR parser/schema validation and shape decoders still use throwing JSON
+operations and typed exception translation; the generic transport and
+other existing native code also need an exception-disabled dependency/build
+audit. Do not enable `JSON_NOEXCEPTION` merely to replace invalid-input
+exceptions with process aborts.
+
+The existing generated `ResidentPhase` relation and TLA+ module are a start,
+not a blanket proof of the core. The handwritten turn `Stage` transitions
+in `kernel/resident.cpp`, WebSocket lifecycle in `transport/websocket.cpp`,
+and shape stream decoder/admission/settlement lifecycle code need explicit
+Jacquard topology/conformance/TLC coverage before production admission under
+the new rule. Separate stateless value transformations and payload guards
+from transition authority. This list identifies known debt, not an exhaustive
+machine inventory. Keep the existing rollout/rollback path intact while
+retiring it.
 
 ## Cutover sequence and evidence
 
@@ -159,23 +189,21 @@ The integration order and gates are:
    input counting) are now implemented in the bounded native candidate; see
    [IR](ir/README.md) and [common service](model/README.md). Full converter
    coverage, mutable history authority and production mounting remain gates.
-4. **L/R and projection:** native HistoryRoot/L1 authority, preserving cut,
-   incarnation, accepted batch and compact installation receipts. Immutable
-   wire chunks with item/block ownership and span indices; only new suffix
-   and declared seam/cache overlays are assembled. No full-payload
-   serialize/decode/serialize round-trip. Expose a bounded byte-source cursor
-   over immutable wire chunks to the generic libcurl upload path, rather
-   than concatenating all old bytes on each request. The generic fixed-length
-   chunk source and forward-only libcurl cursor are implemented; shape/history
-   projection has not adopted them yet. Track submit/consumed/
-   reclaim extent separately following Portal's partial-send storage design;
-   consuming bytes does not establish a provider submission/acceptance receipt.
-   Keep libcurl the exclusive HTTPS/WSS socket/TLS owner. Portal's actual TCP
-   sender/ring is for Portal wire transports, not an extra in-process model
-   RPC serialization layer or a replacement for libcurl. Lease expresses
-   access authority, independent of RAII and immutable segment ownership. Python fragment
-   contributors and L2/L3 policies remain extension data sources. The legacy
-   Python backends remain valid for rollback and sidecars.
+4. **L/R and projection:** the isolated native effective-request handoff
+   now has immutable L segment chains with scoped Lease read access and R
+   batches. Each bound shape compiles L by immutable identity/ancestry;
+   promotions append only new wire chunks, and nested seam blocks/system
+   whitespace use sealed refs. The generic libcurl upload path consumes
+   the resulting chunk manifest. See [model projection](model/README.md).
+   Remaining: actual native HistoryRoot/L1 promotion, cut/incarnation,
+   accepted-batch and compact installation authority, production visibility
+   compiler and cache marker/span ownership, provider continuation policy
+   and full split Count. A replacement cold-materializes its new effective L;
+   no stale content survives by matching an item count. Track submit/consumed/
+   reclaim extent independently of provider acceptance, preserving libcurl
+   as exclusive TLS/socket owner. Portal TCP ring remains for Portal wire
+   transports, not an extra in-process serialization layer. Python fragment
+   contributors, L2/L3 policy and sidecar RPC remain extension boundaries.
 5. **Execution:** one native registry generation, immutable bound actions,
    precompiled alias/search/schema views; FF owns admission, invocation,
    cancellation and joined settlement. Preserve Python/Pydantic Facade

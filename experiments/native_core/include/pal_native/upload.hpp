@@ -20,6 +20,7 @@ public:
     UploadChunk() noexcept=default;
     explicit operator bool() const noexcept { return bool(bytes_); }
     std::string_view bytes() const noexcept { return bytes_?std::string_view(*bytes_):std::string_view{}; }
+    friend bool operator==(UploadChunk const&,UploadChunk const&)=default;
 };
 struct ChunkBody { std::vector<UploadChunk> chunks; };
 

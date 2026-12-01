@@ -85,3 +85,14 @@ def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     req = request_to_payload(LLMRequestIR(messages(), (), GenerationPolicyIR(10)))
     req["messages"].append(message_to_payload(LLMMessageIR(MessageRole.USER,(ArtifactRefPartIR("a"),),message_id="a")))
     run(driver,"request",req,valid=False)
+
+
+def test_frozen_left_chain_preserves_canonical_request(driver):
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("left user"),), message_id="u")
+    call = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("c", "read", {"x": 1}),), message_id="c")
+    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("c", "read", "result"),), message_id="r")
+    right = LLMMessageIR(MessageRole.USER, (TextPartIR("right user"),), message_id="right")
+    payload = request_to_payload(LLMRequestIR((user, call, result, right), (), GenerationPolicyIR(32)))
+    assert run(driver, "frozen_request", {"request": payload, "segments": [1, 2]}) == payload
+    # A promotion cannot cut through an unclosed tool group.
+    run(driver, "frozen_request", {"request": payload, "segments": [2]}, valid=False)

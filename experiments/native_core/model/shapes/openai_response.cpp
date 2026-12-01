@@ -106,9 +106,10 @@ struct ResponsesConverter {
         }
         return false;
     }
-    static ir::Json payload(EndpointConfig const& config,ir::Request const& request) {
-        ir::Json input=ir::Json::array();
-        for(auto const& message:*request.messages) {
+    struct ProjectionState { WireArray input; };
+    static void append_projection(EndpointConfig const&,ProjectionState& state,std::vector<ir::Message> const& batch) {
+        auto& input=state.input.tail;
+        for(auto const& message:batch) {
             auto text=message_text(message);
             if(message.replay) {
                 auto const& payload=message.replay->payload;
@@ -140,8 +141,17 @@ struct ResponsesConverter {
                 if(!content.empty()) input.push_back({{"role","user"},{"content",std::move(content)}});
             }
         }
-        if(input.empty()) input.push_back({{"role","user"},{"content","Continue."}});
-        ir::Json body={{"model",config.model_id},{"input",std::move(input)},{"max_output_tokens",request.policy.max_output_tokens},
+    }
+    static void freeze_projection(ProjectionState& state,WireStorage& storage) {
+        state.input.freeze(storage);
+    }
+    static auto projection_splices(ProjectionState const& state) {
+        return std::array{state.input.splice("input")};
+    }
+    static ir::Json projection_payload(EndpointConfig const& config,ir::Request const& request,ProjectionState& state) {
+        auto& input=state.input.tail;
+        if(state.input.empty()) input.push_back({{"role","user"},{"content","Continue."}});
+        ir::Json body={{"model",config.model_id},{"input",std::move(state.input.tail)},{"max_output_tokens",request.policy.max_output_tokens},
             {"store",false},{"include",ir::Json::array({"reasoning.encrypted_content"})}};
         if(request.policy.thinking_budget_tokens) throw Unsupported("responses thinking budget");
         if(request.policy.temperature) body["temperature"]=*request.policy.temperature;
@@ -158,12 +168,19 @@ struct ResponsesConverter {
         }
         return body;
     }
-    static http::Request encode(EndpointConfig const& config,ir::Request const& request,bool streaming) {
-        auto body=payload(config,request);
+    static ir::Json payload(EndpointConfig const& config,ir::Request const& request) {
+        ProjectionState state; append_projection(config,state,*request.messages);
+        return projection_payload(config,request,state);
+    }
+    static http::Request prepare_http(EndpointConfig const& config,ir::Json& body,bool streaming) {
         auto url=trim_slash(config.base_url); if(!url.ends_with("/responses")) url+="/responses";
         auto headers=config.headers; headers.push_back({"Content-Type","application/json"});
         if(streaming) { body["stream"]=true; headers.push_back({"Accept","text/event-stream"}); }
-        return {"POST",std::move(url),std::move(headers),body.dump(),streaming?http::Framing::auto_sse:http::Framing::bytes};
+        return {"POST",std::move(url),std::move(headers),std::nullopt,streaming?http::Framing::auto_sse:http::Framing::bytes};
+    }
+    static http::Request encode(EndpointConfig const& config,ir::Request const& request,bool streaming) {
+        auto body=payload(config,request);
+        auto lower=prepare_http(config,body,streaming); lower.body=body.dump(); return lower;
     }
     static http::Request encode_count(EndpointConfig const& config,ir::Request const& request) {
         auto wire=payload(config,request);

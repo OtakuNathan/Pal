@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/model_service.hpp"
 #include "semantic_stream.hpp"
+#include "frozen_projection.hpp"
 #include "json_exchange.hpp"
 #include <concepts>
 #include <limits>
@@ -21,21 +22,9 @@ portal::async_submission complete(Done& done,Value&& value) noexcept {
 // Shape features select the supported semantic request contract before I/O.
 // Unknown policies and parts fail closed rather than becoming weaker requests.
 struct SemanticFeatures { bool tools=false,reasoning=false; };
-inline void validate_basic(EndpointConfig const& config,ir::RequestRef const& request,SemanticFeatures features={}) {
-    if(!request) throw ir::SchemaError("missing model request");
-    auto const& r=*request; auto const& p=r.policy;
-    if(!r.messages || !p.max_output_tokens) throw ir::SchemaError("invalid prompt");
-    if((!features.tools&&!r.tools.empty()) || !r.request_instructions.empty() || !r.metadata.empty() ||
-       (!features.reasoning&&p.thinking_level&&*p.thinking_level!=ir::Thinking::off) ||
-       (!features.reasoning&&p.thinking_budget_tokens) || p.reasoning_context ||
-       p.thinking_selection!=ir::ThinkingSelection::configured ||
-       (p.tool_choice!="auto"&&p.tool_choice!="omit"&&(!features.tools||(p.tool_choice!="required"&&p.tool_choice!="none"))))
-        throw Unsupported("native converter feature not yet implemented");
-    if(r.tools.empty()&&p.tool_choice=="required") throw Unsupported("required tool choice without definitions");
-    std::set<std::string_view> names;
-    for(auto const& tool:r.tools) if(blank(tool.name)||!tool.input_schema.is_object()||!names.insert(tool.name).second)
-        throw ir::SchemaError("invalid tool definition");
-    for(auto const& m:*r.messages) {
+inline void validate_messages(EndpointConfig const& config,ir::MessageBatch const& messages,SemanticFeatures features) {
+    if(!messages) throw ir::SchemaError("missing message batch");
+    for(auto const& m:*messages) {
         if((m.role==ir::Role::tool&&!features.tools) || m.state!=ir::State::complete || m.instruction_scope!=ir::Scope::persistent)
             throw Unsupported("native converter message feature not yet implemented");
         // Committed item evidence is local metadata, not wire authority.
@@ -61,6 +50,22 @@ inline void validate_basic(EndpointConfig const& config,ir::RequestRef const& re
             throw Unsupported("native converter part feature not yet implemented");
         }
     }
+}
+inline void validate_basic(EndpointConfig const& config,ir::RequestRef const& request,SemanticFeatures features={}) {
+    if(!request) throw ir::SchemaError("missing model request");
+    auto const& r=*request; auto const& p=r.policy;
+    if(!r.messages || !p.max_output_tokens) throw ir::SchemaError("invalid prompt");
+    if((!features.tools&&!r.tools.empty()) || !r.request_instructions.empty() || !r.metadata.empty() ||
+       (!features.reasoning&&p.thinking_level&&*p.thinking_level!=ir::Thinking::off) ||
+       (!features.reasoning&&p.thinking_budget_tokens) || p.reasoning_context ||
+       p.thinking_selection!=ir::ThinkingSelection::configured ||
+       (p.tool_choice!="auto"&&p.tool_choice!="omit"&&(!features.tools||(p.tool_choice!="required"&&p.tool_choice!="none"))))
+        throw Unsupported("native converter feature not yet implemented");
+    if(r.tools.empty()&&p.tool_choice=="required") throw Unsupported("required tool choice without definitions");
+    std::set<std::string_view> names;
+    for(auto const& tool:r.tools) if(blank(tool.name)||!tool.input_schema.is_object()||!names.insert(tool.name).second)
+        throw ir::SchemaError("invalid tool definition");
+    validate_messages(config,r.messages,features);
 }
 inline std::string trim_slash(std::string value) { while(!value.empty()&&value.back()=='/') value.pop_back(); return value; }
 inline std::int64_t counter(ir::Json const& j,char const* key) {
@@ -105,6 +110,8 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
         using backend_t=BasicHttpBackend;
         EndpointConfig config;
         HttpIo& io;
+        WireStorage* wire_storage;
+        ProjectionCache<Converter> projection;
         std::map<std::uint64_t,Stream> streams;
         std::map<std::uint64_t,std::shared_ptr<http::Receiver>> counts;
         std::uint64_t next_id=1,next_count=1;
@@ -124,7 +131,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
             throw Unsupported("native endpoint option not implemented");
         }
         CountPolicy const count_policy;
-        context(EndpointConfig c,HttpIo& p):config(std::move(c)),io(p),count_policy(bind_count_policy(config)) {}
+        context(EndpointConfig c,HttpIo& p,WireStorage* storage):config(std::move(c)),io(p),wire_storage(storage),count_policy(bind_count_policy(config)) {}
         static constexpr SemanticFeatures features=[] {
             if constexpr(requires { Converter::features; }) return Converter::features;
             else return SemanticFeatures{};
@@ -135,7 +142,12 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 if(cmd.response_message_id.empty()||!cmd.timeout_ms) throw ir::SchemaError("invalid generation admission");
                 validate_basic(config,cmd.request,features);
                 if(!next_id || streams.size()+counts.size()>=8) return complete<GenerateResult>(done,failure(FailureKind::unavailable));
-                auto request=Converter::encode(config,*cmd.request,cmd.streaming);
+                http::Request request;
+                if(cmd.request->left) {
+                    if(!wire_storage) return complete<GenerateResult>(done,failure(FailureKind::unsupported,Extent::not_submitted,"frozen projection requires resident wire storage"));
+                    request=projection.encode(config,*cmd.request,cmd.streaming,*wire_storage,
+                        [&](ir::MessageBatch const& segment){ validate_messages(config,segment,features); });
+                } else request=Converter::encode(config,*cmd.request,cmd.streaming);
                 request.timeout_ms=cmd.timeout_ms;
                 // Prepare the entire stream slot before issuing external I/O.
                 auto id=next_id; Stream s; s.response_message_id=std::move(cmd.response_message_id);
@@ -148,7 +160,8 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 }
                 where->second.lower=std::get<http::RequestId>(admitted); ++next_id;
                 return complete<GenerateResult>(done,StreamOpened{{id}});
-            } catch(Unsupported const&) { return complete<GenerateResult>(done,failure(FailureKind::unsupported)); }
+            } catch(WireStorageRejected const& e) { return complete<GenerateResult>(done,failure(FailureKind::unavailable,Extent::not_submitted,e.what())); }
+              catch(Unsupported const&) { return complete<GenerateResult>(done,failure(FailureKind::unsupported)); }
               catch(ir::SchemaError const&) { return complete<GenerateResult>(done,failure(FailureKind::invalid_request)); }
               catch(ir::Json::exception const&) { return complete<GenerateResult>(done,failure(FailureKind::invalid_request)); }
         }
@@ -268,6 +281,9 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                     if(count_policy!=CountPolicy::enabled) return complete<CountResult>(done,failure(FailureKind::unsupported));
                     if(!cmd.timeout_ms) throw ir::SchemaError("invalid count timeout");
                     validate_basic(config,cmd.request,features);
+                    // No incomplete R-only counter: the full projected count
+                    // contract is a separate shape-specific operation.
+                    if(cmd.request->left) return complete<CountResult>(done,failure(FailureKind::unsupported,Extent::not_submitted,"frozen projection count is not implemented"));
                     if(!next_count||streams.size()+counts.size()>=8)
                         return complete<CountResult>(done,failure(FailureKind::unavailable));
                     auto request=Converter::encode_count(config,*cmd.request);
@@ -308,7 +324,7 @@ template<class Converter> Service* create_service(EndpointConfig const& config,I
     using Backend=BasicHttpBackend<Converter>;
     try {
         if(!io.http || config.shape.value!=Converter::shape || config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty()) return nullptr;
-        auto ctx=std::make_shared<typename Backend::context>(config,*io.http);
+        auto ctx=std::make_shared<typename Backend::context>(config,*io.http,io.wire_storage);
         using Delegate=portal::pal_model_service<typename Backend::context>;
         return new ServiceAdapter<Backend>(std::move(ctx),typename Delegate::object_t{});
     } catch(...) { return nullptr; }

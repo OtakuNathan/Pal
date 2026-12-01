@@ -46,10 +46,11 @@ This is generic byte IO, with no model, cache, or history policy. Consumed
 means copied into libcurl, not sent to the peer or accepted by a provider;
 submission extent and joined terminal observations retain their existing
 meaning. TLS and socket ownership stay exclusively with libcurl/OpenSSL.
-Existing Python bridges and shape encoders still supply contiguous bodies.
-Native L/R projection will supply reused sealed chunks, including explicitly
-assembled seam overlays, in a subsequent slice. This primitive does not
-implement L/R installation or claim whole-prompt memory/CPU savings.
+Existing Python bridges and cold shape encoders still supply contiguous
+bodies. The isolated native L/R shape projector now supplies reused sealed
+chunks, including nested seam content; see [model projection](../model/README.md).
+This transport primitive does not implement L/R installation, infer a
+provider prefix ID, or claim whole-Pal memory/CPU savings.
 
 ## Build
 

@@ -1,0 +1,268 @@
+"""Frozen L projection over the real native model and libcurl upload path."""
+from __future__ import annotations
+
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import threading
+
+import pytest
+
+from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR, WireShape
+from pal.llm.serde import message_to_payload, request_to_payload
+from pal.llm.shapes import codec_for_shape
+from pal.llm.shapes.base import ShapeContext
+from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+from tests.isolated_demo.developer.test_native_tool_model_service import tool_request
+
+
+def text(role, value, identity, *, region=PromptRegionIR.UNSPECIFIED):
+    return LLMMessageIR(role, (TextPartIR(value),), message_id=identity, prompt_region=region)
+
+
+def stamp(revision, generation=0, incarnation="resident", cut=None):
+    return {"incarnation": incarnation, "cut": cut or f"cut-{generation}-{revision}",
+            "revision": revision, "generation": generation}
+
+
+def entry(action, request, *, segment=None, left_stamp=None, streaming=False, defer=False):
+    result = {"action": action, "request": request_to_payload(request), "streaming": streaming, "defer": defer}
+    if segment is not None:
+        result["segment"] = [message_to_payload(m) for m in segment]
+        result["stamp"] = left_stamp
+    return result
+
+
+def expected(shape, req, streaming=False):
+    payload = codec_for_shape(shape).encode(req, ShapeContext(shape, "endpoint", "offline")).payload
+    if streaming:
+        payload["stream"] = True
+        if shape == WireShape.OPENAI_COMPLETION:
+            payload["stream_options"] = {"include_usage": True}
+    return payload
+
+
+def response(shape):
+    if shape == WireShape.OPENAI_COMPLETION:
+        return {"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]}
+    if shape == WireShape.ANTHROPIC_MESSAGES:
+        return {"role": "assistant", "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
+    if shape == WireShape.OPENAI_RESPONSE:
+        return {"status": "completed", "output": [{"type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "ok"}]}]}
+    return {"status": "completed", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "ok"}]}]}
+
+
+@pytest.fixture
+def build():
+    if not (root := os.environ.get("PAL_NATIVE_MODEL_BUILD")):
+        pytest.skip("native model module build not supplied")
+    return Path(root).resolve()
+
+
+def exchange(build, shape, steps):
+    seen = []
+    lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            assert self.headers["X-Arbitrary"] == "one"
+            with lock:
+                seen.append(raw)
+            data = json.dumps(response(shape)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+    try:
+        result = subprocess.run([str(build / "native_model_projection_driver"), str(build / f"pal_model_{shape.value}.so"),
+                                 shape.value, f"http://127.0.0.1:{server.server_port}/v1"],
+                                input=json.dumps(steps, ensure_ascii=False), text=True, capture_output=True, timeout=40)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return json.loads(result.stdout), seen
+    finally:
+        server.shutdown(); server.server_close(); thread.join(2)
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_frozen_left_warm_promotion_replacement_and_binding(build, shape):
+    # Large stable bytes, small merge seam, and a fully closed tool round.
+    left = (
+        text(MessageRole.SYSTEM, 'system "quoted"\n继续\\' * 6000, "system", region=PromptRegionIR.STABLE_SYSTEM),
+        text(MessageRole.DEVELOPER, "developer stable", "developer"),
+        text(MessageRole.USER, "LARGE-LEFT-" * 90000, "large-user"),
+        text(MessageRole.ASSISTANT, "accepted answer " * 30000, "large-assistant"),
+        LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("old", "lookup", {"x": 4}),), message_id="old-call"),
+        LLMMessageIR(MessageRole.TOOL, (ToolResultIR("old", "lookup", "old result"),), message_id="old-result"),
+        text(MessageRole.USER, "left seam", "left-seam"),
+    )
+    right = (text(MessageRole.USER, "right one", "r1"), text(MessageRole.ASSISTANT, "right reply", "r2"))
+    new_right = (text(MessageRole.USER, "right two", "r3"),)
+    seed = (text(MessageRole.ASSISTANT, "COMPACTED", "seed"),)
+    changed_seed = (text(MessageRole.ASSISTANT, "ALT SEED", "alt-seed"),)
+    base = tool_request()
+    req = lambda values: replace(base, messages=tuple(values))
+    root = stamp(1)
+    replacement = stamp(3, 1)
+    bad = (replace(text(MessageRole.USER, "invalid projection", "bad"), metadata={"unknown_policy": True}),)
+    open_group = (LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("unclosed", "lookup", {}),), message_id="open"),)
+    steps = [
+        entry("full", req(left + right)),
+        entry("seal", req(right), segment=left, left_stamp=root),
+        entry("reuse", replace(req(new_right), policy=replace(base.policy, temperature=.7)), streaming=True),
+        entry("extend", req(new_right), segment=right, left_stamp=stamp(2)),
+        entry("reuse", req(())),
+        entry("count_refused", req(new_right)),
+        entry("bad_projection", req(new_right), segment=bad, left_stamp=stamp(99, 2)),
+        entry("reuse", req(new_right)),
+        entry("reload", req(new_right)),
+        entry("seal", req(new_right), segment=seed, left_stamp=replacement),
+        entry("seal", req(new_right), segment=changed_seed, left_stamp=replacement),
+        entry("invalid_extend", req(new_right), segment=new_right, left_stamp=stamp(3, 1)),
+        entry("invalid_seal", req(new_right), segment=open_group, left_stamp=stamp(4, 2)),
+        entry("reuse", req(new_right)),
+        entry("no_storage", req(new_right)),
+    ]
+    metrics, seen = exchange(build, shape, steps)
+    assert len(metrics) == len(steps)
+    expected_requests = [
+        (req(left + right), False),
+        (req(left + right), False),
+        (replace(req(left + new_right), policy=replace(base.policy, temperature=.7)), True),
+        (req(left + right + new_right), False),
+        (req(left + right), False),
+        (req(left + right + new_right), False),
+        (req(left + right + new_right), False),
+        (req(seed + new_right), False),
+        (req(changed_seed + new_right), False),
+        (req(changed_seed + new_right), False),
+    ]
+    assert [json.loads(raw) for raw in seen] == [expected(shape, req, stream) for req, stream in expected_requests]
+    # Same native codec path and exactly same wire bytes: no round trip.
+    assert seen[0] == seen[1]
+    assert not metrics[0]["chunked"] and metrics[0]["sealed"] == 0
+    assert metrics[1]["chunked"] and metrics[1]["reused"] == 0
+    assert metrics[1]["submitted"] == len(seen[1])
+    for i in (2, 3, 4, 7):
+        row = metrics[i]
+        assert row["chunked"] and row["reused"] > 1_000_000
+        assert row["sealed"] < 10_000, row
+    for i in (5, 6, 11, 12, 14):
+        assert metrics[i]["admissions"] == 0
+    # A new shape binding cannot borrow the earlier generation's encoder
+    # state; same revision stamped onto different data also does not alias.
+    assert metrics[8]["reused"] == 0 and metrics[8]["sealed"] > 1_000_000
+    assert metrics[9]["reused"] == metrics[10]["reused"] == 0
+    assert b"LARGE-LEFT" not in seen[-1]
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_empty_root_preamble_and_role_seams(build, shape):
+    base = tool_request()
+    req = lambda values: replace(base, messages=tuple(values))
+    cases = [
+        ((), ()),
+        ((text(MessageRole.SYSTEM, 'left "\\ 中文\n  ', "ls"),),
+         (text(MessageRole.DEVELOPER, "  right system", "rs"), text(MessageRole.USER, "hello", "u"))),
+        ((text(MessageRole.SYSTEM, "", "es"), text(MessageRole.DEVELOPER, "head", "d")), ()),
+        ((text(MessageRole.SYSTEM, " \t\n ", "blank-left"),),
+         (text(MessageRole.DEVELOPER, "not blank", "nonblank"),)),
+        ((text(MessageRole.USER, "left user", "lu"),),
+         (text(MessageRole.USER, "right user", "ru"),)),
+        ((text(MessageRole.USER, "ask", "q"), text(MessageRole.ASSISTANT, "left answer", "la")),
+         (text(MessageRole.ASSISTANT, "right answer", "ra"), text(MessageRole.DEVELOPER, "mid developer", "md"))),
+    ]
+    steps, want = [], []
+    for i, (left, right) in enumerate(cases):
+        steps.extend([entry("full", req(left + right)), entry("seal", req(right), segment=left, left_stamp=stamp(i+1)),
+                      entry("reuse", req(right))])
+        want.extend([expected(shape, req(left + right))] * 3)
+    metrics, seen = exchange(build, shape, steps)
+    assert [json.loads(raw) for raw in seen] == want
+    for i in range(0, len(steps), 3):
+        assert seen[i] == seen[i+1] == seen[i+2]
+        assert not metrics[i]["chunked"]
+        assert metrics[i+1]["chunked"] and metrics[i+2]["chunked"]
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_replacement_does_not_change_inflight_upload(build, shape):
+    base = tool_request()
+    req = lambda values: replace(base, messages=tuple(values))
+    old = (text(MessageRole.USER, "OLD-L-" * 100000, "old-user"),
+           text(MessageRole.ASSISTANT, "old assistant", "old-assistant"))
+    new = (text(MessageRole.ASSISTANT, "new seed", "new-seed"),)
+    tail = (text(MessageRole.USER, "tail", "tail"),)
+    steps = [entry("seal", req(tail), segment=old, left_stamp=stamp(1), defer=True),
+             entry("seal", req(tail), segment=new, left_stamp=stamp(2, 1))]
+    metrics, seen = exchange(build, shape, steps)
+    assert len(seen) == 2
+    assert sorted((json.loads(x) for x in seen), key=lambda x: len(json.dumps(x))) == [
+        expected(shape, req(new + tail)), expected(shape, req(old + tail))]
+    assert all(row["chunked"] for row in metrics)
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+@pytest.mark.parametrize("role", [MessageRole.USER, MessageRole.SYSTEM])
+def test_large_open_seam_bytes_are_frozen_not_reencoded(build, shape, role):
+    base = tool_request()
+    req = lambda values: replace(base, messages=tuple(values))
+    # A single L item is the entire seam. Its content must still be
+    # resident-sealed, including the independently trim-able whitespace.
+    value = 'L "quote" 中文\n' * 70000
+    if role == MessageRole.SYSTEM:
+        value += " " * 60000
+    left = (text(role, value, "seam-left"),)
+    next_role = MessageRole.DEVELOPER if role == MessageRole.SYSTEM else MessageRole.USER
+    right = (text(next_role, "R addition ", "seam-right"),)
+    next_right = (text(MessageRole.ASSISTANT, "close seam", "next"),)
+    steps = [
+        entry("full", req(left + right)),
+        entry("seal", req(right), segment=left, left_stamp=stamp(1)),
+        entry("reuse", req(right)),
+        entry("reuse", req(next_right)),
+        entry("extend", req(next_right), segment=right, left_stamp=stamp(2)),
+    ]
+    metrics, seen = exchange(build, shape, steps)
+    assert seen[0] == seen[1] == seen[2]
+    assert [json.loads(raw) for raw in seen] == [
+        expected(shape, req(left + right)), expected(shape, req(left + right)),
+        expected(shape, req(left + right)), expected(shape, req(left + next_right)),
+        expected(shape, req(left + right + next_right)),
+    ]
+    for i in (2, 3, 4):
+        assert metrics[i]["reused"] > 500_000
+        assert metrics[i]["sealed"] < 10_000, metrics[i]
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_storage_refusal_preserves_previous_projection(build, shape):
+    base = tool_request()
+    req = lambda values: replace(base, messages=tuple(values))
+    left = (text(MessageRole.USER, "saved " * 100000, "old"),)
+    tail = (text(MessageRole.USER, "tail", "tail"),)
+    rejected = (text(MessageRole.SYSTEM, "new system", "new-system"),
+                text(MessageRole.USER, "new user", "new-user"))
+    steps = [entry("seal", req(tail), segment=left, left_stamp=stamp(1)),
+             entry("storage_refused", req(tail), segment=rejected, left_stamp=stamp(2, 1)),
+             entry("reuse", req(tail))]
+    metrics, seen = exchange(build, shape, steps)
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert metrics[1]["sealed"] > 0 and metrics[1]["admissions"] == 0
+    assert metrics[2]["reused"] > 500_000 and metrics[2]["sealed"] < 10_000

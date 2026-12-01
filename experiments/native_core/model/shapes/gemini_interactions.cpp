@@ -68,13 +68,13 @@ struct GeminiConverter {
         for(std::size_t i=0;i<n;++i) if(block_text((*a)[i])!=block_text((*b)[i])) return false;
         return true;
     }
-    static ir::Json payload(EndpointConfig const& config,ir::Request const& request) {
-        ir::Json steps=ir::Json::array(); std::string system; bool has_system=false;
-        for(auto const& message:*request.messages) {
+    struct ProjectionState { WireArray steps; WireString system; };
+    static void append_projection(EndpointConfig const&,ProjectionState& state,std::vector<ir::Message> const& batch) {
+        auto& steps=state.steps.tail;
+        for(auto const& message:batch) {
             bool head=message.role==ir::Role::system||(message.role==ir::Role::developer&&message.prompt_region!=ir::Region::active_dynamic);
-            if(head&&steps.empty()) {
-                if(has_system) system+="\n\n";
-                system+=message_text(message); has_system=true;
+            if(head&&state.steps.empty()) {
+                state.system.append(message_text(message));
             } else if(message.replay) {
                 auto const& replay=message.replay->payload;
                 if(!replay.is_object()||replay.size()!=1||!replay.contains("steps")||!replay.at("steps").is_array())
@@ -100,6 +100,14 @@ struct GeminiConverter {
                 steps.push_back({{"type","user_input"},{"content",std::move(content)}});
             }
         }
+    }
+    static void freeze_projection(ProjectionState& state,WireStorage& storage) {
+        state.steps.freeze(storage); state.system.freeze(storage);
+    }
+    static auto projection_splices(ProjectionState const& state) {
+        return std::array{state.steps.splice("input"),state.system.splice("system_instruction")};
+    }
+    static ir::Json projection_payload(EndpointConfig const& config,ir::Request const& request,ProjectionState& state) {
         ir::Json generation={{"max_output_tokens",request.policy.max_output_tokens}};
         if(request.policy.thinking_budget_tokens) throw Unsupported("interaction thinking budget");
         bool thinking=request.policy.thinking_level&&*request.policy.thinking_level!=ir::Thinking::off;
@@ -109,20 +117,27 @@ struct GeminiConverter {
             generation["tool_choice"]=request.policy.tool_choice=="required"?"any":request.policy.tool_choice;
         // Preserve the existing codec's default store policy; this bounded
         // converter does full replay and does not claim parent-prefix authority.
-        ir::Json body={{"model",config.model_id},{"input",std::move(steps)},{"generation_config",std::move(generation)},{"store",true}};
-        if(has_system) body["system_instruction"]=std::move(system);
+        ir::Json body={{"model",config.model_id},{"input",std::move(state.steps.tail)},{"generation_config",std::move(generation)},{"store",true}};
+        if(!state.system.empty()) body["system_instruction"]=std::move(state.system.tail);
         if(!request.tools.empty()) {
             body["tools"]=ir::Json::array();
             for(auto const& tool:request.tools) body["tools"].push_back({{"type","function"},{"name",tool.name},{"description",tool.description},{"parameters",tool.input_schema}});
         }
         return body;
     }
-    static http::Request encode(EndpointConfig const& config,ir::Request const& request,bool streaming) {
-        auto body=payload(config,request);
+    static ir::Json payload(EndpointConfig const& config,ir::Request const& request) {
+        ProjectionState state; append_projection(config,state,*request.messages);
+        return projection_payload(config,request,state);
+    }
+    static http::Request prepare_http(EndpointConfig const& config,ir::Json& body,bool streaming) {
         auto url=trim_slash(config.base_url); if(!url.ends_with("/interactions")) url+="/interactions";
         auto headers=config.headers; headers.push_back({"Content-Type","application/json"}); headers.push_back({"api-revision","2026-05-20"});
         if(streaming) { body["stream"]=true; headers.push_back({"Accept","text/event-stream"}); }
-        return {"POST",std::move(url),std::move(headers),body.dump(),streaming?http::Framing::auto_sse:http::Framing::bytes};
+        return {"POST",std::move(url),std::move(headers),std::nullopt,streaming?http::Framing::auto_sse:http::Framing::bytes};
+    }
+    static http::Request encode(EndpointConfig const& config,ir::Request const& request,bool streaming) {
+        auto body=payload(config,request);
+        auto lower=prepare_http(config,body,streaming); lower.body=body.dump(); return lower;
     }
     static http::Request encode_count(EndpointConfig const& config,ir::Request const& request) {
         auto wire=payload(config,request); ir::Json contents=ir::Json::array();

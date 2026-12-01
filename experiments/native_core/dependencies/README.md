@@ -8,7 +8,7 @@ automatic network fetches:
 | Flux Foundry | af454029d77a6d641652d74674b91b0e5cfc326 |
 | Jacquard (smgen) | d5296bb0dff255f929968d741efe7b69e44f3f0c |
 | Portal | 7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0 |
-| Lease (planned data ownership slice, not linked yet) | ae70c326c767a299570a26b8e49def6907d7b3a2 |
+| Lease (native IR frozen-view read authority) | ae70c326c767a299570a26b8e49def6907d7b3a2 |
 
 Use clean local source exports. The previous native candidate used a local
 Portal Python ownership/converter extension. The exact two-file patch it

@@ -33,6 +33,29 @@ int main(int argc,char** argv) {
         }
         if(mode=="messages") std::cout<<encode_messages(decode_messages(std::move(json),1024)).dump();
         else if(mode=="request") std::cout<<encode_request(*decode_request(std::move(json),1024)).dump();
+        else if(mode=="frozen_request") {
+            auto request=*decode_request(std::move(json.at("request")),1024);
+            auto const original=request.messages;
+            FrozenLeftRef left;
+            std::size_t offset=0,revision=0;
+            for(auto const& size:json.at("segments")) {
+                auto count=size.get<std::size_t>();
+                if(count>original->size()-offset) throw SchemaError("invalid fixture cut");
+                std::vector<Message> segment(original->begin()+offset,original->begin()+offset+count);
+                auto previous=left;
+                ++revision;
+                left=NativeValues::seal_left({"scope","cut-"+std::to_string(revision),revision,0},
+                    NativeValues::seal_messages(std::move(segment)),left);
+                offset+=count;
+                left->read([&](FrozenLeftData const& data) {
+                    if(data.parent!=previous||data.message_count!=offset||data.depth!=revision)
+                        throw SchemaError("invalid frozen chain");
+                });
+            }
+            request.left=left;
+            request.messages=NativeValues::seal_messages(std::vector<Message>(original->begin()+offset,original->end()));
+            std::cout<<encode_request(*NativeValues::seal_request(std::move(request))).dump();
+        }
         else if(mode=="response") std::cout<<encode_response(*decode_response(std::move(json))).dump();
         else return 2;
         std::cout<<'\n'; return 0;

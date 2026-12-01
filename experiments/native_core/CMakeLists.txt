@@ -25,6 +25,8 @@ set(PAL_NATIVE_JACQUARD_PIN "d5296bb0dff255f929968d741efe7b69e44f3f0c" CACHE STR
     "Jacquard revision providing the generated production DSL")
 set(PAL_NATIVE_PORTAL_PIN "7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0" CACHE STRING
     "Portal revision providing the typed in-process Python binding")
+set(PAL_NATIVE_LEASE_PIN "ae70c326c767a299570a26b8e49def6907d7b3a2" CACHE STRING
+    "Lease revision for scoped native history access")
 set(PAL_NATIVE_PAL_REFERENCE_COMMIT "8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00" CACHE STRING
     "Pal reference tree whose Python environment provides the effect implementations")
 
@@ -33,6 +35,18 @@ set(PAL_NATIVE_PAL_REFERENCE_COMMIT "8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00" C
 set(PAL_NATIVE_FF_INCLUDE_DIR "" CACHE PATH "Flux Foundry header root")
 set(PAL_NATIVE_JACQUARD_INCLUDE_DIR "" CACHE PATH "Jacquard DSL header root")
 set(PAL_NATIVE_PORTAL_INCLUDE_DIR "" CACHE PATH "Portal header root with the Python binding extension")
+set(PAL_NATIVE_LEASE_INCLUDE_DIR "" CACHE PATH "Lease header root")
+option(PAL_NATIVE_LEASE_CHECKING "Enable Lease access checking also in optimized native IR builds" OFF)
+# The pinned Lease selects checking from NDEBUG, unconditionally. Keep
+# the assertion mode consistent across all native targets, including HTTP
+# and FF/Portal consumers, while retaining the selected optimization level.
+if(PAL_NATIVE_LEASE_CHECKING)
+    if(MSVC)
+        add_compile_options(/UNDEBUG)
+    else()
+        add_compile_options(-UNDEBUG)
+    endif()
+endif()
 set(PAL_NATIVE_PYTHON_EXECUTABLE "" CACHE FILEPATH
     "Pal Python >=3.11 interpreter used for embedding and the separate reference adapter")
 
@@ -241,11 +255,15 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_LIVE)
 endif()
 
 if(PAL_NATIVE_BUILD_IR)
+    pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     find_package(nlohmann_json 3.11 REQUIRED)
     add_library(pal_native_ir SHARED ir/prompt_ir.cpp)
     set_target_properties(pal_native_ir PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(pal_native_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(pal_native_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
     target_link_libraries(pal_native_ir PUBLIC nlohmann_json::nlohmann_json)
+    if(PAL_NATIVE_LEASE_CHECKING)
+        target_compile_definitions(pal_native_ir PUBLIC PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
+    endif()
     if(PAL_NATIVE_BUILD_TESTS)
         add_executable(native_ir_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/prompt_ir_driver.cpp)
         target_link_libraries(native_ir_driver PRIVATE pal_native_ir)
@@ -278,4 +296,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     add_executable(native_model_tool_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_tool_driver.cpp)
     target_include_directories(native_model_tool_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
     target_link_libraries(native_model_tool_driver PRIVATE pal_native_model_registry pal_native_http pthread)
+    add_executable(native_model_projection_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_projection_driver.cpp)
+    target_include_directories(native_model_projection_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
+    target_link_libraries(native_model_projection_driver PRIVATE pal_native_model_registry pal_native_http pthread)
 endif()

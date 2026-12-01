@@ -100,6 +100,37 @@ becomes a weaker request. Native service mounting and production L1 history
 authority remain separate; existing Python codecs continue to own those
 production behaviors.
 
+## Native L/R wire projection
+
+A bound shape can now receive a core-sealed immutable effective L chain and
+current R batch. It compiles only a previously unseen L root or the new
+descendant segments, storing resident-sealed wire chunks in an owner-local
+derived cache. The cache key is actual immutable object identity and
+ancestry within a bound shape generation, not an untrusted revision string.
+Each L segment is read through scoped Lease read access. A replacement or
+rebind cold-builds the new projection instead of reusing stale bytes.
+
+The same projector serves cold and split requests. Independent items,
+Anthropic system blocks and Gemini system-instruction string contents become
+append-only chunks. For merging shapes, an open item's already encoded
+content blocks remain frozen; only R and delimiters are added. Completion
+system trailing whitespace is a distinct frozen ref, removable when the
+codec's same-role merge trims it. The root shell, policy and tools remain
+request-local. The result goes directly to the generic HTTP chunk upload
+cursor. The current implementation copies a small manifest of chunk refs
+per request, not their bytes, and still sends full wire content over HTTP.
+It does not implement provider-native continuation or cache-marker
+injection. Split Count is explicitly refused until its full-input
+projection is implemented, never performed on R alone.
+
+This is an isolated effective-request projection handoff, not yet the native
+HistoryRoot/L1 authority or the Python-to-native production mounting path.
+The current one-entry-per-binding cache is discarded on rebind. A replacement
+is published only after complete successful preparation, including R and root
+assembly. Storage refusal reports unavailable/not_submitted without altering
+the previous cache. Old in-flight uploads pin their own immutable bytes
+independently of the derived cache.
+
 ## Private build
 
 ```sh
@@ -109,10 +140,11 @@ cmake -S experiments/native_core -B build/native-model \
   -DPAL_NATIVE_FF_INCLUDE_DIR=<ff> \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-include> \
   -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<portal> \
+  -DPAL_NATIVE_LEASE_INCLUDE_DIR=<lease> \
   -Dnlohmann_json_DIR=<json-cmake-package>
 cmake --build build/native-model --target native_ir_driver \
   native_model_service_driver native_model_count_driver native_model_tool_driver \
-  pal_model_openai_completion \
+  native_model_projection_driver pal_model_openai_completion \
   pal_model_anthropic_messages pal_model_openai_response \
   pal_model_gemini_interactions -j1
 PAL_NATIVE_IR_DRIVER="$PWD/build/native-model/native_ir_driver" \
@@ -121,12 +153,18 @@ python -m pytest -q tests/isolated_demo/developer/test_native_prompt_ir.py \
   tests/isolated_demo/developer/test_native_model_service.py \
   tests/isolated_demo/developer/test_native_item_model_service.py \
   tests/isolated_demo/developer/test_native_model_count.py \
-  tests/isolated_demo/developer/test_native_tool_model_service.py
+  tests/isolated_demo/developer/test_native_tool_model_service.py \
+  tests/isolated_demo/developer/test_native_lr_projection.py
 ```
+
+Optional local preparation benchmark (run from the checkout with the test
+interpreter): `python -m experiments.native_core.model.benchmark_projection
+build/native-model --pairs 5`. The driver measures Generate admission,
+not provider response latency, and checks byte equality.
 
 This is an isolated FF/libuv owner-loop driver using the actual generic HTTP
 port and loaded `.so` images. It is not yet mounted as a business authority in
 `NativeCoreHost`, and the native wheel does not enable this service. The
-production binding, native prompt history/projection and full converter/model
-policy parity are separate migration gates. The transport pilots remain
+production binding, native HistoryRoot authority/visibility compiler and full
+converter/model policy parity are separate migration gates. The transport pilots remain
 explicitly opt-in with an unchanged legacy rollback path.

@@ -35,10 +35,10 @@ struct CompletionConverter {
     static ir::Json call_wire(ir::ToolCall const& call) {
         return {{"id",call.call_id},{"type","function"},{"function",{{"name",call.name},{"arguments",argument_string(call.arguments)}}}};
     }
-    static http::Request encode(EndpointConfig const& config,ir::Request const& r,bool streaming) {
-        if(r.policy.thinking_budget_tokens) throw Unsupported("completion thinking budget");
-        ir::Json messages=ir::Json::array(); bool leading=true;
-        for(auto const& m:*r.messages) {
+    struct ProjectionState { WireArray messages; bool leading=true; };
+    static void append_projection(EndpointConfig const&,ProjectionState& state,std::vector<ir::Message> const& batch) {
+        auto& messages=state.messages.tail; auto& leading=state.leading;
+        for(auto const& m:batch) {
             if(m.role==ir::Role::tool) {
                 leading=false;
                 for(auto const& part:m.parts) {
@@ -78,17 +78,36 @@ struct CompletionConverter {
             if(!messages.empty() && messages.back()["role"]==role && role=="user" && content.is_array() && messages.back()["content"].is_array()) {
                 for(auto& b:content) messages.back()["content"].push_back(std::move(b));
             } else if(!messages.empty() && messages.back()["role"]==role && role=="system" && content.is_string() && messages.back()["content"].is_string()) {
-                auto left=messages.back()["content"].get<std::string>(), right=content.get<std::string>();
-                if(!blank(left)&&!blank(right)) { left.erase(left.find_last_not_of(" \t\r\n\v\f")+1); right.erase(0,right.find_first_not_of(" \t\r\n\v\f")); messages.back()["content"]=left+"\n\n"+right; }
-                else messages.back()["content"]=left.empty()?right:left;
+                auto& left=messages.back()["content"].get_ref<std::string&>(); auto right=content.get<std::string>();
+                auto& lane=state.messages;
+                bool frozen_seam=messages.size()==1&&lane.seam&&lane.seam->kind==SpliceKind::string;
+                bool is_blank=blank(left)&&(!frozen_seam||!lane.seam->nonblank);
+                bool is_empty=left.empty()&&(!frozen_seam||(lane.seam->frozen.empty()&&!lane.seam->trailing));
+                if(!is_blank&&!blank(right)) {
+                    if(frozen_seam) lane.seam->trailing.reset();
+                    left.erase(left.find_last_not_of(" \t\r\n\v\f")+1);
+                    right.erase(0,right.find_first_not_of(" \t\r\n\v\f")); left+="\n\n"; left+=right;
+                } else if(is_empty) left=std::move(right);
             } else {
                 ir::Json message={{"role",role},{"content",std::move(content)}};
                 if(!calls.empty()) message["tool_calls"]=std::move(calls);
                 messages.push_back(std::move(message));
             }
         }
-        if(messages.empty()) messages.push_back({{"role","user"},{"content","Continue."}});
-        ir::Json body={{"model",config.model_id},{"messages",std::move(messages)},{"max_tokens",r.policy.max_output_tokens}};
+    }
+    static void freeze_projection(ProjectionState& state,WireStorage& storage) {
+        auto const& tail=state.messages.tail;
+        bool seam=!tail.empty()&&(tail.back().at("role")=="user"||tail.back().at("role")=="system");
+        state.messages.freeze(storage,seam,true);
+    }
+    static auto projection_splices(ProjectionState const& state) {
+        return std::array{state.messages.splice("messages")};
+    }
+    static ir::Json projection_payload(EndpointConfig const& config,ir::Request const& r,ProjectionState& state) {
+        if(r.policy.thinking_budget_tokens) throw Unsupported("completion thinking budget");
+        auto& messages=state.messages.tail;
+        if(state.messages.empty()) messages.push_back({{"role","user"},{"content","Continue."}});
+        ir::Json body={{"model",config.model_id},{"messages",std::move(state.messages.tail)},{"max_tokens",r.policy.max_output_tokens}};
         if(r.policy.temperature) body["temperature"]=*r.policy.temperature;
         if(r.policy.thinking_level&&*r.policy.thinking_level!=ir::Thinking::off)
             body["reasoning_effort"]=thinking_wire(*r.policy.thinking_level);
@@ -97,13 +116,21 @@ struct CompletionConverter {
             for(auto const& tool:r.tools) body["tools"].push_back({{"type","function"},{"function",{{"name",tool.name},{"description",tool.description},{"parameters",tool.input_schema}}}});
             if(r.policy.tool_choice!="omit") body["tool_choice"]=r.policy.tool_choice;
         }
+        return body;
+    }
+    static http::Request prepare_http(EndpointConfig const& config,ir::Json& body,bool streaming) {
         auto url=trim_slash(config.base_url); if(!url.ends_with("/chat/completions")) url+="/chat/completions";
         auto headers=config.headers; headers.push_back({"Content-Type","application/json"});
         if(streaming) {
             body["stream"]=true; body["stream_options"]={{"include_usage",true}};
             headers.push_back({"Accept","text/event-stream"});
         }
-        return {"POST",std::move(url),std::move(headers),body.dump(),streaming?http::Framing::auto_sse:http::Framing::bytes};
+        return {"POST",std::move(url),std::move(headers),std::nullopt,streaming?http::Framing::auto_sse:http::Framing::bytes};
+    }
+    static http::Request encode(EndpointConfig const& config,ir::Request const& r,bool streaming) {
+        ProjectionState state; append_projection(config,state,*r.messages);
+        auto body=projection_payload(config,r,state);
+        auto request=prepare_http(config,body,streaming); request.body=body.dump(); return request;
     }
     static ir::Finish finish_reason(std::string const& value,bool has_tools) {
         if(value=="length") return ir::Finish::length;
