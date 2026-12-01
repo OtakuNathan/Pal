@@ -51,8 +51,8 @@ generic transport and other existing native code still need a
 bounded-allocation and exception-disabled dependency/build audit. Do not enable `JSON_NOEXCEPTION` merely to replace invalid-input
 exceptions with process aborts.
 
-The generated `ResidentPhase` and `WebSocketPhase` relations and their TLA+
-models are a start, not a blanket proof of the core. The WebSocket
+The generated `ResidentPhase`, `WebSocketPhase` and `HistoryCutTxn` relations
+and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
 connection/admission phase is generated and guard-tested; its operation
 reservation, result delivery and libuv close-handle ownership are separate
 lifecycle obligations. The handwritten turn `Stage` transitions in
@@ -201,10 +201,14 @@ The integration order and gates are:
    promotions append only new wire chunks, and nested seam blocks/system
    whitespace use sealed refs. The generic libcurl upload path consumes
    the resulting chunk manifest. See [model projection](model/README.md).
-   Remaining: actual native HistoryRoot/L1 promotion, cut/incarnation,
-   accepted-batch and compact installation authority, production visibility
-   compiler and cache marker/span ownership, provider continuation policy
-   and full split Count. A replacement cold-materializes its new effective L;
+   The first live [HistoryRoot cut authority](history/README.md) now owns
+   incarnation, cut identity/revision/position and replacement generation
+   through an opt-in typed Portal binding. C++ reservation/publish/abort
+   is Jacquard-generated; the existing physical L1 store and compact lane
+   still own their payload and business guards. Remaining: native L1
+   turn/message ownership, compact-run/accepted-batch authority and
+   production handoff to the frozen IR projection, visibility compiler,
+   cache marker/span ownership, provider continuation and full split Count. A replacement cold-materializes its new effective L;
    no stale content survives by matching an item count. Track submit/consumed/
    reclaim extent independently of provider acceptance, preserving libcurl
    as exclusive TLS/socket owner. Portal TCP ring remains for Portal wire

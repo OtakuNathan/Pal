@@ -99,3 +99,21 @@ BEGIN_CLASS(pal_live, LiveSession)
         DECL_MEMBER_FUNCTION(std::string)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
+
+// Typed owner-local history cut authority; neither argument nor receipt is
+// an unstructured JSON request. Custom converters live at the Python edge.
+BEGIN_CLASS(pal_live, HistoryCut)
+    DECL_CONSTRUCTOR(::pal::native_v1::history::OwnerStamp)
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::ReadReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::PrepareReceipt, int, const ::pal::native_v1::history::OwnerStamp&, ::pal::native_v1::history::OwnerStamp)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(publish)
+        DECL_MEMBER_FUNCTION(int, ::pal::native_v1::history::Ticket)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abort)
+        DECL_MEMBER_FUNCTION(int, ::pal::native_v1::history::Ticket)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

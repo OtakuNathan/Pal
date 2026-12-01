@@ -42,6 +42,10 @@ from pal.memory.turn_ir import (
     left_span_stamp,
 )
 from pal.shared.tool_protocol import ToolResultIR
+from pal.memory.history_owner import (
+    HistoryOwnerFactory, HistoryOwnerState, OwnerChangeKind, OwnerReservation,
+    PythonHistoryOwner, HistoryOwnerError, OwnerStatus,
+)
 
 __all__ = [
     "CutPosition",
@@ -135,22 +139,43 @@ class HistoryRoot:
         store: L1TurnStore | None = None,
         *,
         incarnation: str | None = None,
+        owner_factory: HistoryOwnerFactory | None = None,
     ) -> None:
         self.store = store if store is not None else L1TurnStore()
-        self._incarnation = str(incarnation or f"inc-{uuid4().hex[:12]}")
-        self._cut = CutPosition(turn_count=0, intra_messages=0, revision=0,
-                                cut_id=f"cut-{uuid4().hex[:12]}")
+        initial = HistoryOwnerState(
+            str(incarnation or f"inc-{uuid4().hex[:12]}"),
+            CutPosition(turn_count=0, intra_messages=0, revision=0,
+                        cut_id=f"cut-{uuid4().hex[:12]}"),
+            0,
+        )
+        self._owner = (owner_factory or PythonHistoryOwner)(initial)
         self._run: CompactRun | None = None
         self._runs: dict[str, CompactRun] = {}
-        # Left REPLACEMENT generation — bumped only by a committed compact
-        # install, never by promote.  Derived projections (e.g. the endpoint
-        # projection session) track this to detect staleness without
-        # conflating ordinary cut movement with a left replacement.
-        self._left_generation = 0
+        # The selected owner holds the replacement generation and cut;
+        # this facade never writes a second metadata copy.
 
     # ------------------------------------------------------------------
     # Views (derived; the store stays the single physical fact — A03)
     # ------------------------------------------------------------------
+
+    def _owner_state(self) -> HistoryOwnerState:
+        return self._owner.read()
+
+    @property
+    def _incarnation(self) -> str:
+        return self._owner_state().incarnation
+
+    @property
+    def _cut(self) -> CutPosition:
+        return self._owner_state().cut
+
+    @property
+    def _left_generation(self) -> int:
+        return self._owner_state().left_generation
+
+    def _reserve_owner(self, kind: OwnerChangeKind, expected: HistoryOwnerState,
+                       replacement: HistoryOwnerState) -> OwnerReservation:
+        return OwnerReservation(self._owner, kind, expected, replacement)
 
     @property
     def incarnation(self) -> str:
@@ -206,15 +231,16 @@ class HistoryRoot:
         return tuple(whole)
 
     def right_turns(self) -> tuple[L1TurnIR, ...]:
+        cut = self._cut
         turns = self._ordered_turns()
-        if self._cut.intra_messages:
-            boundary = turns[self._cut.turn_count]
-            suffix = self._boundary_suffix(boundary, self._cut.intra_messages)
+        if cut.intra_messages:
+            boundary = turns[cut.turn_count]
+            suffix = self._boundary_suffix(boundary, cut.intra_messages)
             if suffix is not None:
-                return (suffix, *turns[self._cut.turn_count + 1:])
+                return (suffix, *turns[cut.turn_count + 1:])
             # The intra cut consumed the whole boundary turn.
-            return tuple(turns[self._cut.turn_count + 1:])
-        return tuple(turns[self._cut.turn_count:])
+            return tuple(turns[cut.turn_count + 1:])
+        return tuple(turns[cut.turn_count:])
 
     @staticmethod
     def _boundary_prefix(boundary: L1TurnIR, count: int) -> L1TurnIR | None:
@@ -239,10 +265,8 @@ class HistoryRoot:
         # (review F2: content basis + cut/left version): a stale candidate
         # can never install against a different cut even if the prefix
         # content coincides (e.g. intra==len vs whole-turn coverage).
-        return (
-            left_span_stamp(self.left_turns())
-            + f"@{self._cut.revision}:{self._cut.cut_id}"
-        )
+        cut = self._cut
+        return left_span_stamp(self._turns_through(cut)) + f"@{cut.revision}:{cut.cut_id}"
 
     # ------------------------------------------------------------------
     # H02 — graceful-stop owner state (persist/restore)
@@ -259,14 +283,16 @@ class HistoryRoot:
         """
 
         active = self.active_run
+        owner = self._owner_state()
+        cut = owner.cut
         return {
-            "incarnation": self._incarnation,
-            "left_generation": int(self._left_generation),
+            "incarnation": owner.incarnation,
+            "left_generation": int(owner.left_generation),
             "cut": {
-                "turn_count": int(self._cut.turn_count),
-                "intra_messages": int(self._cut.intra_messages),
-                "revision": int(self._cut.revision),
-                "cut_id": str(self._cut.cut_id),
+                "turn_count": int(cut.turn_count),
+                "intra_messages": int(cut.intra_messages),
+                "revision": int(cut.revision),
+                "cut_id": str(cut.cut_id),
             },
             "abandoned_run": (
                 {"run_id": active.run_id, "phase": active.phase.value}
@@ -338,14 +364,14 @@ class HistoryRoot:
                     intra_messages=intra_messages,
                     boundary_messages=boundary_messages,
                 )
-        self._incarnation = identity
-        self._cut = CutPosition(
+        replacement = HistoryOwnerState(identity, CutPosition(
             turn_count=turn_count,
             intra_messages=intra_messages,
             revision=revision,
             cut_id=cut_identity,
-        )
-        self._left_generation = generation
+        ), generation)
+        with self._reserve_owner(OwnerChangeKind.RESTORE, self._owner_state(), replacement) as reservation:
+            reservation.publish()
 
 
     # ------------------------------------------------------------------
@@ -420,7 +446,8 @@ class HistoryRoot:
             raise FrozenLeftDuringCompact("cannot submit during compaction")
         available = frozenset(message_ids)
         turns = self._ordered_turns()
-        whole, intra = self._cut.turn_count, self._cut.intra_messages
+        owner = self._owner_state()
+        whole, intra = owner.cut.turn_count, owner.cut.intra_messages
         captured: list[LLMMessageIR] = []
         required: set[str] = set()
         for index in range(whole, len(turns)):
@@ -449,40 +476,90 @@ class HistoryRoot:
                 whole, intra = index, limit
                 break
         return PreparedHistorySubmission(
-            self._incarnation, self._cut,
+            owner.incarnation, owner.cut,
             CutPosition(whole, intra), tuple(captured), frozenset(required),
         )
 
+    def _closed_prefix_between(
+        self, start: CutPosition, target: CutPosition,
+    ) -> tuple[LLMMessageIR, ...] | None:
+        """Validate exact physical extent of a submission promotion.
+
+        A prepared value is not authority to claim a different cut. Inspect
+        only the advancing turn range (including the closed boundary
+        protocol), never reserialize the frozen history.
+        """
+        turns = self._ordered_turns()
+        old_pos = (start.turn_count, start.intra_messages)
+        new_pos = (target.turn_count, target.intra_messages)
+        if min(*old_pos, *new_pos) < 0 or new_pos <= old_pos:
+            return None
+        for whole, intra in (old_pos, new_pos):
+            if whole > len(turns) or (whole == len(turns) and intra):
+                return None
+            if intra and intra > len(turns[whole].messages):
+                return None
+        selected: list[LLMMessageIR] = []
+        for index in range(start.turn_count, min(target.turn_count + 1, len(turns))):
+            turn = turns[index]
+            begin = start.intra_messages if index == start.turn_count else 0
+            end = target.intra_messages if index == target.turn_count else len(turn.messages)
+            if index < target.turn_count and turn.state is L1TurnState.ACTIVE:
+                return None
+            if end < begin:
+                return None
+            if end == begin:
+                continue
+            if any(message.state is not MessageState.COMPLETE for message in turn.messages[begin:end]):
+                return None
+            calls, results = _protocol_ids(turn.messages[:end])
+            if calls != results:
+                return None
+            selected.extend(turn.messages[begin:end])
+        return tuple(selected)
+
     def commit_submission(self, prepared: PreparedHistorySubmission, message_ids: Iterable[str]) -> bool:
         """Freeze only the captured prefix after transport admission."""
-        if (prepared.incarnation != self._incarnation or prepared.cut != self._cut
+        owner = self._owner_state()
+        accepted = frozenset(message_ids)
+        if (prepared.incarnation != owner.incarnation or prepared.cut != owner.cut
                 or self.active_run is not None
-                or not prepared.required_ids.issubset(message_ids)):
+                or not prepared.required_ids.issubset(accepted)):
             return False
         if not prepared.messages:
             return False
-        current = self.right_messages()
-        if current[:len(prepared.messages)] != prepared.messages:
+        current = self._closed_prefix_between(owner.cut, prepared.target)
+        if current != prepared.messages or any(
+                message.message_id not in accepted and message.semantic_kind != "pal_prompt_context"
+                for message in prepared.messages):
             return False
-        self._cut = self._cut.advanced(
+        candidate = owner.cut.advanced(
             turn_count=prepared.target.turn_count,
             intra_messages=prepared.target.intra_messages,
         )
+        try:
+            with self._reserve_owner(OwnerChangeKind.PROMOTE, owner, replace(owner, cut=candidate)) as reservation:
+                reservation.publish()
+        except HistoryOwnerError as exc:
+            if exc.status in (OwnerStatus.STALE, OwnerStatus.BUSY):
+                return False
+            raise
         return True
 
     def promotable_turn_count(self, *, include_active: bool = False) -> tuple[int, int]:
         """Return (whole_turns, intra_messages) promotable under the cut rules."""
 
+        cut = self._cut
         turns = self._ordered_turns()
         run = self.active_run
         if run is not None:
             raise FrozenLeftDuringCompact(
                 "the cut is frozen while a compact run is live",
                 run_id=run.run_id,
-                cut_id=self._cut.cut_id,
+                cut_id=cut.cut_id,
             )
-        whole = self._cut.turn_count
-        intra = self._cut.intra_messages
+        whole = cut.turn_count
+        intra = cut.intra_messages
         count, moved_intra = whole, 0
         if intra:
             boundary = turns[whole] if whole < len(turns) else None
@@ -548,44 +625,52 @@ class HistoryRoot:
         (L03: never promote the growth-driving tail just to compact it).
         """
 
+        owner = self._owner_state()
         whole, intra = self.promotable_turn_count(include_active=include_active)
-        if whole == self._cut.turn_count and intra == self._cut.intra_messages:
-            return self._cut
-        candidate = self._cut.advanced(turn_count=whole, intra_messages=intra)
-        if budget_guard is not None and not budget_guard(candidate):
-            return self._cut
-        self._cut = candidate
-        self._seal_frozen_boundary_prefix()
+        if whole == owner.cut.turn_count and intra == owner.cut.intra_messages:
+            return owner.cut
+        candidate = owner.cut.advanced(turn_count=whole, intra_messages=intra)
+        if budget_guard is not None:
+            # Preserve the exact range whose budget was evaluated; a
+            # reentrant guard may not silently replace that content.
+            first = owner.cut.turn_count
+            last = candidate.turn_count + bool(candidate.intra_messages)
+            captured = tuple(self.store.turns[first:last])
+            if not budget_guard(candidate):
+                return self._cut
+            if owner == self._owner_state() and tuple(self.store.turns[first:last]) != captured:
+                raise HistoryRootError("promotion source changed during budget guard")
+        if self.active_run is not None:
+            raise FrozenLeftDuringCompact("the cut became frozen before promotion")
+        with self._reserve_owner(OwnerChangeKind.PROMOTE, owner, replace(owner, cut=candidate)) as reservation:
+            self._seal_frozen_boundary_prefix(candidate, reservation.publish)
         return self._cut
 
-    def _seal_frozen_boundary_prefix(self) -> None:
-        """Closed-group sealing at the cut (review N1-R1).
-
-        Sealing marks lifecycle closure without retiring reasoning or replay.
-        Submission promotion already captures complete messages and does not
-        rewrite them; this helper serves explicit closed-history promotion.
-        """
-
-        if self._cut.intra_messages <= 0:
+    def _seal_frozen_boundary_prefix(self, cut: CutPosition, publish: Callable[[], None]) -> None:
+        """Prepare the boundary seal, then publish its cut before notifications."""
+        if cut.intra_messages <= 0:
+            publish()
             return
         turns = self._ordered_turns()
-        index = self._cut.turn_count
+        index = cut.turn_count
         if index >= len(turns):
-            return
+            raise HistoryRootError("promotion boundary disappeared")
         boundary = turns[index]
-        prefix = boundary.messages[: self._cut.intra_messages]
+        prefix = boundary.messages[:cut.intra_messages]
         sealed = tuple(_close_message(message) for message in prefix)
         if sealed == prefix:
+            publish()
             return
         updated = replace(
-            boundary,
-            messages=(
-                *sealed,
-                *boundary.messages[self._cut.intra_messages:],
-            ),
+            boundary, messages=(*sealed, *boundary.messages[cut.intra_messages:]),
             revision=boundary.revision + 1,
         )
-        self.store.replace(updated)
+
+        def before_publish() -> None:
+            if self.active_run is not None:
+                raise FrozenLeftDuringCompact("the cut became frozen before publication")
+
+        self.store.replace(updated, before_publish=before_publish, after_publish=publish)
 
     # ------------------------------------------------------------------
     # Compact runs — open, ready, terminal arbitration (§5)
@@ -675,7 +760,8 @@ class HistoryRoot:
         return run.snapshot
 
     def _snapshot_stamp(self, cut: CutPosition) -> str:
-        return left_span_stamp(self._turns_through(cut)) + f"@{self._cut.revision}:{self._cut.cut_id}"
+        current = self._cut
+        return left_span_stamp(self._turns_through(cut)) + f"@{current.revision}:{current.cut_id}"
 
     @staticmethod
     def _is_summary_only(turn: L1TurnIR) -> bool:
@@ -919,19 +1005,35 @@ class HistoryRoot:
                 run_id=key,
                 phase="failed",
             )
-        # ---- single non-awaiting publish section (I08).
-        self.store.replace_all([seed_turn, *right])
-        self._cut = CutPosition(
-            turn_count=1,
-            intra_messages=0,
-            revision=self._cut.revision + 1,
+        # Prepare native metadata before touching the physical history.
+        # The store validates first, then publishes its records and the
+        # reserved cut in one non-awaiting section before ownership listeners.
+        owner = self._owner_state()
+        candidate = CutPosition(
+            turn_count=1, intra_messages=0, revision=owner.cut.revision + 1,
             cut_id=f"cut-{uuid4().hex[:12]}",
         )
-        run.phase = CompactPhase.COMMITTED
-        run.winner = "committed"
-        run.committed_left_revision = self._cut.revision
-        self._left_generation += 1
-        self._retire_run(run)
+        target = replace(owner, cut=candidate, left_generation=owner.left_generation + 1)
+
+        def before_publish() -> None:
+            current = self._require_current_run(key)
+            if current is not run or current.phase is not CompactPhase.READY:
+                raise HistoryRootError("run lost commit eligibility before publication", run_id=key)
+            if self._snapshot_stamp(run.snapshot.cut) != run.snapshot.stamp:
+                raise LeftChangedSinceCapture("left changed before publication", run_id=key)
+            if run.deadline_at is not None and time.monotonic() >= float(run.deadline_at):
+                self.fail(key, reason="deadline")
+                raise HistoryRootError("compact run deadline expired before publication", run_id=key, phase="failed")
+
+        with self._reserve_owner(OwnerChangeKind.INSTALL, owner, target) as reservation:
+            def after_publish() -> None:
+                reservation.publish()
+                run.phase = CompactPhase.COMMITTED
+                run.winner = "committed"
+                run.committed_left_revision = candidate.revision
+                self._retire_run(run)
+            self.store.replace_all([seed_turn, *right], before_publish=before_publish,
+                                   after_publish=after_publish)
         return CompactOutcome(
             run_id=key,
             status="committed",
@@ -1007,14 +1109,23 @@ class HistoryRoot:
     def reset(self) -> str:
         """Invalidate the live run, clear history, and roll the incarnation."""
 
-        run = self.active_run
-        if run is not None:
-            self.cancel(run.run_id, reason="reset")
-        self.store.clear()
-        self._runs.clear()
-        self._left_generation = 0
-        self._incarnation = f"inc-{uuid4().hex[:12]}"
-        self._cut = CutPosition(turn_count=0, intra_messages=0, revision=0,
-                                cut_id=f"cut-{uuid4().hex[:12]}")
-        self._run = None
-        return self._incarnation
+        current_run = self._run
+        owner = self._owner_state()
+        replacement = HistoryOwnerState(
+            f"inc-{uuid4().hex[:12]}",
+            CutPosition(turn_count=0, intra_messages=0, revision=0, cut_id=f"cut-{uuid4().hex[:12]}"),
+            0,
+        )
+        with self._reserve_owner(OwnerChangeKind.RESET, owner, replacement) as reservation:
+            def before_publish() -> None:
+                if self._run is not current_run:
+                    raise HistoryRootError("compact lane changed during reset preparation")
+            def after_publish() -> None:
+                reservation.publish()
+                run = self.active_run
+                if run is not None:
+                    self.cancel(run.run_id, reason="reset")
+                self._runs.clear()
+                self._run = None
+            self.store.replace_all((), before_publish=before_publish, after_publish=after_publish)
+        return replacement.incarnation

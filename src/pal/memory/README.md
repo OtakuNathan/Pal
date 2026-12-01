@@ -33,6 +33,15 @@ Exposes:
 compaction interface. Current compaction captures LEFT history through
 `HistoryRoot` and preserves RIGHT history.
 
+HistoryRoot now receives one cut/incarnation owner factory. The default
+legacy owner and native pilot share the same payload/metadata publication
+boundary. Native bootstrap may explicitly select the C++ cut authority
+(`PAL_NATIVE_HISTORY_CUT_PILOT=1`); the physical L1 payload store and compact
+run arbitration remain Python in this migration tranche. A selected owner
+is not mirrored, and borrowed contexts receive an independent owner.
+Ownership listeners observe the published cut and payload together.
+
+
 Interaction rule:
 - Pal and Bunshin instantiate the same `MemoryService` behavior and
   `MemoryPromptFragmentProvider`

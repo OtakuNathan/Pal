@@ -8,7 +8,7 @@ from pal.llm.serde import message_to_payload
 
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Any, Iterable, Mapping, TYPE_CHECKING
+from typing import Callable, Any, Iterable, Mapping, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pal.memory.context_view import L1ContextView
@@ -490,25 +490,38 @@ class L1TurnStore:
         turn = self.get(turn_id)
         return next((m for m in turn.messages if m.message_id == message_id), None) if turn else None
 
-    def replace(self, turn: L1TurnIR) -> None:
+    def replace(self, turn: L1TurnIR, *, before_publish: Callable[[], None] | None = None, after_publish: Callable[[], None] | None = None) -> None:
         current = self.get(turn.turn_id)
         if current is None:
             raise L1TurnProtocolError(f"unknown L1 turn: {turn.turn_id}")
         if turn.revision <= current.revision:
             raise L1TurnProtocolError("L1 replacement did not advance revision")
-        self.restore_turn(turn, expected=current)
+        self.restore_turn(turn, expected=current, before_publish=before_publish,
+                          after_publish=after_publish)
 
-    def restore_turn(self, turn: L1TurnIR, *, expected: L1TurnIR) -> None:
-        """Snapshot/rollback boundary: install records and discard derived live state together."""
+    def restore_turn(self, turn: L1TurnIR, *, expected: L1TurnIR,
+                     before_publish: Callable[[], None] | None = None, after_publish: Callable[[], None] | None = None) -> None:
+        """Snapshot/rollback boundary with optional root-owned publication hooks.
+
+        Validation and the final root guard precede physical publication.
+        The root's prepared no-fail metadata commit runs before listeners;
+        no external callback may acquire a second writer in that section.
+        """
         if self.get(turn.turn_id) is not expected:
             raise L1TurnProtocolError("L1 changed during rollback")
         continuity = self._read_continuity(turn) if turn.turn_id == self._summary_turn_id else self.continuity
         self._validate_change((turn,))
+        if before_publish is not None:
+            before_publish()
+        if (before_publish is not None or after_publish is not None) and self.get(turn.turn_id) is not expected:
+            raise L1TurnProtocolError("L1 changed during replacement preparation")
         self._turns[self._positions[turn.turn_id]] = turn
         self.continuity = continuity
         self._rounds.pop(turn.turn_id, None)
-        self._notify_change((expected,), (turn,))
         self._invalidate_view()
+        if after_publish is not None:
+            after_publish()
+        self._notify_change((expected,), (turn,))
 
     def has_open_round(self, turn_id: str) -> bool:
         """True while an assistant streaming round is live for this turn.
@@ -518,7 +531,8 @@ class L1TurnStore:
         """
         return turn_id in self._rounds
 
-    def replace_all(self, turns: Iterable[L1TurnIR]) -> None:
+    def replace_all(self, turns: Iterable[L1TurnIR], *, before_publish: Callable[[], None] | None = None,
+                    after_publish: Callable[[], None] | None = None) -> None:
         values = list(turns)
         positions = {turn.turn_id: i for i, turn in enumerate(values)}
         if len(positions) != len(values):
@@ -530,12 +544,21 @@ class L1TurnStore:
                 summary_turn_id = turn.turn_id
                 break
         previous = self.turns
+        published = tuple(values)
         self._validate_change(values)
+        if before_publish is not None:
+            before_publish()
+        if before_publish is not None or after_publish is not None:
+            current = self.turns
+            if len(current) != len(previous) or any(a is not b for a, b in zip(current, previous)):
+                raise L1TurnProtocolError("L1 changed during replacement preparation")
         self._turns, self._positions = values, positions
         self._summary_turn_id, self.continuity = summary_turn_id, continuity
         self._rounds.clear()
-        self._notify_change(previous, tuple(values))
         self._invalidate_view()
+        if after_publish is not None:
+            after_publish()
+        self._notify_change(previous, published)
 
     def context_view(self, active_turn_id: str, settled_turns: Iterable[L1TurnIR] = ()) -> "L1ContextView":
         from pal.memory.context_view import L1ContextView, TurnView, projected_messages

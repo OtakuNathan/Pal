@@ -134,12 +134,25 @@ if(PAL_NATIVE_BUILD_LIVE)
     target_include_directories(_pal_native_resident PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
-        ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR})
+        ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/history)
     target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
 endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
     enable_testing()
+    if(PAL_NATIVE_JACQUARD_INCLUDE_DIR)
+        add_executable(native_history_cut_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/history_cut_driver.cpp)
+        target_include_directories(native_history_cut_driver PRIVATE
+            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history)
+        target_link_libraries(native_history_cut_driver PRIVATE pthread)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_history_cut_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_history_cut_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endif()
+        add_test(NAME native_history_cut_test COMMAND native_history_cut_driver)
+    endif()
     if(PAL_NATIVE_BUILD_LIVE)
         add_test(NAME native_live_owner_bridge
             COMMAND ${CMAKE_COMMAND} -E env

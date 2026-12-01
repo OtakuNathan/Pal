@@ -61,6 +61,7 @@ from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase
+from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
 from pal.memory.turn_ir import (
     L1TurnIR,
@@ -328,6 +329,7 @@ class MemoryService:
     _conversation_times: dict[tuple[str, str], str] = field(default_factory=dict, init=False, repr=False)
     on_generation_work: Callable[[], None] | None = field(default=None, repr=False)
     _l3_catalog: Any = field(default=None, init=False, repr=False)
+    history_owner_factory: HistoryOwnerFactory | None = field(default=None, repr=False)
 
     @property
     def reviews(self):
@@ -360,7 +362,7 @@ class MemoryService:
         turns = tuple(replace(t, state=L1TurnState.SETTLED)
                       for t in self.history_root.left_turns())
         context = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(turns)), providers=self.providers,
-                                l3_selector=self.l3_selector)
+                                l3_selector=self.l3_selector, history_owner_factory=self.history_owner_factory)
         context.history_root.promote()
         return context
 
@@ -436,7 +438,7 @@ class MemoryService:
         # soft_reset() rolls the existing root explicitly, so a cut-zero
         # reset can never keep a stale incarnation alive.
         if root is None or root.store is not turns:
-            root = HistoryRoot(store=turns)
+            root = HistoryRoot(store=turns, owner_factory=self.history_owner_factory)
             self._history_root = root
         return root
 
@@ -1089,21 +1091,22 @@ class MemoryService:
             self.l2_store.heat_registry.pop(entry_id, None)
 
     def soft_reset(self) -> None:
+        # Publish the cut/incarnation with the physical clear, not after a
+        # separate direct clear that leaves a stale cut visible to listeners.
+        root = self._history_root
+        turns = self.l1_store.turns
+        if root is not None and root.store is turns:
+            root.reset()
+        else:
+            turns.clear()
+            if root is not None:
+                root.reset()  # also fence an old, replaced store's producers
         self._conversation_turns.clear()
         self._conversation_times.clear()
-        self.l1_store.turns.clear()
         self.l2_store.items = {}
         self.l2_store.top_of_mind_refs = []
         self.l2_store.heat_registry = {}
-        # Reset changes the context identity: any live or late compaction
-        # candidate is fenced by the epoch it was captured at (PLAN §2).
         self.context_epoch = int(self.context_epoch) + 1
-        # F6 (review af51d74): reset is EXPLICIT about the two-segment
-        # authority — the HistoryRoot rolls its incarnation (invalidating
-        # producer tokens, cancelling runs, clearing the cut and left
-        # generation) instead of relying on lazy length-based healing.
-        if self._history_root is not None:
-            self._history_root.reset()
 
     async def asoft_reset(self) -> None:
         self.soft_reset()

@@ -128,6 +128,12 @@ def compose_runtime(
     context = MainContext(execution_runtime=build_execution_runtime())
     native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
     native_ws_requested = native_core and os.environ.get("PAL_NATIVE_WS_PILOT") == "1"
+    native_history_requested = native_core and os.environ.get("PAL_NATIVE_HISTORY_CUT_PILOT") == "1"
+    history_owner_factory = None
+    if native_history_requested:
+        from pal.core.native_backend import load_native_extension
+        from pal.memory.history_owner import native_history_owner_factory
+        history_owner_factory = native_history_owner_factory(load_native_extension())
     if native_http_requested or native_ws_requested:
         from pal.core.native_backend import load_native_features
         features = load_native_features()
@@ -167,7 +173,7 @@ def compose_runtime(
     )
     memory_service = MemoryService(
         review_storage=memory_storage,
-
+        history_owner_factory=history_owner_factory,
     )
     runtime_settings_repository.ensure_defaults()
     plugin_host = PluginHost(

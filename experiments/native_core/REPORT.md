@@ -1114,3 +1114,68 @@ Root formal inventory/generated checks also passed; full project TLC
 and the unrelated model-service suite were not rerun in this tranche.
 The private module was neither installed nor activated; no running Pal,
 runtime root, sidecar or real provider was touched.
+
+### Production HistoryRoot cut authority (first ordered migration tranche)
+
+One selected metadata owner now owns incarnation, cut ID/position/revision
+and left replacement generation. The native CutAuthority validates typed
+expected and replacement stamps and uses a Jacquard-generated
+Idle/Prepared reservation machine. Prepare moves the already-allocated
+stamp into its single slot, read observes the old committed stamp,
+publish/abort consumes the exact non-recycled ticket. Wrong-owner,
+stale, busy, wrong-ticket and invalid transitions return explicit
+status receipts. The standalone driver builds with `-fno-exceptions`
+and passes Release and optimized UBSan checks.
+
+The Portal live extension exposes a typed owner-local HistoryCut object
+with precise 64-bit counter converters, not JSON or a cross-thread hop.
+Native bootstrap can explicitly choose it with
+`PAL_NATIVE_HISTORY_CUT_PILOT=1`; the selected MemoryService/HistoryRoot
+does not retain duplicate Python cut/incarnation/generation fields.
+Borrowed contexts construct independent owners. Missing declared native
+capability fails explicitly, and the ordinary/Python rollback path
+retains the legacy metadata owner. The physical L1 turn store and compact
+run/candidate/terminal archive remain Python authorities in this tranche.
+
+The existing physical store now supports a narrow root-owned publication
+seam: validators and final business guards run before mutation, changed
+preparation input refuses, and the reserved cut publishes before
+ownership listeners. Store-validator refusal aborts the reservation;
+the old cut and payload remain intact. Reentrant R mutation is not
+overwritten, reset refusal does not prematurely cancel the live compact
+run, and a prepared submission must match its actual closed physical
+prefix rather than claiming a forged target. Late budget-guard changes
+cannot overwrite a newer cut or altered source. These checks preserve
+the existing authority and avoid adding a second L1 payload store.
+No ordinary external callback runs inside the native state machine.
+
+The exact generated HistoryCutTxn relation matched its emitter; TLC
+checked 6 generated / 4 distinct states. The abstract publication model
+checked 10 generated / 7 distinct states. Generated early-publish and
+overlapping-reservation mutants both produced the required
+NoIllegalPublication counterexample. This verifies accepted reservation
+ordering and modeled publication history, not arbitrary physical-store
+guards or allocation failure. The verifier checks the approved TLC jar
+hash and never changes the committed DSL for mutants.
+
+The final existing HistoryRoot conformance suite selected the actual
+native owner and passed 103 tests plus 7 subtests. The legacy/selected
+projection regression passed 123 tests plus 7 subtests before the final
+reset-failure refinement; the final focused reset/history suite passed
+78 tests. Contract mypy passed 89 files, architecture boundary tests
+passed 21 tests, and formal inventory/generated checks passed. An initial
+dynamic-access check refused two reflective feature probes; they were
+removed in favor of explicit typed attribute contracts, not allowlisted.
+The private Portal extension was rebuilt and the final live/history
+suite passed all 44 tests, including real bootstrap/loopback turn and
+checkpoint with both owner selections. Existing Portal
+CPython initializer and Python dependency deprecation warnings remain.
+
+The remaining HistoryRoot/L1 stage now concerns actual typed turn/message
+ownership, native compact lane/terminal arbitration and connecting the
+production visibility/projection to the sealed left chain. The native
+metadata pilot has not yet removed Python payload storage or been measured
+for net memory/latency savings; metadata reads are small typed crossings.
+The integrated Portal extension and allocator failures still need the
+global exception-disabled/allocation contract. No installed runtime,
+live Pal host, real provider, sidecar or runtime root was changed.
