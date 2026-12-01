@@ -16,7 +16,13 @@ enum class GateCode : int {
   busy = 8,
   withdrawn = 9,
   conflict = 10,
-  wrong_mount = 11
+  wrong_mount = 11,
+  cancelled = 12,
+  wrong_worker = 13
+};
+struct GateConfiguration {
+  unsigned capacity;
+  unsigned worker_capacity = 0;
 };
 struct GateTicketNumber {
   std::uint64_t value = 0;

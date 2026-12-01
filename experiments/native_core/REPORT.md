@@ -1542,3 +1542,79 @@ claim for production throughput or PSS. For the two successive full
 wheel extensions, .text was 864,232 and 907,496 bytes respectively
 (+43,264 bytes, about 5%); I-cache events were not measured.
 No running host was restarted or installed configuration modified.
+
+### Native Execution compatibility worker claim and settlement
+
+The optional PAL_NATIVE_EXECUTION_WORKER_PILOT selects native
+route/registry/gate and worker authority together
+(EXECUTION_WORKER_ENABLED=1). The existing FF owner issues a bounded,
+nonrecycled worker reservation before async-to-sync callback submission.
+An exact granted parent ticket is pinned until settlement, so release
+and abandonment refuse while *any* attached worker remains. Task-local
+parent identities cannot be borrowed by child tasks through inherited
+context; a detached owner-managed worker still pins host close.
+The original integer gate configuration has zero worker capacity;
+worker-enabled configuration reserves additional bounded FF ingress
+credits without a second native owner/thread.
+
+Queued claim and cancellation now serialize on the FF owner.
+Cancellation of a running callback is only a signal; it cannot
+produce a terminal completion. The compatibility ThreadPoolExecutor
+continues running Python handlers. A signal-only asyncio notification
+wakes the caller from the actual concurrent Future; it does not carry
+the raw exception or determine completion. Returned, raised, skipped,
+executor-cancelled, failed submission and failed claim observations
+are distinct typed receipts. The native owner accepts the matching
+terminal phase exactly once and detaches its exact parent only then.
+A callback return alone, a cancelled waiter, or duplicate settlement
+does not release the fence. Repeated cancellation drains actual
+completion before propagating the original reason; late worker
+failures remain redacted diagnostics and unstarted returned coroutines
+are closed. An explicit cancel-command failure still drains the actual
+worker and preserves the failure as the cancellation cause.
+Inline synchronous calls and genuine async callbacks remain existing
+effects. This is native worker-result settlement, not native tool
+output/effect normalization, L1 result commit or ownership of the
+actual Python callback executor.
+
+Jacquard emission matched ExecutionWorkerPhase and the parent
+ExecutionGateTicket. Actual TLC passed the worker topology
+(8 generated / 6 distinct states) and combined worker/parent safety
+model (47 / 37). The bounded model composes one worker and one granted
+parent; external actual executor observations are explicit guards.
+Four mutants (claim after cancellation, cancellation as completion,
+settlement before executor exit and premature parent release) produced
+the expected invariant counterexamples. The earlier gate and registry
+models and their mutants were rerun and passed too. Multiple attached
+workers, detached host-close fencing, invalid receipts, exact identity,
+and delayed real executor completion are separately tested.
+
+The exception-disabled native driver passed Release and optimized
+UBSan. Worker-selected and registry-only conformance each passed 516
+tests, with one environment-dependent case deselected. The portable
+suite passed 486, skipped 30 native-only cases and deselected the same
+case. The excluded rg_no_match test was run first on worker and
+portable selections: both returned shell status 127 instead of 1
+because rg is not available on the shell runtime's PATH. No test or
+runtime PATH was changed to hide that baseline. Actual private native
+Portal/runtime tests passed 73, including an actual async-to-sync
+callback mounted on the worker-enabled bootstrapped host. Minimal
+extension without HTTP/IR passed 44 tests. The rebuilt and relocated
+full HTTP/IR-enabled wheel (RUNPATH $ORIGIN) passed 56 tests.
+Contract mypy passed 89 files, architecture checks 21, and root
+formal inventory passed. Full project test batches and full project
+TLC were not run. General allocation-abort/exception-disabled build
+debt of STL, Portal and CPython remains.
+
+Matched local no-op async-to-sync tool invocation on the 7640HS,
+using the same Release extension and native registry, 300 warmup calls
+plus five trials of 3,000 calls per mode in separate processes:
+registry-only 100.05 us median; worker-enabled 111.83 us. The new
+compatibility worker protocol adds prepare, claim and settle crossings;
+it is not an empty-call speedup. The goal of this tranche is actual
+lifecycle ownership and fail-closed retirement, not a throughput or PSS
+claim. The successive full wheel extensions' .text sections were
+907,496 and 926,184 bytes (+18,688, about 2%); I-cache events were not
+measured. The worker-enabled gate also reserves more FF ring slots
+for bounded completion ingress. No running resident, runtime data or
+sidecar contracts were changed or restarted.

@@ -42,6 +42,7 @@ class GateAuthority final {
     MountNumber mount;
     TicketMachine phase;
     std::unique_ptr<GrantNotice> notice;
+    std::size_t workers = 0;
   };
   RegistryAuthority& registry_;
   GateMachine phase_;
@@ -54,6 +55,7 @@ class GateAuthority final {
     if(it == tickets_.end()) return GateCode::wrong_ticket;
     auto& entry = it->second;
     if(entry.phase.state() != TicketMachine::State::Granted) return GateCode::wrong_phase;
+    if(entry.workers) return GateCode::busy;
     if(entry.mode == GateMode::shared) {
       if(!readers_ || phase_.state() != GateMachine::State::Shared) return GateCode::wrong_phase;
       auto accepted = readers_ == 1 ? phase_.dispatch<GateMachine::Event::LastReader>() : phase_.dispatch<GateMachine::Event::ReleaseReader>();
@@ -131,6 +133,20 @@ public:
     tickets_.try_emplace(ticket.value, Entry{mode, mount, {}, std::move(notice)});
     (mode == GateMode::exclusive ? writers_waiting_ : readers_waiting_).push_back(ticket.value);
     return pump();
+  }
+  [[nodiscard]] GateCode attach_worker(GateTicketNumber ticket) noexcept {
+    auto found = tickets_.find(ticket.value);
+    if(found == tickets_.end()) return GateCode::wrong_ticket;
+    if(found->second.phase.state() != TicketMachine::State::Granted) return GateCode::wrong_phase;
+    ++found->second.workers;
+    return GateCode::ok;
+  }
+  [[nodiscard]] GateCode detach_worker(GateTicketNumber ticket) noexcept {
+    auto found = tickets_.find(ticket.value);
+    if(found == tickets_.end()) return GateCode::wrong_ticket;
+    if(found->second.phase.state() != TicketMachine::State::Granted || !found->second.workers) return GateCode::wrong_phase;
+    --found->second.workers;
+    return GateCode::ok;
   }
   [[nodiscard]] GateCode release(GateTicketNumber ticket) noexcept {
     auto result = release_one(ticket.value);

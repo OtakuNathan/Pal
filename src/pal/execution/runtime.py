@@ -66,6 +66,7 @@ from pal.shared.diagnostics import diagnostic_text, diagnostic_value, diagnostic
 from pal.execution.tool_presentation import native_input_contract, render_tool_definition, render_tool_search
 from pal.shared.result_rendering import render_structured_for_llm
 from pal.execution.dispatch import DispatchCode, DispatchFactory, PythonDispatch
+from pal.execution.native_worker import run_native_worker
 from pal.execution.tool_registry import (
     CompiledToolRecord,
     ToolRegistryGeneration,
@@ -1557,6 +1558,10 @@ class ExecutionRuntime(ExecutionRuntimePort):
         self, binding: BoundCapabilityAction, call: CapabilityCall,
     ) -> Any:
         """Keep the caller's lifecycle fence until its worker actually exits."""
+        owner = self.native_registry_owner
+        if owner is not None and owner.worker_enabled:
+            return await run_native_worker(owner, self.sync_executor, lambda: binding.callable(call),
+                                           name=call.name, logger=_LOGGER)
         cancelled = threading.Event()
 
         def invoke() -> Any:

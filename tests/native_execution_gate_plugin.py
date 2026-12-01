@@ -30,7 +30,10 @@ def native_gate_runtime_selection(monkeypatch):
 
     def initialize(runtime):
         if isinstance(runtime.lifecycle_gate, WriterPreferredRWGate):
-            runtime.lifecycle_gate = native_lifecycle_gate(native, capacity=64, registry=os.environ.get("PAL_TEST_NATIVE_REGISTRY") == "1")
+            workers = os.environ.get("PAL_TEST_NATIVE_WORKER") == "1"
+            runtime.lifecycle_gate = native_lifecycle_gate(
+                native, capacity=64, registry=workers or os.environ.get("PAL_TEST_NATIVE_REGISTRY") == "1", workers=workers,
+            )
             owned.append(runtime.lifecycle_gate)
         if runtime.dispatch_factory is None:
             runtime.dispatch_factory = dispatch

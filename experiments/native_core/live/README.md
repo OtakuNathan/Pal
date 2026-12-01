@@ -59,6 +59,11 @@ native owner lane and no Python acquisition pool worker.
 publication and binding withdrawal on that same lane, requiring
 `EXECUTION_REGISTRY_ENABLED=1`. It checks a mount at the guarded
 ticket grant rather than issuing a second liveness command.
+`PAL_NATIVE_EXECUTION_WORKER_PILOT=1` additionally selects native
+compatibility-worker claim, cancellation and joined settlement, requiring
+`EXECUTION_WORKER_ENABLED=1`. Python callbacks remain on their actual
+executor; the same FF lane pins the admitted parent ticket until it
+accepts the actual executor-completion receipt.
 See [Execution routing and lifecycle](../execution/README.md).
 
 Install the resulting platform-specific wheel into an isolated interpreter for

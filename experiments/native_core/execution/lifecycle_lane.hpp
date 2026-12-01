@@ -1,5 +1,5 @@
 #pragma once
-#include "lifecycle_gate.hpp"
+#include "worker_authority.hpp"
 #include <uv.h>
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
 #include <flux_foundry/executor/uv_executor.h>
@@ -44,7 +44,7 @@ class GateLane final {
   using Executor = flux_foundry::uv_executor;
   using Task = flux_foundry::task_wrapper_sbo;
   static constexpr std::size_t max_capacity = 8192;
-  const std::size_t capacity_;
+  const std::size_t capacity_, worker_capacity_;
   uv_loop_t loop_{};
   uv_thread_t thread_{};
   bool started_ = false, joined_ = false;
@@ -52,18 +52,19 @@ class GateLane final {
   std::optional<Executor> executor_;
   RegistryAuthority registry_;
   GateAuthority authority_{registry_};
+  WorkerAuthority workers_;
   GateCode init_ = GateCode::unavailable, exit_ = GateCode::ok;
   // Transport-only capacity credits and close bit in one CAS domain.
   // A quiescent close cannot transiently reject a live lease's release.
   static constexpr std::uint64_t stop = std::uint64_t{1} << 63;
-  static constexpr unsigned requests_shift = 0, completions_shift = 16, inspection_shift = 32, registry_shift = 48;
-  static constexpr std::uint64_t mask = 0xffff;
+  static constexpr unsigned requests_shift = 0, completions_shift = 16, inspection_shift = 32, registry_shift = 37, workers_shift = 42;
+  static constexpr std::uint64_t field_mask(unsigned shift) noexcept { return shift == inspection_shift || shift == registry_shift ? 0x1f : 0xffff; }
   static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
   std::atomic<std::uint64_t> admission_{0}, next_{1};
   [[nodiscard]] bool closing() const noexcept { return admission_.load(std::memory_order_acquire) & stop; }
   [[nodiscard]] bool reserve(unsigned shift, std::size_t bound) noexcept {
     auto current = admission_.load(std::memory_order_acquire);
-    while(!(current & stop) && ((current >> shift) & mask) < bound) {
+    while(!(current & stop) && ((current >> shift) & field_mask(shift)) < bound) {
       if(admission_.compare_exchange_weak(current, current + (std::uint64_t{1} << shift), std::memory_order_acq_rel, std::memory_order_acquire)) return true;
     }
     return false;
@@ -84,7 +85,7 @@ class GateLane final {
       ready_.release();
       return;
     }
-    executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + 64, 32);
+    executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + worker_capacity_ * 2 + 64, 32);
     if(executor_->error() != 0) {
       executor_.reset();
       (void)uv_loop_close(&loop_);
@@ -96,6 +97,10 @@ class GateLane final {
     (void)uv_run(&loop_, UV_RUN_DEFAULT);
     exit_ = authority_.shutdown();
     if(exit_ != GateCode::ok) std::fprintf(stderr, "native execution gate stopped with unbalanced leases (status %d)\n", static_cast<int>(exit_));
+    if(workers_.size()) {
+      exit_ = GateCode::busy;
+      std::fputs("native execution owner stopped with unjoined workers\n", stderr);
+    }
     if(uv_loop_close(&loop_) != 0) {
       exit_ = GateCode::io_error;
       std::fputs("native execution gate loop close failed\n", stderr);
@@ -103,7 +108,7 @@ class GateLane final {
   }
   template <class R, class F> [[nodiscard]] R command(F fn, R closed, R busy, unsigned shift) noexcept {
     if(init_ != GateCode::ok || closing()) return closed;
-    if(!reserve(shift, shift == completions_shift ? capacity_ : 16)) return closing() ? closed : busy;
+    if(!reserve(shift, shift == completions_shift ? capacity_ + worker_capacity_ * 2 : 16)) return closing() ? closed : busy;
     struct Receipt {
       std::binary_semaphore done{0};
       R result;
@@ -149,8 +154,8 @@ class GateLane final {
   }
 
 public:
-  explicit GateLane(std::size_t capacity) noexcept : capacity_(capacity) {
-    if(!capacity_ || capacity_ > max_capacity) {
+  explicit GateLane(std::size_t capacity, std::size_t worker_capacity = 0) noexcept : capacity_(capacity), worker_capacity_(worker_capacity) {
+    if(!capacity_ || capacity_ > max_capacity || worker_capacity_ > capacity_) {
       init_ = GateCode::invalid;
       return;
     }
@@ -238,6 +243,30 @@ public:
   }
   [[nodiscard]] GateCode revoke_mount(MountNumber mount) noexcept {
     return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_.revoke(mount); }, GateCode::closed, GateCode::full, registry_shift);
+  }
+  [[nodiscard]] WorkerOffer prepare_worker(GateTicketNumber parent) noexcept {
+    if(!worker_capacity_) return {GateCode::unavailable, {}};
+    if(init_ != GateCode::ok || closing()) return {GateCode::closed, {}};
+    if(!reserve(workers_shift, worker_capacity_)) return {closing() ? GateCode::closed : GateCode::full, {}};
+    auto offer = command<WorkerOffer>([this, parent](GateAuthority& gate) noexcept { return workers_.prepare(gate, parent); }, {GateCode::closed, {}},
+                                      {GateCode::full, {}}, completions_shift);
+    if(offer.code != GateCode::ok) return_credit(workers_shift);
+    return offer;
+  }
+  [[nodiscard]] GateCode claim_worker(WorkerNumber worker) noexcept {
+    return command<GateCode>([this, worker](GateAuthority&) noexcept { return workers_.claim(worker); }, GateCode::closed, GateCode::full, completions_shift);
+  }
+  [[nodiscard]] GateCode cancel_worker(WorkerNumber worker) noexcept {
+    return command<GateCode>([this, worker](GateAuthority&) noexcept { return workers_.cancel(worker); }, GateCode::closed, GateCode::full, completions_shift);
+  }
+  [[nodiscard]] WorkerSettlement settle_worker(WorkerNumber worker, WorkerObservation observation) noexcept {
+    return command<WorkerSettlement>(
+        [this, worker, observation](GateAuthority& gate) noexcept {
+          auto receipt = workers_.settle(gate, worker, observation);
+          if(receipt.code == GateCode::ok) return_credit(workers_shift);
+          return receipt;
+        },
+        {GateCode::closed}, {GateCode::full}, completions_shift);
   }
   [[nodiscard]] GateCode close() noexcept {
     if(init_ != GateCode::ok) return init_;

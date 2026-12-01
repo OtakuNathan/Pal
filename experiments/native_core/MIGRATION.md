@@ -53,7 +53,8 @@ exceptions with process aborts.
 
 The generated `ResidentPhase`, `WebSocketPhase`, `HistoryCutTxn` and
 `CompactRunPhase`, `TurnPublication`, `HistoryRoundPhase`,
-`ExecutionGatePhase`, `ExecutionGateTicket` and `ExecutionMountPhase` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
+`ExecutionGatePhase`, `ExecutionGateTicket`, `ExecutionMountPhase` and
+`ExecutionWorkerPhase` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
 connection/admission phase is generated and guard-tested; its operation
 reservation, result delivery and libuv close-handle ownership are separate
 lifecycle obligations. The handwritten turn `Stage` transitions in
@@ -69,8 +70,10 @@ authority into the generated relations above; bounded safety models and
 negative cases pass TLC. The optional registry authority now commits
 revision and mount membership/revocation on the same FF lane. The
 Python immutable callback payload is captured under its existing
-publication lock; actual worker completion and handler validation
-remain migration gates. Keep the existing rollout/rollback path intact while
+publication lock. Native worker claim/cancel/settlement now pins the
+parent lifecycle ticket until the owner accepts actual compatibility
+executor-completion evidence. The Python callback executor, tool result
+normalization and handler validation remain migration gates. Keep the existing rollout/rollback path intact while
 retiring it.
 
 ## Cutover sequence and evidence
@@ -226,9 +229,12 @@ The integration order and gates are:
 5. **Execution:** the optional native immutable dispatch generation,
    FF-owned lifecycle gate and atomic registry revision/mount publication
    are implemented and verified. A guarded tool admits its mount in the
-   same grant operation. Continue with native search/schema views,
-   callback payload ownership, invocation, cancellation and joined
-   settlement. Python still joins actual handler workers before release. Preserve Python/Pydantic Facade
+   same grant operation. The optional worker authority serializes
+   queued claim, cancellation and joined settlement on the same owner;
+   a worker pins its parent lifecycle ticket through actual executor
+   completion. Continue with native search/schema views, callback payload
+   ownership, actual native invocation and typed tool result normalization.
+   Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing
    shares the Tool IR and the L1 commit contract, not a second tool protocol.

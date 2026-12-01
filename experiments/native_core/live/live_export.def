@@ -201,7 +201,7 @@ END_CLASS
 
 // Independent FF owner for the shared resident lifecycle fence.
 BEGIN_CLASS(pal_live, ExecutionGate)
-    DECL_CONSTRUCTOR(unsigned)
+    DECL_CONSTRUCTOR(::pal::native_v1::execution::GateConfiguration)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(int)
     END_MEMBER_CALLABLE_GROUP
@@ -228,6 +228,18 @@ BEGIN_CLASS(pal_live, ExecutionGate)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(revoke_mount)
         DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::MountNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_worker)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::WorkerOffer, ::pal::native_v1::execution::GateTicketNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(claim_worker)
+        DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::WorkerNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(cancel_worker)
+        DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::WorkerNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle_worker)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::WorkerSettlement, ::pal::native_v1::execution::WorkerNumber, ::pal::native_v1::execution::WorkerObservation)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(release)
         DECL_MEMBER_FUNCTION(int, ::pal::native_v1::execution::GateTicketNumber)

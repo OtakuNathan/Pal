@@ -30,6 +30,17 @@ class GateCode(IntEnum):
     WITHDRAWN = 9
     CONFLICT = 10
     WRONG_MOUNT = 11
+    CANCELLED = 12
+    WRONG_WORKER = 13
+
+
+class WorkerObservation(IntEnum):
+    RETURNED = 1
+    RAISED = 2
+    SKIPPED = 3
+    EXECUTOR_CANCELLED = 4
+    SUBMISSION_FAILED = 5
+    CLAIM_FAILED = 6
 
 
 _TERMINAL_GRANT_REFUSALS = frozenset({
@@ -67,12 +78,17 @@ class NativeGateBinding(Protocol):
     def activate_private(self, mount: int) -> int: ...
     def revoke_mount(self, mount: int) -> int: ...
     def submit_bound(self, mode: int, fd: int, mount: int) -> tuple[int, int]: ...
+    def prepare_worker(self, parent: int) -> tuple[int, int]: ...
+    def claim_worker(self, worker: int) -> int: ...
+    def cancel_worker(self, worker: int) -> int: ...
+    def settle_worker(self, worker: int, observation: int) -> tuple[int, int, bool]: ...
 
 
 class NativeGateModule(Protocol):
     EXECUTION_GATE_ENABLED: int
     EXECUTION_REGISTRY_ENABLED: int
-    ExecutionGate: Callable[[int], NativeGateBinding]
+    EXECUTION_WORKER_ENABLED: int
+    ExecutionGate: Callable[[int | tuple[int, int]], NativeGateBinding]
 
 
 def _check(operation: str, value: int, *accepted: GateCode) -> GateCode:
@@ -83,6 +99,30 @@ def _check(operation: str, value: int, *accepted: GateCode) -> GateCode:
     if code is not GateCode.OK and code not in accepted:
         raise NativeGateError(operation, code)
     return code
+
+
+class NativeWorkerTicket:
+    """The native owner, not the Python caller, owns the worker phase."""
+
+    __slots__ = ("_owner", "_number")
+
+    def __init__(self, owner: NativeLifecycleGate, number: int) -> None:
+        self._owner = owner
+        self._number = number
+
+    def claim(self) -> bool:
+        return _check("claim worker", self._owner._native.claim_worker(self._number),
+                      GateCode.CANCELLED) is GateCode.OK
+
+    def cancel(self) -> None:
+        _check("cancel worker", self._owner._native.cancel_worker(self._number))
+
+    def settle(self, observation: WorkerObservation) -> bool:
+        code, observed, cancelled = self._owner._native.settle_worker(self._number, int(observation))
+        _check("settle worker", code)
+        if observed != int(observation):
+            raise RuntimeError("native worker settlement receipt mismatch")
+        return cancelled
 
 
 class NativeMountAdmission:
@@ -122,16 +162,34 @@ class NativeLifecycleGate:
     semantics; a cancelled waiting task never enters its handler body.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeGateBinding], capacity: int = 1024, *, registry_enabled: bool = False) -> None:
-        self._native = constructor(capacity)
+    def __init__(self, constructor: Callable[[int | tuple[int, int]], NativeGateBinding], capacity: int = 1024, *, registry_enabled: bool = False, worker_enabled: bool = False) -> None:
+        self._native = constructor((capacity, capacity)) if worker_enabled else constructor(capacity)
+        self._worker_enabled = worker_enabled
         self._registry_enabled = registry_enabled
         _check("initialize", self._native.status())
         self._async_reader: ContextVar[asyncio.Task | None] = ContextVar("native_lifecycle_reader", default=None)
         self._async_writer: ContextVar[asyncio.Task | None] = ContextVar("native_lifecycle_writer", default=None)
+        # A child inherits ContextVars but cannot borrow its parent's ticket.
+        self._async_ticket: ContextVar[tuple[asyncio.Task | None, int] | None] = ContextVar("native_lifecycle_ticket", default=None)
 
     @property
     def registry_enabled(self) -> bool:
         return self._registry_enabled
+
+    @property
+    def worker_enabled(self) -> bool:
+        return self._worker_enabled
+
+    def prepare_worker(self) -> NativeWorkerTicket:
+        if not self.worker_enabled:
+            raise NativeGateError("prepare worker", GateCode.UNAVAILABLE)
+        admission = self._async_ticket.get()
+        parent = admission[1] if admission is not None and admission[0] is asyncio.current_task() else 0
+        code, number = self._native.prepare_worker(parent)
+        _check("prepare worker", code)
+        if number <= 0:
+            raise RuntimeError("native worker returned an invalid identity")
+        return NativeWorkerTicket(self, number)
 
     def snapshot(self) -> GateSnapshot:
         code, readers, writer, waiting_readers, waiting_writers, lost = self._native.snapshot()
@@ -297,9 +355,12 @@ class NativeLifecycleGate:
             return
         ticket = await self._acquire_async(GateMode.SHARED)
         token = self._async_reader.set(task)
+        ticket_context = self._async_ticket.set((task, ticket)) if self.worker_enabled else None
         try:
             yield
         finally:
+            if ticket_context is not None:
+                self._async_ticket.reset(ticket_context)
             self._async_reader.reset(token)
             self._release(ticket)
 
@@ -313,9 +374,12 @@ class NativeLifecycleGate:
             raise RuntimeError("A shared lifecycle call cannot acquire exclusive access")
         ticket = await self._acquire_async(GateMode.EXCLUSIVE)
         token = self._async_writer.set(task)
+        ticket_context = self._async_ticket.set((task, ticket)) if self.worker_enabled else None
         try:
             yield
         finally:
+            if ticket_context is not None:
+                self._async_ticket.reset(ticket_context)
             self._async_writer.reset(token)
             self._release(ticket)
 
@@ -357,14 +421,17 @@ class NativeLifecycleGate:
             return
         owner = self._async_reader if mode is GateMode.SHARED else self._async_writer
         token = owner.set(task)
+        ticket_context = self._async_ticket.set((task, ticket)) if self.worker_enabled else None
         try:
             yield True
         finally:
+            if ticket_context is not None:
+                self._async_ticket.reset(ticket_context)
             owner.reset(token)
             self._release(ticket)
 
 
-def native_lifecycle_gate(module: object, *, capacity: int = 1024, registry: bool = False) -> NativeLifecycleGate:
+def native_lifecycle_gate(module: object, *, capacity: int = 1024, registry: bool = False, workers: bool = False) -> NativeLifecycleGate:
     binding = cast(NativeGateModule, module)
     try:
         enabled = binding.EXECUTION_GATE_ENABLED
@@ -380,4 +447,13 @@ def native_lifecycle_gate(module: object, *, capacity: int = 1024, registry: boo
             raise RuntimeError("native registry pilot requires a registry-enabled native extension") from exc
         if registry_enabled != 1:
             raise RuntimeError("native registry pilot requires a registry-enabled native extension")
-    return NativeLifecycleGate(constructor, capacity, registry_enabled=registry)
+    if workers:
+        if not registry:
+            raise RuntimeError("native worker pilot requires the native registry owner")
+        try:
+            worker_enabled = binding.EXECUTION_WORKER_ENABLED
+        except AttributeError as exc:
+            raise RuntimeError("native worker pilot requires a worker-enabled native extension") from exc
+        if worker_enabled != 1:
+            raise RuntimeError("native worker pilot requires a worker-enabled native extension")
+    return NativeLifecycleGate(constructor, capacity, registry_enabled=registry, worker_enabled=workers)

@@ -139,6 +139,37 @@ int main() {
   check(registry.revoke_mount(private_mount.mount) == GateCode::ok);
   check(registry.activate_private(private_mount.mount) == GateCode::wrong_mount);
   check(registry.snapshot().readers == 0 && registry.close() == GateCode::ok);
+  GateLane disabled(2);
+  check(disabled.prepare_worker({}).code == GateCode::unavailable && disabled.close() == GateCode::ok);
+  GateLane work(4, 2);
+  check(work.status() == GateCode::ok);
+  check(work.prepare_worker({999}).code == GateCode::wrong_ticket);
+  auto parent = request(work, GateMode::shared);
+  check(parent.receive() == GateCode::ok);
+  auto running = work.prepare_worker(parent.ticket);
+  check(running.code == GateCode::ok && work.claim_worker(running.worker) == GateCode::ok);
+  check(work.claim_worker(running.worker) == GateCode::wrong_phase);
+  check(work.release(parent.ticket) == GateCode::busy && work.abandon(parent.ticket) == GateCode::busy);
+  check(work.cancel_worker(running.worker) == GateCode::ok && work.cancel_worker(running.worker) == GateCode::ok);
+  check(work.settle_worker(running.worker, WorkerObservation::skipped).code == GateCode::wrong_phase);
+  auto queued_worker = work.prepare_worker(parent.ticket);
+  check(queued_worker.code == GateCode::ok);
+  check(work.prepare_worker(parent.ticket).code == GateCode::full);
+  check(work.cancel_worker(queued_worker.worker) == GateCode::ok);
+  check(work.claim_worker(queued_worker.worker) == GateCode::cancelled);
+  check(work.settle_worker(queued_worker.worker, WorkerObservation::returned).code == GateCode::wrong_phase);
+  auto skipped = work.settle_worker(queued_worker.worker, WorkerObservation::skipped);
+  check(skipped.code == GateCode::ok && skipped.cancelled);
+  check(work.release(parent.ticket) == GateCode::busy);
+  auto returned = work.settle_worker(running.worker, WorkerObservation::returned);
+  check(returned.code == GateCode::ok && returned.cancelled);
+  check(work.settle_worker(running.worker, WorkerObservation::raised).code == GateCode::wrong_worker);
+  check(work.release(parent.ticket) == GateCode::ok);
+  auto detached = work.prepare_worker({});
+  check(detached.code == GateCode::ok && work.close() == GateCode::busy);
+  auto refused = work.settle_worker(detached.worker, WorkerObservation::submission_failed);
+  check(refused.code == GateCode::ok && !refused.cancelled);
+  check(work.close() == GateCode::ok);
 
   std::cout << "FF native lifecycle: writer preference, exact receipts, lost receiver and close passed\n";
 }

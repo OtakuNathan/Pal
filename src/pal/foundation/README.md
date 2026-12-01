@@ -102,3 +102,10 @@ request; reentry or owner-managed admission can request a mount check
 without a second lease. The adapter never interprets the tool surface,
 callback or permission contract. Terminal refusal needs no second
 abandon command.
+
+The optional worker capability on the same gate issues and settles
+opaque worker tickets. Its adapter passes only an actual current-task
+parent lease; copied task context cannot lend that identity to a child.
+It has no Python callback execution authority. Claim, cancellation,
+and the terminal observations are typed native receipts; the caller
+must retain the actual worker Future until it provides terminal evidence.

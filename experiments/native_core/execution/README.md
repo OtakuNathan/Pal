@@ -129,11 +129,58 @@ FF, Portal, compiler payloads and worker completion are separate
 runtime obligations. The repeatable verifier runs TLC and four
 intentional counterexample cases.
 
-Remaining Execution ownership: the native route/registry/gate relation
-does not yet own the Python callback payload, search/schema compilation,
-author-owned Pydantic/custom and MCP validation, handlers, output
-normalization or joined worker completion. Sidecar Portal RPC,
-permissions and sandbox policy are unchanged.
+## FF-owned compatibility worker settlement
+
+`PAL_NATIVE_EXECUTION_WORKER_PILOT=1` selects the route, gate and
+registry pilots and the worker authority on that same FF lane. The
+extension must declare `EXECUTION_WORKER_ENABLED=1`. The typed gate
+configuration can reserve bounded worker slots; the original integer
+configuration keeps worker capacity zero and does not enlarge the
+gate-only FF queue.
+
+A synchronous callback invoked from an async tool receives a
+non-recycled native worker identity before submission. If the caller
+has a current-task lifecycle ticket, the native worker pins that exact
+granted ticket. ContextVar inheritance does not let a child borrow
+another task's lease. An owner-managed worker without a lease still
+pins host close. The owner rejects premature release or abandonment
+of a pinned lease. Worker capacity and gate admission share a bounded
+close-credit domain, with sufficient reserved ingress/completion
+credits for the valid claim/cancel/settle operations.
+
+The compatibility ThreadPoolExecutor continues executing Python
+callbacks. Its worker asks the FF owner to claim before calling the
+handler. Cancellation of a queued reservation wins against a later
+claim; cancellation of a running worker records a signal only. The
+adapter retains the actual concurrent Future, and a signal-only
+asyncio notification wakes the caller when that Future completes.
+It never treats waiter cancellation or handler return alone as
+executor-completion evidence. Repeated cancellation drains the actual
+Future. Returned, raised, skipped, executor-cancelled, submission-failed
+and claim-failed observations are distinct. The owner accepts the
+matching one-use settlement and detaches the exact parent only then.
+The raw Python result/exception is retained by the compatibility
+caller; a cancellation discards a returned unstarted coroutine and
+preserves the original cancellation reason and redacted failure
+diagnostics. Direct inline synchronous handlers and genuinely async
+callbacks remain their existing effects, with their existing fences.
+
+`worker_phase.inc` generates the Jacquard Queued/Running/
+CancelledQueued/Cancelling/Settled lifecycle. The TLA+ safety model
+composes it with the generated parent-ticket relation; it distinguishes
+external executor completion evidence from cancellation. Actual TLC
+checks premature claim, settlement and release guard mutations.
+The bound is one attached worker and one parent ticket; multiple
+attached workers, detached reservations, exact identities and actual
+executor completion have independent C++/Portal/runtime tests.
+
+Remaining Execution ownership: callback payloads, search/schema
+compilation, author-owned Pydantic/custom and MCP validation, the
+Python callback executor, true async effects and tool result
+normalization remain compatibility obligations. Native worker
+settlement is not the L1 commit or the physical effect receipt. There
+is no attempt to force-stop a Python thread. Sidecar Portal RPC,
+permissions and sandbox policy remain unchanged.
 
 ## Verify
 
@@ -148,14 +195,17 @@ python experiments/native_core/spec/check_execution_gate.py \
 python experiments/native_core/spec/check_execution_registry.py \
   --jacquard <pinned-jacquard-checkout> --jar <approved-tla2tools.jar> \
   --output <private-verification-directory>
+python experiments/native_core/spec/check_execution_worker.py \
+  --jacquard <pinned-jacquard-checkout> --jar <approved-tla2tools.jar> \
+  --output <private-verification-directory>
 build/native-model/native_execution_dispatch_driver --benchmark
 
 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
   tests/test_native_execution_dispatch.py tests/test_native_execution_gate.py \
-  tests/test_native_execution_registry.py tests/test_native_runtime_http.py
-PAL_TEST_NATIVE_REGISTRY=1 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
+  tests/test_native_execution_registry.py tests/test_native_execution_worker.py tests/test_native_runtime_http.py
+PAL_TEST_NATIVE_WORKER=1 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
   -p tests.native_execution_gate_plugin tests/test_capability_alias_routing.py \
-  tests/test_immutable_tool_facade.py tests/test_execution_extension_admission.py
+  tests/test_immutable_tool_facade.py tests/test_execution_extension_admission.py tests/test_execution_cancellation.py
 ```
 
 The independent drivers compile with exceptions disabled and optimizer
@@ -164,7 +214,8 @@ routing, immutable old generations and simultaneous read-only lookups,
 writer preference, exact ticket release, lost-receipt reclamation,
 queued abandonment, bounded admission and concurrent producers, stale
 publication, atomic mount replacement, private mount exclusion and exact
-grant/refusal after withdrawal.
+grant/refusal after withdrawal, worker reservation, queued cancellation,
+invalid settlement, exact parent pinning and detached close fencing.
 The actual implementation still depends on normal STL/Portal/CPython
 allocation behavior; OOM and whole-extension exception-disabled builds
 are separate obligations. The benchmark measures only native selection

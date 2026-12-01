@@ -13,9 +13,11 @@ class ExecutionGate {
   using Ticket = ::pal::native_v1::execution::GateTicketNumber;
   using Mount = ::pal::native_v1::execution::MountNumber;
   using Update = ::pal::native_v1::execution::RegistryUpdate;
+  using Worker = ::pal::native_v1::execution::WorkerNumber;
+  using Observation = ::pal::native_v1::execution::WorkerObservation;
 
 public:
-  explicit ExecutionGate(unsigned capacity) : lane_(capacity) {}
+  explicit ExecutionGate(::pal::native_v1::execution::GateConfiguration config) : lane_(config.capacity, config.worker_capacity) {}
   int status() const noexcept { return static_cast<int>(lane_.status()); }
   ::pal::native_v1::execution::GateSubmission submit(int mode, int fd) { return lane_.submit(static_cast<::pal::native_v1::execution::GateMode>(mode), fd); }
   ::pal::native_v1::execution::GateSubmission submit_bound(int mode, int fd, Mount mount) {
@@ -45,6 +47,22 @@ public:
   int revoke_mount(Mount mount) noexcept {
     GateWithoutGil unlock;
     return static_cast<int>(lane_.revoke_mount(mount));
+  }
+  ::pal::native_v1::execution::WorkerOffer prepare_worker(Ticket parent) noexcept {
+    GateWithoutGil unlock;
+    return lane_.prepare_worker(parent);
+  }
+  int claim_worker(Worker worker) noexcept {
+    GateWithoutGil unlock;
+    return static_cast<int>(lane_.claim_worker(worker));
+  }
+  int cancel_worker(Worker worker) noexcept {
+    GateWithoutGil unlock;
+    return static_cast<int>(lane_.cancel_worker(worker));
+  }
+  ::pal::native_v1::execution::WorkerSettlement settle_worker(Worker worker, Observation observation) noexcept {
+    GateWithoutGil unlock;
+    return lane_.settle_worker(worker, observation);
   }
   int release(Ticket ticket) noexcept {
     GateWithoutGil unlock;

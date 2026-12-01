@@ -68,6 +68,15 @@ Notes:
   staging cannot retire the current mount; restoration uses fresh
   identities and the current revision. A private snapshot on the
   selected owner does not publish a new host generation.
+- `PAL_NATIVE_EXECUTION_WORKER_PILOT=1` additionally selects the native
+  worker lifecycle. A synchronous callback offloaded from an async call
+  gets a native reservation and must claim before handler entry; the
+  owner refuses release of its pinned parent lease until an exact
+  terminal observation from the actual executor Future. Cancellation
+  does not imply completion. Queued executor refusal, skipped callback,
+  returned value and raised failure settle distinctly. Python still owns
+  the executor, raw payload and result normalization; notification carries
+  only readiness, never an unredacted exception.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation
   cannot release the fence early, and cancelled queued handlers do not start
