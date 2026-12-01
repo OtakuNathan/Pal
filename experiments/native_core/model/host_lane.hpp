@@ -15,6 +15,7 @@
 #include <set>
 #include "async_observation.hpp"
 #include "left_table.hpp"
+#include "budget_book.hpp"
 #define SM_DEF "host_stream_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -218,6 +219,7 @@ class ModelHostState {
   Registry registry_;
   execution::OwnerCell<HostStreams> streams_;
   execution::OwnerCell<LeftTable> lefts_;
+  execution::OwnerCell<budget::Book> budgets_;
   struct DrainWaiter {
     HostNumber number;
     Task resume;
@@ -286,7 +288,8 @@ class ModelHostState {
   }
 
 public:
-  ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity) : loop_(loop), ff_(ff), streams_(capacity), lefts_(capacity * 4), capacity_(capacity) {}
+  ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity)
+      : loop_(loop), ff_(ff), streams_(capacity), lefts_(capacity * 4), budgets_(256), capacity_(capacity) {}
   void collect() {
     (void)registry_.collect_retired();
     pools_.write([](PoolIndex& index) { std::erase_if(index, [](auto const& item) { return item.second.value.expired(); }); });
@@ -347,6 +350,7 @@ public:
     if(status) {
       mounts_.write([&endpoint](MountIndex& index) { index.erase(endpoint); });
       lefts_.write([&endpoint](LeftTable& table) { table.erase_endpoint(endpoint); });
+      budgets_.write([&endpoint](budget::Book& table) { table.erase_endpoint(endpoint); });
     }
     return status;
   }
@@ -365,6 +369,7 @@ public:
       if(!status) return status;
     }
     lefts_.write([&desired](LeftTable& table) { table.retain(desired); });
+    budgets_.write([&desired](budget::Book& table) { table.retain(desired); });
     return {};
   }
   RegistryJoin shutdown() {
@@ -372,6 +377,7 @@ public:
     if(status.status) {
       mounts_.write([](MountIndex& index) { index.clear(); });
       lefts_.write([](LeftTable& table) { table.clear(); });
+      budgets_.write([](budget::Book& table) { table.clear(); });
     }
     return status;
   }
@@ -391,6 +397,16 @@ public:
     auto admission = registry_.bind(input.base.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {LeftCode::stale, "native model registry not accepting left"};
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.synchronize(std::move(input)); });
+  }
+  budget::Reply measure_budget(budget::Input input) {
+    auto admission = registry_.bind(input.key.endpoint).status();
+    if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
+    return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.measure(std::move(input)); });
+  }
+  budget::Reply remember_budget(budget::Remember input) {
+    auto admission = registry_.bind(input.input.key.endpoint).status();
+    if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
+    return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.remember(std::move(input)); });
   }
   LeftReceipt forget_left(LeftAccess input) {
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.forget(std::move(input)); });
@@ -703,6 +719,14 @@ public:
   LeftReceipt synchronize_left(LeftSync value) noexcept {
     return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.synchronize_left(std::move(value))); },
                              {LeftCode::stale, "native model host closed"}, {LeftCode::capacity, "native model host queue full"});
+  }
+  budget::Reply measure_budget(budget::Input value) noexcept {
+    return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.measure_budget(std::move(value))); },
+                               {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
+  }
+  budget::Reply remember_budget(budget::Remember value) noexcept {
+    return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_budget(std::move(value))); },
+                               {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }
   LeftReceipt forget_left(LeftAccess value) noexcept {
     return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.forget_left(std::move(value))); },

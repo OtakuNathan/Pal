@@ -1,0 +1,388 @@
+#pragma once
+#include "budget_values.hpp"
+#include "left_table.hpp"
+#include <openssl/sha.h>
+#include <array>
+#include <map>
+
+namespace pal::native_v1::model::budget {
+enum class Code { ok, invalid, syntax, schema, limit, closed, capacity };
+struct Reply {
+  Code code = Code::ok;
+  std::string_view diagnostic{};
+  std::uint64_t estimate = 0, growth = 0, baseline = 0;
+  bool matched = false, uncertain = false, native_window = false;
+  std::size_t prepared_stable = 0;
+  explicit operator bool() const noexcept { return code == Code::ok; }
+};
+struct Input {
+  LeftKey key;
+  std::string boundary;
+  std::string preamble;
+  std::vector<ir::MessageBatch> stable;
+  std::string right;
+};
+struct Remember {
+  Input input;
+  std::string response;
+  std::uint64_t tokens = 0;
+};
+inline Reply reply_error(ir::Error error) noexcept {
+  auto code = error.kind == ir::ErrorKind::limit ? Code::limit : error.kind == ir::ErrorKind::syntax ? Code::syntax : Code::schema;
+  return {code, error.diagnostic};
+}
+
+// A fingerprint is an equality receipt, not a wire token. Select exactly
+// the existing Python boundary fields; IDs, state, source replay and other
+// local metadata do not grant prefix equality.
+using Fingerprint = std::array<unsigned char, SHA256_DIGEST_LENGTH>;
+inline ir::Result<Fingerprint> fingerprint(ir::Message const& message) {
+  auto encoded = ir::encode_message(message);
+  if(auto* error = std::get_if<ir::Error>(&encoded)) return *error;
+  auto value = std::move(std::get<0>(encoded));
+  ir::Json content;
+  if(message.replay) {
+    auto& replay = value.at("replay");
+    content = ir::Json::array(
+        {std::move(replay.at("wire_shape")), std::move(replay.at("endpoint_id")), std::move(replay.at("model_id")), std::move(replay.at("payload"))});
+  } else content = std::move(value.at("parts"));
+  ir::Json effort = nullptr;
+  auto& metadata = value.at("metadata");
+  if(auto found = metadata.find("pal_effort_update"); found != metadata.end()) effort = std::move(*found);
+  ir::Json proof =
+      ir::Json::array({std::move(value.at("role")), message.prompt_region == ir::Region::active_dynamic,
+                       message.instruction_scope == ir::Scope::persistent ? "persistent" : "next_user_message", std::move(content), std::move(effort)});
+  if(auto error = ir::validate_wire_json(proof)) return *error;
+  auto bytes = proof.dump();
+  Fingerprint result{};
+  if(!SHA256(reinterpret_cast<unsigned char const*>(bytes.data()), bytes.size(), result.data())) return schema("native budget fingerprint unavailable");
+  return result;
+}
+struct Fact {
+  Fingerprint identity{};
+  Size size;
+  bool scoped = false, user = false;
+};
+struct SegmentFacts {
+  std::vector<Fact> facts;
+  Size all, persistent, after_last_user;
+  std::optional<std::size_t> last_user;
+};
+// Genuine immutable shared lifetime: a boundary may retain these small
+// facts after the current recipe has been replaced. It never retains a
+// mutable reference or the original message payload.
+using Segment = std::shared_ptr<const SegmentFacts>;
+inline ir::Result<Segment> segment_facts(std::vector<ir::Message> const& messages) {
+  SegmentFacts candidate;
+  candidate.facts.reserve(messages.size());
+  for(std::size_t i = 0; i < messages.size(); ++i) {
+    auto const& message = messages[i];
+    auto measured = measure_message(message);
+    if(auto* error = std::get_if<ir::Error>(&measured)) return *error;
+    auto id = fingerprint(message);
+    if(auto* error = std::get_if<ir::Error>(&id)) return *error;
+    Fact fact{std::get<0>(id), std::get<0>(measured), message.instruction_scope == ir::Scope::next_user_message, user_boundary(message)};
+    if(auto error = sum(candidate.all, fact.size)) return *error;
+    if(!fact.scoped)
+      if(auto error = sum(candidate.persistent, fact.size)) return *error;
+    if(fact.user) candidate.last_user = i;
+    candidate.facts.push_back(std::move(fact));
+  }
+  for(std::size_t i = 0; i < candidate.facts.size(); ++i) {
+    auto const& fact = candidate.facts[i];
+    if(fact.scoped && candidate.last_user && i < *candidate.last_user) continue;
+    if(auto error = sum(candidate.after_last_user, fact.size)) return *error;
+  }
+  return Segment(std::make_shared<const SegmentFacts>(std::move(candidate)));
+}
+struct Sequence {
+  std::vector<Segment> segments;
+  std::size_t count = 0;
+  ir::Status append(Segment segment) {
+    if(!segment) return schema("missing native budget facts");
+    if(segment->facts.size() > std::numeric_limits<std::size_t>::max() - count) return limit();
+    count += segment->facts.size();
+    if(!segment->facts.empty()) segments.push_back(std::move(segment));
+    return {};
+  }
+};
+inline bool prefix_matches(Sequence const& current, Sequence const& prefix) noexcept {
+  if(current.count < prefix.count) return false;
+  std::size_t i = 0, j = 0, a = 0, b = 0, remaining = prefix.count;
+  while(remaining) {
+    auto const& x = current.segments[i];
+    auto const& y = prefix.segments[j];
+    auto n = std::min(x->facts.size() - a, y->facts.size() - b);
+    if(x != y || a != b) {
+      for(std::size_t k = 0; k < n; ++k)
+        if(x->facts[a + k].identity != y->facts[b + k].identity) return false;
+    }
+    remaining -= n;
+    a += n;
+    b += n;
+    if(a == x->facts.size()) {
+      ++i;
+      a = 0;
+    }
+    if(b == y->facts.size()) {
+      ++j;
+      b = 0;
+    }
+  }
+  return true;
+}
+inline ir::Result<Size> measure_tail(Sequence const& value, std::size_t start) noexcept {
+  if(start > value.count) return schema("invalid native budget tail");
+  std::optional<std::size_t> last_user;
+  std::size_t pos = 0;
+  for(auto const& part : value.segments) {
+    if(part->last_user && pos + *part->last_user >= start) last_user = pos + *part->last_user;
+    pos += part->facts.size();
+  }
+  Size total;
+  pos = 0;
+  for(auto const& part : value.segments) {
+    auto end = pos + part->facts.size();
+    if(end <= start) {
+      pos = end;
+      continue;
+    }
+    auto first = start > pos ? start - pos : 0;
+    if(first == 0) {
+      auto batch = (!last_user || *last_user < pos) ? part->all : *last_user >= end ? part->persistent : part->after_last_user;
+      if(auto error = sum(total, batch)) return *error;
+    } else {
+      for(std::size_t i = first; i < part->facts.size(); ++i) {
+        auto const& fact = part->facts[i];
+        if(fact.scoped && last_user && pos + i < *last_user) continue;
+        if(auto error = sum(total, fact.size)) return *error;
+      }
+    }
+    pos = end;
+  }
+  return total;
+}
+inline bool native_window(Sequence const& value) noexcept {
+  return std::any_of(value.segments.begin(), value.segments.end(), [](auto const& part) { return part->all.native_window; });
+}
+// Python dict/list equality ignores object key order, and Python numeric
+// values compare by value (including booleans). Keep this distinct from the
+// repr-based message fingerprint contract.
+inline bool number_like(ir::Json const& v) noexcept { return v.is_number() || v.is_boolean(); }
+inline bool negative_integer(ir::Json const& v) noexcept {
+  return !v.is_boolean() && !v.is_number_unsigned() && v.is_number_integer() && v.get<std::int64_t>() < 0;
+}
+inline std::uint64_t unsigned_value(ir::Json const& v) noexcept {
+  return v.is_boolean() ? std::uint64_t(v.get<bool>()) : v.is_number_unsigned() ? v.get<std::uint64_t>() : static_cast<std::uint64_t>(v.get<std::int64_t>());
+}
+inline bool floating_integer_equal(double number, ir::Json const& integer) noexcept {
+  if(!std::isfinite(number) || std::trunc(number) != number) return false;
+  if(negative_integer(integer)) return number >= -0x1p63 && number < 0 && static_cast<std::int64_t>(number) == integer.get<std::int64_t>();
+  return number >= 0 && number < 0x1p64 && static_cast<std::uint64_t>(number) == unsigned_value(integer);
+}
+inline bool python_equal(ir::Json const& a, ir::Json const& b) noexcept {
+  if(a.is_object() && b.is_object()) {
+    if(a.size() != b.size()) return false;
+    for(auto it = a.begin(); it != a.end(); ++it) {
+      auto other = b.find(it.key());
+      if(other == b.end() || !python_equal(*it, *other)) return false;
+    }
+    return true;
+  }
+  if(a.is_array() && b.is_array()) {
+    if(a.size() != b.size()) return false;
+    for(std::size_t i = 0; i < a.size(); ++i)
+      if(!python_equal(a[i], b[i])) return false;
+    return true;
+  }
+  if(number_like(a) && number_like(b)) {
+    if(a.is_number_float() && b.is_number_float()) return a.get<double>() == b.get<double>();
+    if(a.is_number_float()) return floating_integer_equal(a.get<double>(), b);
+    if(b.is_number_float()) return floating_integer_equal(b.get<double>(), a);
+    if(negative_integer(a) || negative_integer(b)) return negative_integer(a) && negative_integer(b) && a.get<std::int64_t>() == b.get<std::int64_t>();
+    return unsigned_value(a) == unsigned_value(b);
+  }
+  return a.type() == b.type() && a == b;
+}
+inline bool tools_equal(std::vector<ir::ToolDefinition> const& a, std::vector<ir::ToolDefinition> const& b) noexcept {
+  if(a.size() != b.size()) return false;
+  for(std::size_t i = 0; i < a.size(); ++i)
+    if(a[i].name != b[i].name || a[i].description != b[i].description || !python_equal(a[i].input_schema, b[i].input_schema)) return false;
+  return true;
+}
+
+class Book {
+  struct Stable {
+    ir::MessageBatch source;
+    Segment facts;
+  };
+  struct Recipe {
+    std::string preamble_bytes;
+    Segment preamble;
+    std::vector<Stable> stable;
+    std::uint64_t ordinal = 0;
+  };
+  struct BoundaryKey {
+    LeftKey key;
+    std::string identity;
+    auto operator<=>(BoundaryKey const&) const = default;
+  };
+  struct Boundary {
+    Sequence prefix;
+    std::vector<ir::ToolDefinition> tools;
+    std::optional<ir::ReasoningContext> reasoning;
+    std::string instructions;
+    std::uint64_t tokens = 0, ordinal = 0;
+  };
+  struct Prepared {
+    Recipe recipe;
+    Sequence sequence;
+    ir::RequestRef request;
+    std::size_t stable_prepared = 0;
+  };
+  std::map<LeftKey, Recipe> recipes_;
+  std::map<BoundaryKey, Boundary> boundaries_;
+  std::size_t capacity_;
+  std::uint64_t ordinal_ = 1;
+  static bool valid(Input const& input) noexcept {
+    return !input.key.endpoint.empty() && input.key.endpoint.size() <= 512 && input.key.scope.size() <= 512 && input.boundary.size() <= 4096 &&
+           (!input.key.scope.empty() || input.boundary.empty()) && input.stable.size() <= 4096;
+  }
+  template <class Map> void evict(Map& values) {
+    if(values.size() < capacity_) return;
+    auto old = std::min_element(values.begin(), values.end(), [](auto const& a, auto const& b) { return a.second.ordinal < b.second.ordinal; });
+    values.erase(old);
+  }
+  ir::Result<Prepared> prepare(Input input) {
+    if(!valid(input)) return schema("invalid native budget identity");
+    auto parsed = ir::parse_json(input.right);
+    if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
+    auto right = ir::decode_request(std::move(std::get<0>(parsed)));
+    if(auto* error = std::get_if<ir::Error>(&right)) return *error;
+    Prepared value;
+    value.request = std::move(std::get<0>(right));
+    auto previous = recipes_.find(input.key);
+    auto& recipe = value.recipe;
+    recipe.preamble_bytes = std::move(input.preamble);
+    if(previous != recipes_.end() && previous->second.preamble_bytes == recipe.preamble_bytes) recipe.preamble = previous->second.preamble;
+    else {
+      auto p = ir::parse_json(recipe.preamble_bytes);
+      if(auto* error = std::get_if<ir::Error>(&p)) return *error;
+      auto batch = ir::decode_messages(std::move(std::get<0>(p)));
+      if(auto* error = std::get_if<ir::Error>(&batch)) return *error;
+      auto source = std::move(std::get<0>(batch));
+      auto facts = segment_facts(*source);
+      if(auto* error = std::get_if<ir::Error>(&facts)) return *error;
+      recipe.preamble = std::move(std::get<0>(facts));
+      value.stable_prepared = source->size();
+    }
+    if(auto error = value.sequence.append(recipe.preamble)) return *error;
+    recipe.stable.reserve(input.stable.size());
+    for(std::size_t i = 0; i < input.stable.size(); ++i) {
+      auto source = std::move(input.stable[i]);
+      if(!source) return schema("missing native budget stable pin");
+      Segment facts;
+      if(previous != recipes_.end() && i < previous->second.stable.size() && previous->second.stable[i].source == source)
+        facts = previous->second.stable[i].facts;
+      else {
+        auto built = segment_facts(*source);
+        if(auto* error = std::get_if<ir::Error>(&built)) return *error;
+        facts = std::move(std::get<0>(built));
+        if(source->size() > std::numeric_limits<std::size_t>::max() - value.stable_prepared) return limit();
+        value.stable_prepared += source->size();
+      }
+      if(auto error = value.sequence.append(facts)) return *error;
+      recipe.stable.push_back({std::move(source), std::move(facts)});
+    }
+    auto facts = segment_facts(*value.request->messages);
+    if(auto* error = std::get_if<ir::Error>(&facts)) return *error;
+    if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return *error;
+    return value;
+  }
+  void commit_recipe(LeftKey key, Recipe recipe) {
+    if(key.scope.empty()) return;
+    auto found = recipes_.find(key);
+    if(found != recipes_.end()) recipe.ordinal = found->second.ordinal;
+    else {
+      evict(recipes_);
+      recipe.ordinal = ordinal_++;
+    }
+    recipes_.insert_or_assign(std::move(key), std::move(recipe));
+  }
+
+public:
+  explicit Book(std::size_t capacity = 256) : capacity_(std::max<std::size_t>(1, capacity)) {}
+  Reply measure(Input input) {
+    if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
+    auto key = input.key;
+    BoundaryKey bk{key, input.boundary};
+    auto prepared = prepare(std::move(input));
+    if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
+    auto value = std::move(std::get<0>(prepared));
+    auto found = boundaries_.find(bk);
+    bool matched = !bk.identity.empty() && found != boundaries_.end() && found->second.reasoning == value.request->policy.reasoning_context &&
+                   tools_equal(found->second.tools, value.request->tools) && prefix_matches(value.sequence, found->second.prefix);
+    auto start = matched ? found->second.prefix.count : 0;
+    auto measured = measure_tail(value.sequence, start);
+    if(auto* error = std::get_if<ir::Error>(&measured)) return reply_error(*error);
+    auto size = std::get<0>(measured);
+    auto instructions = matched && found->second.instructions == value.request->request_instructions ? std::string_view{}
+                                                                                                     : std::string_view(value.request->request_instructions);
+    static const std::vector<ir::ToolDefinition> empty_tools;
+    auto const& tools = matched ? empty_tools : value.request->tools;
+    auto extra = measure_tools(tools, instructions);
+    if(auto* error = std::get_if<ir::Error>(&extra)) return reply_error(*error);
+    if(auto error = sum(size, std::get<0>(extra))) return reply_error(*error);
+    auto tokens = token_count(size, start < value.sequence.count || !tools.empty() || !instructions.empty());
+    if(auto* error = std::get_if<ir::Error>(&tokens)) return reply_error(*error);
+    auto growth = std::get<0>(tokens);
+    auto baseline = matched ? found->second.tokens : 0;
+    auto estimate = growth;
+    if(!add(estimate, baseline)) return reply_error(limit());
+    auto result = Reply{Code::ok, {}, estimate, growth, baseline, matched, size.image, native_window(value.sequence), value.stable_prepared};
+    commit_recipe(std::move(key), std::move(value.recipe));
+    return result;
+  }
+  Reply remember(Remember input) {
+    if(input.input.boundary.empty() || input.input.key.scope.empty()) return {Code::invalid, "missing native budget boundary"};
+    if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
+    auto key = input.input.key;
+    BoundaryKey bk{key, input.input.boundary};
+    auto prepared = prepare(std::move(input.input));
+    if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
+    auto value = std::move(std::get<0>(prepared));
+    auto parsed = ir::parse_json(input.response);
+    if(auto* error = std::get_if<ir::Error>(&parsed)) return reply_error(*error);
+    auto message = ir::decode_message(std::move(std::get<0>(parsed)));
+    if(auto* error = std::get_if<ir::Error>(&message)) return reply_error(*error);
+    std::vector<ir::Message> messages;
+    messages.push_back(std::move(std::get<0>(message)));
+    auto facts = segment_facts(messages);
+    if(auto* error = std::get_if<ir::Error>(&facts)) return reply_error(*error);
+    if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return reply_error(*error);
+    Boundary boundary{std::move(value.sequence),           value.request->tools, value.request->policy.reasoning_context,
+                      value.request->request_instructions, input.tokens,         0};
+    auto found = boundaries_.find(bk);
+    if(found != boundaries_.end()) boundary.ordinal = found->second.ordinal;
+    else {
+      evict(boundaries_);
+      boundary.ordinal = ordinal_++;
+    }
+    boundaries_.insert_or_assign(std::move(bk), std::move(boundary));
+    commit_recipe(std::move(key), std::move(value.recipe));
+    return {Code::ok, {}, 0, 0, 0, false, false, false, value.stable_prepared};
+  }
+  void erase_endpoint(std::string_view endpoint) {
+    std::erase_if(recipes_, [&](auto const& item) { return item.first.endpoint == endpoint; });
+    std::erase_if(boundaries_, [&](auto const& item) { return item.first.key.endpoint == endpoint; });
+  }
+  void retain(std::set<std::string, std::less<>> const& endpoints) {
+    std::erase_if(recipes_, [&](auto const& item) { return !endpoints.contains(item.first.endpoint); });
+    std::erase_if(boundaries_, [&](auto const& item) { return !endpoints.contains(item.first.key.endpoint); });
+  }
+  void clear() {
+    recipes_.clear();
+    boundaries_.clear();
+  }
+};
+}

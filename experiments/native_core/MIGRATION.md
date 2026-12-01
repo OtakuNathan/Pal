@@ -91,7 +91,10 @@ and metadata inclusion. The immutable discovery catalog owns full compiled
 search/read/provider projections and normalized visibility filtering. These
 value transforms add no state machines.
 Python callback execution, authored validation, raw payload ownership and
-production history-to-shape projection remain migration gates. Keep the existing rollout/rollback path intact while
+full history selection remain migration gates. Direct native history recipes
+now also feed the FF-owned budget and usage-boundary cache without Python
+settled-content serialization or fingerprint scans. Provider count/compact
+and remaining replay admission still need native integration. Keep the existing rollout/rollback path intact while
 retiring it.
 
 ## Cutover sequence and evidence

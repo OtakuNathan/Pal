@@ -135,11 +135,17 @@ class NativeProjectionBridge:
     def prepare(self, endpoint: str, request: LLMRequestIR) -> tuple[LLMRequestIR, NativeLeftToken | None]:
         # Only a leading stable, settled region can be an immutable L.
         # A later stable message cannot leap over a dynamic or active item.
-        end = 0
-        for message in request.messages:
-            if message.prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}:
-                break
-            end += 1
+        recipe = request.native_history_projection
+        exact_recipe = self.direct and recipe is not None and recipe.source_messages is request.messages
+        if exact_recipe:
+            assert recipe is not None
+            end = recipe.prefix_count
+        else:
+            end = 0
+            for message in request.messages:
+                if message.prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}:
+                    break
+                end += 1
         scope = request.logical_scope_id
         if not scope:
             return replace(request, messages=tuple(_sanitize_message(m) for m in request.messages)), None
@@ -150,14 +156,8 @@ class NativeProjectionBridge:
                 self.host.forget_left(previous.token)
                 del self._entries[key]
             return replace(request, messages=tuple(_sanitize_message(m) for m in request.messages)), None
-        recipe = request.native_history_projection
-        if self.direct and recipe is not None and recipe.source_messages is request.messages:
-            if recipe.prefix_count != end:
-                raise _unsupported("native history recipe does not match stable prefix")
-            expected = tuple(identity for batch in recipe.batches for identity in batch.message_ids)
-            actual = tuple(m.message_id for m in request.messages[recipe.preamble_count:end])
-            if actual != expected:
-                raise _unsupported("native history recipe identities changed")
+        if exact_recipe:
+            assert recipe is not None
             preamble = tuple(_sanitize_message(m) for m in request.messages[:recipe.preamble_count])
             right = tuple(_sanitize_message(m) for m in request.messages[end:])
             token = self.host.synchronize_left(endpoint, scope, preamble, recipe.batches,

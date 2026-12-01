@@ -360,6 +360,21 @@ float display, scoped-instruction exclusion, opaque native token bounds,
 image overhead, and tool schema/description accounting. It measures JSON
 without materializing a wire string. The dedicated exception-disabled
 driver is tested against Python (including 20,000 deterministic floating
-point/Unicode JSON values). This is the arithmetic building block; the
-resident recipe/usage-boundary owner and runtime budget integration are
-still separate migration work.
+point/Unicode JSON values). The FF-owned `budget::Book` now caches the immutable per-batch facts and
+exact usage boundaries; native recipe batches are shared only as immutable
+facts that may outlive a replaced recipe. Exact pin identity admits reuse,
+never batch length alone. Prefix comparison skips identical fact segments
+and compares semantic fingerprints only where identity changed. The
+existing Python usage-boundary equality and scoped-instruction delta
+accounting are retained, including empty growth.
+
+The opt-in direct model runtime measures the existing exact history recipe
+without serializing settled messages, publishes usage boundaries to this
+owner, and does not call the Python estimator or fingerprint scanner on
+that route. Actual two-turn JSON/SSE parity checks both the provider wire
+and the native estimate against independent Python references. The bound
+`BudgetBookSafety` model and negative mutants check exact facts, reuse,
+prefix, baseline and refusal guards (the advisory cache itself is
+candidate/commit value transformation rather than a lifecycle phase
+machine). Model-specific provider-count/compact routing and the Python
+history selection/remaining replay admission passes remain migration gates.

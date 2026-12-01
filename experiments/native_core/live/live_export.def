@@ -483,6 +483,12 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(synchronize_left)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::LeftReceipt, ::pal::native_v1::model::LeftSync)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(measure_budget)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Reply, ::pal::native_v1::model::budget::Input)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remember_budget)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Reply, ::pal::native_v1::model::budget::Remember)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(forget_left)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::LeftReceipt, ::pal::native_v1::model::LeftAccess)
     END_MEMBER_CALLABLE_GROUP

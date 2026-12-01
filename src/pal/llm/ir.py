@@ -257,18 +257,37 @@ class NativeHistoryProjection:
     preamble_count: int
     batches: tuple[NativeHistoryBatch, ...]
     source_messages: tuple[LLMMessageIR, ...] = field(compare=False, repr=False)
+    _prefix_count: int = field(init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.preamble_count < 0:
             raise ValueError("invalid native projection preamble")
         object.__setattr__(self, "batches", tuple(self.batches))
         object.__setattr__(self, "source_messages", tuple(self.source_messages))
-        if self.prefix_count > len(self.source_messages):
+        count = self.preamble_count + sum(len(batch.message_ids) for batch in self.batches)
+        if count > len(self.source_messages):
             raise ValueError("native projection exceeds source messages")
+        # Establish the immutable recipe's extent once, rather than
+        # rescanning stable IDs/regions at each budget or wire admission.
+        if any(message.prompt_region != PromptRegionIR.STABLE_SYSTEM
+                for message in self.source_messages[:self.preamble_count]):
+            raise ValueError("native projection preamble region")
+        settled = self.source_messages[self.preamble_count:count]
+        if (any(message.prompt_region != PromptRegionIR.SETTLED_HISTORY for message in settled)
+                or tuple(message.message_id for message in settled)
+                != tuple(identity for batch in self.batches for identity in batch.message_ids)):
+            raise ValueError("native projection batch identities changed")
+        if count < len(self.source_messages) and self.source_messages[count].prompt_region in {
+                PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}:
+            raise ValueError("native projection has uncovered stable prefix")
+        if any(isinstance(part, ArtifactRefPartIR)
+               for message in self.source_messages[:count] for part in message.parts):
+            raise ValueError("unresolved artifact in native projection prefix")
+        object.__setattr__(self, "_prefix_count", count)
 
     @property
     def prefix_count(self) -> int:
-        return self.preamble_count + sum(len(batch.message_ids) for batch in self.batches)
+        return self._prefix_count
 
 
 @dataclass(frozen=True)
@@ -289,9 +308,13 @@ class LLMRequestIR:
         object.__setattr__(self, "tools", tuple(self.tools))
         object.__setattr__(self, "logical_scope_id", str(self.logical_scope_id or "").strip())
         object.__setattr__(self, "metadata", freeze_json_mapping(self.metadata))
+        recipe = self.native_history_projection
+        unchecked = self.messages[recipe.prefix_count:] if (
+            recipe is not None and recipe.source_messages is self.messages
+        ) else self.messages
         if any(
             isinstance(part, ArtifactRefPartIR)
-            for message in self.messages
+            for message in unchecked
             for part in message.parts
         ):
             raise ValueError("unresolved artifact reference reached LLM request boundary")

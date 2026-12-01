@@ -447,6 +447,29 @@ def main() -> int:
             (path / "InteractionStepSafety.cfg").write_text(
                 f"SPECIFICATION SafetySpec\nCONSTANT Limit=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=step)
+        budget = SPEC / "BudgetBookSafety.tla"
+        check(budget, budget.stem)
+        for name, before, after, invariant, marker in (
+            ("budget_wrong_facts_same_length", "facts'=Facts(pins)",
+             "facts'=IF Len(pins)=Len(recipe) THEN facts ELSE Facts(pins)", "ExactFacts", "Measure =="),
+            ("budget_remeasure_stable", "prepared'=Changed(recipe,pins)", "prepared'=Len(pins)", "StablePrepared", "Measure =="),
+            ("budget_match_by_size", "Prefix(current',boundary)", "Len(current')>=Len(boundary)", "MatchExact", "Measure =="),
+            ("budget_match_wrong_tools", r"/\ tool=boundaryTools", r"/\ TRUE", "MatchExact", "Measure =="),
+            ("budget_baseline_without_match", "baseline'=IF matched' THEN boundaryTokens ELSE 0", "baseline'=boundaryTokens", "BaselineExact", "Measure =="),
+            ("budget_refusal_changes_recipe", r"/\ UNCHANGED <<recipe,facts,prepared,current", r"/\ recipe'= <<1>> /\ UNCHANGED <<facts,prepared,current", "RefusalRetains", "Refuse =="),
+        ):
+            path = work / name
+            path.mkdir()
+            source = budget.read_text()
+            cut = source.index(marker)
+            body = source[cut:]
+            if before not in body:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / budget.name
+            module.write_text(source[:cut] + body.replace(before, after, 1))
+            (path / "BudgetBookSafety.cfg").write_text(
+                f"SPECIFICATION Spec\nCONSTANT Max=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant)
     return 0
 
 

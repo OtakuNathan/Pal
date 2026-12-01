@@ -7,7 +7,7 @@ the direct native history/request compiler is mounted.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 import json
 from pathlib import Path
@@ -45,6 +45,33 @@ class LeftCode(IntEnum):
     SCHEMA = 5
     LIMIT = 6
     EXHAUSTED = 7
+
+
+class BudgetCode(IntEnum):
+    OK = 0
+    INVALID = 1
+    SYNTAX = 2
+    SCHEMA = 3
+    LIMIT = 4
+    CLOSED = 5
+    CAPACITY = 6
+
+
+class NativeBudgetError(LLMTransportError):
+    def __init__(self, code: BudgetCode, diagnostic: str):
+        self.code, self.diagnostic = code, diagnostic
+        super().__init__(f"native budget {code.name.lower()}")
+
+
+@dataclass(frozen=True, slots=True)
+class NativeBudgetReceipt:
+    estimate: int
+    growth: int
+    baseline: int
+    matched: bool
+    uncertain: bool
+    native_window: bool
+    prepared_stable: int
 
 
 class NativeLeftError(LLMTransportError):
@@ -185,6 +212,8 @@ NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool |
 
 RequestValue = tuple[str, str, int]
 Tagged = tuple[int, Any]
+BudgetValue = tuple[str, str, str, str, tuple[object, ...], str]
+BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
 
 
@@ -196,6 +225,8 @@ class NativeModelBinding(Protocol):
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
+    def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
+    def remember_budget(self, value: tuple[BudgetValue, str, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
     def begin_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
@@ -323,6 +354,43 @@ class NativeModelHost:
         if token <= 0 or count <= 0:
             raise LLMTransportError("invalid native left recipe receipt")
         return NativeLeftToken(endpoint, scope, token, count)
+
+    @staticmethod
+    def _budget_value(endpoint: str, scope: str, boundary: str, request: LLMRequestIR) -> BudgetValue:
+        recipe = request.native_history_projection
+        if recipe is None:
+            preamble = ()
+            pins: tuple[object, ...] = ()
+            right = request
+        else:
+            if recipe.source_messages is not request.messages:
+                raise NativeBudgetError(BudgetCode.INVALID, "native budget source identity changed")
+            preamble = request.messages[:recipe.preamble_count]
+            pins = tuple(batch.handle for batch in recipe.batches)
+            right = replace(request, messages=request.messages[recipe.prefix_count:], native_history_projection=None)
+        payload = json.dumps([message_to_payload(message) for message in preamble],
+                             ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        right_payload = json.dumps(request_to_payload(right), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        return endpoint, scope, boundary, payload, pins, right_payload
+
+    @staticmethod
+    def _budget_receipt(value: BudgetReceiptValue) -> NativeBudgetReceipt:
+        code, diagnostic, estimate, growth, baseline, matched, uncertain, native_window, prepared = value
+        if code != BudgetCode.OK:
+            raise NativeBudgetError(BudgetCode(code), diagnostic)
+        if min(estimate, growth, baseline, prepared) < 0 or estimate != growth + baseline or (not matched and baseline):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget receipt")
+        return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared)
+
+    def measure_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR) -> NativeBudgetReceipt:
+        return self._budget_receipt(self._require().measure_budget(self._budget_value(endpoint, scope, boundary, request)))
+
+    def remember_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
+                        response: LLMMessageIR, tokens: int) -> None:
+        if not 0 <= tokens <= 0xFFFFFFFFFFFFFFFF:
+            raise NativeBudgetError(BudgetCode.LIMIT, "native usage boundary token range")
+        payload = json.dumps(message_to_payload(response), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        self._budget_receipt(self._require().remember_budget((self._budget_value(endpoint, scope, boundary, request), payload, tokens)))
 
     def forget_left(self, token: NativeLeftToken) -> None:
         code, diagnostic, _, _ = self._require().forget_left(token.access)

@@ -20,6 +20,7 @@ from pal.llm.ir import (
 from pal.llm.runtime import _estimate_request_tokens
 from pal.llm.serde import request_to_payload
 from pal.shared.tool_protocol import ToolCallIR, ToolDefinitionIR, ToolResultIR
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 @pytest.fixture
@@ -80,3 +81,57 @@ def test_request_budget_matches_python(driver):
     assert run(driver, "request", [request_to_payload(r) for r in requests]) == [
         _estimate_request_tokens(r) for r in requests
     ]
+
+
+def test_portal_native_usage_boundary_exact_semantics(native_module):
+    from pal.llm.context_budget import UsageBoundary, message_fingerprint
+    from pal.llm.ir import PromptRegionIR
+    from pal.llm.native_model_service import NativeModelHost
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    system = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("固定"),), message_id="system",
+                          prompt_region=PromptRegionIR.STABLE_SYSTEM)
+    old = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("local"),), message_id="old",
+        replay=ReplayEnvelope(WireShape.OPENAI_RESPONSE, "endpoint", "model", {"a": 1, "b": 2}),
+        prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="user")
+    response = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("hi"),), message_id="response")
+    tail = LLMMessageIR(MessageRole.USER, (TextPartIR("next🐔"),), message_id="next")
+    tools = (ToolDefinitionIR("read", "描述", {"x": 1, "y": True}),)
+    base = LLMRequestIR((system, old, user), tools, GenerationPolicyIR(100), request_instructions="once")
+    boundary = UsageBoundary(tuple(message_fingerprint(m) for m in (*base.messages, response)),
+                             base.tools, base.policy.reasoning_context, 142, base.request_instructions)
+    successor = replace(base, messages=(*base.messages, response, tail))
+    cases = [
+        successor,
+        replace(successor, messages=(replace(system, message_id="renamed", metadata={"local": 1}), old, user, response, tail)),
+        replace(successor, messages=(replace(system, parts=(TextPartIR("其他"),)), old, user, response, tail)),
+        replace(successor, messages=(system, replace(old, replay=replace(old.replay, payload={"b": 2, "a": 1})), user, response, tail)),
+        replace(successor, messages=(system, replace(old, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC), user, response, tail)),
+        replace(successor, messages=(system, replace(old, parts=(TextPartIR("ignored by replay"),)), user, response, tail)),
+        replace(successor, messages=(*base.messages, response)),
+        replace(successor, request_instructions="another"),
+        replace(successor, tools=(ToolDefinitionIR("read", "描述", {"y": 1, "x": 1.0}),)),
+        replace(successor, tools=(ToolDefinitionIR("read", "different", {"x": 1, "y": True}),)),
+        replace(successor, policy=replace(successor.policy, reasoning_context="current_turn")),
+    ]
+    host = NativeModelHost(native_module)
+    try:
+        host.remember_budget("endpoint", "scope", "boundary", base, response, 142)
+        for request in cases:
+            measured = host.measure_budget("endpoint", "scope", "boundary", request)
+            rest = boundary.tail(request)
+            delta = replace(request, messages=rest, tools=(),
+                request_instructions="" if request.request_instructions == boundary.request_instructions
+                else request.request_instructions) if rest is not None else request
+            growth = _estimate_request_tokens(delta) if delta.messages or delta.tools or delta.request_instructions else 0
+            baseline = boundary.tokens if rest is not None else 0
+            assert (measured.estimate, measured.growth, measured.baseline, measured.matched) == (
+                growth + baseline, growth, baseline, rest is not None
+            )
+        assert not host.measure_budget("endpoint", "different", "boundary", successor).matched
+        host.retain_endpoints(())
+        assert not host.measure_budget("endpoint", "scope", "boundary", successor).matched
+    finally:
+        host.close()

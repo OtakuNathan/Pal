@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import FailureKind, LeftCode, NativeLeftError, NativeModelError, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import FailureKind, LeftCode, NativeBudgetError, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -874,8 +874,11 @@ class LLMRuntime:
             for m in request.messages)
         base = replace(prepared.request, messages=tuple(
             m for m in prepared.request.messages if m.prompt_region != PromptRegionIR.SETTLED_HISTORY
-        ))
-        base_tokens = _estimate_request_tokens(base)
+        ), native_history_projection=None)
+        if (host := self._native_budget_host()) is not None:
+            base_tokens = max(1, host.measure_budget(endpoint.endpoint_id, "", "", base).estimate)
+        else:
+            base_tokens = _estimate_request_tokens(base)
         target = prepared.target_input_budget
         if target > 0 and base_tokens >= target:
             raise ValueError("The target model cannot fit Pal's fixed prompt and tools; Compact cannot help.")
@@ -2090,6 +2093,17 @@ class LLMRuntime:
         return (scope, self.cache_profile_generation, self._endpoint_config_digest(endpoint),
                 request.policy.tool_choice, request.policy.thinking_level, request.policy.thinking_budget_tokens)
 
+    def _native_budget_host(self) -> NativeModelHost | None:
+        if isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_direct_projection:
+            return self.endpoint_invoker.native_model_host
+        return None
+
+    @staticmethod
+    def _native_budget_key(key: tuple | None) -> tuple[str, str]:
+        if key is None:
+            return "", ""
+        return str(key[0]), json.dumps(key, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
     def _remember_usage(self, endpoint, request, response):
         usage = response.usage
         if (response.provider_response_count != 1 or request.metadata.get("compaction_policy")
@@ -2098,6 +2112,17 @@ class LLMRuntime:
             return
         key = self._boundary_key(endpoint, request)
         if not key:
+            return
+        if (host := self._native_budget_host()) is not None:
+            scope, boundary = self._native_budget_key(key)
+            try:
+                host.remember_budget(endpoint.endpoint_id, scope, boundary, request, response.message,
+                                     usage.input_tokens + usage.output_tokens)
+            except (NativeBudgetError, NativeModelMountError) as exc:
+                # Usage is advisory, not a second provider settlement.
+                # Report refusal; do not fabricate a boundary or fail a
+                # response whose provider operation has already joined.
+                self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason=exc.code.name.lower())
             return
         prefix = tuple(message_fingerprint(m) for m in (*request.messages, response.message))
         if len(self._usage_boundaries) >= 256 and key not in self._usage_boundaries:
@@ -2109,30 +2134,39 @@ class LLMRuntime:
         physical = self._physical_input_budget(endpoint, request.policy.max_output_tokens)
         price = standard_input_limit(endpoint)
         target = min((cap for cap in (physical, price, endpoint.context_window) if cap), default=0)
-        boundary = self._usage_boundaries.get(self._boundary_key(endpoint, request))
-        tail = boundary.tail(request) if boundary else None
-        delta = replace(request, messages=tail, tools=(),
-                        request_instructions="" if request.request_instructions == boundary.request_instructions else request.request_instructions) if tail is not None else request
-        growth = _estimate_request_tokens(delta) if delta.messages or delta.tools or delta.request_instructions else 0
-        estimate = growth + (boundary.tokens if tail is not None else 0)
+        host = self._native_budget_host()
+        if host is not None:
+            scope, boundary_key = self._native_budget_key(self._boundary_key(endpoint, request))
+            measured = host.measure_budget(endpoint.endpoint_id, scope, boundary_key, request)
+            estimate, growth, baseline = measured.estimate, measured.growth, measured.baseline
+            matched, native, uncertain = measured.matched, measured.native_window, measured.uncertain
+        else:
+            boundary = self._usage_boundaries.get(self._boundary_key(endpoint, request))
+            tail = boundary.tail(request) if boundary else None
+            delta = replace(request, messages=tail, tools=(),
+                            request_instructions="" if request.request_instructions == boundary.request_instructions else request.request_instructions) if tail is not None else request
+            growth = _estimate_request_tokens(delta) if delta.messages or delta.tools or delta.request_instructions else 0
+            matched = tail is not None
+            baseline = boundary.tokens if matched else 0
+            estimate = growth + baseline
+            native = any(is_native_window(m) for m in request.messages)
+            uncertain = _request_has_image_input(delta)
         details = {"local_input_tokens": estimate, "increment_tokens": growth,
-                   "baseline_tokens": boundary.tokens if tail is not None else 0,
+                   "baseline_tokens": baseline,
                    "standard_input_limit": price, "physical_input_budget": physical,
                    "compact_watermark": endpoint.context_window,
-                   "budget_source": "usage_delta" if tail is not None else "local"}
+                   "budget_source": "usage_delta" if matched else "local"}
         margin = min(self.safety_margin_tokens, max(1024, physical_window(endpoint) // 20))
-        native = any(is_native_window(m) for m in request.messages)
         # A large uncovered suffix can tokenize far more densely than average.
         # Probe the full request when even a byte-per-token suffix could cross the line.
         near = target and estimate + 3 * growth >= max(1, target - margin)
-        uncertain = _request_has_image_input(delta)
         counter = self.model_adapters[endpoint.endpoint_id].input_counter
-        if verify and counter and (near or uncertain or (native and tail is None)):
+        if verify and counter and (near or uncertain or (native and not matched)):
             try:
                 estimate = self._count_native_input(endpoint, request, control=control)
                 details["budget_source"] = "provider"
             except Exception as exc:
-                if (native and tail is None) or (control and control.cancelled):
+                if (native and not matched) or (control and control.cancelled):
                     raise
                 details["budget_source"] = "local_after_count_failure"
                 details["count_error"] = type(exc).__name__

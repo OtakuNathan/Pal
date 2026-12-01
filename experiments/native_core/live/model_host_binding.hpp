@@ -41,6 +41,14 @@ public:
     Unlock unlock;
     return lane_->synchronize_left(std::move(value));
   }
+  auto measure_budget(::pal::native_v1::model::budget::Input value) noexcept {
+    Unlock unlock;
+    return lane_->measure_budget(std::move(value));
+  }
+  auto remember_budget(::pal::native_v1::model::budget::Remember value) noexcept {
+    Unlock unlock;
+    return lane_->remember_budget(std::move(value));
+  }
   auto forget_left(::pal::native_v1::model::LeftAccess value) noexcept {
     Unlock unlock;
     return lane_->forget_left(std::move(value));

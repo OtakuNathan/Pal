@@ -486,7 +486,8 @@ if(PAL_NATIVE_BUILD_IR)
     set_target_properties(pal_native_model_registry PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_model_registry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
-    target_link_libraries(pal_native_model_registry PUBLIC pal_native_ir ${CMAKE_DL_LIBS})
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    target_link_libraries(pal_native_model_registry PUBLIC pal_native_ir ${CMAKE_DL_LIBS} OpenSSL::Crypto)
     if(PAL_NATIVE_BUILD_TESTS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         # Separate consistent exception-free image/host ABI. Do not mix
         # JSON exception modes with the production shape modules.
@@ -536,6 +537,17 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_definitions(native_model_left_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
         add_test(NAME native_model_left_noexcept_test COMMAND native_model_left_noexcept_driver)
+        add_executable(native_budget_book_noexcept_driver ir/prompt_ir.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/native_budget_book_driver.cpp)
+        target_include_directories(native_budget_book_noexcept_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_link_libraries(native_budget_book_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread OpenSSL::Crypto)
+        target_compile_options(native_budget_book_noexcept_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_budget_book_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
+        if(PAL_NATIVE_LEASE_CHECKING)
+            target_compile_definitions(native_budget_book_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
+        endif()
+        add_test(NAME native_budget_book_noexcept_test COMMAND native_budget_book_noexcept_driver)
         add_executable(native_budget_noexcept_driver ir/prompt_ir.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/native_budget_driver.cpp)
         target_include_directories(native_budget_noexcept_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include

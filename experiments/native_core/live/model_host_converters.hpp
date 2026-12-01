@@ -122,6 +122,46 @@ template <> struct py_backend::converter<::pal::native_v1::model::LeftReceipt> {
         Py_BuildValue("(iNNN)", static_cast<int>(value.code), text(ctx, std::string(value.diagnostic)), number(value.token), number(value.count)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::budget::Input> {
+  static optional<::pal::native_v1::model::budget::Input> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 6)) return {};
+    auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    auto preamble = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+    auto* pins = PyTuple_GET_ITEM(value, 4);
+    auto right = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 5));
+    if(!endpoint || !scope || !boundary || !preamble || !right || !PyTuple_CheckExact(pins)) return {};
+    std::vector<ir::MessageBatch> stable;
+    stable.reserve(PyTuple_GET_SIZE(pins));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(pins); ++i) {
+      auto pin = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(pins, i));
+      if(!pin) return {};
+      stable.push_back(std::move(*pin));
+    }
+    return m::budget::Input{{std::move(*endpoint), std::move(*scope)}, std::move(*boundary), std::move(*preamble), std::move(stable), std::move(*right)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::Remember> {
+  static optional<::pal::native_v1::model::budget::Remember> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto input = converter<m::budget::Input>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto response = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto tokens = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    if(!input || !response || !tokens) return {};
+    return m::budget::Remember{std::move(*input), std::move(*response), *tokens};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::Reply> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::Reply value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(Py_BuildValue("(iNNNNNNNN)", static_cast<int>(value.code), text(ctx, std::string(value.diagnostic)),
+                                                    number(value.estimate), number(value.growth), number(value.baseline), PyBool_FromLong(value.matched),
+                                                    PyBool_FromLong(value.uncertain), PyBool_FromLong(value.native_window), number(value.prepared_stable)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
   static optional<::pal::native_v1::model::HostGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;

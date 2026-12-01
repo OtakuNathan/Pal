@@ -330,6 +330,8 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
 
     monkeypatch.setattr(NativeProjectionBridge, "prepare", observe_left)
     monkeypatch.setattr(NativeModelHost, "synchronize_left", observe_sync)
+    budget_calls = []
+    boundary_calls = []
     if native_route == "direct":
         monkeypatch.setattr(OpenAICompletionCodec, "encode", forbidden)
         original_message = native_model_service.message_to_payload
@@ -339,6 +341,39 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
             return original_message(message)
         monkeypatch.setattr(native_model_service, "message_to_payload", no_settled_json)
         monkeypatch.setattr(native_model_invocation, "message_to_payload", no_settled_json)
+        from dataclasses import replace
+        from pal.llm import runtime as runtime_module
+        from pal.llm.context_budget import UsageBoundary, message_fingerprint
+        reference_estimate = runtime_module._estimate_request_tokens
+        reference_boundaries = {}
+        old_measure = NativeModelHost.measure_budget
+        old_remember = NativeModelHost.remember_budget
+
+        def observe_budget(host, endpoint, scope, boundary, request):
+            receipt = old_measure(host, endpoint, scope, boundary, request)
+            reference = reference_boundaries.get((endpoint, scope, boundary))
+            tail = reference.tail(request) if reference is not None else None
+            delta = replace(request, messages=tail, tools=(),
+                request_instructions="" if request.request_instructions == reference.request_instructions
+                else request.request_instructions) if tail is not None else request
+            growth = reference_estimate(delta) if delta.messages or delta.tools or delta.request_instructions else 0
+            baseline = reference.tokens if tail is not None else 0
+            assert (receipt.estimate, receipt.growth, receipt.baseline, receipt.matched) == (growth + baseline, growth, baseline, tail is not None)
+            budget_calls.append((request.native_history_projection, receipt))
+            return receipt
+
+        def observe_remember(host, endpoint, scope, boundary, request, response, tokens):
+            old_remember(host, endpoint, scope, boundary, request, response, tokens)
+            reference_boundaries[(endpoint, scope, boundary)] = UsageBoundary(
+                tuple(message_fingerprint(m) for m in (*request.messages, response)), request.tools,
+                request.policy.reasoning_context, tokens, request.request_instructions)
+            boundary_calls.append(tokens)
+
+        monkeypatch.setattr(NativeModelHost, "measure_budget", observe_budget)
+        monkeypatch.setattr(NativeModelHost, "remember_budget", observe_remember)
+        monkeypatch.setattr(runtime_module, "_estimate_request_tokens", forbidden)
+        monkeypatch.setattr(runtime_module, "message_fingerprint", forbidden)
+
     calls = []
     original_generate = NativeModelHost.generate
 
@@ -363,6 +398,8 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
             assert right.messages[0].prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}
 
     if native_route == "direct":
+        assert budget_calls and len(boundary_calls) == 2
+        assert any(recipe is not None and recipe.batches for recipe, _ in budget_calls)
         assert len(sources) == len(recipes) == 2
         assert not recipes[0] and recipes[1]
         references = []
