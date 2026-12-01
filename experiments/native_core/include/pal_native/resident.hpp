@@ -6,6 +6,8 @@
 #include <memory>
 #include <set>
 
+struct uv_loop_s;
+
 namespace pal::native_v1 {
 
 struct Idle {};
@@ -204,11 +206,21 @@ struct Drain {
 // Only session destruction ends the fence; fresh startup uses normal restore,
 // never replay of this ticket. A degraded save alone does not reopen closed RAM.
 // Trace both stages under the original ticket so neither failure masks the other.
+// Optional native I/O owner on the SAME resident loop. Borrowed through
+// stop_and_join. attach() and shutdown() run only on the FF owner. A failed
+// attach must still drain any initialized uv handles after shutdown().
+class LoopService {
+public:
+    virtual bool attach(uv_loop_s&) noexcept = 0;
+    virtual void shutdown() noexcept = 0;
+    virtual ~LoopService() = default;
+};
+
 class Resident final {
 public:
     // Positive capacities; borrowed port must already be restored/ready. Throws
     // on invalid limits or setup failure; no admission, worker or callback leaks.
-    Resident(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr);
+    Resident(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr, LoopService* = nullptr);
     Resident(Resident const&) = delete;
     Resident& operator=(Resident const&) = delete;
     // Thread-safe ingress. queued is not admission. Full/closed/invalid/duplicate

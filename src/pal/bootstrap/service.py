@@ -126,18 +126,31 @@ def compose_runtime(
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
     context = MainContext(execution_runtime=build_execution_runtime())
+    native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
+    if native_http_requested:
+        from pal.core.native_backend import load_native_extension
+        if not getattr(load_native_extension(), "HTTP_ENABLED", False):
+            raise RuntimeError("PAL_NATIVE_HTTP_PILOT requires an HTTP-enabled native wheel")
     core = NativeCoreHost(context=context, config=config) if native_core else PalCore(config=config, context=context)
     core.context.execution_runtime.configure_runtime_root(registration.runtime.runtime_root)
     channel_runtime = ChannelRuntime(user_route_path=registration.runtime.runtime_root / "channel" / "last_user_route.json")
     secrets_path = registration.runtime.runtime_root / "secrets.json"
     secret_store = EncryptedFileSecretStore(secrets_path=str(secrets_path))
     credential_resolver = LLMCredentialResolver(secret_store=secret_store)
+    native_http = None
+    if native_http_requested:
+        from typing import cast
+        from pal.foundation.native_http import NativeHttpTransport, NativeHttpSessionPort
+        assert isinstance(core, NativeCoreHost)
+        native_http = NativeHttpTransport(cast(NativeHttpSessionPort, core.bridge.transport))
+        credential_resolver.http_port = native_http
     llm_runtime = LLMRuntime(
         endpoint_resolver=EndpointResolver(repository=llm_repository),
         settings_repository=runtime_settings_repository,
         endpoint_invoker=build_default_endpoint_invoker(
             credentials=credential_resolver,
             runtime_root=registration.runtime.runtime_root,
+            native_http=native_http,
         ),
         config=config,
     )

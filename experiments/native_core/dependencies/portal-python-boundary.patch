@@ -1,0 +1,97 @@
+diff --git a/portal/backends/python.h b/portal/backends/python.h
+index de8c947..2d588a2 100644
+--- a/portal/backends/python.h
++++ b/portal/backends/python.h
+@@ -310,6 +310,18 @@ public:
+         PyObject* object_ = nullptr;
+     };
+ 
++    // Normal converters borrow the temporary result. A raw-handle return instead
++    // transfers that result's new reference to the caller's owning constructor.
++    template <typename R, std::enable_if_t<!std::is_same<R, PyObject*>::value>* = nullptr>
++    static R convert_result(context_t& ctx, object_ref& result) {
++        return from_cast<R>(ctx, result.get());
++    }
++
++    template <typename R, std::enable_if_t<std::is_same<R, PyObject*>::value>* = nullptr>
++    static R convert_result(context_t&, object_ref& result) noexcept {
++        return result.release();
++    }
++
+     template <typename R, std::enable_if_t<!is_void_v<R>>* = nullptr, typename... Args>
+     static R invoke_impl(context_t& ctx, no_receiver_t, Args... args) {
+         object_ref result(call(ctx, ctx.callable(), std::move(args)...), ref_policy::owned);
+@@ -317,7 +329,7 @@ public:
+             throw python_error("Python callable returned null");
+         }
+ 
+-        return from_cast<R>(ctx, result.get());
++        return convert_result<R>(ctx, result);
+     }
+ 
+     template <typename R, std::enable_if_t<is_void_v<R>>* = nullptr, typename... Args>
+@@ -337,7 +349,7 @@ public:
+             throw python_error("Python member callable returned null");
+         }
+ 
+-        return from_cast<R>(ctx, result.get());
++        return convert_result<R>(ctx, result);
+     }
+ 
+     template <typename R, typename Receiver, typename DynamicReceiver,
+diff --git a/portal/backends/python_converters.h b/portal/backends/python_converters.h
+index 635a6f0..b5a15f5 100644
+--- a/portal/backends/python_converters.h
++++ b/portal/backends/python_converters.h
+@@ -157,6 +157,51 @@ struct py_backend::converter<std::string> {
+         return optional<std::string>(std::string(data, static_cast<std::size_t>(size)));
+     }
+ };
++
++// bool is not an int at the conversion boundary: the Python backend sends and
++// receives Python bools, and a truthiness fallback would silently accept any
++// object. Only True/False convert back.
++template <>
++struct py_backend::converter<bool> {
++    static PyObject* to(context_t&, bool value) {
++        PyObject* result = PyBool_FromLong(value ? 1 : 0);
++        if (result == nullptr) {
++            throw std::runtime_error("portal Python bool conversion failed");
++        }
++
++        return result;
++    }
++
++    static optional<bool> from(context_t&, PyObject* value) {
++        if (!PyBool_Check(value)) {
++            return optional<bool>();
++        }
++
++        return optional<bool>(value == Py_True);
++    }
++};
++
++// A raw dynamic handle: this is how a factory returning a foreign object crosses
++// the boundary. Portal deliberately has no descriptor return for objects and an
++// object_ref must not be passed through the value channel, so a declaration names
++// PyObject* and the caller wraps it in the class object_t it needs (which owns the
++// new reference through its object_ref base). An incoming raw argument is
++// borrowed; invoke_impl transfers ownership only in the result direction.
++template <>
++struct py_backend::converter<PyObject*> {
++    static PyObject* to(context_t&, PyObject* value) {
++        if (value == nullptr) {
++            Py_RETURN_NONE;
++        }
++
++        Py_INCREF(value);
++        return value;
++    }
++
++    static optional<PyObject*> from(context_t&, PyObject* value) {
++        return optional<PyObject*>(value);
++    }
++};
+ } // namespace portal
+ 
+ #endif //PORTAL_BACKENDS_PYTHON_CONVERTERS_H

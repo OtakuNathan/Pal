@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import sys
 import time
 import webbrowser
 from collections.abc import Mapping
@@ -19,6 +20,8 @@ from urllib.parse import parse_qs, urlencode
 from uuid import uuid4
 
 import httpx
+
+from pal.foundation.http_contracts import Framing, HttpChunk, HttpHead, HttpPort, HttpRequest, HttpTransportError
 
 from pal.llm.secret_store import SecretRef, SecretStorePort, TransactionalSecretStorePort
 from pal.foundation.diagnostics import diagnostic_text, diagnostic_value, exception_summary
@@ -127,8 +130,8 @@ def exception_error(exc: BaseException, *, include_http: bool = False) -> ChatGP
         if isinstance(exc, ChatGPTError):
             return exc
         if include_http:
-            from openai import APIStatusError
-            if isinstance(exc, APIStatusError):
+            status_error = getattr(sys.modules.get("openai"), "APIStatusError", ())
+            if isinstance(exc, status_error):
                 body = exc.body if isinstance(exc.body, Mapping) else {}
                 if "code" in body and "error" not in body:
                     body = {"error": body}
@@ -158,9 +161,11 @@ def _epoch(value: Any) -> float:
 
 
 class ChatGPTAuthService:
-    def __init__(self, store: SecretStorePort, *, client: Any = None, clock: Callable[[], float] = time.time):
+    def __init__(self, store: SecretStorePort, *, client: Any = None, clock: Callable[[], float] = time.time,
+                 http_port: HttpPort | None = None):
         self.store = store
         self.client = client
+        self.http_port = http_port
         self.clock = clock
 
     def _transaction(self):
@@ -183,29 +188,66 @@ class ChatGPTAuthService:
 
     def _request(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
         try:
-            if self.client is None:
-                with httpx.Client(timeout=20, follow_redirects=False) as client:
-                    response = client.request(method, url, **kwargs)
+            if self.http_port is not None and self.client is None:
+                status, request_id, content = self._native_request(method, url, **kwargs)
+                text = content.decode("utf-8", "replace")
             else:
-                response = self.client.request(method, url, **kwargs)
-        except httpx.HTTPError as exc:
+                if self.client is None:
+                    with httpx.Client(timeout=20, follow_redirects=False) as client:
+                        response = client.request(method, url, **kwargs)
+                else:
+                    response = self.client.request(method, url, **kwargs)
+                status, request_id, content, text = (
+                    response.status_code, response.headers.get("x-request-id", ""), response.content, response.text,
+                )
+        except (httpx.HTTPError, HttpTransportError) as exc:
             raise ChatGPTError("network_error", diagnostic=exception_summary(exc)) from exc
         try:
-            body = response.json() if response.content else {}
+            body = json.loads(content) if content else {}
         except ValueError as exc:
             raise ChatGPTError(
-                "request_failed" if response.status_code >= 300 else "invalid_server_response",
-                status=response.status_code, request_id=response.headers.get("x-request-id", ""),
-                diagnostic=f"Response body:\n{response.text}",
+                "request_failed" if status >= 300 else "invalid_server_response",
+                status=status, request_id=request_id, diagnostic=f"Response body:\n{text}",
             ) from exc
-        if response.status_code >= 300:
-            raise response_error(body if isinstance(body, Mapping) else {"response_body": body}, status=response.status_code,
-                                 request_id=response.headers.get("x-request-id", ""))
+        if status >= 300:
+            raise response_error(body if isinstance(body, Mapping) else {"response_body": body},
+                                 status=status, request_id=request_id)
         if not isinstance(body, dict):
-            raise ChatGPTError("invalid_server_response", status=response.status_code,
-                               request_id=response.headers.get("x-request-id", ""),
-                               diagnostic=f"Response body:\n{response.text}")
+            raise ChatGPTError("invalid_server_response", status=status, request_id=request_id,
+                               diagnostic=f"Response body:\n{text}")
         return body
+
+    def _native_request(self, method: str, url: str, *, headers: Mapping[str, str] | None = None,
+                        data: Mapping[str, Any] | None = None) -> tuple[int, str, bytes]:
+        assert self.http_port is not None
+        fields = {name.lower(): value for name, value in (headers or {}).items()}
+        body = None
+        if data is not None:
+            fields.setdefault("content-type", "application/x-www-form-urlencoded")
+            body = urlencode(data, doseq=True).encode()
+        pool = self.http_port.open_pool()
+        observations = pool.exchange(HttpRequest(method, url,
+            tuple((name, value.encode()) for name, value in fields.items()),
+            body, Framing.BYTES, 20_000, 4 * 1024 * 1024))
+        head = None
+        chunks = bytearray()
+        try:
+            for observation in observations:
+                if isinstance(observation, HttpHead):
+                    head = observation
+                elif isinstance(observation, HttpChunk):
+                    chunks.extend(observation.data)
+            if head is None:
+                from pal.foundation.http_contracts import FailureExtent
+                raise HttpTransportError(FailureExtent.UNKNOWN, "missing HTTP response head")
+            request_id = next((value.decode("utf-8", "replace") for name, value in head.headers
+                               if name.lower() == "x-request-id"), "")
+            return head.status, request_id, bytes(chunks)
+        finally:
+            close = getattr(observations, "close", None)
+            if close is not None:
+                close()
+            pool.close()
 
     def host_id(self) -> str:
         with self._transaction():

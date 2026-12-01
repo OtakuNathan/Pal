@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from threading import RLock
 from typing import Any
 
+from pal.foundation.http_contracts import HttpPort
 from pal.llm.chatgpt import is_chatgpt
 from pal.llm.endpoint_auth import ChatGPTEndpointAuth, EndpointAuth
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
@@ -33,6 +34,7 @@ class DirectEndpointTransport:
     # Optional complete transports remain injectable for SDK/loopback tests.
     sdk_transport: Any = None
     websocket_transport: AuthenticatedFrameTransport | None = None
+    native_http: HttpPort | None = field(default=None, kw_only=True)
     response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.builtin)
     model_hooks: ModelHookRegistry = field(default_factory=lambda: ModelHookRegistry({}))
     _endpoints: dict[str, LLMEndpoint] = field(default_factory=dict, init=False, repr=False)
@@ -55,6 +57,13 @@ class DirectEndpointTransport:
                 if compiled.adapter is not None and compiled.adapter.input_counter is not None:
                     http_count_frames = self._http_count_frames
                 port = self.websocket_transport or ResponsesWebSocketTransport()
+            elif (self.native_http is not None and self.sdk_transport is None
+                  and ((spec.auth_kind == "api_key_ref" and not spec.capabilities_blob.get("access_profile"))
+                       or is_chatgpt(spec))):
+                # Explicit native pilot admission: ordinary API-key and verified subscription HTTP only.
+                # A native error never silently retries via a different backend.
+                from pal.llm.native_http_codec import bind_http_endpoint
+                port = bind_http_endpoint(compiled, self.native_http)
             else:
                 port = self.sdk_transport or SDKJSONTransport()
             bound = LLMEndpoint(compiled.spec, compiled.codec, compiled.context, auth, port,

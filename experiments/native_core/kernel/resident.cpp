@@ -192,8 +192,8 @@ Admission admission(View const& view, TurnKind kind) {
 
 class Resident::State {
 public:
-    State(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work)
-        : limits_(limits), port_(port), observer_(observer), owner_work_port_(owner_work) {
+    State(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service)
+        : limits_(limits), port_(port), observer_(observer), owner_work_port_(owner_work), loop_service_(service) {
         if (limits_.queued_users == 0 || limits_.queued_events == 0
             || limits_.outstanding_effects == 0
             || limits_.outstanding_effects > std::numeric_limits<std::size_t>::max() - kDrainBudget - 8
@@ -551,6 +551,8 @@ private:
     EffectPort& port_;
     Observer& observer_;
     OwnerWorkPort* const owner_work_port_;
+    LoopService* const loop_service_;
+    bool service_shutdown_ = false;
     std::thread worker_;
 
     // Owner-loop input; staged_users_ mirrors its size for producers.
@@ -1996,6 +1998,10 @@ private:
         if (closing_.load(std::memory_order_acquire) && ready_to_join()) {
             // Idempotent: the close gate rejects a second request. Closing on the loop
             // thread releases the async handle once the accepted tasks drained.
+            if (loop_service_ && !service_shutdown_) {
+                service_shutdown_ = true;
+                loop_service_->shutdown();
+            }
             if (executor_) executor_->close();
         }
     }
@@ -2028,6 +2034,17 @@ private:
         }
         deadline_timer_.data = this;
         timer_initialized_ = true;
+        if (loop_service_ && !loop_service_->attach(loop_)) {
+            unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident I/O service"});
+            service_shutdown_ = true;
+            loop_service_->shutdown();
+            shutdown_timers();
+            executor_->close();
+            uv_run(&loop_, UV_RUN_DEFAULT);
+            (void)uv_loop_close(&loop_);
+            mark_stopped();
+            return;
+        }
         publish_view();
         executor_ready_.store(true, std::memory_order_release);
         uv_run(&loop_, UV_RUN_DEFAULT);
@@ -2042,8 +2059,8 @@ private:
     }
 };
 
-Resident::Resident(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work)
-    : state_(std::make_unique<State>(limits, port, observer, owner_work)) {
+Resident::Resident(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service)
+    : state_(std::make_unique<State>(limits, port, observer, owner_work, service)) {
     state_->start();
 }
 

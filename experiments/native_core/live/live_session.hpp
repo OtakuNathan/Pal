@@ -46,6 +46,16 @@ public:
     std::string drain_json();
     bool complete(std::string const& attempt, std::string const& terminal_json);
 
+    // Transitional provider-neutral HTTP observations for compatibility
+    // workers. next/close may wait; callers must not hold the interpreter lock.
+    bool http_enabled() const noexcept;
+    std::string http_open_pool(bool direct, std::string const& ca);
+    std::string http_submit(std::string const& pool, std::string const& request);
+    std::string http_next(std::string const& request);
+    bool http_cancel(std::string const& request);
+    bool http_close(std::string const& request);
+    bool http_retire(std::string const& pool);
+
     // Nonblocking stop; keep draining and settling effects, including close,
     // until the stopped notice. join_json is then safe on the owner loop.
     void request_stop();

@@ -9,6 +9,7 @@ option(PAL_NATIVE_BUILD_APP
     "Build the pal-native-demo executable (needs the pinned dependency sources and libraries)" ON)
 option(PAL_NATIVE_BUILD_TESTS "Build the isolated_demo developer tests" ON)
 option(PAL_NATIVE_BUILD_LIVE "Build the Portal asynchronous resident extension" OFF)
+option(PAL_NATIVE_BUILD_HTTP "Build the provider-neutral native HTTP port" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -91,7 +92,7 @@ if(PAL_NATIVE_BUILD_APP)
         ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX
         "/demo/(demo_input|evidence_compare|observable_compare|memory_metrics|report|run_plan|stale_receipts|supervisor|main)\\.cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/live/")
+    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/(live|transport)/")
 
     add_executable(pal-native-demo ${PAL_NATIVE_MODULE_SOURCES} demo/main.cpp)
     target_link_libraries(pal-native-demo PRIVATE
@@ -170,4 +171,58 @@ if(PAL_NATIVE_BUILD_TESTS)
         target_link_libraries(native_${test}_test PRIVATE pal_native_demo_core)
         add_test(NAME native_${test}_test COMMAND native_${test}_test)
     endforeach()
+endif()
+
+# Independent, provider-blind transport target. Explicit shared library
+# overrides allow isolated builds without installing system development files.
+if(PAL_NATIVE_BUILD_HTTP)
+    if(PAL_NATIVE_CURL_INCLUDE_DIR AND PAL_NATIVE_CURL_LIBRARY)
+        add_library(pal_native_curl UNKNOWN IMPORTED)
+        set_target_properties(pal_native_curl PROPERTIES
+            IMPORTED_LOCATION "${PAL_NATIVE_CURL_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${PAL_NATIVE_CURL_INCLUDE_DIR}")
+    else()
+        find_package(CURL 8.14 REQUIRED)
+        add_library(pal_native_curl ALIAS CURL::libcurl)
+    endif()
+    find_library(PAL_NATIVE_LIBUV_LIBRARY uv REQUIRED)
+    add_library(pal_native_http STATIC transport/http.cpp transport/http_bridge.cpp)
+    set_target_properties(pal_native_http PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(pal_native_http PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(pal_native_http PUBLIC pal_native_curl ${PAL_NATIVE_LIBUV_LIBRARY})
+endif()
+
+if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
+    pal_native_require(PAL_NATIVE_FF_INCLUDE_DIR "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
+    add_executable(native_http_port_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_port_driver.cpp)
+    target_include_directories(native_http_port_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
+    target_link_libraries(native_http_port_driver PRIVATE pal_native_http pthread)
+endif()
+
+if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
+    add_executable(native_http_resident_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_resident_driver.cpp
+        kernel/resident.cpp)
+    target_include_directories(native_http_resident_driver PRIVATE
+        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
+    target_link_libraries(native_http_resident_driver PRIVATE pal_native_http pthread)
+endif()
+
+if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
+    add_executable(native_http_bridge_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_bridge_driver.cpp
+        kernel/resident.cpp)
+    target_include_directories(native_http_bridge_driver PRIVATE
+        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
+    target_link_libraries(native_http_bridge_driver PRIVATE pal_native_http pthread)
+endif()
+
+if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_LIVE)
+    find_package(nlohmann_json 3.11 REQUIRED)
+    target_include_directories(_pal_native_resident PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/transport)
+    target_compile_definitions(_pal_native_resident PRIVATE PAL_NATIVE_HTTP)
+    target_link_libraries(_pal_native_resident PRIVATE pal_native_http nlohmann_json::nlohmann_json)
 endif()

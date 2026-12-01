@@ -116,3 +116,70 @@ The production package offers a native wheel build with a versioned Portal
 contract. See [live/README.md](live/README.md) for build, isolated verification
 and rollback. A real installed runtime must not be replaced or restarted as
 part of a development test.
+
+## Phase II: native data plane and resident authority
+
+The agreed continuation uses the existing native wheel/NativeCoreHost, not a
+new executable or an independently scheduled runtime. Keep the original
+sidecars and their RPC wire contracts. Python remains the bootstrap,
+extension/Facade and legacy rollback owner; it is not an additional resident
+scheduler. All new native state uses typed values, explicit lifetime authority,
+and prepare/validate/no-fail-commit. External operations retain typed effect
+evidence even when local rollback is possible.
+
+The integration order and gates are:
+
+1. **Observable baseline:** real private Python/native corpus runs, no
+   suppression of strict evidence; fix discrepancies at the actual producer
+   boundary. Compile and test native resident contract v2.
+2. **Transport:** [generic native HTTP](transport/README.md) on the existing
+   FF/libuv loop, libcurl/OpenSSL, a bounded one-shot observation awaitable.
+   Upper endpoint codecs own address, headers, model operations and terminal
+   markers. Complete the generic WebSocket lane and real provider-compatible
+   failure/credential paths before default activation or declaring SDK imports
+   eliminated. The current ordinary HTTP/OAuth compatibility slice is opt-in.
+3. **Typed IR and extensions:** C++20 Prompt/LLM/Tool IR structs, closed
+   variants for semantic parts, explicitly open JSON extension fields.
+   nlohmann/json with compile-time adapters; use reserve before introducing
+   arenas (context window is a hint, not a byte guarantee). Portal handles
+   pin their native objects. Dynamic endpoint modules implement typed pure
+   virtual codec/model-policy interfaces with a versioned C factory/destroy
+   entry. A trusted, validated replacement publishes a generation through
+   the existing endpoint refresh path; retire only after every old decoder,
+   callback, and object has joined. Stateless module, request-owned decoder
+   state, resident-owned history and pools. Open typed codec identity, not a
+   hard-coded provider switch in the core.
+4. **L/R and projection:** native HistoryRoot/L1 authority, preserving cut,
+   incarnation, accepted batch and compact installation receipts. Immutable
+   wire chunks with item/block ownership and span indices; only new suffix
+   and declared seam/cache overlays are assembled. No full-payload
+   serialize/decode/serialize round-trip. Lease expresses access authority,
+   independent of RAII and immutable segment ownership. Python fragment
+   contributors and L2/L3 policies remain extension data sources. The legacy
+   Python backends remain valid for rollback and sidecars.
+5. **Execution:** one native registry generation, immutable bound actions,
+   precompiled alias/search/schema views; FF owns admission, invocation,
+   cancellation and joined settlement. Preserve Python/Pydantic Facade
+   validation, existing provider handlers and RPC, approval, file grants,
+   output budgets and snapshot/effect receipts. Native result processing
+   shares the Tool IR and the L1 commit contract, not a second tool protocol.
+6. **Persistence:** versioned, mmap-readable encrypted segment records with
+   MessagePack payload; OpenSSL authenticated block encryption, separate
+   purpose keys and per-segment non-reused nonces. Append-only journal,
+   authenticated committed sequences, atomic synchronized baseline publish,
+   old generations pinned until readers drain. Persist typed deltas instead
+   of repeatedly diffing a full Python snapshot. Current Python/native
+   backends both read/write the versioned format under one writer fence;
+   v1 import and offline verified legacy export are required. No automatic
+   migration of a real runtime root, no dual authority, no plaintext mapped
+   history. Searchable archive and sidecar storage unchanged.
+
+All gates require the matching existing Python behavior suites and native
+lifecycle/failure tests. The installed native wheel must be verified in a
+private runtime, including native→Python rollback. Measure independent
+process PSS/CPU/p50/p95 on the same workload, not the combined fixture
+processes. Keep explicit backend selection until evidence warrants default
+activation. The full migration has not been completed by the transport slice.
+See [dependency inputs](dependencies/README.md) for reproducing private builds
+on a different workstation. A live host restart is an external activation
+operation, never part of this development sequence.

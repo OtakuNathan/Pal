@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 from pal.foundation.diagnostics import diagnostic_text, diagnostic_reason, exception_report, exception_reason
 
 import asyncio
@@ -2419,8 +2421,13 @@ def _classify_retry_error(exc: Exception) -> str:
         return "local_state"
     # A rejected replay item cannot be repaired by resubmitting the same
     # history. Preserve its specificity across a Manager proxy error wrapper.
-    from openai import APIError
-    if any((isinstance(item, APIError) and item.code == "item_conflict") or (
+    from pal.llm.transport_contracts import LLMHTTPTransportError
+    api_error = getattr(sys.modules.get("openai"), "APIError", ())
+    http_errors = [item for item in _exception_chain(exc) if isinstance(item, LLMHTTPTransportError)]
+    if any((isinstance(item, api_error) and item.code == "item_conflict") or (
+        isinstance(item, LLMHTTPTransportError) and isinstance(item.payload.get("error"), Mapping)
+        and item.payload["error"].get("code") == "item_conflict"
+    ) or (
         "item_conflict" in str(item).lower() and "invalid_request_error" in str(item).lower()
     ) for item in _exception_chain(exc)):
         return "item_conflict"
@@ -2438,6 +2445,20 @@ def _classify_retry_error(exc: Exception) -> str:
         return "response_error"
     if isinstance(exc, ShapeDecodeError):
         return "decode_error"
+    if http_errors:
+        status = http_errors[0].status
+        if status in {401, 403}:
+            return "credential"
+        if status == 400:
+            return "bad_request"
+        if status == 429:
+            return "rate_limit"
+        if status in {500, 502, 503, 504, 529}:
+            return "server"
+    from pal.foundation.http_contracts import FailureExtent, HttpTransportError
+    if any(isinstance(item, HttpTransportError) and item.extent == FailureExtent.NOT_CONNECTED
+           for item in _exception_chain(exc)):
+        return "connection"
     message = str(exc).lower()
     error_type = type(exc).__name__.lower()
     if any(
@@ -2573,8 +2594,10 @@ def _provider_error_reason(detail: Any) -> str:
 
 
 def _llm_failure_reason(exc: Exception) -> str:
-    from anthropic import APIStatusError as AnthropicStatusError
-    from openai import APIStatusError as OpenAIStatusError
+    sdk_status_errors = tuple(
+        error for name in ("anthropic", "openai")
+        if isinstance(error := getattr(sys.modules.get(name), "APIStatusError", None), type)
+    )
     from pal.llm.chatgpt import ChatGPTError
     from pal.llm.transport_contracts import LLMHTTPTransportError
 
@@ -2584,7 +2607,7 @@ def _llm_failure_reason(exc: Exception) -> str:
         seen.add(id(current))
         if isinstance(current, ChatGPTError):
             detail = current.diagnostic or {"code": current.code}
-        elif isinstance(current, (OpenAIStatusError, AnthropicStatusError)):
+        elif isinstance(current, sdk_status_errors):
             detail = current.body or str(current)
         elif isinstance(current, LLMHTTPTransportError):
             detail = current.payload

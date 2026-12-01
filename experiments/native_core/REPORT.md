@@ -610,3 +610,104 @@ proof.
 3. Rerun the full sink corpus after any parity fix. Report only matching
    evidence as `MATCH` and distinguish raw observations from comparative
    performance claims.
+
+## Native HTTP continuation (phase 1 development slice)
+
+A private C++ libcurl/OpenSSL multi-socket port now runs in the actual native
+Resident loop through an optional LoopService. FF's pooled NextAwaitable
+delivers one observation per completion. The Portal compatibility worker can
+consume binary HTTP/SSE while releasing the GIL and using the existing
+FdLease cancellation contract. An explicit opt-in native endpoint factory
+uses the upper bound codecs and existing model rules. The native HTTP path
+does not link Codex or Rust/Tokio. No default backend switch or online
+activation has been made.
+
+The baseline evidence audit found that the reference fixture inferred closure
+extent from the turn's exit label, rather than the observed memory close.
+The reference producer now reads actual settlement state. The production
+native Invoke adapter previously pre-rejected withdrawn aliases as effect
+faults instead of passing the accepted batch member through Execution's
+ordinary paired-result path; that duplicate check has been removed and
+covered by regression. The final reference adapter also joins the actual
+interrupt/close acknowledgement before reporting its state. An accepted tool batch retains the authority to
+record all paired results, then stops if the result contains uncertain
+confirmation advice. A known output rejection after L1 accepts an answer is
+now a typed `DeliveryRejected`, not a fictitious delivery receipt or a claim
+that the accepted answer disappeared. Unknown external acceptance remains an
+uncertain fault. These receipt additions require live contract version 2.
+No comparator normalization has been added.
+
+### Observed validation (Linux AArch64, 2026-12-01)
+
+The full private corpus matrix produced 13/13 observable `MATCH`:
+
+- ordinary (both OpenAI completion and Anthropic messages)
+- priority/barriers, stale teardown, stop before and after accept, restart
+- revoked tool, outbox rejection, remote failure, transport loss
+- long history (both wire shapes)
+
+Each strict evidence comparison still returned `DIFFERENCE`. The unchanged
+observable projection compares L1 message content/state at admission, close
+and restore, provider requests, tool calls/results, reply acceptance/content,
+delivery receipts and closure outcomes. It does not cover routing identity,
+archive metadata, live stream presentation/timing or internal traces. The
+reference's stop-before-accept case was also re-run with its minimal close
+acknowledgement fix. Reproduce via `demo/check_observable.py --demo <built-demo>
+--output <private-artifact-directory>`.
+
+The selected native resident/LLM/runtime/architecture regression set passed
+154 tests and three subtests; the provider/auth/compaction regression set
+passed 248 tests. Final native HTTP/codec/runtime focused regression passed
+33 tests (31 port/codec cases and two installed runtime/OAuth cases).
+Counts overlap. The contract mypy check passed all 86 source files;
+formal inventory and generated implementation relations passed (not a full
+TLC run). The HTTP tests include real loopback binary, duplicate headers,
+incremental SSE, bounded response/backpressure, cancellation, timeout,
+connection reuse, HTTPS rejection/verification, FF awaitable/Resident
+integration, worker retirement, repeated invalid admission followed by reuse, all four
+ordinary wire shapes and a real private NativeCoreHost reply/checkpoint. There are no live-provider credentials
+or calls in these tests.
+
+The platform-specific CPython 3.13 AArch64 wheel was built, installed in a
+separate virtual environment, imported from outside the checkout (contract
+version 2 and HTTP enabled) and verified against the final source. The local
+HTTP runtime/OAuth tests passed there (2 tests). The installed-wheel private
+stub roundtrip restored all three settled turns across Python -> native ->
+Python, with joined host shutdowns and no legacy export/migration needed for
+the existing journal format. The separately built HTTP-disabled ABI-v2 live
+module also passed the 18 existing native bridge/host cases. An initial
+overlong temporary Unix socket path
+was corrected by repeating the check with a short private temporary root.
+
+UBSan with halt-on-error passed all nine generic HTTP/TLS driver cases.
+TSan with halt-on-error passed the three cross-thread bridge worker cases
+(normal, cancel and pre-admission cancel) using the actual Resident loop.
+GCC warns that FF's `atomic_thread_fence` operations are not modeled by TSan;
+this is a focused check, not a proof of all race freedom. GCC's ASan cannot
+initialize its address-space allocator on this host, even for an empty test
+program; no ASan coverage is claimed.
+
+### Transport-only measurement
+
+`transport/benchmark_http.py` compared three independent SDK/native process
+pairs, each with ten measured requests after one warm-up, same loopback HTTP
+server, 80,000-character user input and identical parsed request JSON. The
+native child includes the existing FF Resident and transitional Portal bridge.
+The server and other host processes are excluded from the process PSS and CPU.
+Median of each process's recorded metric:
+
+| Metric | SDK | Native HTTP |
+| --- | ---: | ---: |
+| Warm PSS (KiB) | 68,504 | 47,631 |
+| Baseline PSS (KiB) | 42,120 | 42,124 |
+| p50 (ms) | 52.59 | 54.07 |
+| p95 (ms) | 57.09 | 59.57 |
+| Process CPU per ten requests (s) | 0.0938 | 0.1008 |
+
+The measured warm transport-process PSS is lower by 20,873 KiB (30.5%).
+The native observations did not load either provider SDK. This does not
+establish a whole-Pal saving, a latency improvement, or a CPU improvement;
+those are separate gates. The host is memory-constrained, and the temporary
+JSON/hex compatibility crossing is not the final native data path. The
+WebSocket and unimplemented data-plane phases remain explicit work, not
+implicitly enabled by this result.

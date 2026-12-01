@@ -1,4 +1,8 @@
 #include "live_session.hpp"
+#ifdef PAL_NATIVE_HTTP
+#include "http_bridge.hpp"
+#include <nlohmann/json.hpp>
+#endif
 #include "pal_native/resident.hpp"
 #include "../detail/effect_wire.hpp"
 
@@ -239,7 +243,12 @@ public:
         // Two reserved notifications per transferred background offer, one
         // effect, one cancellation and spare room for a racing completion.
         queue_.reserve(background_capacity_ + 4 * timer_capacity_ + 12);
+        #ifdef PAL_NATIVE_HTTP
+        http_ = std::make_unique<http::Bridge>();
+        resident_ = std::make_unique<Resident>(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, http_.get());
+#else
         resident_ = std::make_unique<Resident>(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr);
+#endif
     }
     ~State() override {
         // Explicit shutdown is the normal path. If an owner disappears, never
@@ -270,6 +279,9 @@ public:
     int fd() const { return wake_.read_fd(); }
     bool supports_compaction() const noexcept override { return true; }
     bool requires_persistence() const noexcept override { return persistence_required_; }
+#ifdef PAL_NATIVE_HTTP
+    http::Bridge& http_bridge() { return *http_; }
+#endif
     Resident& resident() { return *resident_; }
     Resident const& resident() const { return *resident_; }
 
@@ -591,6 +603,9 @@ private:
     bool temporary_release_pending_ = false;
     std::uint64_t next_attempt_ = 0, round_ = 1;
     bool changed_ = false, stopped_ = false, stopped_notice_ = false, abandoned_ = false;
+#ifdef PAL_NATIVE_HTTP
+    std::unique_ptr<http::Bridge> http_;
+#endif
     std::unique_ptr<Resident> resident_; // destroyed before its observer/port state
 };
 
@@ -690,5 +705,111 @@ bool LiveSession::complete(std::string const& attempt, std::string const& termin
 }
 void LiveSession::request_stop() { state_->resident().request_stop(); }
 std::string LiveSession::join_json() { return state_->joined(); }
+
+bool LiveSession::http_enabled() const noexcept {
+#ifdef PAL_NATIVE_HTTP
+    return true;
+#else
+    return false;
+#endif
+}
+#ifdef PAL_NATIVE_HTTP
+namespace {
+using J = nlohmann::json;
+std::string hex(std::string_view bytes) {
+    static constexpr char digits[]="0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size()*2);
+    for(unsigned char c:bytes) { out.push_back(digits[c>>4]); out.push_back(digits[c&15]); }
+    return out;
+}
+std::string unhex(std::string_view s) {
+    if(s.size()%2) throw std::invalid_argument("invalid byte encoding");
+    auto digit=[](char c)->unsigned {
+        if(c>='0' && c<='9') return c-'0';
+        if(c>='a' && c<='f') return c-'a'+10;
+        throw std::invalid_argument("invalid byte encoding");
+    };
+    std::string out;
+    out.reserve(s.size()/2);
+    for(std::size_t i=0;i<s.size();i+=2) out.push_back(static_cast<char>(digit(s[i])*16+digit(s[i+1])));
+    return out;
+}
+J http_failure(http::Failure const& f) {
+    return {{"kind","failure"},{"code",static_cast<int>(f.kind)},
+            {"extent",static_cast<int>(f.extent)},{"transport_code",f.transport_code}};
+}
+J http_observation(http::Observation const& value) {
+    return std::visit([](auto const& v)->J {
+        using T=std::decay_t<decltype(v)>;
+        if constexpr(std::is_same_v<T,http::Head>) {
+            J headers=J::array();
+            for(auto const& h:v.headers) headers.push_back(J::array({h.name,hex(h.value)}));
+            return {{"kind","head"},{"status",v.status},{"headers",std::move(headers)},
+                    {"framing",v.framing==http::ReceivedFraming::sse?"sse":"bytes"}};
+        } else if constexpr(std::is_same_v<T,http::Chunk>) return {{"kind","chunk"},{"bytes",hex(v.bytes)}};
+        else if constexpr(std::is_same_v<T,http::SseEvent>) return {{"kind","sse"},{"event",v.event},{"id",v.id},
+            {"data_hex",hex(v.data)},{"retry_ms",v.retry_ms?J(*v.retry_ms):J(nullptr)}};
+        else if constexpr(std::is_same_v<T,http::Activity>) return {{"kind","activity"}};
+        else if constexpr(std::is_same_v<T,http::End>) return {{"kind","end"}};
+        else if constexpr(std::is_same_v<T,http::Cancelled>) return {{"kind","cancelled"}};
+        else return http_failure(v);
+    },value);
+}
+}
+std::string LiveSession::http_open_pool(bool direct,std::string const& ca) {
+    auto& bridge=state_->http_bridge();
+    if(!bridge.await_ready()) throw std::runtime_error("HTTP service unavailable");
+    auto p=bridge.open_pool(direct?http::ProxyPolicy::direct:http::ProxyPolicy::environment,ca.empty()?std::nullopt:std::optional<std::string>(ca));
+    if(!p) throw std::runtime_error("HTTP pool admission refused");
+    try { return std::to_string(p->value); }
+    catch(...) { (void)bridge.retire(*p); throw; }
+}
+std::string LiveSession::http_submit(std::string const& pool,std::string const& request) {
+    auto j=J::parse(request);
+    if(!j.is_object() || j.size()!=8) throw std::invalid_argument("invalid HTTP envelope");
+    http::Request r;
+    r.method=j.at("method").get<std::string>(); r.url=j.at("url").get<std::string>();
+    if(!j.at("headers").is_array()) throw std::invalid_argument("invalid HTTP headers");
+    for(auto const& h:j.at("headers")) {
+        if(!h.is_array() || h.size()!=2) throw std::invalid_argument("invalid HTTP header");
+        r.headers.push_back({h.at(0).get<std::string>(),unhex(h.at(1).get<std::string>())});
+    }
+    if(!j.at("body").is_null()) r.body=unhex(j.at("body").get<std::string>());
+    auto framing=j.at("framing").get<std::string>();
+    if(framing=="auto_sse") r.framing=http::Framing::auto_sse;
+    else if(framing!="bytes") throw std::invalid_argument("invalid HTTP framing");
+    auto bounded_unsigned = [&](char const* name, std::uint64_t limit) {
+        auto const& v=j.at(name);
+        if(!v.is_number_unsigned()) throw std::invalid_argument("invalid HTTP bound");
+        auto n=v.get<std::uint64_t>();
+        if(!n || n>limit) throw std::invalid_argument("invalid HTTP bound");
+        return n;
+    };
+    r.timeout_ms=static_cast<std::uint32_t>(bounded_unsigned("timeout_ms",std::numeric_limits<std::uint32_t>::max()));
+    r.max_response_bytes=static_cast<std::size_t>(bounded_unsigned("max_response_bytes",std::numeric_limits<std::size_t>::max()));
+    r.max_event_bytes=static_cast<std::size_t>(bounded_unsigned("max_event_bytes",r.max_response_bytes));
+    auto& bridge=state_->http_bridge();
+    auto a=bridge.submit(http::PoolId{wire::decimal_id(pool)},std::move(r));
+    if(auto* id=std::get_if<http::RequestId>(&a)) {
+        // If marshaling the handle fails, the staged request was never
+        // exposed. Withdraw and join it instead of leaking admission.
+        try { return J{{"kind","admitted"},{"request",std::to_string(id->value)}}.dump(); }
+        catch(...) { (void)bridge.close_request(*id); throw; }
+    }
+    return http_failure(std::get<http::Failure>(a)).dump();
+}
+std::string LiveSession::http_next(std::string const& id) { return http_observation(state_->http_bridge().next({wire::decimal_id(id)})).dump(); }
+bool LiveSession::http_cancel(std::string const& id) { return state_->http_bridge().cancel({wire::decimal_id(id)}); }
+bool LiveSession::http_close(std::string const& id) { return state_->http_bridge().close_request({wire::decimal_id(id)}); }
+bool LiveSession::http_retire(std::string const& id) { return state_->http_bridge().retire({wire::decimal_id(id)}); }
+#else
+std::string LiveSession::http_open_pool(bool,std::string const&) { throw std::runtime_error("native HTTP disabled"); }
+std::string LiveSession::http_submit(std::string const&,std::string const&) { throw std::runtime_error("native HTTP disabled"); }
+std::string LiveSession::http_next(std::string const&) { throw std::runtime_error("native HTTP disabled"); }
+bool LiveSession::http_cancel(std::string const&) { return false; }
+bool LiveSession::http_close(std::string const&) { return false; }
+bool LiveSession::http_retire(std::string const&) { return false; }
+#endif
 
 } // namespace pal::native_v1::live

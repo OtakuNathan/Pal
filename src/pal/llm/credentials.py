@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
+from pal.foundation.http_contracts import HttpPort
 from pal.llm.models import LLMEndpointModel
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.secret_store import KeyringSecretStore, SecretRef, SecretStorePort
@@ -27,6 +28,7 @@ class LLMCredentialResolver:
     """Resolve provider credentials without exposing them through introspection."""
 
     secret_store: SecretStorePort | None = None
+    http_port: HttpPort | None = field(default=None, kw_only=True)
     _cache: dict[tuple[str, str], str] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -73,7 +75,7 @@ class LLMCredentialResolver:
             from pal.llm.chatgpt import ChatGPTAuthService, ChatGPTError, API_URL, is_chatgpt
             if secret_ref is None or not is_chatgpt(endpoint) or endpoint.base_url.rstrip("/") != API_URL:
                 raise ChatGPTError("reauthorization_required")
-            access_token = ChatGPTAuthService(self.secret_store).access_token(secret_ref)
+            access_token = ChatGPTAuthService(self.secret_store, http_port=self.http_port).access_token(secret_ref)
             profile = {}  # Never expose renewable tokens in resolved auth metadata.
             return ResolvedLLMAuth(
                 kind="oauth",

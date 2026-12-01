@@ -1,0 +1,134 @@
+"""Real native host, local HTTP provider, no provider SDK or live endpoint."""
+from __future__ import annotations
+
+import asyncio
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
+
+import pytest
+
+from pal.bootstrap import compose_runtime
+from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
+from pal.runtime_app import PalRuntimeApp
+from pal.shared import EndpointConfig, EventKind
+from pal.wizard import WizardService
+from tests.test_native_live_bridge import native_module  # noqa: F401
+from tests.test_runtime_stability import _MemoryEndpoint
+
+
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch):
+    if not getattr(native_module, "HTTP_ENABLED", False):
+        pytest.skip("HTTP-enabled native extension required")
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            assert self.path == "/v1/chat/completions"
+            assert self.headers.get("Authorization") == "Bearer local-test-only"
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            result = {
+                "id": "local-reply", "object": "chat.completion", "created": 1, "model": "local",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "native curl response"},
+                             "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+            }
+            data = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("PAL_NATIVE_HTTP_PILOT", "1")
+    monkeypatch.setenv("PAL_TEST_LOCAL_NATIVE_KEY", "local-test-only")
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
+
+    async def run():
+        wizard = WizardService()
+        provisioned = wizard.provision_stub_runtime(tmp_path / "runtime")
+        repo = LLMEndpointRepository()
+        repo.upsert(endpoint_id="test-local", provider="test", model_id="local",
+                    display_name="Loopback", wire_shape="openai_completion",
+                    base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                    auth_kind="api_key_ref", credential_ref="PAL_TEST_LOCAL_NATIVE_KEY",
+                    context_window=200000, max_output_tokens=8192,
+                    thinking_levels_blob=["off"], default_thinking_level="off",
+                    supports_tools=True, supports_streaming=False, supports_vision=False,
+                    input_modalities_blob=["text"], output_modalities_blob=["text"],
+                    priority=0, enabled=True, capabilities_blob={})
+        RuntimeSettingRepository().set_active_llm_endpoint_id("test-local")
+        handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
+                                 database=provisioned.database, native_core=True)
+        endpoint = _MemoryEndpoint(endpoint=EndpointConfig(endpoint_id="memory_native_http",
+                                   channel_kind="memory", binding_key="memory://native-http"))
+        handle.channel_runtime.register_endpoint(endpoint)
+        app = PalRuntimeApp(handle)
+        task = asyncio.create_task(app.run())
+        try:
+            async with asyncio.timeout(30):
+                while not handle.core.bridge.snapshot()["serving"] or not handle.core._started:
+                    if task.done():
+                        task.result()
+                    await asyncio.sleep(.01)
+                endpoint.accept_raw({"text": "offline native HTTP test"}, event_kind=EventKind.USER_MESSAGE,
+                                    reply_target={"session_id": "native-http"})
+                while not endpoint.sent_replies:
+                    if task.done():
+                        task.result()
+                    await asyncio.sleep(.01)
+                while handle.core.bridge.snapshot()["phase"] != "idle":
+                    await asyncio.sleep(.01)
+            assert any("native curl response" in text for text in endpoint.sent_replies), endpoint.sent_replies
+            assert len(requests) == 1 and requests[0]["model"] == "local"
+        finally:
+            if not task.done():
+                task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        assert app.last_checkpoint_status == "l1_saved"
+
+    try:
+        asyncio.run(run())
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_oauth_http_assembly_is_above_generic_port():
+    from pal.foundation.http_contracts import HttpChunk, HttpHead, ReceivedFraming
+    from pal.llm.chatgpt import ChatGPTAuthService
+    from pal.llm.secret_store import InMemorySecretStore
+    from urllib.parse import parse_qs
+
+    class Pool:
+        closed = False
+        def exchange(self, request, *, cancellation=None):
+            assert request.method == "POST"
+            assert dict(request.headers)["content-type"] == b"application/x-www-form-urlencoded"
+            assert parse_qs(request.body.decode()) == {"grant_type": ["refresh_token"], "refresh_token": ["dummy test"]}
+            yield HttpHead(200, (("x-request-id", b"dummy"),), ReceivedFraming.BYTES)
+            yield HttpChunk(b'{"access_token":"offline"}')
+        def close(self):
+            self.closed = True
+
+    pool = Pool()
+
+    class Port:
+        def open_pool(self):
+            return pool
+
+    service = ChatGPTAuthService(InMemorySecretStore(), http_port=Port())
+    assert service._request("POST", "https://example.invalid/token", data={
+        "grant_type": "refresh_token", "refresh_token": "dummy test"}) == {"access_token": "offline"}
+    assert pool.closed

@@ -24,6 +24,16 @@ class NativeResidentBuild(build_ext):
             if not value or not Path(value).is_dir():
                 raise RuntimeError(f"A native wheel requires a local {variable} directory")
             roots[variable] = str(Path(value).resolve())
+        http_enabled = os.environ.get("PAL_BUILD_NATIVE_HTTP") == "1"
+        optional = {"PAL_NATIVE_BUILD_HTTP": "ON" if http_enabled else "OFF"}
+        if http_enabled:
+            for variable, cmake_name in (
+                ("PAL_NATIVE_CURL_INCLUDE_DIR", "PAL_NATIVE_CURL_INCLUDE_DIR"),
+                ("PAL_NATIVE_CURL_LIBRARY", "PAL_NATIVE_CURL_LIBRARY"),
+                ("PAL_NATIVE_NLOHMANN_JSON_DIR", "nlohmann_json_DIR"),
+            ):
+                if value := os.environ.get(variable):
+                    optional[cmake_name] = str(Path(value).resolve())
         build.mkdir(parents=True, exist_ok=True)
         destination.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([
@@ -33,7 +43,7 @@ class NativeResidentBuild(build_ext):
             f"-DCMAKE_LIBRARY_OUTPUT_DIRECTORY={destination.parent}",
             f"-DCMAKE_LIBRARY_OUTPUT_DIRECTORY_RELEASE={destination.parent}",
             f"-DPAL_NATIVE_PYTHON_EXECUTABLE={sys.executable}",
-            *(f"-D{variable}={value}" for variable, value in roots.items()),
+            *(f"-D{variable}={value}" for variable, value in {**roots, **optional}.items()),
         ], check=True)
         command = ["cmake", "--build", str(build), "--config", "Release",
                    "--target", ext.name]

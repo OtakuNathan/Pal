@@ -43,8 +43,12 @@ when the compatible extension is present; `--python-core` explicitly selects
 the legacy resident. `--native-core` fails before opening runtime state if the
 extension is missing or incompatible. A portable wheel built without
 `PAL_BUILD_NATIVE=1` retains Python behavior. An installed incompatible native
-extension is an explicit startup error, not a silent fallback. Neither wheel
-changes a running process or its selected runtime configuration.
+extension is an explicit startup error, not a silent fallback. The current
+receipt contract is version 2; rebuild ABI-v1 native extensions before using
+this checkout. Optional native HTTP requires `PAL_BUILD_NATIVE_HTTP=1` at
+wheel build and `PAL_NATIVE_HTTP_PILOT=1` at native runtime startup (see
+[transport build and gates](../transport/README.md)). Neither wheel changes a
+running process or its selected runtime configuration.
 
 ## Contract
 
@@ -138,5 +142,8 @@ script runs private, separate Python and native installed-wheel residents using
 the same offline stub and checks responses and durable points. It reports
 resident-process metrics only. `check_roundtrip.py` verifies startup, native
 client delivery, joined stop and durable history across Python -> native ->
-Python in one newly provisioned private runtime. The strict isolated differential harness remains
-separate and still reports mismatches; see [MIGRATION.md](../MIGRATION.md).
+Python in one newly provisioned private runtime. Use a short `TMPDIR` on
+Unix so the private socket fits the platform path limit. The strict isolated
+differential harness remains separate and still reports mismatches; the
+13-case observable projection matches. See [REPORT.md](../REPORT.md) and
+[MIGRATION.md](../MIGRATION.md).

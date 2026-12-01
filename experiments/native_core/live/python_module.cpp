@@ -1,8 +1,15 @@
 #include "live_session.hpp"
+#include <Python.h>
 
 // Portal's generated native class namespace is nested in portal. Keep that
 // adapter detail out of the actual transport and resident contracts.
 namespace portal::pal_live {
+struct WithoutGil {
+    PyThreadState* state=PyEval_SaveThread();
+    ~WithoutGil() { PyEval_RestoreThread(state); }
+    WithoutGil()=default;
+    WithoutGil(WithoutGil const&)=delete;
+};
 class LiveSession {
 public:
     LiveSession(unsigned users, unsigned events, bool owner_work, bool persistence_required)
@@ -30,6 +37,13 @@ public:
     std::string snapshot_json() const { return session_.snapshot_json(); }
     std::string drain_json() { return session_.drain_json(); }
     bool complete(std::string const& attempt, std::string const& result) { return session_.complete(attempt, result); }
+    bool http_enabled() const { return session_.http_enabled(); }
+    std::string http_open_pool(bool direct,std::string const& ca) { WithoutGil unlock; return session_.http_open_pool(direct,ca); }
+    std::string http_submit(std::string const& pool,std::string const& request) { WithoutGil unlock; return session_.http_submit(pool,request); }
+    std::string http_next(std::string const& request) { WithoutGil unlock; return session_.http_next(request); }
+    bool http_cancel(std::string const& request) { return session_.http_cancel(request); }
+    bool http_close(std::string const& request) { WithoutGil unlock; return session_.http_close(request); }
+    bool http_retire(std::string const& pool) { return session_.http_retire(pool); }
     void request_stop() { session_.request_stop(); }
     std::string join_json() { return session_.join_json(); }
 private:
@@ -67,7 +81,13 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
         portal::py_backend::module_t module(object, portal::py_backend::ref_policy::borrowed);
         state->context = new portal::py_backend::export_context_t(module);
         portal::exports::LiveSession::register_all(*state->context, module);
-        if (PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+#ifdef PAL_NATIVE_HTTP
+        constexpr int http_enabled = 1;
+#else
+        constexpr int http_enabled = 0;
+#endif
+        if (PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
             Py_DECREF(object); return nullptr;
         }
         return object;

@@ -59,6 +59,27 @@ BEGIN_CLASS(pal_live, LiveSession)
     BEGIN_MEMBER_CALLABLE_GROUP(complete)
         DECL_MEMBER_FUNCTION(bool, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(http_enabled)
+        DECL_MEMBER_FUNCTION(bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(http_open_pool)
+        DECL_MEMBER_FUNCTION(std::string, bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(http_submit)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(http_next)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(http_cancel)
+        DECL_MEMBER_FUNCTION(bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(http_close)
+        DECL_MEMBER_FUNCTION(bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(http_retire)
+        DECL_MEMBER_FUNCTION(bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(request_stop)
         DECL_MEMBER_FUNCTION(void)
     END_MEMBER_CALLABLE_GROUP
