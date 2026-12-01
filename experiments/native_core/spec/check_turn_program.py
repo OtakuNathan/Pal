@@ -1,0 +1,96 @@
+"""Check the resident turn program's generated stages and guarded receipt safety."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+SPEC = Path(__file__).resolve().parent
+DSL = SPEC.parent / "kernel" / "turn_program_phase.inc"
+
+
+def run(*args):
+    subprocess.run([str(arg) for arg in args], check=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jacquard", type=Path, required=True)
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cxx", default="c++")
+    args = parser.parse_args()
+    jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
+    tool = jacquard / "tools/tla.py"
+    expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
+        parser.error("TLC jar does not match the approved project pin")
+
+    def emit(source: Path, executable: Path):
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{source}",
+            '-DSM_DEF="turn_program_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", executable)
+
+    def check(module: Path, name: str, support: Path | None = None, invariant: str | None = None):
+        command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
+                   "--output", output / name, "--workers", "1", "--heap", "128m", "--timeout", "60"]
+        if support is not None:
+            command += ["--support-module", support]
+        if invariant is not None:
+            command += ["--kind", "mutant", "--expect-invariant", invariant]
+        run(*command)
+
+    def replace_one(source: str, before: str, after: str) -> str:
+        if source.count(before) != 1:
+            raise ValueError(f"expected exactly one mutant target: {before}")
+        return source.replace(before, after)
+
+    with tempfile.TemporaryDirectory(prefix="pal-turn-program-") as temp:
+        work = Path(temp)
+        emitter = work / "emitter"
+        emit(DSL.parent, emitter)
+        terminals = '{"Released"}'
+        run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,
+            "--check", "--terminals", terminals)
+        phase = SPEC / "TurnProgramPhase.tla"
+        safety = SPEC / "TurnProgramSafety.tla"
+        check(phase, "phase")
+        check(safety, "safety", phase)
+
+        for name, original, replacement, invariant in (
+            ("accept_without_draft", "ON(Preflight, GenerateReady, Generate)", "ON(Preflight, GenerateReady, Accept)", "DraftBeforeAccept"),
+            ("call_before_publish", "ON(Generate, DraftReady, Accept)", "ON(Generate, DraftReady, Invoke)", "AcceptedBeforeExecution"),
+            ("seal_unsettled_calls", "ON(Accept, CallsReady, Invoke)", "ON(Accept, CallsReady, Seal)", "SealingHasNoCalls"),
+            ("reuse_released_program", "ON(Close, Release, Released)", "ON(Close, Release, Preflight)", "ReleaseByReceipt"),
+            ("release_without_close", "ON(Open, Opened, Preflight)", "ON(Open, Opened, Released)", "ReleaseByReceipt"),
+        ):
+            mutant = work / name
+            mutant.mkdir()
+            (mutant / DSL.name).write_text(replace_one(DSL.read_text(), original, replacement))
+            image = mutant / "emitter"
+            emit(mutant, image)
+            run(sys.executable, tool, "generate", "--emitter", image, "--output", mutant,
+                "--terminals", terminals)
+            check(safety, name, mutant / phase.name, invariant)
+
+        for name, original, replacement, invariant in (
+            ("success_without_receipt", '/\\ state \\in Active /\\ state # "Reply" /\\ outstanding = state',
+             '/\\ state \\in Active /\\ state # "Reply"', "NoUnjoinedAdvance"),
+            ("launch_after_stop", '  /\\ ~stopPending\n  /\\ (~stopLatched',
+             '  /\\ (~stopLatched', "NoLaunchAfterStop"),
+            ("stopped_seal_replies", '(event\' = "ReplyReady" => ~stopLatched /\\ answer)',
+             '(event\' = "ReplyReady" => answer)', "NoStoppedSealReply"),
+        ):
+            mutant = work / name
+            mutant.mkdir()
+            (mutant / safety.name).write_text(replace_one(safety.read_text(), original, replacement))
+            (mutant / "TurnProgramSafety.cfg").write_text((SPEC / "TurnProgramSafety.cfg").read_text())
+            check(mutant / safety.name, name, phase, invariant)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -70,10 +70,12 @@ connection/admission phase is generated and guard-tested; its operation
 reservation, result delivery and libuv close-handle ownership are separate
 lifecycle obligations. The native host/shape stream and observation phases, JSON Count exchange
 and semantic draft also use generated relations with bounded TLC checks and
-negative mutants. The handwritten turn `Stage` transitions in
-`kernel/resident.cpp` and provider-specific nested block/item phases still
-need explicit Jacquard topology/conformance/TLC coverage before production
-admission under the new rule. Separate stateless value transformations and payload guards
+negative mutants. The resident turn program now dispatches receipt-driven
+events through generated `TurnProgramPhase`, including the terminal release
+edge; its guarded TLC model verifies accepted-before-execution, draft and call
+inventory, joined receipt, stop and release authority. The four native shape
+decoders' nested block/item transitions have separate generated models.
+Other unconverted lifecycle obligations remain production admission gates. Separate stateless value transformations and payload guards
 from transition authority. This list identifies known debt, not an exhaustive
 machine inventory. The optional immutable native Execution dispatch
 index does not introduce a state machine. Its optional FF-owned native

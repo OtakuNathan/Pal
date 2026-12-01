@@ -16,6 +16,8 @@
 #include "pal_native/resident.hpp"
 
 #include "resident_phase.hpp"
+#define SM_DEF "turn_program_phase.inc"
+#include "jacquard/machine.hpp"
 
 #include <uv.h>
 
@@ -505,23 +507,33 @@ private:
         value;
   };
 
-  // One step of the turn program: the stage names the effect to issue next.
-  // present_update is the confirmed batch's continuing text before its first call;
-  // reply is terminal only.
-  enum class Stage { open, preflight, interject, generate, compact, accept, present_update, invoke, seal, reply, close };
+  // The stage is generated from one Jacquard relation; effect payloads
+  // and acceptance guards are checked by the FF turn owner.
+  struct ProgramPhase final : jacquard::TurnProgramPhase::Machine<ProgramPhase> {
+    struct Rulebook {
+      template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, ProgramPhase&) const noexcept { return true; }
+    };
+    using Hooks = jacquard::overload<Rulebook, jacquard::allow_all, jacquard::ignore_illegal>;
+  };
+  static_assert(ProgramPhase::validate_rulebook());
+  using Stage = ProgramPhase::State;
+  using ProgramEvent = ProgramPhase::Event;
 
   struct Program {
     Lease lease;
     std::variant<UserInput, BackgroundInput> opening;
     std::function<void(BackgroundReceipt)> background_receipt;
     std::uint64_t round = 1;
-    Stage stage = Stage::open;
+    ProgramPhase stage;
+    template <ProgramEvent E> void advance() noexcept {
+      if(!stage.template dispatch<E>()) std::terminate();
+    }
+    bool closing() const noexcept { return stage.state() == Stage::Close || stage.state() == Stage::Released; }
     bool published = false; // Accept confirmed: the contribution is canonical L1
     bool stop_latched = false;
     bool stop_pending = false; // interrupt observed while a pre-accept effect was in flight
     bool injected = false;     // one bounded interjection fold per round
     bool sealing_answer = false;
-    bool closing = false;
     unsigned compaction_generations = 0;
     NeedsCompaction compaction_budget{};
     DraftRef draft{};
@@ -766,7 +778,8 @@ private:
     view.control_hold = control_hold_;
     view.temporary_hold = temporary_hold_;
     view.serving = serving_;
-    view.compaction_active = (program_ && program_->stage == Stage::compact) || (control_hold_ && control_hold_->kind == ControlWorkKind::context_change);
+    view.compaction_active =
+        (program_ && program_->stage.state() == Stage::Compact) || (control_hold_ && control_hold_->kind == ControlWorkKind::context_change);
     if(!serving_) view.barriers.insert("quiescing:startup");
     // The hold is not stored in the externally mutable barrier set.
     // A same-named toggle can neither acquire nor release its lease.
@@ -841,12 +854,11 @@ private:
       if(receive) notify_background(receive, BackgroundRefused{BackgroundUnavailable::transition_rejected});
       return;
     }
-    program_ = Program{};
+    program_.emplace();
     program_->lease = lease;
     program_->opening = std::move(opening);
     program_->background_receipt = std::move(receive);
     program_->round = 1;
-    program_->stage = Stage::open;
     emit_reserved(lease);
     if(program_->background_receipt) { notify_background(program_->background_receipt, BackgroundAdmitted{lease}, lease); }
   }
@@ -898,26 +910,26 @@ private:
     program_->exit_reason = "interrupted";
     // Cancellation of an accepted contribution keeps its authority and moves the
     // phase to finalizing; only the matching receipt releases it.
-    (void)apply(Reduction::cancel, program_->lease);
+    if(!apply(Reduction::cancel, program_->lease)) std::terminate();
     port_.stop_latched(program_->lease);
     emit(TraceEvent<Mark::stop_latched, Lease>{program_->lease, std::monostate{}}, std::nullopt, "stop_after_batch");
   }
 
   // Ends the program: the phase moves to finalizing and the close effect follows.
   void finish_program(ExitKind kind, std::string reason) {
-    if(!program_ || program_->closing) return;
+    if(!program_ || program_->closing()) return;
     program_->exit = kind;
     program_->exit_reason = std::move(reason);
-    program_->closing = true;
     program_->stop_pending = false;
-    program_->stage = Stage::close;
+    program_->advance<ProgramEvent::Finish>();
     emit(TraceEvent<Mark::program_finished, Lease, ExitKind>{program_->lease, kind}, std::nullopt, program_->exit_reason);
-    (void)apply(Reduction::program_finished, program_->lease);
+    if(!apply(Reduction::program_finished, program_->lease)) std::terminate();
   }
 
   // The only release boundary: the matching joined task receipt.
   void release(Lease lease, std::optional<CloseCode> close = std::nullopt) {
-    if(!apply(Reduction::task_finished, lease)) return;
+    if(!program_ || !program_->closing() || !same_lease(program_->lease, lease) || !apply(Reduction::task_finished, lease)) std::terminate();
+    program_->advance<ProgramEvent::Release>();
     auto receive = std::move(program_->background_receipt);
     auto const exit = program_->exit;
     emit(TraceEvent<Mark::released, Lease>{lease, std::monostate{}}, std::nullopt);
@@ -981,7 +993,7 @@ private:
       emit_stale(presented, Reduction::cancel, program_->lease, phase, "stale_owner");
       return;
     }
-    if(program_->closing || program_->stop_latched) return; // repeated matching stop
+    if(program_->closing() || program_->stop_latched) return; // repeated matching stop
     cooperative_stop();
   }
 
@@ -1051,7 +1063,7 @@ private:
       handle_success(done);
     }
     // An interrupt that raced the terminal is decided by that terminal.
-    if(program_ && program_->stop_pending && !program_->closing) { finish_program(ExitKind::interrupted, "interrupted"); }
+    if(program_ && program_->stop_pending && !program_->closing()) { finish_program(ExitKind::interrupted, "interrupted"); }
   }
 
   void handle_success(Completion const& done) {
@@ -1060,14 +1072,14 @@ private:
     switch(op) {
     case TraceOp::open: {
       if(!emit_point(ticket, op, std::get<Point>(done.value).persistence)) break;
-      program_->stage = Stage::preflight;
+      program_->advance<ProgramEvent::Opened>();
       break;
     }
     case TraceOp::preflight: {
       auto const& result = std::get<PreflightResult>(done.value);
       if(auto const* failure = std::get_if<TerminalFailure>(&result)) {
         program_->final_text = failure->explanation;
-        program_->stage = Stage::reply;
+        program_->advance<ProgramEvent::ReplyReady>();
         break;
       }
       if(auto* needed = std::get_if<NeedsCompaction>(&result)) {
@@ -1076,9 +1088,9 @@ private:
       }
       bool const chat = program_->lease.kind == TurnKind::chat;
       if(chat && program_->round >= 2 && !program_->injected && ready_user_count() > 0) {
-        program_->stage = Stage::interject;
+        program_->advance<ProgramEvent::InterjectReady>();
       } else {
-        program_->stage = Stage::generate;
+        program_->advance<ProgramEvent::GenerateReady>();
       }
       break;
     }
@@ -1087,14 +1099,14 @@ private:
       emit(TraceEvent<Mark::safe_point, TraceEffect, Merged>{TraceEffect{ticket, op}, merged}, round_for(op));
       drop_users(merged.acknowledged_prefix);
       program_->injected = true;
-      program_->stage = Stage::preflight; // recompute once after the append
+      program_->advance<ProgramEvent::Interjected>(); // recompute once after the append
       break;
     }
     case TraceOp::generate: {
       auto const& result = std::get<Generate::Result>(done.value);
       if(auto const* failure = std::get_if<TerminalFailure>(&result)) {
         program_->final_text = failure->explanation;
-        program_->stage = Stage::reply;
+        program_->advance<ProgramEvent::ReplyReady>();
       } else if(auto const* needed = std::get_if<NeedsCompaction>(&result)) {
         if(!port_.supports_compaction()) {
           prepare_compaction(ticket, op, *needed);
@@ -1111,7 +1123,7 @@ private:
         prepare_compaction(ticket, op, *needed);
       } else {
         program_->draft = std::get<DraftRef>(result);
-        program_->stage = Stage::accept;
+        program_->advance<ProgramEvent::DraftReady>();
       }
       break;
     }
@@ -1119,7 +1131,7 @@ private:
       auto const& result = std::get<Compact::Result>(done.value);
       if(auto const* refusal = std::get_if<CompactionRefused>(&result)) {
         program_->final_text = refusal->explanation;
-        program_->stage = Stage::reply;
+        program_->advance<ProgramEvent::ReplyReady>();
       } else if(program_->compaction_generations >= 3) {
         unresolved_.push_back({FaultKind::schema, Extent::uncertain, "compaction installed after resident limit"});
         emit_failure(TraceEffect{ticket, op}, FaultKind::schema, Extent::uncertain, round_for(op), "compaction installed after resident limit");
@@ -1129,7 +1141,8 @@ private:
         program_->injected = false;
         // After installing a new LEFT, fold waiting chat input
         // into the fresh context before the next budget decision.
-        program_->stage = program_->lease.kind == TurnKind::chat && ready_user_count() > 0 ? Stage::interject : Stage::preflight;
+        if(program_->lease.kind == TurnKind::chat && ready_user_count() > 0) program_->advance<ProgramEvent::InterjectReady>();
+        else program_->advance<ProgramEvent::CompactInstalled>();
       }
       break;
     }
@@ -1144,14 +1157,15 @@ private:
           // A confirmed batch presents its continuing text once, before the
           // first call; an accepted batch is not discarded by a stop.
           program_->mid_text = std::get<MidTextRef>(batch->mid_text);
-          program_->stage = Stage::present_update;
+          program_->advance<ProgramEvent::UpdateReady>();
         } else {
-          program_->stage = batch->ordered_calls.empty() ? Stage::seal : Stage::invoke;
+          if(batch->ordered_calls.empty()) program_->advance<ProgramEvent::SealReady>();
+          else program_->advance<ProgramEvent::CallsReady>();
         }
       } else {
         program_->final_text = std::get<Answer>(std::get<AcceptResult>(done.value)).final_text;
         program_->sealing_answer = true;
-        program_->stage = Stage::seal;
+        program_->advance<ProgramEvent::SealReady>();
       }
       break;
     }
@@ -1160,7 +1174,8 @@ private:
       emit(TraceEvent<Mark::result_recorded, TraceEffect, RecordedResult>{TraceEffect{ticket, op}, recorded}, round_for(op));
       if(recorded.stop_after_batch) latch_stop();
       ++program_->next_call;
-      program_->stage = program_->next_call < program_->batch.ordered_calls.size() ? Stage::invoke : Stage::seal;
+      if(program_->next_call < program_->batch.ordered_calls.size()) program_->advance<ProgramEvent::CallsReady>();
+      else program_->advance<ProgramEvent::SealReady>();
       break;
     }
     case TraceOp::seal_round: {
@@ -1168,19 +1183,24 @@ private:
       if(program_->stop_latched) {
         finish_program(ExitKind::interrupted, "interrupted");
       } else if(program_->sealing_answer) {
-        program_->stage = Stage::reply;
+        program_->advance<ProgramEvent::ReplyReady>();
       } else {
+        if(program_->round == std::numeric_limits<std::uint64_t>::max()) {
+          finish_program(ExitKind::aborted, "generation_exhausted");
+          break;
+        }
         ++program_->round;
         program_->published = false;
         program_->injected = false;
         program_->sealing_answer = false;
-        program_->stage = Stage::preflight;
+        program_->advance<ProgramEvent::NextRound>();
       }
       break;
     }
     case TraceOp::present_update: {
       // Local presentation only: not an outbox acceptance and no reply ID.
-      program_->stage = program_->batch.ordered_calls.empty() ? Stage::seal : Stage::invoke;
+      if(program_->batch.ordered_calls.empty()) program_->advance<ProgramEvent::SealReady>();
+      else program_->advance<ProgramEvent::CallsReady>();
       break;
     }
     case TraceOp::reply: {
@@ -1207,7 +1227,7 @@ private:
       return;
     }
     program_->compaction_budget = budget;
-    program_->stage = Stage::compact;
+    program_->advance<ProgramEvent::NeedsCompact>();
   }
 
   void handle_fault(TraceOp op, Fault const& fault, bool cancelled) {
@@ -1248,7 +1268,7 @@ private:
                                                                      CloseCode{MemoryStatus::unconfirmed, receipt.checkpoint, diagnostic}},
            std::nullopt, std::get<CloseUnconfirmed>(receipt.memory).reason);
     }
-    if(program_ && program_->closing) { release(program_->lease, CloseCode{memory_status(receipt.memory), receipt.checkpoint, diagnostic}); }
+    if(program_ && program_->closing()) { release(program_->lease, CloseCode{memory_status(receipt.memory), receipt.checkpoint, diagnostic}); }
   }
 
   // ---- effect submission ----
@@ -1296,33 +1316,41 @@ private:
   // One submitted effect per step; every stage names exactly one operation.
   bool step() {
     if(!program_ || outstanding_) return false;
-    switch(program_->stage) {
-    case Stage::open:
+    switch(program_->stage.state()) {
+    case Stage::Open:
       if(auto const* chat = std::get_if<UserInput>(&program_->opening)) { return launch(Open{*chat}, TraceOp::open); }
       return launch(OpenBackground{std::get<BackgroundInput>(program_->opening)}, TraceOp::open);
-    case Stage::preflight:
+    case Stage::Preflight:
       return launch(Preflight{}, TraceOp::preflight);
-    case Stage::interject:
+    case Stage::Interject:
       return launch(Interject{user_prefix(limits_.queued_users)}, TraceOp::interject);
-    case Stage::generate:
+    case Stage::Generate:
       return launch(Generate{}, TraceOp::generate);
-    case Stage::compact:
+    case Stage::Compact:
       return launch(Compact{program_->compaction_budget, program_->compaction_generations >= 3}, TraceOp::compact);
-    case Stage::accept:
+    case Stage::Accept:
       return launch(Accept{program_->draft}, TraceOp::accept);
-    case Stage::invoke:
+    case Stage::Invoke:
+      if(program_->next_call >= program_->batch.ordered_calls.size()) {
+        emit_failure(program_->lease, FaultKind::schema, Extent::not_applied, program_->round, "invalid accepted call extent");
+        finish_program(ExitKind::aborted, "invalid_accepted_call_extent");
+        return true;
+      }
       return launch(Invoke{program_->batch.handle, program_->batch.ordered_calls[program_->next_call]}, TraceOp::invoke);
-    case Stage::seal: {
+    case Stage::Seal: {
       std::variant<BatchRef, AnswerRound> const round =
           program_->sealing_answer ? std::variant<BatchRef, AnswerRound>{AnswerRound{}} : std::variant<BatchRef, AnswerRound>{program_->batch.handle};
       return launch(SealRound{round}, TraceOp::seal_round);
     }
-    case Stage::present_update:
+    case Stage::PresentUpdate:
       return launch(PresentUpdate{program_->mid_text}, TraceOp::present_update);
-    case Stage::reply:
+    case Stage::Reply:
       return launch(Reply{program_->final_text}, TraceOp::reply);
-    case Stage::close:
+    case Stage::Close:
       return launch(CloseTurn{program_->exit, program_->exit_reason}, TraceOp::close_turn);
+    case Stage::Released:
+    case Stage::COUNT:
+      std::terminate(); // release resets Program before another pump
     }
     return false;
   }
@@ -1348,7 +1376,7 @@ private:
   // without admitting a successor.
   void drive_shutdown() {
     if(program_) {
-      if(!program_->closing) cooperative_stop();
+      if(!program_->closing()) cooperative_stop();
       return;
     }
     if(outstanding_) return;
@@ -1429,7 +1457,7 @@ private:
         control_hold_ = offer.owner;
         control_identity_.store(offer.owner.reference, std::memory_order_release);
         pending_reset_claim_ = std::move(offer);
-        if(program_ && !program_->closing) cooperative_stop();
+        if(program_ && !program_->closing()) cooperative_stop();
         publish_view();
         return;
       } else if(program_ || outstanding_) refusal = ControlUnavailable::active_turn;
