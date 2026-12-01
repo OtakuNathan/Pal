@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+import errno
 from enum import IntEnum
 import os
 from pathlib import Path
@@ -11,8 +13,9 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, TYPE_CH
 from uuid import uuid4
 
 from pal.execution.result_snapshots import (
-    LOG, SnapshotFileEffects, SnapshotOwner, SnapshotOwnerKind, SnapshotStoreFactory,
+    LOG, SnapshotFileEffects, SnapshotOwner, SnapshotOwnerKind, SnapshotStoreFactory, SnapshotStream,
 )
+from pal.execution.output_rules import OMISSION_MARKER
 from pal.foundation.native_lifecycle_gate import NativeLifecycleGate
 from pal.shared.result_snapshot import ResultSnapshotRef, turn_snapshot_refs
 
@@ -54,12 +57,84 @@ class SnapshotOp(IntEnum):
     DISABLE = 16
     LOOKUP = 17
     REFERENCES = 18
-    CLAIM_REAP = 19
-    SETTLE = 20
     IS_CONSERVATIVE = 21
-    PUBLISH_CAPTURE = 22
     RECOVER_OWNER = 23
     EXTEND_OWNER = 24
+
+
+class CaptureCode(IntEnum):
+    OK = 0
+    INVALID = 1
+    STALE = 2
+    BUSY = 3
+    FULL = 4
+    CLOSED = 5
+    OVERFLOW = 6
+    FILE_FAILURE = 7
+    SUBMISSION_REFUSED = 8
+    CANCELLED = 9
+    FLOW_FAILURE = 10
+    PUBLICATION_REFUSED = 11
+    INVARIANT = 12
+
+
+class ReapCode(IntEnum):
+    OK = 0
+    FULL = 1
+    CLOSED = 2
+    LEDGER_REFUSED = 3
+    SUBMISSION_REFUSED = 4
+    CANCELLED = 5
+    FLOW_FAILURE = 6
+    INVARIANT = 7
+    FILE_FAILURE = 8
+
+
+class WorkExtent(IntEnum):
+    NOT_SUBMITTED = 0
+    COMPLETED = 1
+    CANCELLED = 2
+
+
+class FileCode(IntEnum):
+    OK = 0
+    INVALID = 1
+    SYSTEM = 2
+    CRYPTO = 3
+    OVERFLOW = 4
+
+
+class FileStage(IntEnum):
+    NONE = 0
+    DIRECTORY = 1
+    IDENTITY = 2
+    OPEN = 3
+    DIGEST = 4
+    WRITE = 5
+    MODE = 6
+    SYNC_FILE = 7
+    CLOSE_FILE = 8
+    PUBLISH = 9
+    REMOVE_PENDING = 10
+    SYNC_DIRECTORY = 11
+    UNLINK = 12
+    SCAN = 13
+    CLOSE_DIRECTORY = 14
+    SOURCE_OPEN = 15
+    SOURCE_RANGE = 16
+    SOURCE_READ = 17
+    SOURCE_CLOSE = 18
+    PREVIEW_OPEN = 19
+    PREVIEW_READ = 20
+    PREVIEW_SIZE = 21
+    PREVIEW_CLOSE = 22
+
+
+class CaptureOp(IntEnum):
+    APPEND = 1
+    FINALIZE = 2
+    ABANDON = 3
+    APPEND_STREAMS = 4
 
 
 class NativeSnapshotError(RuntimeError):
@@ -71,17 +146,77 @@ class NativeSnapshotError(RuntimeError):
 
 RefValue = tuple[str, str, str, int, str, str]
 OwnerValue = tuple[int, str, str]
-ClaimValue = tuple[int, RefValue]
+FileFailureValue = tuple[int, int, int, int]
+RemovalValue = tuple[int, str, bool, FileFailureValue]
+ReapValue = tuple[int, int, int, int, int | None, tuple[RemovalValue, ...]]
+PreviewValue = tuple[int, int, int, int, int | None, FileFailureValue, tuple[str, str, bool] | None, bool]
+SweepValue = tuple[int, int, int, int, int | None, FileFailureValue, int, tuple[tuple[str, FileFailureValue], ...]]
+StreamValue = tuple[str, str, int, int]
+CapturePayload = bytes | tuple[StreamValue, ...] | None
+CaptureValue = tuple[int, int, bool, bool, int, FileFailureValue, int, int, int | None, RefValue | None]
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureReceipt:
+    code: CaptureCode
+    number: int
+    active: bool
+    physical_published: bool
+    extent: WorkExtent
+    file_code: FileCode
+    stage: FileStage
+    system_error: int
+    cleanup_error: int
+    backend_status: int
+    publication: SnapshotCode
+    flow_failure: int | None
+    reference: ResultSnapshotRef | None
+
+    @classmethod
+    def from_value(cls, value: CaptureValue) -> CaptureReceipt:
+        code, number, active, published, extent, failure, backend, publication, flow, reference = value
+        file_code, stage, system, cleanup = failure
+        return cls(CaptureCode(code), number, active, published, WorkExtent(extent),
+                   FileCode(file_code), FileStage(stage), system, cleanup, backend,
+                   SnapshotCode(publication), flow, ResultSnapshotRef(*reference) if reference is not None else None)
+
+
+class NativeCaptureError(OSError):
+    def __init__(self, operation: str, receipt: CaptureReceipt):
+        self.receipt = receipt
+        self.operation = operation
+        super().__init__(receipt.system_error or errno.EIO,
+                         f"native snapshot {operation} refused: {receipt.code.name.lower()}; "
+                         f"extent={receipt.extent.name.lower()}; file={receipt.file_code.name.lower()}/"
+                         f"{receipt.stage.name.lower()}; cleanup={receipt.cleanup_error}; "
+                         f"backend={receipt.backend_status}; flow={receipt.flow_failure}; "
+                         f"publication={receipt.publication.name.lower()}; "
+                         f"physical_published={receipt.physical_published}")
+
+
+def _require_capture(operation: str, receipt: CaptureReceipt) -> None:
+    if receipt.code is not CaptureCode.OK:
+        raise NativeCaptureError(operation, receipt)
+
 
 
 class SnapshotBinding(Protocol):
     def result_snapshot_create(self, root: str) -> tuple[int, int | None]: ...
     def result_snapshot_retire(self, ledger: int) -> tuple[int, bool | None]: ...
     def result_snapshot_apply(self, ledger: int, command: tuple[int, object]) -> tuple[int, int, Any]: ...
+    def result_snapshot_capture_begin(self, ledger: int, request: tuple[tuple[str, str], str]) -> CaptureValue: ...
+    def result_snapshot_capture_apply(self, number: int, command: tuple[int, CapturePayload]) -> CaptureValue: ...
+    def result_snapshot_reap(self, ledger: int) -> ReapValue: ...
+    def result_snapshot_sweep(self, ledger: int) -> SweepValue: ...
+    def result_snapshot_preview(self, ledger: int, request: tuple[RefValue, int]) -> PreviewValue: ...
 
 
 class SnapshotModule(Protocol):
     EXECUTION_SNAPSHOT_ENABLED: int
+    EXECUTION_SNAPSHOT_CAPTURE_ENABLED: int
+    EXECUTION_SNAPSHOT_REAP_ENABLED: int
+    EXECUTION_SNAPSHOT_SWEEP_ENABLED: int
+    EXECUTION_SNAPSHOT_PREVIEW_ENABLED: int
 
 
 def _status(operation: str, value: int) -> None:
@@ -104,8 +239,8 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
     """The only lifetime authority is the native ledger.
 
     The registration lock protects Python listener installation/detachment,
-    not file retention. Native retirement tickets are exclusive, single-use
-    permissions for physical unlink outside that owner.
+    not file retention. FF capture jobs and retirement effects exclusively
+    own their file resources; the Python facade never receives unlink tickets.
     """
     def __init__(self, binding: SnapshotBinding, runtime_root: Path | None = None) -> None:
         super().__init__(runtime_root)
@@ -147,17 +282,87 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
             result.append(_ref(ref))
         return tuple(result)
 
-    def _publish_capture(self, ref: ResultSnapshotRef, *, lifetime: str, call_id: str) -> None:
-        # Physical capture has finished. Publish a new identity, not a
-        # retention of an unknown/stale identity.
+    def _capture_apply(self, number: int, op: CaptureOp, data: CapturePayload = None) -> CaptureReceipt:
+        while True:
+            reply = CaptureReceipt.from_value(self._binding.result_snapshot_capture_apply(number, (int(op), data)))
+            if reply.code is not CaptureCode.FULL:
+                return reply
+            # This is a pre-admission refusal of the command, not a
+            # physical write retry. The capture still owns its file.
+            time.sleep(.001)
+
+    def capture_chunks(self, chunks: Iterable[bytes], *, call_id: str, lifetime: str, coverage: str = "unknown") -> ResultSnapshotRef:
+        operations = ((CaptureOp.APPEND, chunk if isinstance(chunk, bytes) else memoryview(chunk).tobytes()) for chunk in chunks)
+        return self._capture(operations, call_id=call_id, lifetime=lifetime, coverage=coverage)
+
+    def capture_streams(self, streams: Iterable[SnapshotStream], *, call_id: str, lifetime: str) -> ResultSnapshotRef:
+        ranges = tuple((label, os.fspath(path), start, end) for label, path, start, end in streams)
+        return self._capture(((CaptureOp.APPEND_STREAMS, ranges),), call_id=call_id, lifetime=lifetime,
+                             coverage="captured stdout/stderr byte ranges")
+
+    def _capture(self, operations: Iterable[tuple[CaptureOp, CapturePayload]], *, call_id: str, lifetime: str, coverage: str) -> ResultSnapshotRef:
+        reply = CaptureReceipt.from_value(self._binding.result_snapshot_capture_begin(self._number, ((lifetime, call_id), coverage)))
+        _require_capture("begin", reply)
+        number, active = reply.number, reply.active
+        if not number or not active:
+            raise RuntimeError("native snapshot begin missing active capture receipt")
         try:
-            self._write(SnapshotOp.PUBLISH_CAPTURE, ((lifetime, call_id), self._refs((ref,))))
-        except NativeSnapshotError as exc:
-            # A typed refusal has not committed. Conflict may be an existing
-            # identity, so don't delete it. Unknown outcomes keep the file.
-            if exc.code in (SnapshotCode.INVALID, SnapshotCode.OVERFLOW, SnapshotCode.CLOSED):
-                Path(ref.path).unlink(missing_ok=True)
+            # Stream bounded byte chunks. Only C++ holds the file descriptor
+            # and digest; the generator never gains write or publish access.
+            for operation, data in operations:
+                reply = self._capture_apply(number, operation, data)
+                active = reply.active
+                _require_capture("append", reply)
+                if not active:
+                    raise RuntimeError("native snapshot append missing active capture receipt")
+            reply = self._capture_apply(number, CaptureOp.FINALIZE)
+            active = reply.active
+            _require_capture("finalize", reply)
+            if active or not reply.physical_published or reply.reference is None:
+                raise RuntimeError("native snapshot finalize missing publication receipt")
+            return reply.reference
+        except BaseException as original:
+            if active:
+                try:
+                    abandoned = self._capture_apply(number, CaptureOp.ABANDON)
+                    _require_capture("abandon", abandoned)
+                    if abandoned.active:
+                        raise RuntimeError("native snapshot abandon did not terminate")
+                except BaseException as cleanup:
+                    # Preserve both the original failure and the exact
+                    # cleanup refusal; do not claim an aborted file.
+                    raise original from cleanup
             raise
+
+    def preview(self, ref: ResultSnapshotRef, budget: int = 1000) -> str:
+        while True:
+            code, authority, extent, backend, flow, details, value, needs_reap = self._binding.result_snapshot_preview(
+                self._number, (_ref(ref), max(0, int(budget))))
+            status = ReapCode(code)
+            if status is not ReapCode.FULL:
+                break
+            time.sleep(.001)
+        try:
+            if status is not ReapCode.OK:
+                file_code, stage, system, cleanup = details
+                raise OSError(system or errno.EIO, f"native snapshot preview refused: {status.name.lower()}; "
+                              f"authority={SnapshotCode(authority).name.lower()}; extent={WorkExtent(extent).name.lower()}; "
+                              f"file={FileCode(file_code).name.lower()}/{FileStage(stage).name.lower()}; "
+                              f"cleanup={cleanup}; backend={backend}; flow={flow}")
+            if value is None:
+                raise RuntimeError("native snapshot preview missing read receipt")
+            head, tail, omitted = value
+            text = head + OMISSION_MARKER + tail if omitted else head
+        except BaseException as original:
+            if needs_reap:
+                try:
+                    self.reap()
+                except BaseException as cleanup:
+                    raise original from cleanup
+            raise
+        if needs_reap:
+            self.reap()
+        return text
 
     def lookup_path(self, path: str | os.PathLike[str]) -> ResultSnapshotRef | None:
         value = self._call(SnapshotOp.LOOKUP, str(Path(path).expanduser().resolve()), variant=2)
@@ -295,33 +500,21 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
     def reap(self) -> None:
         if self._reclamation_error:
             raise RuntimeError("snapshot owner reclamation receipt is uncertain")
-        claims: tuple[ClaimValue, ...] = self._call(SnapshotOp.CLAIM_REAP, variant=5)
-        done = 0
-        try:
-            for ticket, value in claims:
-                ref = ResultSnapshotRef(*value)
-                removed = False
-                try:
-                    self.validate_reference(ref)
-                    Path(ref.path).unlink(missing_ok=True)
-                    removed = True
-                except (OSError, ValueError):
-                    LOG.exception("Could not retire result snapshot %s", ref.snapshot_id)
-                except BaseException:
-                    # Process control may arrive immediately after unlink.
-                    # Probe the actual path before relinquishing its ticket.
-                    removed = not Path(ref.path).exists()
-                    raise
-                finally:
-                    # Do not retry an uncertain settlement as a different
-                    # observation. Remaining unattempted tickets can retry.
-                    done += 1
-                    self._write(SnapshotOp.SETTLE, (ticket, ref.snapshot_id, removed))
-        finally:
-            # Process-control exits and failing log handlers must relinquish
-            # unused tickets. A failed settle never authorizes another unlink.
-            for ticket, value in claims[done:]:
-                self._write(SnapshotOp.SETTLE, (ticket, value[0], False))
+        while True:
+            code, authority, extent, backend, flow, removals = self._binding.result_snapshot_reap(self._number)
+            status = ReapCode(code)
+            if status is not ReapCode.FULL:
+                break
+            time.sleep(.001)
+        for _, identity, attempted, details in removals:
+            file_code, stage, system, cleanup = details
+            if attempted and FileCode(file_code) is not FileCode.OK:
+                LOG.error("Could not retire result snapshot %s: %s/%s; errno=%d cleanup=%d",
+                          identity, FileCode(file_code).name.lower(), FileStage(stage).name.lower(), system, cleanup)
+        if status is not ReapCode.OK:
+            raise OSError(errno.EIO, f"native snapshot reap refused: {status.name.lower()}; "
+                          f"authority={SnapshotCode(authority).name.lower()}; "
+                          f"extent={WorkExtent(extent).name.lower()}; backend={backend}; flow={flow}")
 
     def snapshot_state(self) -> dict[str, Any]:
         return {"refs": [ref.to_dict() for ref in self.references()]}
@@ -331,21 +524,26 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
         self._write(SnapshotOp.RESTORE, refs)
 
     def finish_restore(self) -> None:
-        # Called under the exclusive runtime restore boundary, not alongside
-        # capture. The ledger releases its restore owner before orphan scan.
+        # The coordinator also externally fences history publication.
+        # Native sweep independently refuses live captures, retiring
+        # identities and any competing ledger mutation until exact join.
         self._write(SnapshotOp.FINISH_RESTORE)
         self.reap()
-        if self._call(SnapshotOp.IS_CONSERVATIVE) or not self.root.exists():
-            return
-        retained = {ref.snapshot_id for ref in self.references()}
-        for path in self.root.iterdir():
-            if (path.suffix not in {".txt", ".pending"} or path.stem in retained
-                    or len(path.stem) != 32 or any(c not in "0123456789abcdef" for c in path.stem)):
-                continue
-            try:
-                path.unlink()
-            except OSError:
-                LOG.exception("Could not remove orphan snapshot %s", path.name)
+        while True:
+            code, authority, extent, backend, flow, failure, removed, failures = self._binding.result_snapshot_sweep(self._number)
+            status = ReapCode(code)
+            if status is not ReapCode.FULL:
+                break
+            time.sleep(.001)
+        for name, (file_code, stage, system, cleanup) in failures:
+            LOG.error("Could not remove orphan snapshot %s: %s/%s; errno=%d cleanup=%d",
+                      name, FileCode(file_code).name.lower(), FileStage(stage).name.lower(), system, cleanup)
+        if status is not ReapCode.OK:
+            file_code, stage, system, cleanup = failure
+            raise OSError(system or errno.EIO, f"native snapshot orphan sweep refused: {status.name.lower()}; "
+                          f"authority={SnapshotCode(authority).name.lower()}; extent={WorkExtent(extent).name.lower()}; "
+                          f"file={FileCode(file_code).name.lower()}/{FileStage(stage).name.lower()}; "
+                          f"cleanup={cleanup}; backend={backend}; flow={flow}; removed={removed}")
 
     def close(self) -> None:
         while True:
@@ -365,10 +563,14 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
 def native_snapshot_factory(module: object, gate: NativeLifecycleGate) -> SnapshotStoreFactory:
     capability = cast(SnapshotModule, module)
     try:
-        enabled = capability.EXECUTION_SNAPSHOT_ENABLED
+        enabled = (capability.EXECUTION_SNAPSHOT_ENABLED == 1 and
+                   capability.EXECUTION_SNAPSHOT_CAPTURE_ENABLED == 1 and
+                   capability.EXECUTION_SNAPSHOT_REAP_ENABLED == 1 and
+                   capability.EXECUTION_SNAPSHOT_SWEEP_ENABLED == 1 and
+                   capability.EXECUTION_SNAPSHOT_PREVIEW_ENABLED == 1)
     except AttributeError as exc:
-        raise RuntimeError("native snapshot pilot requires a snapshot-enabled extension") from exc
+        raise RuntimeError("native snapshot pilot requires a snapshot I/O-enabled extension") from exc
     if enabled != 1:
-        raise RuntimeError("native snapshot pilot requires a snapshot-enabled extension")
+        raise RuntimeError("native snapshot pilot requires a snapshot I/O-enabled extension")
     binding = cast(SnapshotBinding, gate.native_transport)
     return lambda root: NativeResultSnapshotStore(binding, root)

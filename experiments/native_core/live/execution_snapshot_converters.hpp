@@ -50,6 +50,11 @@ template <> struct Reader<snap::PendingUpdate> {
 template <> struct Reader<snap::PinRequest> {
   static std::optional<snap::PinRequest> from(ContextT& c, PyObject* v) { return aggregate<snap::PinRequest, std::string, std::string>(c, v); }
 };
+template <> struct Reader<snap::files::StreamRange> {
+  static std::optional<snap::files::StreamRange> from(ContextT& c, PyObject* value) {
+    return aggregate<snap::files::StreamRange, std::string, std::string, std::uint64_t, std::uint64_t>(c, value);
+  }
+};
 template <> struct Reader<snap::Settlement> {
   static std::optional<snap::Settlement> from(ContextT& c, PyObject* v) { return aggregate<snap::Settlement, snap::ClaimNumber, std::string, bool>(c, v); }
 };
@@ -135,14 +140,8 @@ template <> struct py_backend::converter<::pal::native_v1::execution::snapshots:
       return command<Lookup, std::string>(c, v);
     case 18:
       return empty_command<References>(v);
-    case 19:
-      return empty_command<ClaimReap>(v);
-    case 20:
-      return command<Settle, Settlement>(c, v);
     case 21:
       return empty_command<IsConservative>(v);
-    case 22:
-      return command<PublishCapture, PendingUpdate>(c, v);
     case 23:
       return command<RecoverOwner, OwnerUpdate>(c, v);
     case 24:
@@ -150,6 +149,107 @@ template <> struct py_backend::converter<::pal::native_v1::execution::snapshots:
     default:
       return {};
     }
+  }
+};
+namespace snapshot_file_py_detail {
+using namespace ::pal::native_v1::execution::snapshots;
+using namespace ::pal::native_v1::execution::snapshots::files;
+}
+template <> struct py_backend::converter<::pal::native_v1::execution::snapshots::files::CaptureNumber> {
+  static optional<::pal::native_v1::execution::snapshots::files::CaptureNumber> from(context_t& c, PyObject* value) {
+    auto number = logical_py_detail::read<std::uint64_t>(c, value);
+    if(!number || !*number) return {};
+    return ::pal::native_v1::execution::snapshots::files::CaptureNumber{*number};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::execution::snapshots::files::CaptureRequest> {
+  static optional<::pal::native_v1::execution::snapshots::files::CaptureRequest> from(context_t& c, PyObject* value) {
+    using namespace snapshot_file_py_detail;
+    auto parsed = logical_py_detail::aggregate<CaptureRequest, PendingKey, std::string>(c, value);
+    if(!parsed) return {};
+    return std::move(*parsed);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::execution::snapshots::files::PreviewRequest> {
+  static optional<::pal::native_v1::execution::snapshots::files::PreviewRequest> from(context_t& c, PyObject* value) {
+    using namespace snapshot_file_py_detail;
+    auto parsed = logical_py_detail::aggregate<PreviewRequest, Ref, std::uint64_t>(c, value);
+    if(!parsed) return {};
+    return std::move(*parsed);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::execution::snapshots::files::CaptureCommand> {
+  static optional<::pal::native_v1::execution::snapshots::files::CaptureCommand> from(context_t& c, PyObject* command) {
+    using namespace snapshot_file_py_detail;
+    if(!catalog_py_detail::tuple(command, 2)) return {};
+    auto op = history_py_detail::integer(PyTuple_GET_ITEM(command, 0));
+    if(!op) return {};
+    auto* value = PyTuple_GET_ITEM(command, 1);
+    if(*op == 1 && PyBytes_CheckExact(value))
+      return CaptureCommand{AppendBytes{std::string(PyBytes_AS_STRING(value), static_cast<std::size_t>(PyBytes_GET_SIZE(value)))}};
+    if(*op == 2 && value == Py_None) return CaptureCommand{Finalize{}};
+    if(*op == 3 && value == Py_None) return CaptureCommand{Abandon{}};
+    if(*op == 4) {
+      auto streams = logical_py_detail::read<std::vector<StreamRange>>(c, value);
+      if(streams) return CaptureCommand{AppendStreams{std::move(*streams)}};
+    }
+    return {};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::execution::snapshots::files::CaptureReply> {
+  static PyObject* to(context_t& c, ::pal::native_v1::execution::snapshots::files::CaptureReply const& reply) {
+    std::optional<std::uint64_t> flow;
+    if(reply.flow_failure) flow = static_cast<std::uint64_t>(*reply.flow_failure);
+    auto failure = std::tuple{static_cast<std::uint64_t>(reply.failure.code), static_cast<std::uint64_t>(reply.failure.stage),
+                              static_cast<std::int64_t>(reply.failure.system_error), static_cast<std::int64_t>(reply.failure.cleanup_error)};
+    return logical_py_detail::pack(c, static_cast<std::uint64_t>(reply.code), reply.number.value, reply.active, reply.physical_published,
+                                   static_cast<std::uint64_t>(reply.extent), failure, static_cast<std::int64_t>(reply.backend_status),
+                                   static_cast<std::uint64_t>(reply.publication), flow, reply.reference);
+  }
+};
+namespace logical_py_detail {
+template <> struct Writer<snap::files::Failure> {
+  static PyObject* to(ContextT& c, snap::files::Failure const& failure) {
+    return pack(c, static_cast<std::uint64_t>(failure.code), static_cast<std::uint64_t>(failure.stage), static_cast<std::int64_t>(failure.system_error),
+                static_cast<std::int64_t>(failure.cleanup_error));
+  }
+};
+template <> struct Writer<snap::files::PreviewChunks> {
+  static PyObject* to(ContextT& c, snap::files::PreviewChunks const& value) { return pack(c, value.head, value.tail, value.omitted); }
+};
+template <> struct Writer<snap::files::OrphanFailure> {
+  static PyObject* to(ContextT& c, snap::files::OrphanFailure const& value) { return pack(c, value.name, value.failure); }
+};
+template <> struct Writer<snap::files::RemovalResult> {
+  static PyObject* to(ContextT& c, snap::files::RemovalResult const& value) {
+    return pack(c, value.ticket.ticket, value.ticket.id, value.attempted, value.failure);
+  }
+};
+}
+template <> struct py_backend::converter<::pal::native_v1::execution::snapshots::files::ReapReply> {
+  static PyObject* to(context_t& c, ::pal::native_v1::execution::snapshots::files::ReapReply const& reply) {
+    std::optional<std::uint64_t> flow;
+    if(reply.flow_failure) flow = static_cast<std::uint64_t>(*reply.flow_failure);
+    return logical_py_detail::pack(c, static_cast<std::uint64_t>(reply.code), static_cast<std::uint64_t>(reply.authority),
+                                   static_cast<std::uint64_t>(reply.extent), static_cast<std::int64_t>(reply.backend_status), flow, reply.removals);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::execution::snapshots::files::SweepReply> {
+  static PyObject* to(context_t& c, ::pal::native_v1::execution::snapshots::files::SweepReply const& reply) {
+    std::optional<std::uint64_t> flow;
+    if(reply.flow_failure) flow = static_cast<std::uint64_t>(*reply.flow_failure);
+    return logical_py_detail::pack(c, static_cast<std::uint64_t>(reply.code), static_cast<std::uint64_t>(reply.authority),
+                                   static_cast<std::uint64_t>(reply.extent), static_cast<std::int64_t>(reply.backend_status), flow, reply.evidence.failure,
+                                   reply.evidence.removed, reply.evidence.failures);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::execution::snapshots::files::PreviewReply> {
+  static PyObject* to(context_t& c, ::pal::native_v1::execution::snapshots::files::PreviewReply const& reply) {
+    std::optional<std::uint64_t> flow;
+    if(reply.flow_failure) flow = static_cast<std::uint64_t>(*reply.flow_failure);
+    return logical_py_detail::pack(c, static_cast<std::uint64_t>(reply.code), static_cast<std::uint64_t>(reply.authority),
+                                   static_cast<std::uint64_t>(reply.extent), static_cast<std::int64_t>(reply.backend_status), flow, reply.failure, reply.value,
+                                   reply.needs_reap);
   }
 };
 template <class T> struct py_backend::converter<::pal::native_v1::execution::snapshots::Receipt<T>> {

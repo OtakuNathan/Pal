@@ -4,14 +4,18 @@
 
 VARIABLES state, event
 
-States == {"Active", "Conservative", "Closed"}
-Events == {"Disable", "Close"}
+States == {"Active", "Sweeping", "SweepingConservative", "Conservative", "Closed"}
+Events == {"Disable", "BeginSweep", "EndSweep", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Active" /\ event = "NONE"
 
 Next ==
   \/ /\ state = "Active" /\ state' = "Conservative" /\ event' = "Disable"
+  \/ /\ state = "Active" /\ state' = "Sweeping" /\ event' = "BeginSweep"
+  \/ /\ state = "Sweeping" /\ state' = "Active" /\ event' = "EndSweep"
+  \/ /\ state = "Sweeping" /\ state' = "SweepingConservative" /\ event' = "Disable"
+  \/ /\ state = "SweepingConservative" /\ state' = "Conservative" /\ event' = "EndSweep"
   \/ /\ state = "Active" /\ state' = "Closed" /\ event' = "Close"
   \/ /\ state = "Conservative" /\ state' = "Closed" /\ event' = "Close"
 

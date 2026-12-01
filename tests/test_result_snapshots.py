@@ -264,7 +264,7 @@ def test_builtin_shell_streams_snapshot_and_reports_save_failure_honestly(tmp_pa
         counter = tmp_path / 'counter'
         def fail(*args, **kwargs):
             raise OSError('disk full')
-        runtime.result_snapshots.capture_chunks = fail
+        runtime.result_snapshots.capture_streams = fail
         failed = await ShellExecTool().ainvoke({'cmd': f"printf once >> '{counter}'; head -c 5000 /dev/zero"},
             runtime=runtime, budget=budget, turn_id='t', call_id='bad')
         assert failed.structured['error_code'] == 'output_snapshot_failed'
@@ -511,9 +511,9 @@ def test_component_snapshot_never_substitutes_for_full_budgeted_result(tmp_path,
         runtime.shutdown()
 
 
-def test_capture_collision_never_overwrites_or_removes_other_identity(tmp_path, snapshot_store, monkeypatch):
+def test_capture_collision_never_overwrites_or_removes_other_identity(tmp_path, monkeypatch):
     from uuid import UUID
-    store = snapshot_store(tmp_path)
+    store = ResultSnapshotStore(tmp_path)
     monkeypatch.setattr("pal.execution.result_snapshots.uuid4", lambda: UUID(int=17))
     ref = store.capture("existing bytes", call_id="old", lifetime="s")
     with pytest.raises(FileExistsError):

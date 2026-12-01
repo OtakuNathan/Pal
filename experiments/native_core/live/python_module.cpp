@@ -153,9 +153,13 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 || PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_REAP_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_SWEEP_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }

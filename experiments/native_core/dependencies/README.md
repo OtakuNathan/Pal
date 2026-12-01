@@ -22,7 +22,10 @@ business logic.
 The first Linux AArch64 HTTP continuation uses GCC 14.2, CPython 3.13,
 libuv 1.50, OpenSSL 3.5, libcurl 8.14.1 with OpenSSL and asynchronous DNS, and
 nlohmann/json 3.11.3. libcurl/nlohmann development packages were privately
-extracted, not system-installed. On a new machine supply equivalent
+extracted, not system-installed. All live native wheels, including those without HTTP or IR, require
+libuv and OpenSSL Crypto development headers/libraries for the snapshot
+owner's secure random identity, incremental digest, and file effects.
+On a new machine supply equivalent
 development dependencies, re-run the build and tests, and record the actual
 architecture, compiler and runtime library versions. Do not reuse AArch64
 binaries on x86_64. This is not a claim that the new platform has been tested.

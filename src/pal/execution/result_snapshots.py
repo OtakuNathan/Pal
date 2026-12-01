@@ -38,11 +38,16 @@ class SnapshotOwner:
     turn: str = ""
 
 
+SnapshotStream = tuple[str, str | os.PathLike[str], int, int]
+
+
 class ResultSnapshotStorePort(Protocol):
     root: Path
     def new_owner(self) -> SnapshotOwner: ...
     def capture(self, text: str, *, call_id: str, lifetime: str, coverage: str = "unknown") -> ResultSnapshotRef: ...
     def capture_chunks(self, chunks: Iterable[bytes], *, call_id: str, lifetime: str, coverage: str = "unknown") -> ResultSnapshotRef: ...
+    def capture_streams(self, streams: Iterable[SnapshotStream], *, call_id: str, lifetime: str) -> ResultSnapshotRef: ...
+    def preview(self, ref: ResultSnapshotRef, budget: int = 1000) -> str: ...
     def validate_reference(self, ref: ResultSnapshotRef) -> None: ...
     def manages_path(self, path: str | os.PathLike[str], *, include_parents: bool = False, follow_final_symlink: bool = True) -> bool: ...
     def lookup_path(self, path: str | os.PathLike[str]) -> ResultSnapshotRef | None: ...
@@ -119,6 +124,32 @@ class SnapshotFileEffects:
         # Never unlink a possibly owned file on an unknown outcome.
         self._publish_capture(ref, lifetime=lifetime, call_id=call_id)
         return ref
+
+    def capture_streams(self, streams: Iterable[SnapshotStream], *, call_id: str, lifetime: str) -> ResultSnapshotRef:
+        """Copy only the observed byte intervals, decoding bounded chunks as UTF-8."""
+        import codecs
+        def chunks():
+            for label, path, start, end in streams:
+                if end < start:
+                    raise OSError("output snapshot bounds moved backwards")
+                yield (label + ":\n").encode()
+                decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                with Path(path).open("rb") as source:
+                    source.seek(start)
+                    remaining = end - start
+                    while remaining:
+                        data = source.read(min(256 * 1024, remaining))
+                        if not data:
+                            raise OSError("output file is shorter than the captured snapshot")
+                        remaining -= len(data)
+                        yield decoder.decode(data).encode("utf-8")
+                    yield decoder.decode(b"", final=True).encode("utf-8")
+                yield b"\n"
+        return self.capture_chunks(chunks(), call_id=call_id, lifetime=lifetime,
+                                    coverage="captured stdout/stderr byte ranges")
+
+    def preview(self, ref: ResultSnapshotRef, budget: int = 1000) -> str:
+        return file_preview(ref, budget)
 
     def _publish_capture(self, ref: ResultSnapshotRef, *, lifetime: str, call_id: str) -> None:
         raise NotImplementedError("snapshot ownership backend must publish a capture")
@@ -408,28 +439,8 @@ def head_tail(text: str, budget: int) -> tuple[str, tuple[tuple[int, int], ...]]
     layout = PYTHON_OUTPUT_RULES.head_tail(len(text), max(0, budget))
     return render_preview(text, layout), tuple((item.begin, item.end) for item in layout.segments)
 
-def capture_stream_files(store, streams, *, call_id, lifetime):
-    """Copy only the observed byte intervals, decoding bounded chunks as UTF-8."""
-    import codecs
-    def chunks():
-        for label, path, start, end in streams:
-            if end < start:
-                raise OSError("output snapshot bounds moved backwards")
-            yield (label + ":\n").encode()
-            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-            with Path(path).open("rb") as source:
-                source.seek(start)
-                remaining = end - start
-                while remaining:
-                    data = source.read(min(256 * 1024, remaining))
-                    if not data:
-                        raise OSError("output file is shorter than the captured snapshot")
-                    remaining -= len(data)
-                    yield decoder.decode(data).encode("utf-8")
-                yield decoder.decode(b"", final=True).encode("utf-8")
-            yield b"\n"
-    return store.capture_chunks(chunks(), call_id=call_id, lifetime=lifetime,
-                                coverage="captured stdout/stderr byte ranges")
+def capture_stream_files(store: ResultSnapshotStorePort, streams: Iterable[SnapshotStream], *, call_id: str, lifetime: str) -> ResultSnapshotRef:
+    return store.capture_streams(streams, call_id=call_id, lifetime=lifetime)
 
 
 def file_preview(ref, budget=1000):

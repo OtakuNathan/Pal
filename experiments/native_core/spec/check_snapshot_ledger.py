@@ -55,6 +55,9 @@ def main() -> int:
         name = "SnapshotOwnershipSafety"
         module = SPEC / f"{name}.tla"
         check(module, name, support=support)
+        sweep = SPEC / "SnapshotSweepSafety.tla"
+        check(sweep, sweep.stem, support=(SPEC / "SnapshotLedgerPhase.tla",))
+
         mutants = (
             ("claim_owned", 'ledgerState="Active" /\\ owners={} /\\ ~pending', 'ledgerState="Active" /\\ ~pending', "NoOwnerDuringRetirement"),
             ("acquire_retiring", 'state="Live" /\\ ledgerState# "Closed"', 'state#"Retired" /\\ ledgerState# "Closed"', "NoOwnerDuringRetirement"),
@@ -73,6 +76,24 @@ def main() -> int:
             target.write_text(original.replace(before, after, 1))
             (location / f"{name}.cfg").write_text((SPEC / f"{name}.cfg").read_text())
             check(target, mutant, support=support, invariant=invariant)
+        sweep_mutants = (
+            ("sweep_active_capture", 'state="Active" /\\ ~capture /\\ ~retiring', 'state="Active" /\\ ~retiring', "NoConcurrentEffect"),
+            ("sweep_mutate", '  /\\ ~Sweeping /\\ state#"Closed"\n  /\\ version', '  /\\ state#"Closed"\n  /\\ version', "FrozenInventory"),
+            ("sweep_new_capture", '~Sweeping /\\ state#"Closed" /\\ ~capture', 'state#"Closed" /\\ ~capture', "NoConcurrentEffect"),
+            ("sweep_preview_pin", 'state="Active" /\\ ~capture /\\ ~retiring /\\ ~preview', 'state="Active" /\\ ~capture /\\ ~retiring', "NoConcurrentEffect"),
+            ("retire_preview_pin", 'state="Active" /\\ ~retiring /\\ ~preview', 'state="Active" /\\ ~retiring', "NoRetireWhilePreview"),
+            ("sweep_wrong_ticket", 'IF submitted=ticket THEN', 'IF TRUE THEN', "ExactJoin"),
+        )
+        source = sweep.read_text()
+        for mutant, before, after, invariant in sweep_mutants:
+            location = work / mutant
+            location.mkdir()
+            if before not in source:
+                raise AssertionError(f"mutant {mutant} did not match the model")
+            target = location / sweep.name
+            target.write_text(source.replace(before, after, 1))
+            (location / "SnapshotSweepSafety.cfg").write_text((SPEC / "SnapshotSweepSafety.cfg").read_text())
+            check(target, mutant, support=(SPEC / "SnapshotLedgerPhase.tla",), invariant=invariant)
     return 0
 
 

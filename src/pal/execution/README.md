@@ -111,9 +111,11 @@ Notes:
 - `PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT=1` also selects native snapshot
   ownership on that lane. Typed file identities and owner categories,
   pending delivery, atomic successor transfer, restore pins and exact
-  retirement tickets are authoritative in C++; Python keeps only history
-  listener registration and physical file effects. Ordinary retention cannot
-  recreate a retired identity. The portable checkpoint format and sidecar
+  retirement tickets are authoritative in C++. FF/libuv jobs own native
+  capture, bounded stream-file copy, OpenSSL SHA-256, preview read pins,
+  exact retirement and exclusive restore orphan sweep. Python keeps
+  legacy path prevalidation, history listener registration and presentation.
+  Ordinary retention cannot recreate a retired identity. The portable checkpoint format and sidecar
   boundary are unchanged.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation

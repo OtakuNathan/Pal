@@ -434,28 +434,68 @@ unlink does not erase the reference. A closed ledger has no outstanding
 retirement tickets. Durable recovery is a distinct fenced import boundary,
 not a way for ordinary retention to recreate a retired file.
 
-The Python bridge still does the physical file effects (bounded chunks,
-SHA-256, fsync, publication, unlink and startup orphan scan). It cannot
-unilaterally authorize a managed unlink. File publication uses exclusive
-temporary creation and no-replace final linkage; cleanup touches only entries
-created by that capture. A receipt of uncertain publication never permits
-deleting a potentially retained copy. The checkpoint representation remains
-`{"refs": [...]}` and the sidecar store/RPC remains unchanged. Native physical
-I/O and the encrypted mmap journal remain subsequent migration work.
+Native capture now also owns the actual file effects. A generated capture
+slot holds one persistent FF admission credit and its unique writer. Opening,
+each append (or bounded shell stream-range batch), finalize and abort move the
+writer into a pooled FF file awaitable. libuv executes the physical work on
+its worker pool and resumes on the owner loop. The exact capture/work tickets
+join before the slot can become Ready again or release its lifetime credit.
+The result is transferred by value through the native caller's receipt into
+the owner command; the suspended continuation owns neither a raw ledger alias
+nor a Lease to mutable owner state. The only shared lifetime is the command
+receipt, which both semaphore parties must retain through release.
 
-Generated `SnapshotRefPhase` and `SnapshotLedgerPhase` correspond to the
-production Jacquard relations. `SnapshotOwnershipSafety` checks bounded owner
-retention, atomic transfer, no acquisition during retirement, conservative
-disable, exact ticket settlement and joined close. The checker verifies
-generated conformance and real TLC runs, including six deliberate guard
-mutants. These models abstract filesystem effects, arbitrary payloads,
-and the exclusive restore boundary; they do not prove disk behavior.
+The writer keeps the FD, OpenSSL-generated UUID4 identity and incremental
+SHA-256 context exclusively. It streams bounded chunks, syncs the immutable
+file, publishes a no-replace hard link, removes its pending name and syncs
+the directory. Explicit abort or failed effects clean only names that writer
+created. A complete physical publish is not a retained snapshot until the
+native ledger accepts it; uncertain publication preserves an orphan rather
+than deleting a possibly owned identity. Native shell stream copy consumes
+typed byte intervals directly in one FF job; the pure UTF-8 replacement
+transform transfers valid input allocations and reproduces Python's
+incremental replacement across chunk seams.
+
+Native retirement claims are not exported to Python: FF jobs own the exact
+tickets and settle every known physical outcome. Failed unlink returns the
+reference to Live and exposes file/system error evidence. A bounded preview
+first installs an internal nonrecycled read pin, then reads only the requested
+byte intervals; no collection or ledger retirement can revoke it until the
+actual read joins. Startup orphan sweep freezes the ledger's reference
+inventory in a generated Sweeping phase. It refuses admission while captures,
+preview pins or retirement claims are in flight, and blocks competing
+native mutations until exact sweep settlement. Disable during a sweep is
+sticky after its join. Only managed orphan basenames are removed; arbitrary
+files and retained names are preserved. The runtime restore coordinator
+also fences history publication externally.
+
+The Python facade still converts typed authored refs, prevalidates legacy
+history paths, registers Python history callbacks, and renders preview
+seams. It has no managed file writer, digest context, stream-file reads,
+preview reads, unlink tickets or orphan-directory scan on the selected
+path. The checkpoint representation remains `{"refs": [...]}`, and the
+sidecar store/RPC remains unchanged. Encrypted mmap journal persistence is a
+separate migration gate. All live native builds now require OpenSSL Crypto.
+
+Generated `SnapshotRefPhase`, `SnapshotLedgerPhase` and
+`SnapshotCapturePhase` correspond to the production Jacquard relations.
+`SnapshotOwnershipSafety`, `SnapshotCaptureSafety` and
+`SnapshotSweepSafety` verify bounded retention, atomic owner transfer,
+exact join and exclusive writer ownership, lifetime credits, preview
+retirement exclusion, frozen sweep inventory and joined close. The checkers
+verify generated conformance and actual TLC runs, including sixteen
+deliberately broken guard/ownership variants. The models abstract file
+effects, arbitrary payloads and the external restore boundary; they do not
+prove disk behavior or arbitrary C++ callers.
 
 ```sh
 python experiments/native_core/spec/check_snapshot_ledger.py \
   --jacquard <pinned-jacquard-checkout> --jar <approved-tla2tools.jar> \
   --output <private-verification-directory>
-ctest --test-dir <ff-libuv-native-build> -R '^native_snapshot_ledger_test$'
+python experiments/native_core/spec/check_snapshot_capture.py \
+  --jacquard <pinned-jacquard-checkout> --jar <approved-tla2tools.jar> \
+  --output <private-verification-directory>
+ctest --test-dir <ff-libuv-native-build> -R '^native_snapshot_'
 PAL_TEST_NATIVE_SNAPSHOT=1 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
   -p tests.native_execution_gate_plugin tests/test_result_snapshots.py tests/test_native_result_snapshots.py
 ```
@@ -517,3 +557,15 @@ resolution and the Portal crossing, the median was 20.87 vs 25.79 us
 (Python vs native, 500 retained files), and 64.09 vs 26.41 us (5000 files).
 This demonstrates the lookup scaling and the small-inventory bridge cost,
 not a whole-runtime speed or memory claim.
+
+The selected FF file path was exercised through the installed wheel and
+minimal no-HTTP/no-IR extension, including actual shell stream ranges, 220
+additional randomized byte intervals, malformed UTF-8 and split-codepoint
+preview parity. A local physical capture microbenchmark (warm input,
+seven measured alternated samples, includes publication/fsync) gave
+14.86 vs 17.95 ms for 16 MiB ASCII and 46.54 vs 30.10 ms for 4 MiB random
+bytes with replacement decoding (Python vs native). Thirty short captures
+had medians of 0.051 vs 0.086 ms. Native publication additionally syncs
+the containing directory and the streamed owner handoff has FF/Portal
+costs. Do not infer every I/O operation is faster or claim whole-process
+memory savings from these results.

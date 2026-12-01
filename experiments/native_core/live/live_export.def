@@ -311,6 +311,21 @@ BEGIN_CLASS(pal_live, ExecutionGate)
     BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_retire)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::Status, ::pal::native_v1::execution::snapshots::LedgerNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_capture_begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::files::CaptureReply, ::pal::native_v1::execution::snapshots::LedgerNumber, ::pal::native_v1::execution::snapshots::files::CaptureRequest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_capture_apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::files::CaptureReply, ::pal::native_v1::execution::snapshots::files::CaptureNumber, ::pal::native_v1::execution::snapshots::files::CaptureCommand)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_reap)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::files::ReapReply, ::pal::native_v1::execution::snapshots::LedgerNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_sweep)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::files::SweepReply, ::pal::native_v1::execution::snapshots::LedgerNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_preview)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::files::PreviewReply, ::pal::native_v1::execution::snapshots::LedgerNumber, ::pal::native_v1::execution::snapshots::files::PreviewRequest)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_apply)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::Response, ::pal::native_v1::execution::snapshots::LedgerNumber, ::pal::native_v1::execution::snapshots::Command)
     END_MEMBER_CALLABLE_GROUP

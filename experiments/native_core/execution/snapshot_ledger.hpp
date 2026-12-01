@@ -48,11 +48,16 @@ struct Ref {
   std::uint64_t size;
   std::string origin, coverage;
 };
-enum class OwnerKind { history = 1, request, named, loan, restore };
+enum class OwnerKind { history = 1, request, named, loan, restore, preview };
 struct OwnerKey {
   OwnerKind kind;
   std::string scope, turn;
   auto operator<=>(OwnerKey const&) const = default;
+};
+struct PreviewAccess {
+  std::string root;
+  Ref ref;
+  OwnerKey loan;
 };
 struct PendingKey {
   std::string lifetime, call;
@@ -83,6 +88,15 @@ struct Settlement {
   bool removed;
 };
 using Ids = std::set<std::string, std::less<>>;
+struct SweepNumber {
+  std::uint64_t value = 0;
+  auto operator<=>(SweepNumber const&) const = default;
+};
+struct SweepPlan {
+  SweepNumber number;
+  std::string root;
+  Ids retained;
+};
 using Owners = std::map<OwnerKey, Ids>;
 using Pending = std::map<PendingKey, Ids>;
 struct Node {
@@ -98,7 +112,8 @@ class Ledger {
   Nodes nodes_;
   Owners owners_;
   Pending pending_;
-  std::uint64_t next_order_ = 1, next_claim_ = 1, next_loan_ = 1;
+  std::uint64_t next_order_ = 1, next_claim_ = 1, next_loan_ = 1, next_sweep_ = 1;
+  SweepNumber sweep_{};
   struct PreparedRefs {
     Nodes new_nodes;
     std::map<std::string, Ref, std::less<>> updates;
@@ -159,6 +174,7 @@ class Ledger {
     case OwnerKind::named:
     case OwnerKind::loan:
     case OwnerKind::restore:
+    case OwnerKind::preview:
       return !owner.scope.empty() && owner.turn.empty();
     }
     return false;
@@ -166,10 +182,18 @@ class Ledger {
 
 public:
   explicit Ledger(std::string root, std::string identity) : root_(std::move(root)), identity_(std::move(identity)) {}
-  [[nodiscard]] bool conservative() const noexcept { return lifecycle_.state() == LedgerMachine::State::Conservative; }
+  [[nodiscard]] std::string location() const { return root_; }
+  [[nodiscard]] bool conservative() const noexcept {
+    return lifecycle_.state() == LedgerMachine::State::Conservative || lifecycle_.state() == LedgerMachine::State::SweepingConservative;
+  }
+  [[nodiscard]] bool sweeping() const noexcept {
+    return lifecycle_.state() == LedgerMachine::State::Sweeping || lifecycle_.state() == LedgerMachine::State::SweepingConservative;
+  }
   [[nodiscard]] bool closed() const noexcept { return lifecycle_.state() == LedgerMachine::State::Closed; }
   [[nodiscard]] bool can_close() const noexcept {
-    return std::none_of(nodes_.begin(), nodes_.end(), [](auto const& entry) { return entry.second.lifecycle.state() == RefMachine::State::Retiring; });
+    return !sweeping() &&
+           std::none_of(nodes_.begin(), nodes_.end(), [](auto const& entry) { return entry.second.lifecycle.state() == RefMachine::State::Retiring; }) &&
+           std::none_of(owners_.begin(), owners_.end(), [](auto const& entry) { return entry.first.kind == OwnerKind::preview; });
   }
   [[nodiscard]] Code close() noexcept {
     if(closed()) return Code::ok;
@@ -183,6 +207,45 @@ public:
   [[nodiscard]] Status disable() noexcept {
     if(conservative()) return {Code::ok, true};
     return {lifecycle_.dispatch<LedgerMachine::Event::Disable>() ? Code::ok : Code::closed, true};
+  }
+  [[nodiscard]] Receipt<std::optional<SweepPlan>> begin_sweep() {
+    if(!can_close()) return {Code::busy};
+    if(conservative()) return {Code::ok, {}};
+    if(closed()) return {Code::closed};
+    if(!next_sweep_) return {Code::overflow};
+    SweepPlan plan{SweepNumber{next_sweep_}, root_, {}};
+    for(auto const& [id, _] : nodes_) plan.retained.insert(id);
+    if(!lifecycle_.dispatch<LedgerMachine::Event::BeginSweep>()) return {Code::stale};
+    sweep_ = SweepNumber{next_sweep_++};
+    return {Code::ok, std::move(plan)};
+  }
+  [[nodiscard]] Status finish_sweep(SweepNumber number) noexcept {
+    if(!sweeping() || !number.value || sweep_ != number) return {Code::stale};
+    if(!lifecycle_.dispatch<LedgerMachine::Event::EndSweep>()) return {Code::stale};
+    sweep_ = {};
+    return {Code::ok, true};
+  }
+  [[nodiscard]] Receipt<PreviewAccess> preview_pin(Ref requested) {
+    if(sweeping()) return {Code::busy};
+    auto found = nodes_.find(requested.id);
+    if(found == nodes_.end()) return {Code::stale};
+    if(found->second.lifecycle.state() != RefMachine::State::Live) return {Code::retiring};
+    if(!same_content(found->second.ref, requested)) return {Code::conflict};
+    if(!next_loan_) return {Code::overflow};
+    OwnerKey loan{OwnerKind::preview, identity_ + ":" + std::to_string(next_loan_++), {}};
+    PreviewAccess access{root_, found->second.ref, loan};
+    owners_.emplace(std::move(loan), Ids{requested.id});
+    return {Code::ok, std::move(access)};
+  }
+  [[nodiscard]] Status preview_release(OwnerKey loan) noexcept {
+    if(loan.kind != OwnerKind::preview) return {Code::invalid};
+    auto found = owners_.find(loan);
+    if(found == owners_.end() || found->second.size() != 1) return {Code::stale};
+    auto released = owners_.extract(found);
+    auto const& id = *released.mapped().begin();
+    bool owned = std::any_of(owners_.begin(), owners_.end(), [&](auto const& owner) { return owner.second.contains(id); }) ||
+                 std::any_of(pending_.begin(), pending_.end(), [&](auto const& pending) { return pending.second.contains(id); });
+    return {Code::ok, !owned && !conservative()};
   }
   [[nodiscard]] Status own(OwnerUpdate update, bool recovered = false) {
     Transfer batch;
@@ -515,6 +578,39 @@ public:
     ledgers_.emplace(number, std::make_unique<OwnerCell<Ledger>>(std::move(root), std::to_string(number.value)));
     return {Code::ok, number};
   }
+  [[nodiscard]] Receipt<std::string> location(LedgerNumber id) const {
+    auto found = ledgers_.find(id);
+    if(found == ledgers_.end()) return {Code::closed};
+    return {Code::ok, found->second->read([](Ledger const& ledger) { return ledger.location(); })};
+  }
+  [[nodiscard]] Receipt<std::string> capture_location(LedgerNumber id) const {
+    auto found = ledgers_.find(id);
+    if(found == ledgers_.end()) return {Code::closed};
+    return found->second->read([](Ledger const& ledger) -> Receipt<std::string> {
+      if(ledger.sweeping()) return {Code::busy};
+      return {Code::ok, ledger.location()};
+    });
+  }
+  [[nodiscard]] Receipt<std::optional<SweepPlan>> begin_sweep(LedgerNumber id) {
+    auto found = ledgers_.find(id);
+    if(found == ledgers_.end()) return {Code::closed};
+    return found->second->write([](Ledger& ledger) { return ledger.begin_sweep(); });
+  }
+  [[nodiscard]] Status finish_sweep(LedgerNumber id, SweepNumber number) {
+    auto found = ledgers_.find(id);
+    if(found == ledgers_.end()) return {Code::closed};
+    return found->second->write([number](Ledger& ledger) { return ledger.finish_sweep(number); });
+  }
+  [[nodiscard]] Receipt<PreviewAccess> preview_pin(LedgerNumber id, Ref ref) {
+    auto found = ledgers_.find(id);
+    if(found == ledgers_.end()) return {Code::closed};
+    return found->second->write([ref = std::move(ref)](Ledger& ledger) mutable { return ledger.preview_pin(std::move(ref)); });
+  }
+  [[nodiscard]] Status preview_release(LedgerNumber id, OwnerKey loan) {
+    auto found = ledgers_.find(id);
+    if(found == ledgers_.end()) return {Code::closed};
+    return found->second->write([loan = std::move(loan)](Ledger& ledger) mutable { return ledger.preview_release(std::move(loan)); });
+  }
   [[nodiscard]] Response apply(LedgerNumber id, Command command) {
     auto found = ledgers_.find(id);
     if(found == ledgers_.end()) return {Code::closed, {}};
@@ -523,7 +619,11 @@ public:
           using T = std::remove_cvref_t<decltype(value)>;
           if constexpr(std::is_same_v<T, Lookup> || std::is_same_v<T, References> || std::is_same_v<T, IsConservative>)
             return found->second->read([value = std::move(value)](Ledger const& ledger) mutable { return execute_read(ledger, std::move(value)); });
-          else return found->second->write([value = std::move(value)](Ledger& ledger) mutable { return execute_write(ledger, std::move(value)); });
+          else
+            return found->second->write([value = std::move(value)](Ledger& ledger) mutable -> Response {
+              if(ledger.sweeping() && !std::is_same_v<T, Disable>) return {Code::busy};
+              return execute_write(ledger, std::move(value));
+            });
         },
         std::move(command));
   }

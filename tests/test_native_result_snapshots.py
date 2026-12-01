@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-import errno
 from pathlib import Path
 from random import Random
 
@@ -75,36 +74,38 @@ def test_differential_native_snapshot_lifetime(stores):
         pairs = {key: value for key, value in pairs.items() if key in remaining}
 
 
-def test_failed_unlink_retries_and_stale_ticket_cannot_remove_new_claim(stores, monkeypatch):
+def test_failed_unlink_retry_does_not_remove_other_file(stores, tmp_path):
     _, store = stores
     ref = store.capture("copy", call_id="c", lifetime="s")
-    unlink = Path.unlink
-    def fail(path, *args, **kwargs):
-        if str(path) == ref.path:
-            raise OSError(errno.EACCES, "denied")
-        return unlink(path, *args, **kwargs)
-    monkeypatch.setattr(Path, "unlink", fail)
+    path = Path(ref.path)
+    outside = tmp_path / "outside"
+    outside.write_text("unrelated")
+    path.unlink()
+    path.symlink_to(outside)
     store.finish_delivery(lifetime="s", call_id="c")
-    assert store.lookup_path(ref.path) == ref
-    assert Path(ref.path).is_file()
-    monkeypatch.setattr(Path, "unlink", unlink)
-    claims = store._call(SnapshotOp.CLAIM_REAP, variant=5)
-    (ticket, _), = claims
-    with pytest.raises(NativeSnapshotError) as exc:
-        store.own("reader", (ref,))
-    assert exc.value.code == SnapshotCode.RETIRING
-    store._write(SnapshotOp.SETTLE, (ticket, ref.snapshot_id, False))
-    (next_ticket, _), = store._call(SnapshotOp.CLAIM_REAP, variant=5)
-    assert next_ticket != ticket
-    with pytest.raises(NativeSnapshotError) as exc:
-        store._write(SnapshotOp.SETTLE, (ticket, ref.snapshot_id, True))
-    assert exc.value.code == SnapshotCode.STALE
-    store._write(SnapshotOp.SETTLE, (next_ticket, ref.snapshot_id, False))
+    # The native effect explicitly refuses a substituted symlink. Its
+    # retirement ticket settles Retry, and the unrelated target is intact.
+    assert store.references() == (ref,)
+    assert path.is_symlink() and outside.read_text() == "unrelated"
+    path.unlink()
+    path.write_text("copy")
     store.reap()
-    assert not Path(ref.path).exists()
+    assert not path.exists()
     with pytest.raises(NativeSnapshotError) as exc:
         store.own("reader", (ref,))
     assert exc.value.code == SnapshotCode.STALE
+
+
+def test_native_reap_never_calls_python_unlink(stores, monkeypatch):
+    _, store = stores
+    ref = store.capture("copy", call_id="c", lifetime="s")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native reaper used Python unlink")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", forbidden)
+        store.finish_delivery(lifetime="s", call_id="c")
+    assert not Path(ref.path).exists()
+    assert not store.references()
 
 
 def test_parallel_readers_and_owners_share_no_python_authority(stores):
@@ -136,3 +137,139 @@ def test_ref_identity_conflict_is_atomic_and_history_transfer_conservative(store
     assert store._call(SnapshotOp.IS_CONSERVATIVE)
     store.finish_delivery(lifetime="s", call_id="c")
     assert Path(ref.path).exists()
+
+
+def test_native_capture_is_streamed_without_python_file_writer(stores, monkeypatch):
+    _, store = stores
+    import hashlib
+    expected = hashlib.sha256(b"first\0\xfflast").hexdigest()
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native capture used Python file/digest effects")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", forbidden)
+        patch.setattr(hashlib, "sha256", forbidden)
+        ref = store.capture_chunks((b"first", b"\0\xff", b"last"), call_id="bytes", lifetime="s")
+    assert ref.digest == expected
+    assert ref.size_bytes == len(b"first\0\xfflast")
+    assert Path(ref.path).read_bytes() == b"first\0\xfflast"
+    assert (Path(ref.path).stat().st_mode & 0o777) == 0o400
+    assert store.references() == (ref,)
+
+
+def test_native_capture_generator_failure_aborts_owned_pending_file(stores):
+    _, store = stores
+    def chunks():
+        yield b"first"
+        raise OSError("input source stopped")
+    with pytest.raises(OSError, match="input source stopped"):
+        store.capture_chunks(chunks(), call_id="failed", lifetime="s")
+    assert not store.references()
+    assert not tuple(store.root.glob("*.pending"))
+    assert not tuple(store.root.glob("*.txt"))
+    # The terminal abort released the persistent FF capture admission.
+    assert Path(store.capture("next", call_id="next", lifetime="s").path).read_text() == "next"
+
+
+def test_native_capture_separate_ledger_retirement_and_full_credits(stores):
+    from pal.execution.native_result_snapshots import CaptureCode, CaptureOp, CaptureReceipt
+    _, store = stores
+    captures = []
+    try:
+        for index in range(8):
+            reply = CaptureReceipt.from_value(store._binding.result_snapshot_capture_begin(
+                store._number, (("s", str(index)), "full")))
+            assert reply.code is CaptureCode.OK and reply.active
+            captures.append(reply.number)
+        overflow = CaptureReceipt.from_value(store._binding.result_snapshot_capture_begin(
+            store._number, (("s", "overflow"), "full")))
+        assert overflow.code is CaptureCode.FULL
+        code, _ = store._binding.result_snapshot_retire(store._number)
+        assert code == SnapshotCode.BUSY
+        assert not store.references()
+    finally:
+        for number in captures:
+            closed = store._capture_apply(number, CaptureOp.ABANDON)
+            assert closed.code is CaptureCode.OK and not closed.active
+    assert not tuple(store.root.glob("*.pending"))
+
+
+def test_native_restore_sweeps_orphan_names_under_exclusive_ledger_fence(stores, monkeypatch):
+    _, store = stores
+    keep = store.capture("keep", call_id="c", lifetime="s")
+    store.own("durable", (keep,))
+    store.restore_refs(store.snapshot_state())
+    orphan = store.root / ("a"*32 + ".txt")
+    abandoned = store.root / ("b"*32 + ".pending")
+    note = store.root / "notes.txt"
+    orphan.write_text("orphan")
+    abandoned.write_text("abandoned")
+    note.write_text("keep unrelated")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native sweep used Python filesystem effect")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", forbidden)
+        patch.setattr(Path, "unlink", forbidden)
+        store.finish_restore()
+    assert not orphan.exists() and not abandoned.exists()
+    assert note.read_text() == "keep unrelated"
+    assert Path(keep.path).read_text() == "keep"
+
+
+def test_native_stream_ranges_match_python_utf8_replacement_across_chunks(stores, tmp_path, monkeypatch):
+    portable, native = stores
+    rng = Random(1937)
+    source = tmp_path / "stream"
+    data = b"a" * (256 * 1024 - 2) + "😀".encode() + rng.randbytes(256 * 1024 + 19) + b"\xe1\x80"
+    source.write_bytes(data)
+    streams = [("stdout", source, 0, len(data))]
+    for index in range(220):
+        start = rng.randrange(len(data))
+        streams.append((str(index), source, start, min(len(data), start + rng.randrange(128))))
+    expected = portable.capture_streams(streams, call_id="stream", lifetime="s")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native stream capture used Python file reads")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", forbidden)
+        actual = native.capture_streams(streams, call_id="stream", lifetime="s")
+    assert actual.digest == expected.digest
+    assert actual.size_bytes == expected.size_bytes
+    assert Path(actual.path).read_bytes() == Path(expected.path).read_bytes()
+    assert actual.coverage == expected.coverage
+
+
+def test_native_preview_matches_byte_split_unicode_and_holds_read_permission(stores, monkeypatch):
+    portable, native = stores
+    data = "中文😀".encode() + b"\xe1\x80x\xff" + "世界".encode()
+    expected = portable.capture_chunks((data,), call_id="p", lifetime="s")
+    actual = native.capture_chunks((data,), call_id="p", lifetime="s")
+    for budget in range(-1, len(data)+3):
+        reference = portable.preview(expected, budget)
+        def forbidden(*args, **kwargs):
+            raise AssertionError("native preview used Python file reads")
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", forbidden)
+            assert native.preview(actual, budget) == reference
+    # A retired file identity cannot gain a preview loan even if its old
+    # path is supplied as a value.
+    native.finish_delivery(lifetime="s", call_id="p")
+    with pytest.raises(OSError, match="authority=stale"):
+        native.preview(actual, 10)
+
+
+def test_parallel_native_capture_preview_and_retirement_are_joined(stores):
+    _, store = stores
+
+    def worker(index):
+        for iteration in range(12):
+            label = f"{index}-{iteration}"
+            text = (label + " 中文 😀\n") * 1024
+            ref = store.capture(text, call_id=label, lifetime="parallel")
+            assert store.preview(ref, 64).startswith(label)
+            assert Path(ref.path).read_text() == text
+            store.finish_delivery(lifetime="parallel", call_id=label)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(worker, range(4)))
+    assert not store.references()
+    assert not tuple(store.root.glob("*.txt"))
+    assert not tuple(store.root.glob("*.pending"))

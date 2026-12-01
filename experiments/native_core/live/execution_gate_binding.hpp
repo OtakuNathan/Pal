@@ -131,6 +131,26 @@ public:
     GateWithoutGil unlock;
     return lane_.snapshot_retire(id);
   }
+  snapshots::files::CaptureReply result_snapshot_capture_begin(snapshots::LedgerNumber id, snapshots::files::CaptureRequest request) noexcept {
+    GateWithoutGil unlock;
+    return lane_.snapshot_capture_begin(id, std::move(request));
+  }
+  snapshots::files::CaptureReply result_snapshot_capture_apply(snapshots::files::CaptureNumber id, snapshots::files::CaptureCommand request) noexcept {
+    GateWithoutGil unlock;
+    return lane_.snapshot_capture_apply(id, std::move(request));
+  }
+  snapshots::files::ReapReply result_snapshot_reap(snapshots::LedgerNumber id) noexcept {
+    GateWithoutGil unlock;
+    return lane_.snapshot_reap(id);
+  }
+  snapshots::files::SweepReply result_snapshot_sweep(snapshots::LedgerNumber id) noexcept {
+    GateWithoutGil unlock;
+    return lane_.snapshot_sweep(id);
+  }
+  snapshots::files::PreviewReply result_snapshot_preview(snapshots::LedgerNumber id, snapshots::files::PreviewRequest request) noexcept {
+    GateWithoutGil unlock;
+    return lane_.snapshot_preview(id, std::move(request));
+  }
   snapshots::Response result_snapshot_apply(snapshots::LedgerNumber id, snapshots::Command request) noexcept {
     GateWithoutGil unlock;
     return lane_.snapshot_apply(id, std::move(request));

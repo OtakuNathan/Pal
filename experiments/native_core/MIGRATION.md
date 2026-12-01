@@ -78,8 +78,8 @@ also own the character budget plan, exact visible file-span geometry
 and metadata inclusion. The immutable discovery catalog owns full compiled
 search/read/provider projections and normalized visibility filtering. These
 value transforms add no state machines.
-Python callback execution, authored validation, raw payloads and
-physical snapshot ownership/delivery remain migration gates. Keep the existing rollout/rollback path intact while
+Python callback execution, authored validation, raw payload ownership and
+production history-to-shape projection remain migration gates. Keep the existing rollout/rollback path intact while
 retiring it.
 
 ## Cutover sequence and evidence
@@ -242,7 +242,7 @@ The integration order and gates are:
    kind, retry and output-validation branch decisions; repeated facts reuse
    cached native receipts. Native output geometry and metadata
    selection now project exactly the visible character spans; the
-   physical snapshot store still owns capture and retention. The optional
+   snapshot store owns capture and retention (selected native below). The optional
    native discovery catalog now holds compiled full search, read-contract,
    provider schema and domain projections with exact generation identity.
    Native visibility selection returns alias identities. Native lexical,
@@ -255,9 +255,12 @@ The integration order and gates are:
    Native result snapshot authority now owns immutable file identities,
    successor transfer, request/durable/restore retention, pending delivery,
    and exact retirement claims on that same FF owner. Read and write
-   paths use scoped Lease access with no Python ownership map.
+   paths use scoped Lease access with no Python ownership map. The
+   physical snapshot port now also owns bounded capture, native UTF-8
+   stream intervals, SHA-256/fsync, preview read pins, exact-ticket
+   retirement and fenced orphan sweep through FF/libuv and OpenSSL.
    Remaining: callback payload ownership, actual native invocation,
-   physical snapshot I/O and encrypted persistence.
+   production native history/shape handoff and encrypted mmap persistence.
    Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing

@@ -326,7 +326,7 @@ class ShellExecTool:
         snapshots = getattr(runtime, "result_snapshots", None)
         limit = runtime._resolve_char_limit(budget) if snapshots is not None and budget is not None else None
         if limit is not None:
-            from pal.execution.result_snapshots import capture_stream_files, file_preview, render_snapshot_hint
+            from pal.execution.result_snapshots import capture_stream_files, render_snapshot_hint
             call_id = str(kwargs.get("call_id") or "shell")
             lifetime = runtime.logical_context_for_turn(turn_id or call_id).execution_lifetime_id
             def capture_output(stdout, stderr):
@@ -336,7 +336,7 @@ class ShellExecTool:
                     return None
                 ref = capture_stream_files(snapshots, streams, call_id=call_id, lifetime=lifetime)
                 try:
-                    return ref, file_preview(ref, budget.preview_chars or 1000) + "\n" + render_snapshot_hint(ref)
+                    return ref, snapshots.preview(ref, budget.preview_chars or 1000) + "\n" + render_snapshot_hint(ref)
                 except BaseException:
                     snapshots.finish_references((ref,))
                     raise

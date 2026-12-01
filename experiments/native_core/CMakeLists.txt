@@ -129,6 +129,7 @@ if(PAL_NATIVE_BUILD_APP)
 endif()
 
 if(PAL_NATIVE_BUILD_LIVE)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
         live/python_module.cpp live/live_session.cpp kernel/resident.cpp)
@@ -137,7 +138,7 @@ if(PAL_NATIVE_BUILD_LIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution)
-    target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+    target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto)
 endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
@@ -192,11 +193,12 @@ if(PAL_NATIVE_BUILD_TESTS)
     if(PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
         pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
         find_library(PAL_NATIVE_LIBUV_LIBRARY uv REQUIRED)
+        find_package(OpenSSL REQUIRED COMPONENTS Crypto)
         add_executable(native_execution_gate_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_gate_driver.cpp)
         target_include_directories(native_execution_gate_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
             ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-        target_link_libraries(native_execution_gate_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+        target_link_libraries(native_execution_gate_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(native_execution_gate_driver PRIVATE -fno-exceptions)
             target_compile_definitions(native_execution_gate_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
@@ -222,6 +224,20 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_definitions(native_snapshot_ledger_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_snapshot_ledger_test COMMAND native_snapshot_ledger_driver)
+
+        foreach(snapshot_target IN ITEMS native_snapshot_file_io_driver native_snapshot_capture_driver)
+            string(REPLACE "native_" "" snapshot_source "${snapshot_target}")
+            add_executable(${snapshot_target}
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/${snapshot_source}.cpp)
+            target_include_directories(${snapshot_target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
+                ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_link_libraries(${snapshot_target} PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+                target_compile_options(${snapshot_target} PRIVATE -fno-exceptions)
+                target_compile_definitions(${snapshot_target} PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+            endif()
+            add_test(NAME ${snapshot_target}_test COMMAND ${snapshot_target})
+        endforeach()
     endif()
     if(PAL_NATIVE_JACQUARD_INCLUDE_DIR)
         add_executable(native_history_cut_driver
