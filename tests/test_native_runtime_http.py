@@ -32,7 +32,7 @@ from tests.test_runtime_stability import _MemoryEndpoint
     ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
     ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -86,6 +86,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
             assert self.path == "/v1/chat/completions"
             assert self.headers.get("Authorization") == "Bearer local-test-only"
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if capture_wire is not None:
+                capture_wire.append(requests[-1])
             result = {
                 "id": "local-reply", "object": "chat.completion", "created": 1, "model": "local",
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "native curl response"},
@@ -282,24 +284,70 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
 
 
 @pytest.mark.parametrize("native_streaming", [False, True])
-def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch, native_streaming):
+@pytest.mark.parametrize("native_route", ["contiguous", "split", "direct"])
+def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch, native_streaming, native_route):
     if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
         pytest.skip("model-enabled native extension required")
     from pal.llm.shapes.openai_completion import OpenAICompletionCodec
     from pal.llm.endpoint_components import LLMEndpoint
     from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.shapes.base import ShapeContext
+    from pal.llm.ir import WireShape
+    from dataclasses import replace
 
     def forbidden(*args, **kwargs):
         pytest.fail("native generation entered legacy Python frame/decoder path")
 
     monkeypatch.setenv("PAL_NATIVE_MODEL_SERVICE_PILOT", "1")
+    native_projection = native_route != "contiguous"
+    monkeypatch.setenv("PAL_NATIVE_MODEL_PROJECTION_PILOT", "1" if native_projection else "0")
+    monkeypatch.setenv("PAL_NATIVE_MODEL_DIRECT_PILOT", "1" if native_route == "direct" else "0")
+    wire = []
+    sources = []
+    old_encode = OpenAICompletionCodec.encode
+    old_prepare = NativeModelHost.prepare_left
+
+    def observe_left(host, endpoint, scope, segment, **kwargs):
+        sources.append(tuple(segment))
+        return old_prepare(host, endpoint, scope, segment, **kwargs)
+
+    monkeypatch.setattr(NativeModelHost, "prepare_left", observe_left)
+    if native_route == "direct":
+        monkeypatch.setattr(OpenAICompletionCodec, "encode", forbidden)
+    calls = []
+    original_generate = NativeModelHost.generate
+
+    def observe_generate(host, endpoint, request, response_id, **kwargs):
+        calls.append((request, kwargs.get("left")))
+        return original_generate(host, endpoint, request, response_id, **kwargs)
+
+    monkeypatch.setattr(NativeModelHost, "generate", observe_generate)
     monkeypatch.setattr(LLMEndpoint, "frames", forbidden)
     monkeypatch.setattr(OpenAICompletionCodec, "split", forbidden)
     monkeypatch.setattr(NativeModelHost, "next", forbidden)
     test_native_http_through_runtime(
         native_module, tmp_path, monkeypatch, "payload", True, True, True, True,
-        True, True, True, True, True, True, native_streaming=native_streaming,
+        True, True, True, True, True, True, native_streaming=native_streaming, capture_wire=wire,
     )
+    assert len(calls) == 1
+    right, left = calls[0]
+    assert (left is not None) is native_projection
+    if native_projection:
+        from pal.llm.ir import PromptRegionIR
+        assert left.count > 0
+        assert right.messages[0].prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}
+
+    if native_route == "direct":
+        assert len(sources) == 1
+        full = replace(right, messages=(*sources[0], *right.messages))
+        reference = old_encode(OpenAICompletionCodec(), full, ShapeContext(
+            WireShape.OPENAI_COMPLETION, "test-local", "local", provider_id="test",
+        )).payload
+        if native_streaming:
+            reference["stream"] = True
+            reference["stream_options"] = {"include_usage": True}
+        assert wire == [reference]
+
 
 
 def test_oauth_http_assembly_is_above_generic_port():

@@ -30,7 +30,7 @@ from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeModelHost
-from pal.llm.native_model_invocation import NativePull, NativeUpdate, iterate_native_model
+from pal.llm.native_model_invocation import NativeProjectionBridge, NativePull, NativeUpdate, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -95,10 +95,15 @@ class ShapeEndpointInvoker:
     attempt_sink: Callable[[LLMAttemptResult], Any] | None = None
     model_hooks: ModelHookRegistry = field(default_factory=lambda: ModelHookRegistry({}))
     native_model_host: NativeModelHost | None = None
+    native_projection_bridge: NativeProjectionBridge | None = None
     _codecs: dict[str, tuple[str, EndpointCodec]] = field(default_factory=dict, init=False, repr=False)
     lineage: ResponseLineage = field(default_factory=ResponseLineage, init=False, repr=False)
     _binding_lock: RLock = field(default_factory=RLock, init=False, repr=False)
     _native_closing: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def native_direct_projection(self) -> bool:
+        return bool(self.native_projection_bridge is not None and self.native_projection_bridge.direct)
 
     def __post_init__(self) -> None:
         if isinstance(self.transport, DirectEndpointTransport):
@@ -155,7 +160,10 @@ class ShapeEndpointInvoker:
                 }
 
             if self.native_model_host is not None:
-                self.native_model_host.retain_endpoints(tuple(str(endpoint.endpoint_id) for endpoint in endpoints))
+                ids = tuple(str(endpoint.endpoint_id) for endpoint in endpoints)
+                self.native_model_host.retain_endpoints(ids)
+                if self.native_projection_bridge is not None:
+                    self.native_projection_bridge.retain_endpoints(ids)
 
     @contextlib.contextmanager
     def _native_admission(self, binding: LLMEndpoint):
@@ -502,20 +510,22 @@ class ShapeEndpointInvoker:
         # against the resolved endpoint, it replaces the raw codec encode
         # exactly here; every downstream consumer (cache coordinator,
         # transport, decode) sees the same bytes it would have produced.
-        raw_encoded = (
-            projection
-            if projection is not None
-            else codec.encode(request, context)
-        )
         request_id = f"llm_{uuid4().hex}"
         started_at = time.monotonic()
         evidence = WireResponseEvidence(shape)
-        plan, encoded, diagnostics = self.prompt_cache.prepare_attempt(
-            request, context, raw_encoded, request_id,
-            finalize_request=lambda value: apply_provider_request_hooks(value, context),
-        )
+        if self.native_direct_projection:
+            if projection is not None:
+                raise ValueError("legacy encoded projection cannot enter the native direct path")
+            plan, diagnostics = self.prompt_cache.prepare_native_attempt(request, context, request_id)
+            encoded = None
+        else:
+            raw_encoded = projection if projection is not None else codec.encode(request, context)
+            plan, encoded, diagnostics = self.prompt_cache.prepare_attempt(
+                request, context, raw_encoded, request_id,
+                finalize_request=lambda value: apply_provider_request_hooks(value, context),
+            )
         epoch = str(request.metadata.get("keepalive_compact_epoch") or "")
-        if epoch and not self.keepalive.prove_compact(epoch, endpoint_spec_fingerprint(binding.spec), encoded):
+        if epoch and (encoded is None or not self.keepalive.prove_compact(epoch, endpoint_spec_fingerprint(binding.spec), encoded)):
             raise ValueError("hot cache compaction prefix no longer matches")
         resident = request.logical_scope_id == "pal:resident" and not request.metadata.get("transient_history")
         if resident:
@@ -538,7 +548,7 @@ class ShapeEndpointInvoker:
 
         scope_id = request.logical_scope_id or request.metadata.get("prompt_cache_scope_id")
         chain = bool(
-            scope_id and isinstance(binding, LLMEndpoint) and binding.spec.supports_response_continuation
+            encoded is not None and scope_id and isinstance(binding, LLMEndpoint) and binding.spec.supports_response_continuation
             and not encoded.applied_cache_breakpoint_message_ids
             and not {"input", "model", "instructions", "system_instruction"}.intersection(encoded.extra_body)
         )
@@ -551,7 +561,7 @@ class ShapeEndpointInvoker:
         def record_send(chained: bool, size: int) -> None:
             wire_sends.append({"mode": "previous_id" if chained else "full", "bytes": size})
 
-        transport_request = EncodedTransportRequest(
+        transport_request = None if encoded is None else EncodedTransportRequest(
             on_wire_send=record_send, request_id=request_id, wire_shape=shape, timeout_seconds=float(timeout_seconds),
             payload=encoded.payload, extra_body=encoded.extra_body, response_prefix=prefix,
             stream=stream, stream_control=stream_control,
@@ -591,6 +601,8 @@ class ShapeEndpointInvoker:
 
         def observed_frames():
             nonlocal frames, frame_count, last_event_type, first_frame_seconds, completed_output
+            if transport_request is None:
+                raise RuntimeError("native direct request entered the legacy frame path")
             frames = iter(binding.frames(transport_request) if isinstance(binding, LLMEndpoint)
                           else self._transport().frames(endpoint, transport_request))
             for frame in frames:
@@ -627,6 +639,7 @@ class ShapeEndpointInvoker:
                     self.native_model_host, binding, request, encoded, stream=stream,
                     timeout_seconds=timeout_seconds, response_id=request_id, chain=chain,
                     control=stream_control, on_head=native_head, admission=self._native_admission, poll=poll_native,
+                    projection_bridge=self.native_projection_bridge,
                 )
             else:
                 capture = decode_with_capture(
@@ -740,8 +753,8 @@ class ShapeEndpointInvoker:
                     round_index=diagnostics.get("round_index"), prefix_diagnostics=diagnostics)
                 if status == "success":
                     self.prompt_cache.record_success(plan, usage,
-                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids, **diag)
-                    if resident and submitted and plan.reminder and plan.mode == "explicit" and encoded.applied_cache_breakpoint_message_ids:
+                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else (), **diag)
+                    if encoded is not None and resident and submitted and plan.reminder and plan.mode == "explicit" and encoded.applied_cache_breakpoint_message_ids:
                         try:
                             profile = keepalive_profile(binding.spec, tuple(p.ttl for p in plan.breakpoints))
                             if profile is not None and plan.reminder.ttl_seconds < profile.ttl_seconds:
@@ -758,7 +771,7 @@ class ShapeEndpointInvoker:
                             logger.exception("Could not retain a keepalive anchor")
                 else:
                     self.prompt_cache.record_attempt(plan, status=status, usage=usage,
-                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids,
+                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else (),
                         error=error_type, **diag)
                 transport = self._transport()
                 if isinstance(transport, LLMTransportAttemptReporter):

@@ -187,15 +187,6 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           request = projection.encode(config, *cmd.request, cmd.streaming, *wire_storage,
                                       [&](ir::MessageBatch const& segment) { validate_messages(config, segment, features); });
         } else request = Converter::encode(config, *cmd.request, cmd.streaming);
-        if(cmd.expected_wire) {
-          if(request.chunk_body || !request.body)
-            return complete<GenerateResult>(done,
-                                            failure(FailureKind::unsupported, Extent::not_submitted, "compatibility proof requires a contiguous request"));
-          auto actual = ir::parse_json(*request.body);
-          if(!std::holds_alternative<ir::Json>(actual) || !wire_equal(std::get<ir::Json>(actual), *cmd.expected_wire))
-            return complete<GenerateResult>(
-                done, failure(FailureKind::unsupported, Extent::not_submitted, "native wire projection differs from the compatibility proof"));
-        }
         request.timeout_ms = cmd.timeout_ms;
         std::uint64_t wire_bytes = request.body ? request.body->size() : 0;
         if(request.chunk_body) {
@@ -204,6 +195,24 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
               return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
             wire_bytes += chunk.bytes().size();
           }
+        }
+        if(cmd.expected_wire) {
+          // The transitional compatibility proof is explicitly optional;
+          // it may materialize the chunk manifest for exact semantic parity.
+          // Native-owned projections omit the proof and never copy L bytes.
+          std::string proof_body;
+          std::string_view proof_view;
+          if(request.chunk_body) {
+            if(wire_bytes > std::numeric_limits<std::size_t>::max()) return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
+            proof_body.reserve(static_cast<std::size_t>(wire_bytes));
+            for(auto const& chunk : request.chunk_body->chunks) proof_body.append(chunk.bytes());
+            proof_view = proof_body;
+          } else if(request.body) proof_view = *request.body;
+          else return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
+          auto actual = ir::parse_json(proof_view);
+          if(!std::holds_alternative<ir::Json>(actual) || !wire_equal(std::get<ir::Json>(actual), *cmd.expected_wire))
+            return complete<GenerateResult>(
+                done, failure(FailureKind::unsupported, Extent::not_submitted, "native wire projection differs from the compatibility proof"));
         }
         // Prepare the entire stream slot before issuing external I/O.
         auto id = next_id;

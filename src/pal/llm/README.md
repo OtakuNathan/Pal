@@ -202,3 +202,11 @@ typed refusals; no SDK fallback occurs. Provider-specific capabilities,
 continuation, explicit cache markers and auxiliary operations remain outside
 this pilot. The legacy request compiler is still the parity witness. See
 `experiments/native_core/model/README.md` for ownership and remaining gates.
+
+
+`PAL_NATIVE_MODEL_PROJECTION_PILOT=1` enables frozen native L tokens and
+R-only generation input while retaining the compatibility wire proof.
+`PAL_NATIVE_MODEL_DIRECT_PILOT=1` additionally removes the Python wire
+encoder for admitted no-wire-controls endpoints. Other cache and model
+policies are typed refusals, not silent fallback. The direct history
+source and visibility compiler remain separate migration work.

@@ -33,6 +33,14 @@ public:
     Unlock unlock;
     return lane_->shutdown();
   }
+  auto prepare_left(::pal::native_v1::model::LeftUpdate value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_left(std::move(value));
+  }
+  auto forget_left(::pal::native_v1::model::LeftAccess value) noexcept {
+    Unlock unlock;
+    return lane_->forget_left(std::move(value));
+  }
   auto generate(::pal::native_v1::model::HostGenerate value) noexcept {
     Unlock unlock;
     return lane_->generate(std::move(value));

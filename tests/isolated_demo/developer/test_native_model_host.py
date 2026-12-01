@@ -415,3 +415,148 @@ def test_native_poll_http_refusal_retries_without_false_submission(native_module
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("shape", ["openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"])
+def test_live_model_host_owns_exact_frozen_left_tokens(native_module, shape):
+    from dataclasses import replace
+    from pal.llm.ir import PromptRegionIR, TextPartIR, WireShape
+    from pal.llm.native_model_service import (
+        FailureKind, LeftCode, NativeComplete, NativeEndpointConfig, NativeLeftError,
+        NativeModelError, NativeModelHost,
+    )
+    from tests.isolated_demo.developer.test_native_lr_projection import expected, response
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    shape = WireShape(shape)
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append(self.rfile.read(int(self.headers["Content-Length"])))
+            payload = json.dumps(response(shape)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                      shape.value, "left", direct=True)
+        host.mount(config)
+        base = request()
+        messages = tuple(replace(message, prompt_region=PromptRegionIR.STABLE_SYSTEM if i < 2
+                                 else PromptRegionIR.SETTLED_HISTORY if i < 4 else PromptRegionIR.ACTIVE_INPUT)
+                         for i, message in enumerate(base.messages))
+        whole = replace(base, messages=messages, logical_scope_id="pal:resident")
+        token = host.prepare_left("endpoint", whole.logical_scope_id, messages[:2])
+        assert token.count == 2
+
+        def open_stream(left, right, complete):
+            request_id = f"r{len(seen)}-{left.token}"
+            return host.generate("endpoint", replace(whole, messages=right), request_id, stream=False,
+                                 timeout_ms=3000, left=left, expected_wire=expected(shape, complete)).stream_id
+
+        def finish(number):
+            for _ in range(100):
+                item = host.next(number)
+                if isinstance(item, NativeComplete):
+                    assert item.response.text == "ok"
+                    host.close_stream(number)
+                    return
+            raise AssertionError("native left stream did not complete")
+
+        first = open_stream(token, messages[2:], whole)
+        promoted = host.prepare_left("endpoint", whole.logical_scope_id, messages[2:4], base=token, append=True)
+        assert promoted.count == 4 and promoted.token != token.token
+        with pytest.raises(NativeLeftError) as stale:
+            host.prepare_left("endpoint", whole.logical_scope_id, messages[2:4], base=token, append=True)
+        assert stale.value.code is LeftCode.STALE
+        with pytest.raises(NativeLeftError) as duplicate:
+            host.prepare_left("endpoint", whole.logical_scope_id, messages[2:3], base=promoted, append=True)
+        assert duplicate.value.code is LeftCode.SCHEMA
+        with pytest.raises(NativeModelError) as stale_stream:
+            open_stream(token, messages[2:], whole)
+        assert stale_stream.value.failure.kind is FailureKind.UNAVAILABLE
+        with pytest.raises(NativeModelError) as duplicate_right:
+            open_stream(promoted, messages[3:], whole)
+        assert duplicate_right.value.failure.kind is FailureKind.INVALID_REQUEST
+        second = open_stream(promoted, messages[4:], whole)
+        # Replacement occurs before either staged request transmits. Existing
+        # requests own their old chunk manifests and cannot follow the new L.
+        changed = (replace(messages[0], parts=(TextPartIR("replacement rules"),)), *messages[1:4])
+        replacement = host.prepare_left("endpoint", whole.logical_scope_id, changed, base=promoted)
+        third = open_stream(replacement, messages[4:], replace(whole, messages=(*changed, messages[4])))
+        host.forget_left(replacement)
+        assert not seen
+        for number in (first, second, third):
+            finish(number)
+        assert seen[0] == seen[1]
+        assert json.loads(seen[0]) == expected(shape, whole)
+        assert json.loads(seen[2]) == expected(shape, replace(whole, messages=(*changed, messages[4])))
+        assert host.shutdown()
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_compat_projection_bridge_reuses_only_exact_left_and_sends_delta(native_module, monkeypatch):
+    import gc
+    import weakref
+    from dataclasses import replace
+    from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.native_model_service import NativeModelHost
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    host = NativeModelHost(native_module)
+    bridge = NativeProjectionBridge(host)
+    publications = []
+    original = host.prepare_left
+
+    def observed(endpoint, scope, segment, **kwargs):
+        publications.append((tuple(m.message_id for m in segment), kwargs.get("append", False)))
+        return original(endpoint, scope, segment, **kwargs)
+
+    monkeypatch.setattr(host, "prepare_left", observed)
+    try:
+        stable = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("stable"),), message_id="stable",
+                             prompt_region=PromptRegionIR.STABLE_SYSTEM)
+        source = weakref.ref(stable)
+        right = LLMMessageIR(MessageRole.USER, (TextPartIR("R"),), message_id="r",
+                            prompt_region=PromptRegionIR.ACTIVE_INPUT)
+        base = replace(request(), messages=(stable, right), logical_scope_id="scope")
+        projected, token = bridge.prepare("endpoint", base)
+        assert projected.messages == (right,) and token.count == 1
+        _, reused = bridge.prepare("endpoint", replace(base, messages=(stable, replace(right, parts=(TextPartIR("new R"),)))))
+        assert reused == token and publications == [(("stable",), False)]
+        same = replace(stable)
+        _, recreated = bridge.prepare("endpoint", replace(base, messages=(same, right)))
+        assert recreated == token
+        settled = LLMMessageIR(MessageRole.USER, (TextPartIR("settled"),), message_id="settled",
+                               prompt_region=PromptRegionIR.SETTLED_HISTORY)
+        _, promoted = bridge.prepare("endpoint", replace(base, messages=(same, settled, right)))
+        assert promoted.count == 2 and publications[-1] == (("settled",), True)
+        changed = replace(same, parts=(TextPartIR("changed"),))
+        _, replacement = bridge.prepare("endpoint", replace(base, messages=(changed, settled, right)))
+        assert replacement.token != promoted.token and publications[-1] == (("stable", "settled"), False)
+        _, no_left = bridge.prepare("endpoint", replace(base, messages=(right,)))
+        assert no_left is None
+        del base, stable
+        gc.collect()
+        assert source() is None
+        assert host.shutdown()
+    finally:
+        host.close()

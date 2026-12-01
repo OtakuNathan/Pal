@@ -1,0 +1,12 @@
+BEGIN_MACHINE(ModelLeftPhase)
+  STATE(Empty)
+  STATE(Sealed)
+  EVENT(Replace)
+  EVENT(Append)
+  EVENT(Forget)
+  INIT(Empty)
+  ON(Empty, Replace, Sealed)
+  ON(Sealed, Replace, Sealed)
+  ON(Sealed, Append, Sealed)
+  ON(Sealed, Forget, Empty)
+END_MACHINE

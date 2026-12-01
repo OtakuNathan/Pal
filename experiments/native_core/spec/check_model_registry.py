@@ -240,6 +240,37 @@ def main() -> int:
             (path / "ModelObservationSafety.cfg").write_text(
                 f"SPECIFICATION SafetySpec\nCONSTANT MaxTicket=3\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=poll)
+        left = SPEC / "ModelLeftPhase.tla"
+        left_safety = SPEC / "ModelLeftSafety.tla"
+        left_emitter = work / left.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="left_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", left_emitter)
+        run(sys.executable, tool, "generate", "--emitter", left_emitter, "--output", SPEC,
+            "--check", "--terminals", '{}')
+        check(left, left.stem)
+        check(left_safety, left_safety.stem, extra_support=left)
+        left_mutants = (
+            ("replace_stale_left", r"/\ base=token /\ attempted'=base", r"/\ attempted'=base", "BaseExact", "Replace =="),
+            ("append_stale_left", r"/\ base=token /\ attempted'=base", r"/\ attempted'=base", "BaseExact", "Append =="),
+            ("append_duplicate_left", r"/\ addition \notin ids /\ right'=addition", r"/\ right'=addition", "PromotionExact", "Append =="),
+            ("append_wrong_parent", r"parent'=token", r"parent'=0", "PromotionExact", "Append =="),
+            ("resolve_stale_left", r"/\ base=token /\ attempted'=base", r"/\ attempted'=base", "ResolveExact", "Resolve =="),
+            ("right_overlaps_left", r"/\ item \notin ids /\ right'=item", r"/\ right'=item", "RightDisjoint", "Resolve =="),
+            ("forget_wrong_left", r"/\ base=token /\ attempted'=base", r"/\ attempted'=base", "BaseExact", "Forget =="),
+        )
+        source = left_safety.read_text()
+        for name, before, after, invariant, marker in left_mutants:
+            path = work / name
+            path.mkdir()
+            cut = source.index(marker)
+            body = source[cut:]
+            if before not in body:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / left_safety.name
+            module.write_text(source[:cut] + body.replace(before, after, 1))
+            (path / "ModelLeftSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nCONSTANT MaxToken=3\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=left)
     return 0
 
 

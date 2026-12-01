@@ -9,22 +9,25 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 import asyncio
 import hashlib
+import json
 import sys
+import weakref
 from typing import Any, ContextManager
 
 from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
     ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
-    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState,
+    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR,
     ReasoningPartIR, TextPartIR, WireShape,
 )
 from pal.llm.native_model_service import (
-    FailureKind, NativeActivity, NativeCancelled, NativeComplete, NativeEndpointConfig,
+    FailureKind, NativeActivity, NativeCancelled, NativeComplete, NativeEndpointConfig, NativeLeftToken,
     NativeFailure, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent,
 )
 from pal.llm.shapes.base import EncodedRequest
+from pal.llm.serde import message_to_payload
 from pal.llm.transport_contracts import (
     LLMHTTPTransportError, LLMProviderStartedError, LLMStreamCancelledError,
     LLMStreamControl,
@@ -62,8 +65,93 @@ def _unsupported(reason: str) -> NativeModelError:
     return NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED, reason))
 
 
-def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest, *, stream: bool,
-           chain: bool) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any]]:
+def _sanitize_message(message: LLMMessageIR) -> LLMMessageIR:
+    if set(message.metadata) - _LOCAL_MESSAGE - {"committed_items"}:
+        raise _unsupported("message metadata")
+    return replace(message, metadata={
+        key: value for key, value in message.metadata.items() if key == "committed_items"
+    })
+
+
+@dataclass(frozen=True, slots=True)
+class _LeftFingerprint:
+    source: weakref.ReferenceType[LLMMessageIR]
+    digest: bytes
+
+    @classmethod
+    def of(cls, message: LLMMessageIR) -> "_LeftFingerprint":
+        canonical = json.dumps(message_to_payload(message), ensure_ascii=False, allow_nan=False,
+                               sort_keys=True, separators=(",", ":")).encode()
+        return cls(weakref.ref(message), hashlib.sha256(canonical).digest())
+
+
+@dataclass(frozen=True, slots=True)
+class _LeftPublication:
+    token: NativeLeftToken
+    source: tuple[_LeftFingerprint, ...]
+
+
+class NativeProjectionBridge:
+    """Transitional source proof, not a second history authority.
+
+    The C++ owner owns the actual L chain and token. This facade retains
+    only weak compatibility message identities and canonical digests. A
+    recreated Python effective message still needs a digest until the
+    native history compiler supplies its owned batch directly.
+    """
+
+    def __init__(self, host: NativeModelHost, *, direct: bool = False):
+        self.host = host
+        self.direct = direct
+        self._entries: dict[tuple[str, str], _LeftPublication] = {}
+
+    def retain_endpoints(self, endpoints: tuple[str, ...]) -> None:
+        desired = frozenset(endpoints)
+        self._entries = {key: value for key, value in self._entries.items() if key[0] in desired}
+
+    def prepare(self, endpoint: str, request: LLMRequestIR) -> tuple[LLMRequestIR, NativeLeftToken | None]:
+        # Only a leading stable, settled region can be an immutable L.
+        # A later stable message cannot leap over a dynamic or active item.
+        end = 0
+        for message in request.messages:
+            if message.prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}:
+                break
+            end += 1
+        scope = request.logical_scope_id
+        if not scope:
+            return replace(request, messages=tuple(_sanitize_message(m) for m in request.messages)), None
+        key = endpoint, scope
+        previous = self._entries.get(key)
+        if not end:
+            if previous is not None:
+                self.host.forget_left(previous.token)
+                del self._entries[key]
+            return replace(request, messages=tuple(_sanitize_message(m) for m in request.messages)), None
+        left = request.messages[:end]
+        right = tuple(_sanitize_message(m) for m in request.messages[end:])
+        old = previous.source if previous is not None else ()
+        fingerprints = tuple(
+            old[i] if i < len(old) and old[i].source() is message else _LeftFingerprint.of(message)
+            for i, message in enumerate(left)
+        )
+        prefix = len(fingerprints) >= len(old) and all(
+            a.digest == b.digest for a, b in zip(old, fingerprints)
+        )
+        if previous is not None and prefix and len(old) == len(fingerprints):
+            token = previous.token
+        else:
+            append = previous is not None and prefix
+            segment = left[len(old):] if append else left
+            token = self.host.prepare_left(
+                endpoint, scope, tuple(_sanitize_message(m) for m in segment),
+                base=previous.token if previous is not None else None, append=append,
+            )
+        self._entries[key] = _LeftPublication(token, fingerprints)
+        return replace(request, messages=right), token
+
+
+def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,
+           chain: bool, split: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
     if not isinstance(binding, LLMEndpoint):
         raise _unsupported("unbound endpoint")
     spec = binding.spec
@@ -71,19 +159,24 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
         raise _unsupported("endpoint access or continuation policy")
     if spec.capabilities_blob or binding.response_hooks.provider or binding.response_hooks.endpoint:
         raise _unsupported("endpoint-specific policy")
-    if encoded.extra_body or encoded.applied_cache_breakpoint_message_ids:
+    if encoded is not None and (encoded.extra_body or encoded.applied_cache_breakpoint_message_ids):
         raise _unsupported("wire extension or explicit cache marker")
+    if encoded is None:
+        from pal.llm.cache_capabilities import supports_effort_updates, supports_turn_scoped_instructions
+        from pal.llm.ir import ThinkingLevel
+        if (not split or binding.auth.force_stream or spec.supports_response_continuation
+                or request.policy.thinking_level not in {None, ThinkingLevel.OFF}
+                or request.policy.thinking_budget_tokens is not None or request.policy.reasoning_context is not None
+                or supports_turn_scoped_instructions(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
+                or supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)):
+            raise _unsupported("native direct model policies")
     if request.request_instructions or set(request.metadata) - _LOCAL_REQUEST:
         raise _unsupported("request instruction or metadata")
-    messages = []
-    for message in request.messages:
-        if set(message.metadata) - _LOCAL_MESSAGE - {"committed_items"}:
-            raise _unsupported("message metadata")
-        messages.append(replace(message, metadata={
-            key: value for key, value in message.metadata.items() if key == "committed_items"
-        }))
+    messages = request.messages if split else tuple(_sanitize_message(message) for message in request.messages)
     # The exact semantic JSON projection is checked by the native converter
     # before it stages a request. Only protocol framing defaults are added.
+    if encoded is None:
+        return binding, replace(request, messages=tuple(messages), metadata={}), None
     proof = thaw_json(encoded.payload)
     if stream:
         proof["stream"] = True
@@ -219,15 +312,20 @@ def _failure(value: NativeFailure) -> BaseException:
 
 
 def iterate_native_model(
-    host: NativeModelHost, binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest,
+    host: NativeModelHost, binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None,
     *, stream: bool, timeout_seconds: float, response_id: str, chain: bool,
     control: LLMStreamControl | None, on_head: Callable[[int, int], None],
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool = False,
+    projection_bridge: NativeProjectionBridge | None = None,
 ) -> Iterator[NativeUpdate]:
-    bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain)
+    bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
+                                           split=projection_bridge is not None)
     if control is not None:
         control.raise_if_cancelled()
     with admission(bound):
+        left = None
+        if projection_bridge is not None:
+            native_request, left = projection_bridge.prepare(bound.spec.endpoint_id, native_request)
         key = bound.auth.resolve()
         spec = bound.spec
         header, prefix = _AUTH[bound.context.wire_shape]
@@ -239,7 +337,7 @@ def iterate_native_model(
             ((header, prefix + key),),
         )
         receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream,
-                                timeout_ms=int(timeout_seconds * 1000), expected_wire=proof, config=config, poll=poll)
+                                timeout_ms=int(timeout_seconds * 1000), expected_wire=proof, config=config, poll=poll, left=left)
     try:
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd)
         owner = FdLease(resource_kind="llm.native.model", _resource=resource,

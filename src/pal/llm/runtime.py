@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import FailureKind, NativeModelError, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import FailureKind, LeftCode, NativeLeftError, NativeModelError, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -503,6 +503,10 @@ class LLMRuntime:
         path (no endpoint, or compilation refused).
         """
 
+        if isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_direct_projection:
+            # Native generation owns L/R and wire assembly, not the legacy
+            # Python endpoint projection session. Compile once at admission.
+            return None
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception:
@@ -2591,6 +2595,8 @@ def _classify_retry_error(exc: Exception) -> str:
         return "provider_started"  # receipt bridge cannot prove an absent physical send
     if isinstance(exc, NativeModelMountError):
         return "local_state"
+    if isinstance(exc, NativeLeftError):
+        return "request" if exc.code in {LeftCode.INVALID, LeftCode.SYNTAX, LeftCode.SCHEMA, LeftCode.LIMIT} else "local_state"
     if isinstance(exc, NativeModelError):
         if exc.failure.extent != SubmissionExtent.NOT_SUBMITTED:
             return "provider_started"

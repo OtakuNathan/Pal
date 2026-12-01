@@ -177,7 +177,9 @@ def compose_runtime(
     else:
         execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules, catalog_factory=catalog_factory)
     context = MainContext(execution_runtime=execution_runtime)
-    native_model_requested = native_core and os.environ.get("PAL_NATIVE_MODEL_SERVICE_PILOT") == "1"
+    native_direct_projection = native_core and os.environ.get("PAL_NATIVE_MODEL_DIRECT_PILOT") == "1"
+    native_projection_requested = native_core and (native_direct_projection or os.environ.get("PAL_NATIVE_MODEL_PROJECTION_PILOT") == "1")
+    native_model_requested = native_core and (native_projection_requested or os.environ.get("PAL_NATIVE_MODEL_SERVICE_PILOT") == "1")
     native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
     native_ws_requested = native_core and os.environ.get("PAL_NATIVE_WS_PILOT") == "1"
     native_payload_requested = native_core and os.environ.get("PAL_NATIVE_HISTORY_PAYLOAD_PILOT") == "1"
@@ -231,7 +233,8 @@ def compose_runtime(
             runtime_root=registration.runtime.runtime_root,
             native_http=native_http,
             native_ws=native_ws,
-            native_model_host=native_model_host,
+            native_model_host=native_model_host, native_projection=native_projection_requested,
+            native_direct_projection=native_direct_projection,
         ),
         config=config,
     )

@@ -75,10 +75,39 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRequest> {
     return m::HostRequest{std::move(*endpoint), std::move(*request), static_cast<std::uint32_t>(*timeout)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::LeftAccess> {
+  static optional<::pal::native_v1::model::LeftAccess> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto token = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    if(!endpoint || !scope || !token) return {};
+    return m::LeftAccess{{std::move(*endpoint), std::move(*scope)}, *token};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::LeftUpdate> {
+  static optional<::pal::native_v1::model::LeftUpdate> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto base = converter<m::LeftAccess>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto* append = PyTuple_GET_ITEM(value, 1);
+    auto segment = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    if(!base || !PyBool_Check(append) || !segment) return {};
+    return m::LeftUpdate{std::move(*base), append == Py_True ? m::LeftChange::append : m::LeftChange::replace, std::move(*segment)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::LeftReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::LeftReceipt value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(
+        Py_BuildValue("(iNNN)", static_cast<int>(value.code), text(ctx, std::string(value.diagnostic)), number(value.token), number(value.count)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
   static optional<::pal::native_v1::model::HostGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 6)) return {};
+    if(!tuple(value, 7)) return {};
     auto request = converter<m::HostRequest>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto response = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto* stream = PyTuple_GET_ITEM(value, 2);
@@ -93,7 +122,15 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> 
     }
     auto* poll = PyTuple_GET_ITEM(value, 5);
     if(!PyBool_Check(poll)) return {};
-    return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected), std::move(mount), poll == Py_True};
+    std::optional<m::LeftAccess> left;
+    auto* raw_left = PyTuple_GET_ITEM(value, 6);
+    if(raw_left != Py_None) {
+      auto parsed = converter<m::LeftAccess>::from(ctx, raw_left);
+      if(!parsed) return {};
+      left.emplace(std::move(*parsed));
+    }
+    return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected),
+                           std::move(mount),    poll == Py_True,      std::move(left)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCompact> {

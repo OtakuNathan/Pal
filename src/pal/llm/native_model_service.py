@@ -15,7 +15,7 @@ import re
 from typing import Any, Mapping, Protocol, cast
 
 from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMResponseIR
-from pal.llm.serde import message_from_payload, request_to_payload, response_from_payload
+from pal.llm.serde import message_from_payload, message_to_payload, request_to_payload, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
 
@@ -34,6 +34,35 @@ class RegistryCode(IntEnum):
     MISSING = 10
     CAPACITY = 11
     INVARIANT = 12
+
+
+class LeftCode(IntEnum):
+    OK = 0
+    INVALID = 1
+    STALE = 2
+    CAPACITY = 3
+    SYNTAX = 4
+    SCHEMA = 5
+    LIMIT = 6
+    EXHAUSTED = 7
+
+
+class NativeLeftError(LLMTransportError):
+    def __init__(self, code: LeftCode, diagnostic: str):
+        self.code, self.diagnostic = code, diagnostic
+        super().__init__(f"native left projection {code.name.lower()}")
+
+
+@dataclass(frozen=True, slots=True)
+class NativeLeftToken:
+    endpoint: str
+    scope: str
+    token: int
+    count: int
+
+    @property
+    def access(self) -> tuple[str, str, int]:
+        return self.endpoint, self.scope, self.token
 
 
 class PollCode(IntEnum):
@@ -164,7 +193,9 @@ class NativeModelBinding(Protocol):
     def mount(self, value: MountValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
-    def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool]) -> Tagged: ...
+    def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
+    def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
+    def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
     def begin_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
     def take_poll(self, key: tuple[int, int]) -> tuple[tuple[int, int], Tagged | None]: ...
@@ -258,10 +289,31 @@ class NativeModelHost:
             raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
         return endpoint, json.dumps(request_to_payload(request), ensure_ascii=False, allow_nan=False, separators=(",", ":")), timeout_ms
 
-    def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int, expected_wire: Mapping[str, Any] | None = None, config: NativeEndpointConfig | None = None, poll: bool = False) -> NativeStreamReceipt:
+    def prepare_left(
+        self, endpoint: str, scope: str, segment: tuple[LLMMessageIR, ...], *,
+        base: NativeLeftToken | None = None, append: bool = False,
+    ) -> NativeLeftToken:
+        if base is not None and (base.endpoint, base.scope) != (endpoint, scope):
+            raise NativeLeftError(LeftCode.INVALID, "left token belongs to another scope")
+        access = endpoint, scope, base.token if base is not None else 0
+        payload = json.dumps([message_to_payload(message) for message in segment],
+                             ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        code, diagnostic, token, count = self._require().prepare_left((access, append, payload))
+        if code != LeftCode.OK:
+            raise NativeLeftError(LeftCode(code), diagnostic)
+        if token <= 0 or count <= 0:
+            raise LLMTransportError("invalid native left publication receipt")
+        return NativeLeftToken(endpoint, scope, token, count)
+
+    def forget_left(self, token: NativeLeftToken) -> None:
+        code, diagnostic, _, _ = self._require().forget_left(token.access)
+        if code != LeftCode.OK:
+            raise NativeLeftError(LeftCode(code), diagnostic)
+
+    def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int, expected_wire: Mapping[str, Any] | None = None, config: NativeEndpointConfig | None = None, poll: bool = False, left: NativeLeftToken | None = None) -> NativeStreamReceipt:
         proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         mount = None if config is None else self._mount_value(config)
-        tagged = self._require().generate((self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll))
+        tagged = self._require().generate((self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll, left.access if left is not None else None))
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native model mount refusal")

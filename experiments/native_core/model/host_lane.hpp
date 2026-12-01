@@ -14,6 +14,7 @@
 #include <semaphore>
 #include <set>
 #include "async_observation.hpp"
+#include "left_table.hpp"
 #define SM_DEF "host_stream_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -55,6 +56,7 @@ struct HostGenerate {
   std::string expected_wire{};
   std::optional<MountInput> mount{};
   bool poll = false;
+  std::optional<LeftAccess> left{};
 };
 struct HostCompact {
   HostRequest input;
@@ -215,6 +217,7 @@ class ModelHostState {
   execution::OwnerCell<MountIndex> mounts_;
   Registry registry_;
   execution::OwnerCell<HostStreams> streams_;
+  execution::OwnerCell<LeftTable> lefts_;
   struct DrainWaiter {
     HostNumber number;
     Task resume;
@@ -283,7 +286,7 @@ class ModelHostState {
   }
 
 public:
-  ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity) : loop_(loop), ff_(ff), streams_(capacity), capacity_(capacity) {}
+  ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity) : loop_(loop), ff_(ff), streams_(capacity), lefts_(capacity * 4), capacity_(capacity) {}
   void collect() {
     (void)registry_.collect_retired();
     pools_.write([](PoolIndex& index) { std::erase_if(index, [](auto const& item) { return item.second.value.expired(); }); });
@@ -341,7 +344,10 @@ public:
   }
   RegistryStatus retire(std::string endpoint) {
     auto status = registry_.retire(endpoint);
-    if(status) mounts_.write([&endpoint](MountIndex& index) { index.erase(endpoint); });
+    if(status) {
+      mounts_.write([&endpoint](MountIndex& index) { index.erase(endpoint); });
+      lefts_.write([&endpoint](LeftTable& table) { table.erase_endpoint(endpoint); });
+    }
     return status;
   }
   RegistryStatus retain(EndpointIds endpoints) {
@@ -358,12 +364,31 @@ public:
       auto status = retire(std::move(endpoint));
       if(!status) return status;
     }
+    lefts_.write([&desired](LeftTable& table) { table.retain(desired); });
     return {};
   }
   RegistryJoin shutdown() {
     auto status = registry_.shutdown();
-    if(status.status) mounts_.write([](MountIndex& index) { index.clear(); });
+    if(status.status) {
+      mounts_.write([](MountIndex& index) { index.clear(); });
+      lefts_.write([](LeftTable& table) { table.clear(); });
+    }
     return status;
+  }
+  LeftReceipt prepare_left(LeftUpdate input) {
+    // Use the registry's generated admission authority; missing endpoint
+    // can be mounted later, a draining/closed registry cannot accept L.
+    auto admission = registry_.bind(input.base.key.endpoint).status();
+    if(!admission && admission.code != RegistryCode::missing) return {LeftCode::stale, "native model registry not accepting left"};
+    auto parsed = ir::parse_json(input.segment);
+    if(auto* error = std::get_if<ir::Error>(&parsed)) return {error->kind == ir::ErrorKind::limit ? LeftCode::limit : LeftCode::syntax, error->diagnostic};
+    auto messages = ir::decode_messages(std::move(std::get<ir::Json>(parsed)));
+    if(auto* error = std::get_if<ir::Error>(&messages)) return {error->kind == ir::ErrorKind::limit ? LeftCode::limit : LeftCode::schema, error->diagnostic};
+    return lefts_.write([base = std::move(input.base), change = input.change, segment = std::move(std::get<ir::MessageBatch>(messages))](
+                            LeftTable& table) mutable { return table.update(std::move(base), change, std::move(segment)); });
+  }
+  LeftReceipt forget_left(LeftAccess input) {
+    return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.forget(std::move(input)); });
   }
   template <class Done> void generate(HostGenerate input, Done done) {
     // Mount and pin the resulting generation in one FF owner command.
@@ -379,6 +404,10 @@ public:
         return;
       }
     }
+    if(input.left && input.left->key.endpoint != input.input.endpoint) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left endpoint mismatch")));
+      return;
+    }
     auto service = registry_.bind(std::move(input.input.endpoint));
     if(!service) {
       done(HostGenerateResult(host_failure(FailureKind::closed)));
@@ -388,6 +417,29 @@ public:
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostGenerateResult(std::move(*error)));
       return;
+    }
+    auto request = std::move(std::get<ir::RequestRef>(decoded));
+    if(input.left) {
+      if(request->logical_scope_id != input.left->key.scope) {
+        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left scope mismatch")));
+        return;
+      }
+      auto left = lefts_.read([left = std::move(*input.left), right = request->messages](LeftTable const& table) mutable {
+        return table.resolve(std::move(left), std::move(right));
+      });
+      if(auto* failed = std::get_if<LeftReceipt>(&left)) {
+        auto kind = failed->code == LeftCode::stale ? FailureKind::unavailable : FailureKind::invalid_request;
+        done(HostGenerateResult(host_failure(kind, Extent::not_submitted, std::string(failed->diagnostic))));
+        return;
+      }
+      auto split = *request;
+      split.left = std::move(std::get<ir::FrozenLeftRef>(left));
+      auto sealed = ir::NativeValues::seal_request(std::move(split));
+      if(auto* error = std::get_if<ir::Error>(&sealed)) {
+        done(HostGenerateResult(request_failure(*error)));
+        return;
+      }
+      request = std::move(std::get<ir::RequestRef>(sealed));
     }
     std::optional<ir::Json> expected;
     if(!input.expected_wire.empty()) {
@@ -412,8 +464,7 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
     }
-    auto operation = service.generate(
-        {std::move(std::get<ir::RequestRef>(decoded)), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected)});
+    auto operation = service.generate({std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected)});
     invoke(std::move(operation), Extent::not_submitted, [this, number = *number, done = std::move(done)](GenerateResult result) mutable noexcept {
       if(auto* opened = std::get_if<StreamOpened>(&result)) {
         streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
@@ -639,6 +690,14 @@ public:
     if(!closed) return closed;
     polls_.write([number](PollIndex& values) { values.erase(number.value); });
     return {};
+  }
+  LeftReceipt prepare_left(LeftUpdate value) noexcept {
+    return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.prepare_left(std::move(value))); },
+                             {LeftCode::stale, "native model host closed"}, {LeftCode::capacity, "native model host queue full"});
+  }
+  LeftReceipt forget_left(LeftAccess value) noexcept {
+    return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.forget_left(std::move(value))); },
+                             {LeftCode::stale, "native model host closed"}, {LeftCode::capacity, "native model host queue full"});
   }
   MountReply mount(MountInput value) noexcept {
     return wait<MountReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.mount(std::move(value))); },

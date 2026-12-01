@@ -638,6 +638,59 @@ class PromptCacheCoordinator:
         """Usage ledger owns receipt deduplication; marker planning has no pending ACK."""
         return
 
+    def prepare_native_attempt(
+        self, request: LLMRequestIR, context: ShapeContext, request_id: str,
+    ) -> tuple[PromptCachePlan, dict[str, Any]]:
+        """Plan only the no-wire-controls dialect for a native-owned encode.
+
+        Native route receipts describe actual bytes later. Do not fabricate
+        a Python payload, prefix hash, or marker estimate for this path.
+        """
+        profile = _resolve_profile(context)
+        dialect = _resolve_dialect(context)
+        mode = resolve_mode(context)
+        if dialect is not PromptCacheDialect.NONE or mode not in {"implicit", "disabled"}:
+            raise CacheProfileError("native direct projection requires a no-wire-controls cache dialect")
+        scope = _scope_key(request, context, dialect)
+        now = time.monotonic()
+        turn_id = str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or "")
+        round_index = int(request.metadata.get("llm_round_index") or 0)
+        with self._lock:
+            stats = self._stats.setdefault(scope, _ScopeStats())
+            stats.next_plan_sequence += 1
+            stats.last_access_at = now
+            gap = now - stats.last_request_at if stats.last_request_at else None
+            stats.round_attempt_count = stats.round_attempt_count + 1 if stats.last_round_index == round_index and stats.last_turn_id == turn_id else 1
+            stats.last_round_index = round_index
+            stats.last_turn_id = turn_id
+            stats.last_request_at = now
+            stats.wire_description = None
+            attempt_index = stats.round_attempt_count
+            sequence = stats.next_plan_sequence
+            self._prune_scopes_locked(now=now, keep=scope)
+        options = _prompt_cache_capabilities(context.capabilities)
+        plan = PromptCachePlan(
+            scope_key=scope, cache_key=_cache_key(request, context), dialect=dialect,
+            mode=mode, plan_sequence=sequence,
+            decision="provider_automatic" if mode == "implicit" else "disabled",
+            profile_id=profile.profile_id if profile else "", strategy=profile.strategy if profile else "",
+            profile_version=profile.version if profile else "",
+            profile_origin=str(options.get("origin") or ("endpoint" if profile else "default")),
+            profile_generation=str(options.get("generation") or "0"),
+        )
+        plan = self._remember(plan, request=request, context=context)
+        diagnostics = {
+            "task_id": str(request.metadata.get("task_id") or ""), "turn_id": turn_id,
+            "round_index": round_index, "attempt_index": attempt_index,
+            "previous_request_gap": gap, "started_at": time.time(),
+            "retry_recovery_cause": str(request.metadata.get("max_output_recovery_stage") or request.metadata.get("retry_cause") or ""),
+            "prompt_log_enabled": bool(request.metadata.get("prompt_log_enabled")),
+            "operation": "generate", "native_projection": True,
+            "wire_description_available": False, "prefix_estimate_available": False,
+        }
+        self.record_attempt(plan, status="prepared", request_id=request_id, **diagnostics)
+        return plan, diagnostics
+
     def prepare_attempt(self, request: LLMRequestIR, context: ShapeContext,
                         raw_encoded: EncodedRequest, request_id: str, *,
                         finalize_request: Callable[[EncodedRequest], EncodedRequest] | None = None):

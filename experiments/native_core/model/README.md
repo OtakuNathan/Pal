@@ -203,9 +203,28 @@ It does not implement provider-native continuation or cache-marker
 injection. Split Count is explicitly refused until its full-input
 projection is implemented, never performed on R alone.
 
-This is an isolated effective-request projection handoff, not yet the native
-HistoryRoot/L1 authority or the Python-to-native production mounting path.
-The current one-entry-per-binding cache is discarded on rebind. A replacement
+The live host exposes exact native L tokens under an owner-local Lease
+table keyed by endpoint and logical scope. Replace, append and forget
+are generated Jacquard transitions; each update verifies the exact base
+token, closed stable content, unique IDs and cross-boundary disjointness.
+A request pins the exact owning L value, never resolves a later replacement
+by count or scope alone. The append merges only new identity nodes.
+
+`PAL_NATIVE_MODEL_PROJECTION_PILOT=1` enables the production split,
+retaining the temporary full semantic-wire compatibility proof.
+`PAL_NATIVE_MODEL_DIRECT_PILOT=1` enables the narrower no-wire-controls
+cache dialect and basic model-policy route; it does not call Python wire
+encode or decode and does not copy the chunk manifest for a proof. Cache
+diagnostics explicitly mark unavailable Python wire descriptions and prefix
+estimates, while actual native response/usage and submission receipts
+remain authoritative. Real Pal runtime JSON and SSE tests prohibit Python
+codec methods and synchronous native pulls, and compare the sent JSON to
+the independent legacy codec. The Python source adapter still uses weak
+message identities and canonical digests for recreated effective messages;
+direct HistoryRoot/L1 batch ownership and native visibility compilation
+are the next gate, not claimed here.
+
+The current one-entry-per-binding wire cache is discarded on rebind. A replacement
 is published only after complete successful preparation, including R and root
 assembly. Storage refusal reports unavailable/not_submitted without altering
 the previous cache. Old in-flight uploads pin their own immutable bytes

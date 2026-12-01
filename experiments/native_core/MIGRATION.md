@@ -232,7 +232,9 @@ The integration order and gates are:
    runtime loopback turn forbids the legacy frame and decoder paths.
    The old request compiler supplies a temporary semantic-wire proof:
    differing native encodings refuse before submission. This is not yet
-   elimination of Python request projection. The generation stream now
+   elimination of Python request projection in the compatibility route.
+   The narrower opt-in direct route skips both Python wire encode and
+   decode without manufacturing a compatibility payload. The generation stream now
    drives the same attempt rules directly on the caller event loop, through
    immutable per-stream pull mode and FF one-credit SPSC receipts, without
    an asyncio.to_thread iterator worker or an unbounded Python event queue.
