@@ -423,8 +423,9 @@ public:
         if(std::holds_alternative<ir::ArtifactRef>(part)) return {{TableCode::unsupported, "settled projection requires artifact exposure"}};
       ir::Json metadata = ir::Json::object();
       for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-        if(it.key() == "committed_items") metadata[it.key()] = it.value();
-        else if(it.key() != "conversation_origin" && it.key() != "conversation_timestamp" && it.key() != "result_snapshots")
+        if(it.key() == "committed_items" || it.key() == "pal_effort_update") metadata[it.key()] = it.value();
+        else if(it.key() != "conversation_origin" && it.key() != "conversation_timestamp" && it.key() != "result_snapshots" &&
+                it.key() != "continuity_part_index")
           return {{TableCode::unsupported, "settled projection requires model metadata"}};
       }
       auto value = message;

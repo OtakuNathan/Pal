@@ -257,6 +257,15 @@ struct WireArray {
     tail.push_back(std::move(last));
     return {};
   }
+  // Keep a bounded-by-input trailing logical suffix editable for codecs
+  // that can suppress preceding items. Only sealed prefix bytes are shared.
+  ShapeStatus freeze_suffix(WireStorage& storage, std::size_t keep) {
+    if(!tail.is_array() || seam || keep > tail.size()) return invalid_shape_request("invalid editable wire suffix");
+    auto count = tail.size() - keep;
+    if(auto error = freeze_array_values(frozen, frozen_items, tail, count, storage)) return error;
+    tail.erase(tail.begin(), tail.begin() + static_cast<ir::Json::difference_type>(count));
+    return {};
+  }
   WireSplice take_splice(std::string_view field) && noexcept { return {field, SpliceKind::array, std::move(frozen), std::move(seam)}; }
 };
 struct WireString {
@@ -290,8 +299,16 @@ inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const& root, std::spa
 // A provider counter whose schema differs from the generation projection
 // may need a complete native value projection. Take immutable batch pins;
 // do not flatten or serialize a Python-owned L history.
-template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConfig const& config, ir::Request const& request) {
-  typename Converter::ProjectionState state;
+template <class Converter> auto projection_state(ir::Request const& request, bool omit_updates) {
+  if constexpr(requires { Converter::projection_state(request, omit_updates); }) return Converter::projection_state(request, omit_updates);
+  else return typename Converter::ProjectionState{};
+}
+template <class Converter> auto projection_key(ir::Request const& request) {
+  if constexpr(requires { Converter::projection_key(request); }) return Converter::projection_key(request);
+  else return std::monostate{};
+}
+template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConfig const& config, ir::Request const& request, bool omit_updates = false) {
+  auto state = projection_state<Converter>(request, omit_updates);
   std::vector<ir::FrozenLeftRef> chain;
   for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
   for(auto it = chain.rbegin(); it != chain.rend(); ++it) {
@@ -307,24 +324,28 @@ template <class Converter> class ProjectionCache {
   struct Entry {
     ir::FrozenLeftRef source;
     State state;
+    decltype(projection_key<Converter>(std::declval<ir::Request const&>())) policy;
+    bool omit_updates;
   };
   static_assert(std::is_nothrow_move_constructible_v<Entry>);
   std::optional<Entry> cached_;
 
 public:
   template <class Validate, class Prepare>
-  ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate,
-                                         Prepare&& prepare) {
+  ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, Prepare&& prepare,
+                                         bool omit_updates = false) {
     if(!request.left) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
-    if(!cached_ || cached_->source != request.left) {
+    auto key = projection_key<Converter>(request);
+    bool reusable = cached_ && cached_->policy == key && cached_->omit_updates == omit_updates;
+    if(!reusable || cached_->source != request.left) {
       std::vector<ir::FrozenLeftRef> additions;
       auto cursor = request.left;
-      while(cursor && (!cached_ || cursor != cached_->source)) {
+      while(cursor && (!reusable || cursor != cached_->source)) {
         additions.push_back(cursor);
         cursor = cursor->read([](ir::FrozenLeftData const& data) { return data.parent; });
       }
-      State candidate = cursor && cached_ ? cached_->state : State{};
+      State candidate = cursor && reusable ? cached_->state : projection_state<Converter>(request, omit_updates);
       for(auto it = additions.rbegin(); it != additions.rend(); ++it) {
         // Take only the immutable owning batch pin under the read lease.
         // Parsing and storage sealing do not extend that borrow.
@@ -333,7 +354,7 @@ public:
         if(auto error = Converter::append_projection(config, candidate, *batch)) return std::move(*error);
         if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
       }
-      replacement.emplace(Entry{request.left, std::move(candidate)});
+      replacement.emplace(Entry{request.left, std::move(candidate), key, omit_updates});
     }
     State current = replacement ? replacement->state : cached_->state;
     if(auto error = Converter::append_projection(config, current, *request.messages)) return std::move(*error);

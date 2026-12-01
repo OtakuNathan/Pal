@@ -47,9 +47,12 @@ _LOCAL_REQUEST = frozenset({
     "prompt_cache_scope_id", "prompt_ir", "prompt_log_enabled", "reminder_sections",
     "runtime_reminder_text", "system_sections", "task_id", "think_levels",
     "turn_id", "user_context_blocks", "timeout_seconds", "stream_wall_timeout_seconds",
-    "preferred_endpoint_id",
+    "preferred_endpoint_id", "purpose", "compaction_policy", "compact_includes_right_tail",
+    "model_hooks_already_applied", "single_compaction_attempt", "preferred_endpoint_source",
+    "endpoint_fallback_policy",
 })
-_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots"})
+_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_part_index"})
+_WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update"})
 _AUTH = {
     WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
     WireShape.OPENAI_RESPONSE: ("Authorization", "Bearer "),
@@ -67,10 +70,10 @@ def _unsupported(reason: str) -> NativeModelError:
 
 
 def _sanitize_message(message: LLMMessageIR) -> LLMMessageIR:
-    if set(message.metadata) - _LOCAL_MESSAGE - {"committed_items"}:
+    if set(message.metadata) - _LOCAL_MESSAGE - _WIRE_MESSAGE:
         raise _unsupported("message metadata")
     return replace(message, metadata={
-        key: value for key, value in message.metadata.items() if key == "committed_items"
+        key: value for key, value in message.metadata.items() if key in _WIRE_MESSAGE
     })
 
 
@@ -189,6 +192,22 @@ class NativeProjectionBridge:
         return replace(request, messages=right, native_history_projection=None), token
 
 
+_RESPONSE_POLICY_FIELDS = frozenset({
+    "sampling_policy", "supports_store", "supports_include", "supports_temperature",
+    "supports_reasoning.context", "unsupported_request_parameters",
+    "request_instruction_mode", "reasoning_context",
+})
+
+
+def _supports_native_policy(binding: LLMEndpoint) -> bool:
+    spec = binding.spec
+    if binding.response_hooks.provider or binding.response_hooks.endpoint:
+        return False
+    if binding.context.wire_shape == WireShape.OPENAI_RESPONSE:
+        return not (set(spec.capabilities_blob) - _RESPONSE_POLICY_FIELDS)
+    return not spec.capabilities_blob
+
+
 def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,
            chain: bool, split: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
     if not isinstance(binding, LLMEndpoint):
@@ -196,20 +215,23 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
     spec = binding.spec
     if spec.transport != "http" or spec.auth_kind != "api_key_ref" or chain:
         raise _unsupported("endpoint access or continuation policy")
-    if spec.capabilities_blob or binding.response_hooks.provider or binding.response_hooks.endpoint:
+    if not _supports_native_policy(binding):
         raise _unsupported("endpoint-specific policy")
     if encoded is not None and (encoded.extra_body or encoded.applied_cache_breakpoint_message_ids):
         raise _unsupported("wire extension or explicit cache marker")
     if encoded is None:
         from pal.llm.cache_capabilities import supports_effort_updates, supports_turn_scoped_instructions
         from pal.llm.ir import ThinkingLevel
+        responses = binding.context.wire_shape == WireShape.OPENAI_RESPONSE
         if (not split or binding.auth.force_stream or spec.supports_response_continuation
-                or request.policy.thinking_level not in {None, ThinkingLevel.OFF}
-                or request.policy.thinking_budget_tokens is not None or request.policy.reasoning_context is not None
+                or request.policy.thinking_budget_tokens is not None
                 or supports_turn_scoped_instructions(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
-                or supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)):
+                or (not responses and (request.policy.thinking_level not in {None, ThinkingLevel.OFF}
+                    or request.policy.reasoning_context is not None
+                    or supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)))):
             raise _unsupported("native direct model policies")
-    if request.request_instructions or set(request.metadata) - _LOCAL_REQUEST:
+    if ((request.request_instructions and binding.context.wire_shape != WireShape.OPENAI_RESPONSE)
+            or set(request.metadata) - _LOCAL_REQUEST):
         raise _unsupported("request instruction or metadata")
     messages = request.messages if split else tuple(_sanitize_message(message) for message in request.messages)
     # The exact semantic JSON projection is checked by the native converter
@@ -357,12 +379,29 @@ def _native_config(bound: LLMEndpoint) -> NativeEndpointConfig:
     scope = hashlib.sha256(
         b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))
     ).hexdigest()
-    options: dict[str, bool] = {}
+    options: dict[str, Any] = {}
     if bound.adapter is not None:
         if bound.adapter.input_counter is not None:
             options["count_input"] = True
         if bound.adapter.compaction_strategy == "openai_responses":
             options["compact"] = True
+    if bound.context.wire_shape == WireShape.OPENAI_RESPONSE:
+        from pal.llm.cache_capabilities import supports_effort_updates, supports_response_instructions
+        from pal.llm.compaction import native_origin
+        from pal.llm.ir import ThinkingLevel
+        from pal.llm.shapes.base import request_parameter_supported
+        context = bound.context
+        options.update(
+            native_origin=native_origin(spec),
+            effort_updates=supports_effort_updates(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
+            thinking_levels=spec.thinking_levels_blob,
+            instructions=supports_response_instructions(context.wire_shape, context.capabilities),
+            reasoning_context=request_parameter_supported(context, "reasoning.context"),
+            send_store=request_parameter_supported(context, "store"),
+            send_include=request_parameter_supported(context, "include"),
+            send_temperature=request_parameter_supported(context, "temperature", thinking_level=ThinkingLevel.OFF),
+            sampling_policy=context.capabilities.get("sampling_policy") or "standard",
+        )
     return NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
                                 scope, ((header, prefix + key),), options=options)
 
@@ -377,17 +416,13 @@ def iterate_native_auxiliary(
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
     spec = binding.spec
-    if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or spec.capabilities_blob
-            or binding.response_hooks.provider or binding.response_hooks.endpoint):
+    if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or not _supports_native_policy(binding)):
         raise _unsupported("native auxiliary endpoint-specific policy")
     if (kind is NativeAuxKind.COUNT and binding.adapter.input_counter is None
             or kind is NativeAuxKind.COMPACT and binding.adapter.compaction_strategy != "openai_responses"):
         raise _unsupported("native auxiliary operation")
-    auxiliary_local = _LOCAL_REQUEST | {
-        "purpose", "compaction_policy", "compact_includes_right_tail", "model_hooks_already_applied",
-        "single_compaction_attempt", "preferred_endpoint_source", "endpoint_fallback_policy",
-    }
-    if request.request_instructions or set(request.metadata) - auxiliary_local:
+    if ((request.request_instructions and binding.context.wire_shape != WireShape.OPENAI_RESPONSE)
+            or set(request.metadata) - _LOCAL_REQUEST):
         raise _unsupported("native auxiliary request instruction or metadata")
     if control is not None:
         control.raise_if_cancelled()

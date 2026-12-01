@@ -94,8 +94,12 @@ Python callback execution, authored validation, raw payload ownership and
 full history selection remain migration gates. Direct native history recipes
 now also feed the FF-owned budget and usage-boundary cache without Python
 settled-content serialization or fingerprint scans. Provider Count on the direct route now uses joined FF auxiliary receipts
-and native wire projection. Full native compact orchestration/window
-policy and remaining replay admission are still migration gates. Keep the existing rollout/rollback path intact while
+and native wire projection. Responses now projects opaque windows, exact covered-preamble suppression,
+route-bound effort updates and model sampling/instructions/reasoning options
+in its native converter. Separate generation/compact wire caches preserve
+the exact logical adjacency of omitted configuration updates; frozen
+segments do not grant write permission to already sealed bytes. Full
+native compact orchestration and remaining replay admission are still migration gates. Keep the existing rollout/rollback path intact while
 retiring it.
 
 ## Cutover sequence and evidence

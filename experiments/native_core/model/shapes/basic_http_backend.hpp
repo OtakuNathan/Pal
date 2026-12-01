@@ -89,6 +89,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::shared_ptr<HttpIo> io;
     std::shared_ptr<WireStorage> wire_storage;
     ProjectionCache<Converter> projection;
+    ProjectionCache<Converter> compact_projection;
     std::map<std::uint64_t, Stream> streams;
     std::map<std::uint64_t, std::shared_ptr<http::Receiver>> auxiliaries;
     CountCache count_cache;
@@ -109,10 +110,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(!options.is_object()) return {};
       ModelPolicy policy;
       for(auto it = options.begin(); it != options.end(); ++it) {
-        if(!it->is_boolean()) return {};
-        if(it.key() == "count_input" && supports_count) policy.count = it->get<bool>();
-        else if(it.key() == "compact" && supports_compact) policy.compact = it->get<bool>();
-        else return {};
+        if(it.key() == "count_input" && supports_count && it->is_boolean()) policy.count = it->get<bool>();
+        else if(it.key() == "compact" && supports_compact && it->is_boolean()) policy.compact = it->get<bool>();
+        else if constexpr(requires { Converter::validate_model_option(it.key(), *it); }) {
+          if(!Converter::validate_model_option(it.key(), *it)) return {};
+        } else return {};
       }
       return policy;
     }
@@ -405,9 +407,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(cmd.request->left && !cmd.full_projection) return unsupported_request("compact requires exact full projection");
         ShapeResult<http::Request> prepared;
         if(cmd.request->left && wire_storage)
-          prepared = projection.encode_with(
+          prepared = compact_projection.encode_with(
               config, *cmd.request, *wire_storage, [&](ir::MessageBatch const& segment) { return validate_messages(config, segment, features); },
-              Converter::prepare_compact_http);
+              Converter::prepare_compact_http, true);
         else prepared = Converter::encode_compact(config, *cmd.request);
         if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
         auto request = std::move(std::get<0>(prepared));
@@ -430,9 +432,12 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         ShapeResult<http::Request> prepared;
         if constexpr(requires(EndpointConfig const& c, ir::Json& root) { Converter::prepare_count_http(c, root, cmd.mode); }) {
           if(cmd.request->left && wire_storage)
-            prepared = projection.encode_with(
-                config, *cmd.request, *wire_storage, [&](ir::MessageBatch const& segment) { return validate_messages(config, segment, features); },
-                [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); });
+            prepared =
+                (cmd.mode == CountMode::compact_source ? compact_projection : projection)
+                    .encode_with(
+                        config, *cmd.request, *wire_storage, [&](ir::MessageBatch const& segment) { return validate_messages(config, segment, features); },
+                        [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); },
+                        cmd.mode == CountMode::compact_source);
           else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
         } else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
         if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);

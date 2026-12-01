@@ -348,3 +348,169 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("preamble_matches", [False, True])
+def test_responses_native_window_and_effort_wire_parity(native_module, split, preamble_matches):
+    from pal.llm.ir import LLMMessageIR, MessageRole, ReplayEnvelope, TextPartIR, ThinkingLevel
+    from pal.llm.native_model_service import (
+        NativeActivity, NativeAuxKind, NativeComplete, NativeCompactionProposal, NativeCounted,
+        NativeCountMode, NativeEndpointConfig, NativeModelError, NativeModelHost,
+        FailureKind, SubmissionExtent,
+    )
+    from tests.isolated_demo.developer.test_native_lr_projection import response
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    shape = WireShape.OPENAI_RESPONSE
+    origin = "a" * 64
+    ctx = ShapeContext(shape, "endpoint", "gpt-6.2-sol",
+                         base_url="https://api.openai.com/v1", route_origin=origin)
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            if self.path.endswith("/input_tokens"):
+                value = {"input_tokens": 42}
+            elif self.path.endswith("/compact"):
+                value = {"output": [{"type": "compaction", "encrypted_content": "new"}]}
+            else:
+                value = response(shape)
+            raw = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        config = NativeEndpointConfig("endpoint", ctx.model_id, f"http://127.0.0.1:{server.server_port}/v1",
+            shape.value, "window", options={"count_input": True, "compact": True,
+                "native_origin": origin, "effort_updates": True, "thinking_levels": ["off", "low", "high"],
+                "instructions": True, "reasoning_context": True, "sampling_policy": "unsupported"}, direct=True)
+        host.mount(config)
+        base = request()
+        system, developer = (replace(m, prompt_region=PromptRegionIR.STABLE_SYSTEM) for m in base.messages[:2])
+        matching = replace(base, messages=(system, developer))
+        covered = codec_for_shape(shape).encode(matching, ctx).payload["input"]
+        if not preamble_matches:
+            developer = replace(developer, parts=(TextPartIR("Different preamble: UTC today"),))
+        # Echoed logical preamble, arbitrary unknown provider fields and
+        # historical tool items are values, never new semantic effects.
+        echoed = {"role": "developer", "content": [{"type": "input_text", "text": "echo"}]}
+        output = [
+            {"type": "compaction", "encrypted_content": "opaque", "future_schema": {"keep": [1, True]}},
+            {"type": "function_call", "call_id": "historic", "name": "read", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "historic", "output": "past"},
+            echoed,
+            {"type": "configuration_update", "reasoning": {"effort": "low"}},
+        ]
+        def window(identifier, prefix, items, pin=None):
+            marker = {"version": 1, "origin": origin, "covered_prefix": prefix}
+            if pin is not None:
+                marker["pal_effort_pin"] = pin
+            return LLMMessageIR(MessageRole.ASSISTANT, (), message_id=identifier,
+                semantic_kind="conversation_continuity", prompt_region=PromptRegionIR.SETTLED_HISTORY,
+                replay=ReplayEnvelope(shape, "endpoint", ctx.model_id, {"_pal_compaction": marker, "output": items}))
+        first = window("w1", covered, output, {"base": "high", "effective": "low"})
+        # The filtered compact configuration update is still a semantic
+        # adjacency barrier. Do not incorrectly suppress the echoed preamble.
+        second = window("w2", [echoed], [{"type": "compaction", "encrypted_content": "second"}])
+        user = replace(base.messages[-1], prompt_region=PromptRegionIR.ACTIVE_INPUT,
+            metadata={"pal_effort_update": {"endpoint_id": "endpoint", "model_id": ctx.model_id,
+                "wire_shape": shape.value, "route_origin": origin, "effort": "high"}})
+        whole = replace(base, messages=(system, developer, first, second, user), logical_scope_id="window",
+                        request_instructions="temporary instructions",
+                        policy=replace(base.policy, thinking_level=ThinkingLevel.HIGH, reasoning_context="all_turns"))
+        left = None
+        if split:
+            left = host.prepare_left("endpoint", "window", (system,))
+            # Stage and cancel a request to seal the first segment alone.
+            # The next publication extends that exact native cache entry.
+            staged = host.generate("endpoint", replace(whole, messages=(developer, first, second, user)),
+                                   "staged", stream=False, timeout_ms=3000, left=left)
+            host.cancel(staged.stream_id)
+            host.close_stream(staged.stream_id)
+            left = host.prepare_left("endpoint", "window", (developer,), base=left, append=True)
+            # Prove the seam also works when a window itself is frozen.
+            staged = host.generate("endpoint", replace(whole, messages=(first, second, user)),
+                                   "staged2", stream=False, timeout_ms=3000, left=left)
+            host.cancel(staged.stream_id)
+            host.close_stream(staged.stream_id)
+            left = host.prepare_left("endpoint", "window", (first,), base=left, append=True)
+        assert not seen
+
+        def finish(receipt, cls):
+            if isinstance(receipt, NativeCounted):
+                assert cls is NativeCounted
+                return receipt
+            try:
+                for _ in range(100):
+                    item = host.next(receipt.stream_id)
+                    if isinstance(item, NativeActivity):
+                        continue
+                    if isinstance(item, cls):
+                        return item
+                    assert isinstance(item, (NativeComplete,)) or cls is NativeComplete, item
+                raise AssertionError("missing terminal")
+            finally:
+                host.close_stream(receipt.stream_id)
+
+        for effort in (ThinkingLevel.HIGH, ThinkingLevel.LOW, ThinkingLevel.HIGH):
+            current = replace(whole, policy=replace(whole.policy, thinking_level=effort))
+            right = replace(current, messages=current.messages[3:]) if split else current
+            wire = codec_for_shape(shape).encode(current, ctx).payload
+            generation = host.generate("endpoint", right, "generated", stream=False,
+                                       timeout_ms=3000, left=left, expected_wire=wire)
+            finish(generation, NativeComplete)
+            assert seen[-1][1] == wire
+            expected_compact = {"model": ctx.model_id, "input":
+                                [item for item in wire["input"] if item.get("type") != "configuration_update"]}
+            assert echoed in expected_compact["input"]
+            if preamble_matches:
+                assert not any(item in covered for item in expected_compact["input"])
+            else:
+                assert expected_compact["input"][0] == covered[0]
+            for mode, expected in ((NativeCountMode.GENERATION, count_payload(shape, wire)),
+                                   (NativeCountMode.COMPACT_SOURCE, expected_compact)):
+                start = len(seen)
+                counted = host.prepare_auxiliary("endpoint", right, kind=NativeAuxKind.COUNT, mode=mode, timeout_ms=3000, left=left)
+                assert finish(counted, NativeCounted).input_tokens == 42
+                if len(seen) != start:
+                    assert seen[-1][1] == expected
+            proposal = host.prepare_auxiliary("endpoint", right, kind=NativeAuxKind.COMPACT, target=1000, timeout_ms=3000, left=left)
+            assert finish(proposal, NativeCompactionProposal).output[0]["encrypted_content"] == "new"
+            assert seen[-1][1] == expected_compact
+
+        # A foreign origin or effort binding cannot get as far as submission.
+        wrong = replace(user, metadata={"pal_effort_update": {**user.metadata["pal_effort_update"], "route_origin": "b"*64}})
+        bad = replace(whole, messages=(*whole.messages[:-1], wrong))
+        right = replace(bad, messages=bad.messages[3:]) if split else bad
+        before = len(seen)
+        with pytest.raises(NativeModelError) as rejected:
+            host.generate("endpoint", right, "wrong", stream=False, timeout_ms=3000, left=left)
+        assert rejected.value.failure.kind is FailureKind.UNSUPPORTED
+        assert rejected.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        assert len(seen) == before
+        wrong_window = replace(second, replay=replace(second.replay, payload={**second.replay.payload,
+            "_pal_compaction": {**second.replay.payload["_pal_compaction"], "origin": "c" * 64}}))
+        bad = replace(whole, messages=(*whole.messages[:3], wrong_window, user))
+        right = replace(bad, messages=bad.messages[3:]) if split else bad
+        with pytest.raises(NativeModelError) as rejected:
+            host.generate("endpoint", right, "foreign", stream=False, timeout_ms=3000, left=left)
+        assert rejected.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        assert len(seen) == before
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

@@ -4,7 +4,7 @@
 namespace pal::native_v1::model::shapes {
 struct ResponsesConverter {
   static constexpr char const* shape = "openai_response";
-  static constexpr SemanticFeatures features{true, true};
+  static constexpr SemanticFeatures features{true, true, true, true, true};
   static bool conditional_schema(ir::Json const& schema) {
     if(!schema.is_object()) return false;
     if(schema.contains("if") || schema.contains("then") || schema.contains("else")) return true;
@@ -26,22 +26,150 @@ struct ResponsesConverter {
     }
     return false;
   }
+  static bool known_effort(ir::Json const& value) {
+    return value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh" || value == "max";
+  }
+  static bool validate_model_option(std::string_view key, ir::Json const& value) {
+    if(key == "effort_updates" || key == "instructions" || key == "reasoning_context" || key == "send_store" || key == "send_include" ||
+       key == "send_temperature")
+      return value.is_boolean();
+    if(key == "sampling_policy") return value == "unsupported" || value == "requires_no_reasoning" || value == "standard";
+    if(key == "thinking_levels") {
+      if(!value.is_array()) return false;
+      return std::all_of(value.begin(), value.end(), known_effort);
+    }
+    if(key == "native_origin") {
+      if(!value.is_string()) return false;
+      auto const& origin = value.get_ref<std::string const&>();
+      return origin.size() == 64 && origin.find_first_not_of("0123456789abcdef") == origin.npos;
+    }
+    return false;
+  }
+  static bool enabled(EndpointConfig const& config, char const* key, bool fallback = false) {
+    auto it = config.model_options.find(key);
+    return it == config.model_options.end() ? fallback : it->is_boolean() && it->get<bool>();
+  }
+  static bool sampling_is(EndpointConfig const& config, char const* value) {
+    auto it = config.model_options.find("sampling_policy");
+    return it != config.model_options.end() && *it == value;
+  }
+  static bool declared(EndpointConfig const& config, ir::Json const& value) {
+    auto it = config.model_options.find("thinking_levels");
+    return known_effort(value) && (it == config.model_options.end() || std::find(it->begin(), it->end(), value) != it->end());
+  }
+  static bool logical_preamble(ir::Json const& item) {
+    if(!item.is_object() || item.size() != 2 || !item.contains("role") || !item.contains("content")) return false;
+    auto const& role = item.at("role");
+    auto const& blocks = item.at("content");
+    // The compatibility encoder's all-empty preamble uses this sentinel.
+    if(role == "user" && blocks == "Continue.") return true;
+    return (role == "system" || role == "developer") && blocks.is_array() && blocks.size() == 1 && blocks[0].is_object() && blocks[0].size() == 2 &&
+           blocks[0].contains("type") && blocks[0].at("type") == "input_text" && blocks[0].contains("text") && blocks[0].at("text").is_string();
+  }
+  static bool opaque_output(ir::Json const& output) {
+    if(!output.is_array() || output.empty()) return false;
+    bool encrypted = false;
+    for(auto const& item : output) {
+      if(!item.is_object()) return false;
+      if(item.contains("type") && item.at("type") == "compaction") {
+        if(!present(item, "encrypted_content") || !item.at("encrypted_content").is_string() ||
+           blank(item.at("encrypted_content").get_ref<std::string const&>()))
+          return false;
+        encrypted = true;
+      }
+    }
+    return encrypted;
+  }
+  static bool configuration_update(ir::Json const& item) { return item.is_object() && item.contains("type") && item.at("type") == "configuration_update"; }
   struct ProjectionState {
     WireArray input;
+    std::optional<ir::Thinking> thinking;
+    bool omit_updates = false;
+    std::size_t suppressible = 0;
   };
-  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
+  static auto projection_key(ir::Request const& request) { return request.policy.thinking_level; }
+  static ProjectionState projection_state(ir::Request const& request, bool omit_updates) {
+    return {WireArray{}, request.policy.thinking_level, omit_updates, 0};
+  }
+  static void push(ProjectionState& state, ir::Json item) {
+    // Preserve barriers in the original logical sequence even when the
+    // compact schema omits a configuration_update from transmitted bytes.
+    if(logical_preamble(item)) ++state.suppressible;
+    else state.suppressible = 0;
+    if(!state.omit_updates || !configuration_update(item)) state.input.tail.push_back(std::move(item));
+  }
+  static void update(ProjectionState& state, ir::Json effort) {
+    push(state, {{"type", "configuration_update"}, {"reasoning", {{"effort", std::move(effort)}}}});
+  }
+  static ShapeStatus append_native_window(EndpointConfig const& config, ProjectionState& state, ir::Json const& payload) {
+    auto marker = payload.find("_pal_compaction"), output = payload.find("output");
+    auto origin = config.model_options.find("native_origin");
+    if(marker == payload.end() || !marker->is_object() || output == payload.end() || !opaque_output(*output) || !marker->contains("version") ||
+       !marker->at("version").is_number_integer() || marker->at("version") != 1 || origin == config.model_options.end() || !marker->contains("origin") ||
+       marker->at("origin") != *origin)
+      return unsupported_request("responses native window lineage or schema");
+    auto prefix = marker->find("covered_prefix");
+    if(prefix != marker->end() && (!prefix->is_array() || !std::all_of(prefix->begin(), prefix->end(), logical_preamble)))
+      return invalid_shape_request("responses native window covered preamble");
+    auto pin = marker->find("pal_effort_pin");
+    bool emit_pin = false;
+    if(pin != marker->end() && !pin->is_null()) {
+      if(!pin->is_object() || !pin->contains("base") || !pin->contains("effective") || !declared(config, pin->at("base")) ||
+         !declared(config, pin->at("effective")))
+        return invalid_shape_request("responses native window effort pin");
+      if(pin->at("effective") != pin->at("base")) {
+        if(!enabled(config, "effort_updates") || pin->at("effective") == "off") return unsupported_request("responses native window effort policy");
+        if(!state.thinking) emit_pin = true;
+        else {
+          auto level = thinking_wire(*state.thinking);
+          if(auto* error = std::get_if<Failure>(&level)) return std::move(*error);
+          emit_pin = pin->at("base") == std::get<0>(level);
+        }
+      }
+    }
+    auto& items = state.input.tail;
+    if(prefix != marker->end() && !prefix->empty() && prefix->size() <= state.suppressible) {
+      auto begin = items.end() - static_cast<ir::Json::difference_type>(prefix->size());
+      if(std::equal(begin, items.end(), prefix->begin(), equivalent_json)) {
+        items.erase(begin, items.end());
+        state.suppressible -= prefix->size();
+      }
+    }
+    // Opaque provider output is carried verbatim. It is not decoded into
+    // executable semantic items or treated as a new response.
+    for(auto const& item : *output) push(state, item);
+    if(emit_pin) update(state, pin->at("effective"));
+    return {};
+  }
+  static ShapeStatus append_user_effort(EndpointConfig const& config, ProjectionState& state, ir::Json const& marker, bool has_content) {
+    if(!marker.is_object() || !enabled(config, "effort_updates") || !marker.contains("effort") || !declared(config, marker.at("effort")) ||
+       !marker.contains("endpoint_id") || marker.at("endpoint_id") != config.endpoint_id || !marker.contains("model_id") ||
+       marker.at("model_id") != config.model_id || !marker.contains("wire_shape") || marker.at("wire_shape") != config.shape.value)
+      return unsupported_request("responses effort update policy");
+    if(auto origin = marker.find("route_origin"); origin != marker.end() && !origin->is_null() && *origin != "") {
+      auto actual = config.model_options.find("native_origin");
+      if(actual == config.model_options.end() || *actual != *origin) return unsupported_request("responses effort update lineage");
+    }
+    if(has_content && marker.at("effort") != "off") update(state, marker.at("effort"));
+    return {};
+  }
+  static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, std::vector<ir::Message> const& batch) {
     auto& input = state.input.tail;
     for(auto const& message : batch) {
       auto text = message_text(message);
       if(message.replay) {
         auto const& payload = message.replay->payload;
+        if(payload.is_object() && payload.contains("_pal_compaction")) {
+          if(auto error = append_native_window(config, state, payload)) return error;
+          continue;
+        }
         if(!payload.is_object() || payload.size() != 1 || !payload.contains("output") || !payload.at("output").is_array())
           return unsupported_request("responses replay envelope");
         SemanticDraftCore replay(message.message_id);
         for(auto const& item : payload.at("output")) {
           auto decoded = read_response_item(replay, item, input.size(), false);
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-          input.push_back(item);
+          push(state, item);
         }
         auto matched = replay.matches_result(message.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
@@ -50,51 +178,80 @@ struct ResponsesConverter {
       }
       if(message.role == ir::Role::assistant) {
         if(!text.empty())
-          input.push_back({{"type", "message"}, {"role", "assistant"}, {"content", ir::Json::array({{{"type", "output_text"}, {"text", std::move(text)}}})}});
+          push(state, {{"type", "message"}, {"role", "assistant"}, {"content", ir::Json::array({{{"type", "output_text"}, {"text", std::move(text)}}})}});
         for(auto const& part : message.parts)
           if(auto* call = std::get_if<ir::ToolCall>(&part)) {
             auto arguments = argument_string(call->arguments);
             if(auto* error = std::get_if<Failure>(&arguments)) return std::move(*error);
-            input.push_back({{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", std::move(std::get<0>(arguments))}});
+            push(state, {{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", std::move(std::get<0>(arguments))}});
           }
       } else if(message.role == ir::Role::tool) {
         for(auto const& part : message.parts) {
           auto const& result = std::get<ir::ToolResult>(part);
-          input.push_back({{"type", "function_call_output"},
-                           {"call_id", result.call_id},
-                           {"output", ir::Json::array({{{"type", "input_text"}, {"text", result.content}}})}});
+          push(state, {{"type", "function_call_output"},
+                       {"call_id", result.call_id},
+                       {"output", ir::Json::array({{{"type", "input_text"}, {"text", result.content}}})}});
         }
       } else if(message.role == ir::Role::system || message.role == ir::Role::developer) {
         if(!text.empty())
-          input.push_back({{"role", message.role == ir::Role::system ? "system" : "developer"},
-                           {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(text)}}})}});
+          push(state, {{"role", message.role == ir::Role::system ? "system" : "developer"},
+                       {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(text)}}})}});
       } else {
         ir::Json content = ir::Json::array();
         for(auto const& part : message.parts) {
           auto const& text = std::get<ir::Text>(part).text;
           if(!text.empty()) content.push_back({{"type", "input_text"}, {"text", text}});
         }
-        if(!content.empty()) input.push_back({{"role", "user"}, {"content", std::move(content)}});
+        if(message.metadata.contains("pal_effort_update"))
+          if(auto error = append_user_effort(config, state, message.metadata.at("pal_effort_update"), !content.empty())) return error;
+        if(!content.empty()) push(state, {{"role", "user"}, {"content", std::move(content)}});
       }
     }
     return {};
   }
-  static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) { return state.input.freeze(storage); }
+  static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
+    // A later opaque window can cover exactly the preceding logical
+    // preamble, even when that suffix straddles several frozen segments.
+    return state.input.freeze_suffix(storage, state.suppressible);
+  }
   static auto projection_splices(ProjectionState&& state) { return std::array{std::move(state.input).take_splice("input")}; }
   static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
     auto& input = state.input.tail;
     if(state.input.empty()) input.push_back({{"role", "user"}, {"content", "Continue."}});
-    ir::Json body = {{"model", config.model_id},
-                     {"input", std::move(state.input.tail)},
-                     {"max_output_tokens", request.policy.max_output_tokens},
-                     {"store", false},
-                     {"include", ir::Json::array({"reasoning.encrypted_content"})}};
+    ir::Json body = {{"model", config.model_id}, {"input", std::move(state.input.tail)}, {"max_output_tokens", request.policy.max_output_tokens}};
+    if(!request.request_instructions.empty()) {
+      if(!enabled(config, "instructions")) return unsupported_request("responses request instructions policy");
+      body["instructions"] = request.request_instructions;
+    }
+    if(enabled(config, "send_store", true)) body["store"] = false;
+    if(enabled(config, "send_include", true)) body["include"] = ir::Json::array({"reasoning.encrypted_content"});
     if(request.policy.thinking_budget_tokens) return unsupported_request("responses thinking budget");
-    if(request.policy.temperature) body["temperature"] = *request.policy.temperature;
-    if(request.policy.thinking_level && *request.policy.thinking_level != ir::Thinking::off) {
+    if(request.policy.temperature && enabled(config, "send_temperature", true) && !sampling_is(config, "unsupported") &&
+       (!sampling_is(config, "requires_no_reasoning") || request.policy.thinking_level == ir::Thinking::off))
+      body["temperature"] = *request.policy.temperature;
+    if(request.policy.thinking_level) {
       auto effort = thinking_wire(*request.policy.thinking_level);
       if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
-      body["reasoning"] = {{"effort", std::get<0>(effort)}};
+      auto value = std::get<0>(effort);
+      if(!declared(config, value)) return unsupported_request("responses thinking policy");
+      if(value != "off") body["reasoning"] = {{"effort", value}};
+      else if(sampling_is(config, "requires_no_reasoning")) body["reasoning"] = {{"effort", "none"}};
+    }
+    if(request.policy.reasoning_context) {
+      if(!enabled(config, "reasoning_context")) return unsupported_request("responses reasoning context policy");
+      switch(*request.policy.reasoning_context) {
+      case ir::ReasoningContext::automatic:
+        body["reasoning"]["context"] = "auto";
+        break;
+      case ir::ReasoningContext::current_turn:
+        body["reasoning"]["context"] = "current_turn";
+        break;
+      case ir::ReasoningContext::all_turns:
+        body["reasoning"]["context"] = "all_turns";
+        break;
+      default:
+        return invalid_shape_request("invalid reasoning context");
+      }
     }
     if(!request.tools.empty()) {
       body["tools"] = ir::Json::array();
@@ -135,7 +292,7 @@ struct ResponsesConverter {
     if(mode != CountMode::generation && mode != CountMode::compact_source) return invalid_shape_request("invalid responses count mode");
     ir::Json projected = {{"model", body.at("model")}, {"input", std::move(body.at("input"))}};
     if(mode == CountMode::generation)
-      for(auto key : {"tools", "tool_choice", "reasoning"})
+      for(auto key : {"tools", "tool_choice", "reasoning", "instructions"})
         if(body.contains(key)) projected[key] = std::move(body.at(key));
     body = std::move(projected);
     auto url = trim_slash(config.base_url);
@@ -157,8 +314,9 @@ struct ResponsesConverter {
     headers.push_back({"Content-Type", "application/json"});
     return http::Request{"POST", std::move(url), std::move(headers), std::nullopt};
   }
-  template <class Prepare> static ShapeResult<http::Request> encode_auxiliary(EndpointConfig const& config, ir::Request const& request, Prepare prepare) {
-    auto value = payload(config, request);
+  template <class Prepare>
+  static ShapeResult<http::Request> encode_auxiliary(EndpointConfig const& config, ir::Request const& request, Prepare prepare, bool omit_updates) {
+    auto value = compose_projection<ResponsesConverter>(config, request, omit_updates);
     if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
     auto body = std::move(std::get<0>(value));
     auto lower = prepare(config, body);
@@ -170,26 +328,16 @@ struct ResponsesConverter {
     return result;
   }
   static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request, CountMode mode) {
-    return encode_auxiliary(config, request, [mode](EndpointConfig const& c, ir::Json& body) { return prepare_count_http(c, body, mode); });
+    return encode_auxiliary(
+        config, request, [mode](EndpointConfig const& c, ir::Json& body) { return prepare_count_http(c, body, mode); }, mode == CountMode::compact_source);
   }
   static ShapeResult<http::Request> encode_compact(EndpointConfig const& config, ir::Request const& request) {
-    return encode_auxiliary(config, request, prepare_compact_http);
+    return encode_auxiliary(config, request, prepare_compact_http, true);
   }
   static CompactResult decode_compact(ir::Json value) noexcept {
     if(!value.is_object()) return invalid_shape_response("invalid compact response object");
     if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) return provider_failure(std::move(value));
-    if(!value.contains("output") || !value.at("output").is_array() || value.at("output").empty()) return invalid_shape_response("missing compact output");
-    bool encrypted = false;
-    for(auto const& item : value.at("output")) {
-      if(!item.is_object()) return invalid_shape_response("invalid compact output item");
-      if(item.contains("type") && item.at("type") == "compaction") {
-        if(!present(item, "encrypted_content") || !item.at("encrypted_content").is_string() ||
-           blank(item.at("encrypted_content").get_ref<std::string const&>()))
-          return invalid_shape_response("invalid encrypted compact output");
-        encrypted = true;
-      }
-    }
-    if(!encrypted) return invalid_shape_response("compact output lacks opaque continuation");
+    if(!value.contains("output") || !opaque_output(value.at("output"))) return invalid_shape_response("invalid opaque compact output");
     if(present(value, "usage") && !value.at("usage").is_object()) return invalid_shape_response("invalid compact usage");
     auto usage = present(value, "usage") ? std::move(value.at("usage")) : ir::Json::object();
     return CompactionProposal{std::move(value.at("output")), std::move(usage)};

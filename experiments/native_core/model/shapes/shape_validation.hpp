@@ -20,7 +20,7 @@ inline Failure invalid_shape_response(std::string diagnostic) {
 // Shape features select the supported semantic request contract before I/O.
 // Unknown policies and parts fail closed rather than becoming weaker requests.
 struct SemanticFeatures {
-  bool tools = false, reasoning = false;
+  bool tools = false, reasoning = false, effort_updates = false, instructions = false, reasoning_context = false;
 };
 inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir::MessageBatch const& messages, SemanticFeatures features) {
   if(!messages) return invalid_shape_request("missing message batch");
@@ -38,8 +38,11 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     if((m.role == ir::Role::tool && !features.tools) || m.state != ir::State::complete || m.instruction_scope != ir::Scope::persistent)
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter message feature not yet implemented");
     // Committed item evidence is local metadata, not wire authority.
-    if(!m.metadata.empty() &&
-       (m.role != ir::Role::assistant || m.metadata.size() != 1 || !m.metadata.contains("committed_items") || !m.metadata.at("committed_items").is_array()))
+    bool committed =
+        m.role == ir::Role::assistant && m.metadata.size() == 1 && m.metadata.contains("committed_items") && m.metadata.at("committed_items").is_array();
+    bool effort = features.effort_updates && m.role == ir::Role::user && m.metadata.size() == 1 && m.metadata.contains("pal_effort_update") &&
+                  m.metadata.at("pal_effort_update").is_object();
+    if(!m.metadata.empty() && !committed && !effort)
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter metadata feature not yet implemented");
     if(m.replay && (m.role != ir::Role::assistant || !replay_identity(*m.replay, config)))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter replay lineage not supported");
@@ -68,9 +71,9 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::R
   auto const& r = *request;
   auto const& p = r.policy;
   if(!r.messages || !p.max_output_tokens) return invalid_shape_request("invalid prompt");
-  if((!features.tools && !r.tools.empty()) || !r.request_instructions.empty() || !r.metadata.empty() ||
+  if((!features.tools && !r.tools.empty()) || (!features.instructions && !r.request_instructions.empty()) || !r.metadata.empty() ||
      (!features.reasoning && p.thinking_level && *p.thinking_level != ir::Thinking::off) || (!features.reasoning && p.thinking_budget_tokens) ||
-     p.reasoning_context || p.thinking_selection != ir::ThinkingSelection::configured ||
+     (!features.reasoning_context && p.reasoning_context) || p.thinking_selection != ir::ThinkingSelection::configured ||
      (p.tool_choice != "auto" && p.tool_choice != "omit" && (!features.tools || (p.tool_choice != "required" && p.tool_choice != "none"))))
     return failure(FailureKind::unsupported, Extent::not_submitted, "native converter feature not yet implemented");
   if(r.tools.empty() && p.tool_choice == "required")
