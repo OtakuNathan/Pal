@@ -1,6 +1,8 @@
 """Offline native count operations: shape-owned projection and joined lifetime."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -11,7 +13,7 @@ import threading
 import pytest
 
 from pal.llm.context_budget import count_payload
-from pal.llm.ir import WireShape
+from pal.llm.ir import TextPartIR, WireShape
 from pal.llm.serde import request_to_payload
 from pal.llm.shapes import codec_for_shape
 from pal.llm.shapes.base import ShapeContext
@@ -101,7 +103,13 @@ def test_native_count(build, shape, case):
             WireShape.GEMINI_INTERACTIONS: "/v1/models/offline:countTokens",
         }[shape]
         assert len(seen) == (9 if case == "capacity" else 1)
-        assert all(item == (path, expected) for item in seen)
+        if case == "capacity":
+            assert all(item == (path, expected) for item in seen[:8])
+            changed = replace(req, messages=(*req.messages[:-1],
+                replace(req.messages[-1], parts=(TextPartIR(req.messages[-1].text + " capacity retry"),))))
+            assert seen[-1] == (path, count_payload(shape, codec_for_shape(shape).encode(changed, ShapeContext(shape, "endpoint", "offline")).payload))
+        else:
+            assert all(item == (path, expected) for item in seen)
         assert count == (17 if case in {"success", "tools", "retire", "capacity"} else 0 if case == "zero" else None)
     finally:
         release.set()

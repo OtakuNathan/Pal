@@ -84,9 +84,7 @@ struct GeminiConverter {
     return body;
   }
   static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& request) {
-    ProjectionState state;
-    if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
-    return projection_payload(config, request, state);
+    return compose_projection<GeminiConverter>(config, request);
   }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
     auto url = trim_slash(config.base_url);
@@ -110,7 +108,8 @@ struct GeminiConverter {
     lower.body = std::move(std::get<0>(encoded));
     return lower;
   }
-  static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request) {
+  static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request, CountMode mode) {
+    if(mode != CountMode::generation) return unsupported_request("interaction compact-source count");
     auto wire_result = payload(config, request);
     if(auto* error = std::get_if<Failure>(&wire_result)) return std::move(*error);
     auto wire = std::move(std::get<0>(wire_result));

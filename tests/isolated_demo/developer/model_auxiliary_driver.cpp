@@ -1,0 +1,116 @@
+#include "pal_native/model_registry.hpp"
+#include "ir_test_support.hpp"
+#include <portal/extensions/flux_foundry/async.h>
+#include <executor/uv_executor.h>
+#include <uv.h>
+#include <iostream>
+#include <source_location>
+#include <cstdlib>
+using namespace pal::native_v1;
+namespace m = pal::native_v1::model;
+void check(bool b, std::source_location where = std::source_location::current()) {
+  if(!b) {
+    std::cerr << "auxiliary check " << where.line() << "\n";
+    std::abort();
+  }
+}
+struct Storage final : m::WireStorage {
+  std::size_t bytes = 0;
+  http::UploadChunk seal(std::string data) override {
+    bytes += data.size();
+    return http::Pool::seal_upload_chunk(std::move(data));
+  }
+};
+struct HostHttp final : m::HttpIo {
+  std::unique_ptr<http::Pool> pool;
+  std::size_t submitted = 0, chunked = 0;
+  explicit HostHttp(uv_loop_t& loop) {
+    auto created = http::Pool::create(loop, 8, {}, http::ProxyPolicy::direct);
+    check(bool(created));
+    pool = std::move(created.pool);
+  }
+  http::Admission submit(http::Request request) noexcept override {
+    ++submitted;
+    if(request.chunk_body) ++chunked;
+    return pool->submit(std::move(request));
+  }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept override { return pool->next(id, std::move(pin)); }
+  bool cancel(http::RequestId id) noexcept override { return pool->cancel(id); }
+};
+template <class R> R run(uv_loop_t& loop, m::BoundInvocation<R> invocation) {
+  std::optional<R> result;
+  std::optional<portal::async_error> error;
+  portal::ff::start_invocation(std::move(invocation), [&](flux_foundry::result_t<R, portal::async_error> value) noexcept {
+    if(value.has_value()) result.emplace(std::move(value).value());
+    else error.emplace(std::move(value).error());
+  });
+  while(!result && !error) uv_run(&loop, UV_RUN_ONCE);
+  check(bool(result));
+  return std::move(*result);
+}
+int main(int argc, char** argv) {
+  check(argc == 5);
+  auto raw = std::string(std::istreambuf_iterator<char>(std::cin), {});
+  auto request = ir_test::take(ir::decode_request(ir_test::take(ir::parse_json(raw))));
+  auto shape = std::string(argv[2]), mode = std::string(argv[4]);
+  auto config = m::EndpointConfig{"endpoint", "offline", argv[3], {shape}, {}, {{"count_input", true}}};
+  if(shape == "openai_response") config.model_options["compact"] = true;
+  auto split = *request;
+  if(mode == "split") {
+    auto messages = *request->messages;
+    check(messages.size() >= 3);
+    std::vector<ir::Message> left(messages.begin(), messages.begin() + 2);
+    for(auto& message : left) message.prompt_region = ir::Region::stable_system;
+    split.left = ir_test::take(ir::NativeValues::seal_left({"incarnation", "cut", 1, 1}, ir_test::take(ir::NativeValues::seal_messages(std::move(left)))));
+    split.messages = ir_test::take(ir::NativeValues::seal_messages(std::vector<ir::Message>(messages.begin() + 2, messages.end())));
+  }
+  auto selected = ir_test::take(ir::NativeValues::seal_request(std::move(split)));
+  uv_loop_t loop{};
+  check(uv_loop_init(&loop) == 0);
+  ir::Json out = ir::Json::object();
+  {
+    flux_foundry::uv_executor ff(&loop, 64);
+    auto io = std::make_shared<HostHttp>(loop);
+    auto storage = std::make_shared<Storage>();
+    m::Registry registry;
+    check(bool(registry.publish(argv[1], config, {io, nullptr, storage})));
+    auto service = registry.bind("endpoint");
+    auto count = run(loop, service.count({selected, 3000, m::CountMode::generation, true}));
+    check(std::holds_alternative<m::Counted>(count));
+    out["count"] = std::get<m::Counted>(count).input_tokens;
+    auto repeated = run(loop, service.count({request, 3000, m::CountMode::generation, true}));
+    check(std::holds_alternative<m::Counted>(repeated) && std::get<m::Counted>(repeated).input_tokens == out["count"]);
+    check(io->submitted == 1);
+    if(shape == "openai_response") {
+      auto source = run(loop, service.count({selected, 3000, m::CountMode::compact_source, true}));
+      check(std::holds_alternative<m::Counted>(source));
+      out["compact_count"] = std::get<m::Counted>(source).input_tokens;
+      auto compact = run(loop, service.compact({selected, 2000, 3000, true}));
+      if(auto* proposal = std::get_if<m::CompactionProposal>(&compact)) {
+        out["output"] = std::move(proposal->output);
+        out["usage"] = std::move(proposal->usage);
+      } else {
+        auto failure = std::get<m::Failure>(std::move(compact));
+        out["failure"] = static_cast<int>(failure.kind);
+        out["extent"] = static_cast<int>(failure.extent);
+        if(failure.ir_error) out["ir_error"] = static_cast<int>(*failure.ir_error);
+      }
+    } else {
+      check(std::get<m::Failure>(run(loop, service.compact({selected, 2000, 3000, true}))).kind == m::FailureKind::unsupported);
+      check(std::get<m::Failure>(run(loop, service.count({selected, 3000, m::CountMode::compact_source, true}))).kind == m::FailureKind::unsupported);
+    }
+    out["submitted"] = io->submitted;
+    out["chunked"] = io->chunked;
+    out["sealed"] = storage->bytes;
+    check(bool(registry.retire("endpoint")));
+    service = {};
+    check(registry.collect_retired().value == 1);
+    check(bool(registry.shutdown()));
+    io->pool->retire();
+    ff.close();
+    uv_run(&loop, UV_RUN_DEFAULT);
+  }
+  uv_run(&loop, UV_RUN_DEFAULT);
+  check(uv_loop_close(&loop) == 0);
+  std::cout << out.dump() << "\n";
+}

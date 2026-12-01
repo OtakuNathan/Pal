@@ -316,9 +316,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::CompactResult>
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::CompactResult const& value) {
     using namespace model_host_py_detail;
     if(auto* proposal = std::get_if<m::CompactionProposal>(&value)) {
-      auto encoded = ir::encode_messages(proposal->messages);
-      if(auto* error = std::get_if<ir::Error>(&encoded)) return tagged(1, failure(ctx, encode_failure(*error)));
-      return tagged(0, text(ctx, std::get<ir::Json>(encoded).dump()));
+      ir::Json encoded = {{"output", proposal->output}, {"usage", proposal->usage}};
+      return tagged(0, text(ctx, encoded.dump()));
     }
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }

@@ -470,6 +470,27 @@ def main() -> int:
             (path / "BudgetBookSafety.cfg").write_text(
                 f"SPECIFICATION Spec\nCONSTANT Max=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant)
+        count_cache = SPEC / "CountCacheSafety.tla"
+        check(count_cache, count_cache.stem)
+        for name, before, after, invariant, marker in (
+            ("count_cache_before_join", r"/\ joined /\ success", r"/\ success", "PublishJoined", "Publish =="),
+            ("count_cache_failed_result", r"/\ joined /\ success", r"/\ joined", "PublishJoined", "Publish =="),
+            ("count_cache_wrong_generation", r"/\ pendingGeneration=generation", r"/\ TRUE", "GenerationExact", "Publish =="),
+            ("count_cache_wrong_digest", r"/\ cachedDigest=digest", r"/\ TRUE", "ReuseExact", "Lookup =="),
+            ("count_cache_retain_old_generation", r"/\ cachedDigest'=0 /\ cachedGeneration'=0", r"/\ UNCHANGED <<cachedDigest,cachedGeneration>>", "GenerationExact", "Replace =="),
+        ):
+            path = work / name
+            path.mkdir()
+            source = count_cache.read_text()
+            cut = source.index(marker)
+            body = source[cut:]
+            if before not in body:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / count_cache.name
+            module.write_text(source[:cut] + body.replace(before, after, 1))
+            (path / "CountCacheSafety.cfg").write_text(
+                f"SPECIFICATION Spec\nCONSTANT MaxGeneration=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant)
     return 0
 
 

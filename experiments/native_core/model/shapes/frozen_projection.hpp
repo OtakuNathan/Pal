@@ -287,6 +287,21 @@ inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const& root, std::spa
   return http::ChunkBody{std::move(std::get<0>(chunks))};
 }
 
+// A provider counter whose schema differs from the generation projection
+// may need a complete native value projection. Take immutable batch pins;
+// do not flatten or serialize a Python-owned L history.
+template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConfig const& config, ir::Request const& request) {
+  typename Converter::ProjectionState state;
+  std::vector<ir::FrozenLeftRef> chain;
+  for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
+  for(auto it = chain.rbegin(); it != chain.rend(); ++it) {
+    auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
+    if(auto error = validate_messages(config, batch, Converter::features)) return std::move(*error);
+    if(auto error = Converter::append_projection(config, state, *batch)) return std::move(*error);
+  }
+  if(auto error = Converter::append_projection(config, state, *request.messages)) return std::move(*error);
+  return Converter::projection_payload(config, request, state);
+}
 template <class Converter> class ProjectionCache {
   using State = typename Converter::ProjectionState;
   struct Entry {
@@ -297,8 +312,9 @@ template <class Converter> class ProjectionCache {
   std::optional<Entry> cached_;
 
 public:
-  template <class Validate>
-  ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate) {
+  template <class Validate, class Prepare>
+  ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate,
+                                         Prepare&& prepare) {
     if(!request.left) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     if(!cached_ || cached_->source != request.left) {
@@ -324,7 +340,9 @@ public:
     auto payload = Converter::projection_payload(config, request, current);
     if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
     auto root = std::move(std::get<0>(payload));
-    auto lower = Converter::prepare_http(config, root, streaming);
+    auto prepared = prepare(config, root);
+    if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
+    auto lower = std::move(std::get<0>(prepared));
     auto splices = Converter::projection_splices(std::move(current));
     auto manifest = assemble_wire(root, splices, storage);
     if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
@@ -332,6 +350,12 @@ public:
     // Commit only after all validation and storage sealing have succeeded.
     if(replacement) cached_.emplace(std::move(*replacement));
     return lower;
+  }
+  template <class Validate>
+  ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate) {
+    return encode_with(
+        config, request, storage, std::forward<Validate>(validate),
+        [streaming](EndpointConfig const& c, ir::Json& root) -> ShapeResult<http::Request> { return Converter::prepare_http(c, root, streaming); });
   }
 };
 }

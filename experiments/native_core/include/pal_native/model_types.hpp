@@ -32,10 +32,14 @@ struct Compact {
   ir::RequestRef request;
   std::uint64_t target_input_tokens;
   std::uint32_t timeout_ms = 30000;
+  bool full_projection = false;
 };
+enum class CountMode { generation, compact_source };
 struct Count {
   ir::RequestRef request;
   std::uint32_t timeout_ms = 30000;
+  CountMode mode = CountMode::generation;
+  bool full_projection = false;
 };
 enum class FailureKind { invalid_request, unsupported, unavailable, closed, transport, provider, protocol };
 enum class Extent { not_submitted, unknown, submitted };
@@ -88,7 +92,10 @@ struct Joined {};
 using CloseResult = std::variant<Joined, Failure>;
 // A compact proposal is a value, not L1 installation authority.
 struct CompactionProposal {
-  ir::MessageBatch messages;
+  // Opaque provider-owned output; the history owner still decides whether
+  // and how to install a validated continuation window.
+  ir::Json output = ir::Json::array();
+  ir::Json usage = ir::Json::object();
 };
 using CompactResult = std::variant<CompactionProposal, Failure>;
 struct Counted {

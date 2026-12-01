@@ -135,7 +135,16 @@ int main(int argc, char** argv) {
           p.wait(loop);
           check(p.value && std::get<m::Counted>(*p.value).input_tokens == 17);
         }
-        result = std::get<m::Counted>(run(loop, service.count({request, 3000}))).input_tokens;
+        // The last joined count is cached. A different exact wire still
+        // needs a real newly admitted operation after the slots are free.
+        check(std::get<m::Counted>(run(loop, service.count({request, 3000}))).input_tokens == 17);
+        auto changed = *request;
+        auto messages = *changed.messages;
+        auto* tail = std::get_if<ir::Text>(&messages.back().parts.back());
+        check(tail != nullptr);
+        tail->text += " capacity retry";
+        changed.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
+        result = std::get<m::Counted>(run(loop, service.count({ir_test::take(ir::NativeValues::seal_request(std::move(changed))), 3000}))).input_tokens;
       } else {
         auto value = run(loop, service.count({request, mode == "timeout" ? 100u : 3000u}));
         if(mode == "success" || mode == "zero") {

@@ -378,3 +378,22 @@ prefix, baseline and refusal guards (the advisory cache itself is
 candidate/commit value transformation rather than a lifecycle phase
 machine). Model-specific provider-count/compact routing and the Python
 history selection/remaining replay admission passes remain migration gates.
+
+### Native auxiliary shape operations
+
+Count accepts an explicit full-projection contract instead of counting only R.
+Responses and Anthropic reuse the existing sealed generation input chunks
+while changing only their Count root schema; Gemini's different API
+reprojects the complete native batch chain, not a Python-owned L.
+Successful joined Count evidence is cached by exact native wire bytes within
+one bound converter generation; replacement cannot inherit a cached result.
+The existing JSON exchange phase owns physical join for both operations.
+
+Responses now also implements the standalone model/input-only compact
+request behind an explicit model option, including compact-source Count.
+Its typed proposal carries validated opaque output and provider usage, not
+history installation authority. The common module ABI base is now 9
+(with the existing exception-mode bit). Actual loopback tests compare
+full and split payloads with Python, verify Count cache reuse and reject
+malformed or provider-failed compact responses. Runtime auxiliary
+admission/cancellation and full native-window policy remain separate gates.

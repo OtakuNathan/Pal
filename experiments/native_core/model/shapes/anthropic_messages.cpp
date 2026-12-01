@@ -91,11 +91,7 @@ struct AnthropicConverter {
     }
     return body;
   }
-  static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& r) {
-    ProjectionState state;
-    if(auto error = append_projection(config, state, *r.messages)) return std::move(*error);
-    return projection_payload(config, r, state);
-  }
+  static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& r) { return compose_projection<AnthropicConverter>(config, r); }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
     auto url = trim_slash(config.base_url);
     if(!url.ends_with("/v1")) url += "/v1";
@@ -119,10 +115,8 @@ struct AnthropicConverter {
     request.body = std::move(std::get<0>(encoded));
     return request;
   }
-  static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request) {
-    auto body_result = payload(config, request);
-    if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
-    auto body = std::move(std::get<0>(body_result));
+  static ShapeResult<http::Request> prepare_count_http(EndpointConfig const& config, ir::Json& body, CountMode mode) {
+    if(mode != CountMode::generation) return unsupported_request("messages compact-source count");
     body.erase("max_tokens");
     body.erase("temperature");
     auto url = trim_slash(config.base_url);
@@ -131,9 +125,19 @@ struct AnthropicConverter {
     auto headers = config.headers;
     headers.push_back({"Content-Type", "application/json"});
     headers.push_back({"anthropic-version", "2023-06-01"});
+    return http::Request{"POST", std::move(url), std::move(headers), std::nullopt};
+  }
+  static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request, CountMode mode) {
+    auto value = payload(config, request);
+    if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
+    auto body = std::move(std::get<0>(value));
+    auto lower = prepare_count_http(config, body, mode);
+    if(auto* error = std::get_if<Failure>(&lower)) return std::move(*error);
     auto encoded = dump_wire(body);
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
-    return http::Request{"POST", std::move(url), std::move(headers), std::move(std::get<0>(encoded))};
+    auto result = std::move(std::get<0>(lower));
+    result.body = std::move(std::get<0>(encoded));
+    return result;
   }
   static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "input_tokens"); }
   using StreamDecoder = AnthropicDecoder;

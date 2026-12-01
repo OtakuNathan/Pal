@@ -163,6 +163,12 @@ class NativeEndpointConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeCompactionProposal:
+    output: tuple[Mapping[str, Any], ...]
+    usage: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
 class NativeStreamReceipt:
     stream_id: int
     wire_bytes: int
@@ -466,9 +472,11 @@ class NativeModelHost:
     def count(self, endpoint: str, request: LLMRequestIR, *, timeout_ms: int) -> int:
         return int(_tagged(self._require().count(self._request(endpoint, request, timeout_ms))))
 
-    def compact(self, endpoint: str, request: LLMRequestIR, *, target: int, timeout_ms: int) -> tuple[LLMMessageIR, ...]:
-        payload = _tagged(self._require().compact((self._request(endpoint, request, timeout_ms), target)))
-        return tuple(message_from_payload(message) for message in json.loads(payload))
+    def compact(self, endpoint: str, request: LLMRequestIR, *, target: int, timeout_ms: int) -> NativeCompactionProposal:
+        from pal.shared.json_values import freeze_json_mapping
+        payload = json.loads(_tagged(self._require().compact((self._request(endpoint, request, timeout_ms), target))))
+        return NativeCompactionProposal(tuple(freeze_json_mapping(item) for item in payload["output"]),
+                                        freeze_json_mapping(payload["usage"]))
 
     def shutdown(self) -> bool:
         code, system, joined = self._require().shutdown()

@@ -5,6 +5,7 @@
 #include "shape_validation.hpp"
 #include "frozen_projection.hpp"
 #include "json_exchange.hpp"
+#include "count_cache.hpp"
 #include <concepts>
 #include <limits>
 #include <algorithm>
@@ -81,35 +82,44 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::shared_ptr<WireStorage> wire_storage;
     ProjectionCache<Converter> projection;
     std::map<std::uint64_t, Stream> streams;
-    std::map<std::uint64_t, std::shared_ptr<http::Receiver>> counts;
-    std::uint64_t next_id = 1, next_count = 1;
+    std::map<std::uint64_t, std::shared_ptr<http::Receiver>> auxiliaries;
+    CountCache count_cache;
+    std::uint64_t next_id = 1, next_aux = 1;
     static constexpr bool supports_count = requires(EndpointConfig const& c, ir::Request const& r, ir::Json value) {
-      { Converter::encode_count(c, r) } -> std::same_as<ShapeResult<http::Request>>;
+      { Converter::encode_count(c, r, CountMode::generation) } -> std::same_as<ShapeResult<http::Request>>;
       { Converter::decode_count(std::move(value)) } -> std::same_as<CountResult>;
     };
-    enum class CountPolicy { disabled, enabled };
-    static std::optional<CountPolicy> bind_count_policy(EndpointConfig const& config) {
+    static constexpr bool supports_compact = requires(EndpointConfig const& c, ir::Request const& r, ir::Json value) {
+      { Converter::encode_compact(c, r) } -> std::same_as<ShapeResult<http::Request>>;
+      { Converter::decode_compact(std::move(value)) } -> std::same_as<CompactResult>;
+    };
+    struct ModelPolicy {
+      bool count = false, compact = false;
+    };
+    static std::optional<ModelPolicy> bind_policy(EndpointConfig const& config) {
       auto const& options = config.model_options;
       if(!options.is_object()) return {};
-      if(options.empty()) return CountPolicy::disabled;
-      if constexpr(supports_count) {
-        if(options.size() == 1 && options.contains("count_input") && options.at("count_input").is_boolean())
-          return options.at("count_input").get<bool>() ? CountPolicy::enabled : CountPolicy::disabled;
+      ModelPolicy policy;
+      for(auto it = options.begin(); it != options.end(); ++it) {
+        if(!it->is_boolean()) return {};
+        if(it.key() == "count_input" && supports_count) policy.count = it->get<bool>();
+        else if(it.key() == "compact" && supports_compact) policy.compact = it->get<bool>();
+        else return {};
       }
-      return {};
+      return policy;
     }
-    CountPolicy const count_policy;
-    context(EndpointConfig c, std::shared_ptr<HttpIo> p, std::shared_ptr<WireStorage> storage, CountPolicy policy)
-        : config(std::move(c)), io(std::move(p)), wire_storage(std::move(storage)), count_policy(policy) {}
+    ModelPolicy const policy;
+    context(EndpointConfig c, std::shared_ptr<HttpIo> p, std::shared_ptr<WireStorage> storage, ModelPolicy value)
+        : config(std::move(c)), io(std::move(p)), wire_storage(std::move(storage)), policy(value) {}
     static constexpr SemanticFeatures features = [] {
       if constexpr(requires { Converter::features; }) return Converter::features;
       else return SemanticFeatures{};
     }();
-    bool quiescent() const noexcept { return streams.empty() && counts.empty(); }
+    bool quiescent() const noexcept { return streams.empty() && auxiliaries.empty(); }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
       if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
       if(auto failed = validate_basic(config, cmd.request, features)) return complete<GenerateResult>(done, std::move(*failed));
-      if(!next_id || streams.size() + counts.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
+      if(!next_id || streams.size() + auxiliaries.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       ShapeResult<http::Request> prepared;
       if(cmd.request->left) {
         if(!wire_storage)
@@ -326,40 +336,76 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       return portal::async_submission::accept();
     }
-    template <class Done> portal::async_submission execute(Compact, Done done) { return complete<CompactResult>(done, failure(FailureKind::unsupported)); }
+    template <class Result, auto Decode, class Done, class JoinedEffect>
+    portal::async_submission start_exchange(http::Request request, Done done, JoinedEffect joined_effect) {
+      auto id = next_aux;
+      if(!id || streams.size() + auxiliaries.size() >= 8) return complete<Result>(done, failure(FailureKind::unavailable));
+      auto settlement = [this, id, done, joined_effect = std::move(joined_effect)](Result value, JoinState joined) mutable noexcept {
+        if(joined == JoinState::joined) {
+          auxiliaries.erase(id);
+          joined_effect(value);
+        }
+        (void)complete<Result>(done, std::move(value));
+      };
+      using Exchange = JsonExchange<Result, Decode, decltype(settlement)>;
+      auto exchange = std::make_shared<Exchange>(io, std::move(settlement));
+      auto [where, inserted] = auxiliaries.emplace(id, exchange);
+      if(!inserted) return complete<Result>(done, failure(FailureKind::unavailable));
+      auto admitted = io->submit(std::move(request));
+      if(auto* error = std::get_if<http::Failure>(&admitted)) {
+        auxiliaries.erase(where);
+        return complete<Result>(done, lower_failure(*error));
+      }
+      ++next_aux;
+      exchange->start(std::get<http::RequestId>(admitted));
+      return portal::async_submission::accept();
+    }
+    template <class Done> portal::async_submission execute(Compact cmd, Done done) {
+      if constexpr(!supports_compact) return complete<CompactResult>(done, failure(FailureKind::unsupported));
+      else {
+        if(!policy.compact) return complete<CompactResult>(done, failure(FailureKind::unsupported));
+        if(!cmd.timeout_ms || !cmd.target_input_tokens) return complete<CompactResult>(done, invalid_shape_request("invalid compact admission"));
+        if(auto error = validate_basic(config, cmd.request, features)) return complete<CompactResult>(done, std::move(*error));
+        if(cmd.request->left && !cmd.full_projection) return complete<CompactResult>(done, unsupported_request("compact requires exact full projection"));
+        if(!next_aux || streams.size() + auxiliaries.size() >= 8) return complete<CompactResult>(done, failure(FailureKind::unavailable));
+        ShapeResult<http::Request> prepared;
+        if(cmd.request->left && wire_storage)
+          prepared = projection.encode_with(
+              config, *cmd.request, *wire_storage, [&](ir::MessageBatch const& segment) { return validate_messages(config, segment, features); },
+              Converter::prepare_compact_http);
+        else prepared = Converter::encode_compact(config, *cmd.request);
+        if(auto* error = std::get_if<Failure>(&prepared)) return complete<CompactResult>(done, std::move(*error));
+        auto request = std::move(std::get<0>(prepared));
+        request.timeout_ms = cmd.timeout_ms;
+        return start_exchange<CompactResult, Converter::decode_compact>(std::move(request), std::move(done), [](CompactResult const&) noexcept {});
+      }
+    }
     template <class Done> portal::async_submission execute(Count cmd, Done done) {
       if constexpr(!supports_count) return complete<CountResult>(done, failure(FailureKind::unsupported));
       else {
-        if(count_policy != CountPolicy::enabled) return complete<CountResult>(done, failure(FailureKind::unsupported));
+        if(!policy.count) return complete<CountResult>(done, failure(FailureKind::unsupported));
         if(!cmd.timeout_ms) return complete<CountResult>(done, invalid_shape_request("invalid count timeout"));
-        if(auto failed = validate_basic(config, cmd.request, features)) return complete<CountResult>(done, std::move(*failed));
-        // No incomplete R-only counter: the full projected count
-        // contract is a separate shape-specific operation.
-        if(cmd.request->left)
-          return complete<CountResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection count is not implemented"));
-        if(!next_count || streams.size() + counts.size() >= 8) return complete<CountResult>(done, failure(FailureKind::unavailable));
-        auto prepared = Converter::encode_count(config, *cmd.request);
+        if(auto error = validate_basic(config, cmd.request, features)) return complete<CountResult>(done, std::move(*error));
+        if(cmd.request->left && !cmd.full_projection) return complete<CountResult>(done, unsupported_request("count requires exact full projection"));
+        ShapeResult<http::Request> prepared;
+        if constexpr(requires(EndpointConfig const& c, ir::Json& root) { Converter::prepare_count_http(c, root, cmd.mode); }) {
+          if(cmd.request->left && wire_storage)
+            prepared = projection.encode_with(
+                config, *cmd.request, *wire_storage, [&](ir::MessageBatch const& segment) { return validate_messages(config, segment, features); },
+                [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); });
+          else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
+        } else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
         if(auto* error = std::get_if<Failure>(&prepared)) return complete<CountResult>(done, std::move(*error));
         auto request = std::move(std::get<0>(prepared));
+        auto digest = count_digest(request);
+        if(auto* error = std::get_if<Failure>(&digest)) return complete<CountResult>(done, std::move(*error));
+        auto key = std::get<0>(digest);
+        if(auto counted = count_cache.get(key)) return complete<CountResult>(done, *counted);
         request.timeout_ms = cmd.timeout_ms;
         request.max_response_bytes = 1024 * 1024;
-        auto id = next_count;
-        auto settlement = [this, id, done](CountResult value, JoinState joined) mutable noexcept {
-          if(joined == JoinState::joined) counts.erase(id);
-          (void)complete<CountResult>(done, std::move(value));
-        };
-        using Exchange = JsonExchange<CountResult, Converter::decode_count, decltype(settlement)>;
-        auto exchange = std::make_shared<Exchange>(io, std::move(settlement));
-        auto [where, inserted] = counts.emplace(id, exchange);
-        if(!inserted) return complete<CountResult>(done, failure(FailureKind::unavailable));
-        auto admitted = io->submit(std::move(request));
-        if(auto* f = std::get_if<http::Failure>(&admitted)) {
-          counts.erase(where);
-          return complete<CountResult>(done, lower_failure(*f));
-        }
-        ++next_count;
-        exchange->start(std::get<http::RequestId>(admitted));
-        return portal::async_submission::accept();
+        return start_exchange<CountResult, Converter::decode_count>(std::move(request), std::move(done), [this, key](CountResult const& result) noexcept {
+          if(auto* counted = std::get_if<Counted>(&result)) count_cache.remember(key, *counted);
+        });
       }
     }
   };
@@ -378,7 +424,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
 template <class Converter> Service* create_service(EndpointConfig const& config, IoPorts io) noexcept {
   using Backend = BasicHttpBackend<Converter>;
   if(!io.http || config.shape.value != Converter::shape || config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty()) return nullptr;
-  auto policy = Backend::context::bind_count_policy(config);
+  auto policy = Backend::context::bind_policy(config);
   if(!policy) return nullptr;
   auto ctx = std::make_shared<typename Backend::context>(config, std::move(io.http), std::move(io.wire_storage), *policy);
   using Delegate = portal::pal_model_service<typename Backend::context>;

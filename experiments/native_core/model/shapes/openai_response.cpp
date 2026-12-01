@@ -108,9 +108,7 @@ struct ResponsesConverter {
     return body;
   }
   static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& request) {
-    ProjectionState state;
-    if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
-    return projection_payload(config, request, state);
+    return compose_projection<ResponsesConverter>(config, request);
   }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
     auto url = trim_slash(config.base_url);
@@ -133,21 +131,68 @@ struct ResponsesConverter {
     lower.body = std::move(std::get<0>(encoded));
     return lower;
   }
-  static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request) {
-    auto wire_result = payload(config, request);
-    if(auto* error = std::get_if<Failure>(&wire_result)) return std::move(*error);
-    auto wire = std::move(std::get<0>(wire_result));
-    ir::Json body = {{"model", wire.at("model")}, {"input", std::move(wire.at("input"))}};
-    for(auto key : {"tools", "tool_choice", "reasoning"})
-      if(wire.contains(key)) body[key] = std::move(wire.at(key));
+  static ShapeResult<http::Request> prepare_count_http(EndpointConfig const& config, ir::Json& body, CountMode mode) {
+    if(mode != CountMode::generation && mode != CountMode::compact_source) return invalid_shape_request("invalid responses count mode");
+    ir::Json projected = {{"model", body.at("model")}, {"input", std::move(body.at("input"))}};
+    if(mode == CountMode::generation)
+      for(auto key : {"tools", "tool_choice", "reasoning"})
+        if(body.contains(key)) projected[key] = std::move(body.at(key));
+    body = std::move(projected);
     auto url = trim_slash(config.base_url);
     if(!url.ends_with("/responses")) url += "/responses";
     url += "/input_tokens";
     auto headers = config.headers;
     headers.push_back({"Content-Type", "application/json"});
+    return http::Request{"POST", std::move(url), std::move(headers), std::nullopt};
+  }
+  static ShapeResult<http::Request> prepare_compact_http(EndpointConfig const& config, ir::Json& body) {
+    // The standalone compact schema is only model + input. Do not
+    // accidentally send generation tools, reasoning or instructions.
+    ir::Json projected = {{"model", body.at("model")}, {"input", std::move(body.at("input"))}};
+    body = std::move(projected);
+    auto url = trim_slash(config.base_url);
+    if(!url.ends_with("/responses")) url += "/responses";
+    url += "/compact";
+    auto headers = config.headers;
+    headers.push_back({"Content-Type", "application/json"});
+    return http::Request{"POST", std::move(url), std::move(headers), std::nullopt};
+  }
+  template <class Prepare> static ShapeResult<http::Request> encode_auxiliary(EndpointConfig const& config, ir::Request const& request, Prepare prepare) {
+    auto value = payload(config, request);
+    if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
+    auto body = std::move(std::get<0>(value));
+    auto lower = prepare(config, body);
+    if(auto* error = std::get_if<Failure>(&lower)) return std::move(*error);
     auto encoded = dump_wire(body);
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
-    return http::Request{"POST", std::move(url), std::move(headers), std::move(std::get<0>(encoded))};
+    auto result = std::move(std::get<0>(lower));
+    result.body = std::move(std::get<0>(encoded));
+    return result;
+  }
+  static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request, CountMode mode) {
+    return encode_auxiliary(config, request, [mode](EndpointConfig const& c, ir::Json& body) { return prepare_count_http(c, body, mode); });
+  }
+  static ShapeResult<http::Request> encode_compact(EndpointConfig const& config, ir::Request const& request) {
+    return encode_auxiliary(config, request, prepare_compact_http);
+  }
+  static CompactResult decode_compact(ir::Json value) noexcept {
+    if(!value.is_object()) return invalid_shape_response("invalid compact response object");
+    if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) return provider_failure(std::move(value));
+    if(!value.contains("output") || !value.at("output").is_array() || value.at("output").empty()) return invalid_shape_response("missing compact output");
+    bool encrypted = false;
+    for(auto const& item : value.at("output")) {
+      if(!item.is_object()) return invalid_shape_response("invalid compact output item");
+      if(item.contains("type") && item.at("type") == "compaction") {
+        if(!present(item, "encrypted_content") || !item.at("encrypted_content").is_string() ||
+           blank(item.at("encrypted_content").get_ref<std::string const&>()))
+          return invalid_shape_response("invalid encrypted compact output");
+        encrypted = true;
+      }
+    }
+    if(!encrypted) return invalid_shape_response("compact output lacks opaque continuation");
+    if(present(value, "usage") && !value.at("usage").is_object()) return invalid_shape_response("invalid compact usage");
+    auto usage = present(value, "usage") ? std::move(value.at("usage")) : ir::Json::object();
+    return CompactionProposal{std::move(value.at("output")), std::move(usage)};
   }
   static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "input_tokens"); }
   using StreamDecoder = ResponsesDecoder;
