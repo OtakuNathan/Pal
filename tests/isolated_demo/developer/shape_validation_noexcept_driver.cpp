@@ -3,6 +3,7 @@
 #include "semantic_draft.hpp"
 #include "completion_decoder.hpp"
 #include "anthropic_decoder.hpp"
+#include "responses_decoder.hpp"
 #include <type_traits>
 #include <cstdlib>
 namespace m = pal::native_v1::model;
@@ -199,6 +200,56 @@ int main() {
                     R"({"role":"assistant","content":[{"type":"thinking","thinking":"ok"}],"stop_reason":"end_turn"})",
                     R"({"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":[]}],"stop_reason":"tool_use"})"})
       check(protocol(s::AnthropicDecoder::decode(config2, parse(bad), "assistant")));
+  }
+  {
+    auto config2 = config;
+    config2.shape = ir::ShapeId{"openai_response"};
+    auto created = R"({"type":"response.created","sequence_number":1,"response":{"id":"g","status":"in_progress","output":[]}})";
+    auto item =
+        R"({"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m","role":"assistant","status":"in_progress","content":[]}})";
+    auto block = R"({"type":"response.content_part.added","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}})";
+    auto delta = R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hi"})";
+    auto text_done = R"({"type":"response.output_text.done","output_index":0,"content_index":0,"text":"hi"})";
+    auto block_done = R"({"type":"response.content_part.done","output_index":0,"content_index":0,"part":{"type":"output_text","text":"hi"}})";
+    auto item_done =
+        R"({"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi"}]}})";
+    auto completed =
+        R"({"type":"response.completed","response":{"id":"g","status":"completed","output":[{"type":"message","id":"m","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]}})";
+    s::ResponsesDecoder decoder("assistant");
+    for(auto wire : {created, item, block}) check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(wire)).first));
+    auto text = decoder.feed(config2, frame(delta));
+    check(std::get<m::TextDelta>(text.first).text == "hi");
+    check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(text_done)).first));
+    check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(block_done)).first));
+    check(std::holds_alternative<m::ItemCommitted>(decoder.feed(config2, frame(item_done)).first));
+    auto result = decoder.feed(config2, frame(completed));
+    auto* done = std::get_if<m::Completed>(&result.first);
+    check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hi");
+    for(auto bad : {item, block, delta, R"({"type":"response.created","response":null})", R"({"type":7})", R"([])"}) {
+      s::ResponsesDecoder invalid("assistant");
+      check(protocol(invalid.feed(config2, frame(bad)).first));
+    }
+    for(auto bad : {R"({"type":"response.output_item.added","output_index":1,"item":{"type":"message","content":[]}})",
+                    R"({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":2,"name":"test"}})",
+                    R"({"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":null}})",
+                    R"({"type":"response.in_progress","sequence_number":1,"response":{"id":"g"}})"}) {
+      s::ResponsesDecoder invalid("assistant");
+      invalid.feed(config2, frame(created));
+      check(protocol(invalid.feed(config2, frame(bad)).first));
+    }
+    for(auto bad :
+        {R"({"type":"response.output_text.delta","output_index":0,"content_index":1,"delta":"bad"})",
+         R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":5})",
+         R"({"type":"response.content_part.done","output_index":0,"content_index":0,"part":{"type":"output_text","text":"changed"}})", item_done, completed}) {
+      s::ResponsesDecoder invalid("assistant");
+      for(auto wire : {created, item, block}) invalid.feed(config2, frame(wire));
+      check(protocol(invalid.feed(config2, frame(bad)).first));
+    }
+    for(auto bad : {R"({"status":"completed","output":[{"type":"reasoning","summary":7}]})",
+                    R"({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":7}]}]})",
+                    R"({"status":"completed","output":[{"type":"function_call","call_id":"a","name":"b","arguments":false}]})",
+                    R"({"status":"completed","output":null})", R"({"status":false})"})
+      check(protocol(s::ResponsesDecoder::decode(config2, parse(bad), "assistant")));
   }
   auto absent = s::validate_basic(config, {});
   check(absent && absent->kind == m::FailureKind::invalid_request && absent->ir_error == ir::ErrorKind::schema);

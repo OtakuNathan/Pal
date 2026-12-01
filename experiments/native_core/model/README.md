@@ -323,6 +323,10 @@ use the generated `AnthropicBlockPhase`; exact index, matching delta type,
 finish-before-open and signed-reasoning commitment are separately checked
 guard obligations. No nested block reference escapes its owner step.
 
-The remaining Responses/Gemini decoder bodies, encoders and wire storage
+The Responses decoder also uses typed outcomes and the generated
+`ResponsesItemPhase` for item admission, nested block text completion,
+argument completion, close and terminal settlement. Exact indices, validated
+final content and terminal evidence are separately modeled and tested.
+The remaining Gemini decoder body, encoders and wire storage
 still retain explicit exception migration debt; the complete shape images
 themselves are not yet exception-disabled.

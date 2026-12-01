@@ -386,6 +386,37 @@ def main() -> int:
             (path / "AnthropicBlockSafety.cfg").write_text(
                 f"SPECIFICATION SafetySpec\nCONSTANT Limit=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=block)
+        item = SPEC / "ResponsesItemPhase.tla"
+        item_safety = SPEC / "ResponsesItemSafety.tla"
+        item_emitter = work / item.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="responses_item_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", item_emitter)
+        run(sys.executable, tool, "generate", "--emitter", item_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Settled"}')
+        check(item, item.stem)
+        check(item_safety, item_safety.stem, extra_support=item)
+        for name, before, after, invariant, marker in (
+            ("responses_wrong_item", r"/\ i=committed+1", r"/\ TRUE", "ItemExact", "OpenItem =="),
+            ("responses_wrong_block", r"/\ b=blocks+1", r"/\ TRUE", "BlockExact", "OpenBlock =="),
+            ("responses_block_on_tool", r'/\ kind \in {"message","reasoning"}', r"/\ TRUE", "BlockExact", "OpenBlock =="),
+            ("responses_wrong_text_index", r"/\ b=openBlock", r"/\ TRUE", "TextExact", "Text =="),
+            ("responses_wrong_arguments_kind", r'/\ kind="tool"', r"/\ TRUE", "ArgumentsExact", "Arguments =="),
+            ("responses_block_content_differs", r"evidence'=TRUE", r"evidence' \in BOOLEAN", "CloseBlockExact", "CloseBlock =="),
+            ("responses_item_content_differs", r"evidence'=TRUE", r"evidence' \in BOOLEAN", "CloseItemExact", "CloseItem =="),
+            ("responses_terminal_unverified", r"evidence'=TRUE", r"evidence' \in BOOLEAN", "SettledExact", "Settle =="),
+        ):
+            path = work / name
+            path.mkdir()
+            source = item_safety.read_text()
+            cut = source.index(marker)
+            body = source[cut:]
+            if before not in body:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / item_safety.name
+            module.write_text(source[:cut] + body.replace(before, after, 1))
+            (path / "ResponsesItemSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nCONSTANT Limit=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=item)
     return 0
 
 
