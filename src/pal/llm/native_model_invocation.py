@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from enum import StrEnum
 import asyncio
 import hashlib
 import json
@@ -88,7 +89,21 @@ class _LeftFingerprint:
 @dataclass(frozen=True, slots=True)
 class _LeftPublication:
     token: NativeLeftToken
-    source: tuple[_LeftFingerprint, ...]
+    source: tuple[_LeftFingerprint, ...] | None
+
+
+class NativeProjectionSource(StrEnum):
+    CONTIGUOUS = "contiguous"
+    EFFECTIVE = "compatibility_effective"
+    TABLE = "native_table"
+
+
+@dataclass(frozen=True, slots=True)
+class NativePreparedEvidence:
+    wire_bytes: int
+    left_count: int
+    right_count: int
+    source: NativeProjectionSource
 
 
 class NativeProjectionBridge:
@@ -109,6 +124,14 @@ class NativeProjectionBridge:
         desired = frozenset(endpoints)
         self._entries = {key: value for key, value in self._entries.items() if key[0] in desired}
 
+    def source_kind(self, token: NativeLeftToken | None) -> NativeProjectionSource:
+        if token is None:
+            return NativeProjectionSource.CONTIGUOUS
+        entry = self._entries.get((token.endpoint, token.scope))
+        if entry is None or entry.token != token:
+            raise RuntimeError("native projection evidence lost its exact token")
+        return NativeProjectionSource.TABLE if entry.source is None else NativeProjectionSource.EFFECTIVE
+
     def prepare(self, endpoint: str, request: LLMRequestIR) -> tuple[LLMRequestIR, NativeLeftToken | None]:
         # Only a leading stable, settled region can be an immutable L.
         # A later stable message cannot leap over a dynamic or active item.
@@ -127,14 +150,30 @@ class NativeProjectionBridge:
                 self.host.forget_left(previous.token)
                 del self._entries[key]
             return replace(request, messages=tuple(_sanitize_message(m) for m in request.messages)), None
+        recipe = request.native_history_projection
+        if self.direct and recipe is not None and recipe.source_messages is request.messages:
+            if recipe.prefix_count != end:
+                raise _unsupported("native history recipe does not match stable prefix")
+            expected = tuple(identity for batch in recipe.batches for identity in batch.message_ids)
+            actual = tuple(m.message_id for m in request.messages[recipe.preamble_count:end])
+            if actual != expected:
+                raise _unsupported("native history recipe identities changed")
+            preamble = tuple(_sanitize_message(m) for m in request.messages[:recipe.preamble_count])
+            right = tuple(_sanitize_message(m) for m in request.messages[end:])
+            token = self.host.synchronize_left(endpoint, scope, preamble, recipe.batches,
+                base=previous.token if previous is not None else None)
+            if token.count != end:
+                raise _unsupported("native history recipe extent changed")
+            self._entries[key] = _LeftPublication(token, None)
+            return replace(request, messages=right, native_history_projection=None), token
         left = request.messages[:end]
         right = tuple(_sanitize_message(m) for m in request.messages[end:])
-        old = previous.source if previous is not None else ()
+        old = previous.source if previous is not None and previous.source is not None else ()
         fingerprints = tuple(
             old[i] if i < len(old) and old[i].source() is message else _LeftFingerprint.of(message)
             for i, message in enumerate(left)
         )
-        prefix = len(fingerprints) >= len(old) and all(
+        prefix = (previous is None or previous.source is not None) and len(fingerprints) >= len(old) and all(
             a.digest == b.digest for a, b in zip(old, fingerprints)
         )
         if previous is not None and prefix and len(old) == len(fingerprints):
@@ -147,7 +186,7 @@ class NativeProjectionBridge:
                 base=previous.token if previous is not None else None, append=append,
             )
         self._entries[key] = _LeftPublication(token, fingerprints)
-        return replace(request, messages=right), token
+        return replace(request, messages=right, native_history_projection=None), token
 
 
 def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,
@@ -315,6 +354,7 @@ def iterate_native_model(
     host: NativeModelHost, binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None,
     *, stream: bool, timeout_seconds: float, response_id: str, chain: bool,
     control: LLMStreamControl | None, on_head: Callable[[int, int], None],
+    on_prepared: Callable[[NativePreparedEvidence], None],
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool = False,
     projection_bridge: NativeProjectionBridge | None = None,
 ) -> Iterator[NativeUpdate]:
@@ -324,8 +364,10 @@ def iterate_native_model(
         control.raise_if_cancelled()
     with admission(bound):
         left = None
+        source = NativeProjectionSource.CONTIGUOUS
         if projection_bridge is not None:
             native_request, left = projection_bridge.prepare(bound.spec.endpoint_id, native_request)
+            source = projection_bridge.source_kind(left)
         key = bound.auth.resolve()
         spec = bound.spec
         header, prefix = _AUTH[bound.context.wire_shape]
@@ -339,6 +381,8 @@ def iterate_native_model(
         receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream,
                                 timeout_ms=int(timeout_seconds * 1000), expected_wire=proof, config=config, poll=poll, left=left)
     try:
+        on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
+                                           len(native_request.messages), source))
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd)
         owner = FdLease(resource_kind="llm.native.model", _resource=resource,
                         closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())

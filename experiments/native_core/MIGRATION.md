@@ -255,9 +255,22 @@ The integration order and gates are:
    and publication; the selected typed L1 table owns turn/message values,
    visible streaming drafts and detached record publication under scoped
    Lease access. Existing compact payload construction and business guards
-   remain Python. Remaining: production handoff to the frozen IR
-   projection, visibility compiler,
-   cache marker/span ownership, provider continuation and full split Count. A replacement cold-materializes its new effective L;
+   remain Python. The live model host owns a bounded Lease table of frozen
+   L tokens with exact replace/append/forget guards. Split requests pin the
+   actual immutable L and send only R at Generate; old wire manifests stay
+   owned by their prepared streams. The direct native pilot bypasses Python
+   wire encode and decode for admitted basic no-wire-controls endpoints.
+   Native closed L1 records now produce a cached visibility-filtered typed
+   batch by exact record token. Portal transfers that immutable batch pin
+   into the model host without a Python JSON roundtrip. The prepared recipe
+   compares real owning batch identities, appending only new fragments.
+   Core-produced recipe provenance is tied to the original effective
+   message tuple; a model adapter that changes it revokes the recipe.
+   The native direct route remains available via the compatibility-effective
+   source when an artifact/continuity/model transformation cannot derive a
+   native batch; diagnostics distinguish the two. Remaining: remove Python
+   full-history selection/materialization and budgeting, full visibility
+   compiler, cache marker/span ownership, provider continuation and split Count. A replacement cold-materializes its new effective L;
    no stale content survives by matching an item count. Track submit/consumed/
    reclaim extent independently of provider acceptance, preserving libcurl
    as exclusive TLS/socket owner. Portal TCP ring remains for Portal wire
@@ -290,8 +303,9 @@ The integration order and gates are:
    physical snapshot port now also owns bounded capture, native UTF-8
    stream intervals, SHA-256/fsync, preview read pins, exact-ticket
    retirement and fenced orphan sweep through FF/libuv and OpenSSL.
-   Remaining: callback payload ownership, actual native invocation,
-   production native history/shape handoff.
+   Remaining: callback payload ownership and actual native tool invocation.
+   Basic production history/shape handoff is now native as above; full provider
+   and request-policy coverage remains explicitly bounded.
    Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing

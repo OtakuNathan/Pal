@@ -97,6 +97,24 @@ template <> struct py_backend::converter<::pal::native_v1::model::LeftUpdate> {
     return m::LeftUpdate{std::move(*base), append == Py_True ? m::LeftChange::append : m::LeftChange::replace, std::move(*segment)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::LeftSync> {
+  static optional<::pal::native_v1::model::LeftSync> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto base = converter<m::LeftAccess>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto preamble = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto* batches = PyTuple_GET_ITEM(value, 2);
+    if(!base || !preamble || !PyTuple_CheckExact(batches)) return {};
+    std::vector<ir::MessageBatch> values;
+    values.reserve(PyTuple_GET_SIZE(batches));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(batches); ++i) {
+      auto batch = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(batches, i));
+      if(!batch) return {};
+      values.push_back(std::move(*batch));
+    }
+    return m::LeftSync{std::move(*base), std::move(*preamble), std::move(values)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::LeftReceipt> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::LeftReceipt value) {
     using namespace model_host_py_detail;

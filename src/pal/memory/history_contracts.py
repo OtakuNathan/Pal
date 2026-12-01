@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Any, Callable, Iterable, Mapping, Protocol, TYPE_CHECKING
 from uuid import uuid4
 
-from pal.llm.ir import LLMMessageIR
+from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
 from pal.shared.tool_protocol import ToolResultIR
 
 if TYPE_CHECKING:
@@ -196,6 +196,7 @@ class PreparedHistorySubmission:
 
 
 class HistoryReadPort(Protocol):
+    def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
     @property
     def turns(self) -> tuple[L1TurnIR, ...]: ...
     @property

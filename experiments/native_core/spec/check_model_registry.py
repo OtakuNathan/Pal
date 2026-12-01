@@ -271,6 +271,34 @@ def main() -> int:
             (path / "ModelLeftSafety.cfg").write_text(
                 f"SPECIFICATION SafetySpec\nCONSTANT MaxToken=3\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=left)
+        batch = SPEC / "HistoryProjectionBatchSafety.tla"
+        check(batch, batch.stem)
+        for name, base_module, before, after, invariant, support in (
+            ("history_wrong_token", batch, r"/\ token=current /\ requested'=token",
+             r"/\ requested'=token", "ExactSource", None),
+            ("history_reuses_old_batch", batch, r"/\ cached=current", r"/\ TRUE", "ExactSource", None),
+            ("history_wrong_cached_value", batch, r"batch'=current", r"batch'=1", "CacheExact", None),
+            ("recipe_same_length_alias", SPEC / "ModelLeftRecipeSafety.tla", r"/\ incoming=recipe /\ asked'=incoming",
+             r"/\ Len(incoming)=Len(recipe) /\ asked'=incoming", "ExactReuse", left),
+            ("recipe_false_ancestry", SPEC / "ModelLeftRecipeSafety.tla",
+             r"/\ Len(incoming)>Len(recipe) /\ SubSeq(incoming,1,Len(recipe))=recipe",
+             r"/\ Len(incoming)>Len(recipe)", "ExactAppend", left),
+            ("recipe_recompiles_stable_fragments", SPEC / "ModelLeftRecipeSafety.tla",
+             r"prepared'=Len(incoming)-Len(recipe)", r"prepared'=Len(incoming)", "ExactAppend", left),
+        ):
+            if name == "recipe_same_length_alias":
+                check(base_module, base_module.stem, extra_support=left)
+            path = work / name
+            path.mkdir()
+            original = base_module.read_text()
+            if before not in original:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / base_module.name
+            module.write_text(original.replace(before, after, 1))
+            specification = "Spec" if support is None else "SafetySpec"
+            (path / (base_module.stem + ".cfg")).write_text(
+                f"SPECIFICATION {specification}\nCONSTANT MaxToken=3\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=support)
     return 0
 
 

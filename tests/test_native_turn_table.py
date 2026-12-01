@@ -173,3 +173,53 @@ def test_native_round_update_invalidates_detached_table_candidate(table_factory)
 def test_base_only_native_wheel_is_not_accepted():
     with pytest.raises(RuntimeError, match="payload-enabled"):
         native_turn_table_factory(SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1))
+
+
+def test_native_history_projection_batch_identity_and_left_recipe(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.memory.context_view import projected_messages
+    from pal.memory.turn_ir import L1TurnState
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    store = L1TurnStore(table_factory=table_factory)
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("settled input"),), message_id="user",
+                        metadata={"conversation_origin": "test"})
+    assistant = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("settled output"),), message_id="assistant",
+                             metadata={"committed_items": []})
+    hidden = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("retired context"),), message_id="hidden",
+                          semantic_kind="pal_prompt_context", metadata={"pal_authored": True})
+    excluded = LLMMessageIR(MessageRole.USER, (TextPartIR("not selected"),), message_id="excluded")
+    turn = L1TurnIR("turn", (hidden, user, assistant, excluded), L1TurnState.SETTLED, 3,
+                    {"prompt_context_state": {"excluded": ["excluded"]}})
+    store.append(turn)
+    batch = store.native_projection_batch(turn)
+    assert batch is not None
+    assert batch.message_ids == tuple(message.message_id for message in projected_messages(turn, settled=True))
+    assert store.native_projection_batch(replace(turn)) is None
+    host = NativeModelHost(native_module)
+    try:
+        preamble = (LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("rules"),), message_id="system",
+                               prompt_region=PromptRegionIR.STABLE_SYSTEM),)
+        token = host.synchronize_left("endpoint", "scope", preamble, (batch,))
+        assert token.count == 3
+        again = store.native_projection_batch(turn)
+        assert again is not None
+        assert host.synchronize_left("endpoint", "scope", preamble, (again,), base=token) == token
+        other = L1TurnIR("other", (replace(user, message_id="other-user"),), L1TurnState.SETTLED, 1)
+        store.append(other)
+        other_batch = store.native_projection_batch(other)
+        assert other_batch is not None
+        promoted = host.synchronize_left("endpoint", "scope", preamble, (again, other_batch), base=token)
+        assert promoted.count == 4 and promoted.token != token.token
+        changed = replace(turn, revision=4, messages=(hidden, replace(user, parts=(TextPartIR("changed"),)), assistant, excluded))
+        store.replace(changed)
+        assert store.native_projection_batch(turn) is None
+        replacement_batch = store.native_projection_batch(changed)
+        assert replacement_batch is not None and replacement_batch.record_token != batch.record_token
+        replacement = host.synchronize_left("endpoint", "scope", preamble, (replacement_batch, other_batch), base=promoted)
+        assert replacement.count == promoted.count and replacement.token != promoted.token
+        assert host.shutdown()
+    finally:
+        host.close()

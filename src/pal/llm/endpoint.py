@@ -30,7 +30,7 @@ from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeModelHost
-from pal.llm.native_model_invocation import NativeProjectionBridge, NativePull, NativeUpdate, iterate_native_model
+from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeUpdate, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -623,6 +623,12 @@ class ShapeEndpointInvoker:
 
         capture = None
 
+        def native_prepared(value: NativePreparedEvidence) -> None:
+            diagnostics.update(
+                native_projection_source=value.source.value, native_left_count=value.left_count,
+                native_right_count=value.right_count, native_wire_bytes_prepared=value.wire_bytes,
+            )
+
         def native_head(http_status: int, wire_size: int) -> None:
             nonlocal first_frame_seconds
             first_frame_seconds = time.monotonic() - started_at
@@ -638,7 +644,8 @@ class ShapeEndpointInvoker:
                 decoded = iterate_native_model(
                     self.native_model_host, binding, request, encoded, stream=stream,
                     timeout_seconds=timeout_seconds, response_id=request_id, chain=chain,
-                    control=stream_control, on_head=native_head, admission=self._native_admission, poll=poll_native,
+                    control=stream_control, on_head=native_head, on_prepared=native_prepared,
+                    admission=self._native_admission, poll=poll_native,
                     projection_bridge=self.native_projection_bridge,
                 )
             else:

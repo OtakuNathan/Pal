@@ -148,6 +148,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(lookup)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_settled)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionBatch, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRead, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
@@ -476,6 +479,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_left)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::LeftReceipt, ::pal::native_v1::model::LeftUpdate)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(synchronize_left)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::LeftReceipt, ::pal::native_v1::model::LeftSync)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(forget_left)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::LeftReceipt, ::pal::native_v1::model::LeftAccess)

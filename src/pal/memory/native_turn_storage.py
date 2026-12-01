@@ -6,7 +6,7 @@ from enum import IntEnum
 from typing import Callable, Protocol, cast
 from weakref import WeakValueDictionary
 
-from pal.llm.ir import LLMMessageIR
+from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
 from pal.memory.turn_storage import L1TurnProtocolError, TurnChange, TurnReservation, TurnTableFactory
@@ -27,6 +27,7 @@ class TableCode(IntEnum):
     SYNTAX = 8
     LIMIT = 9
     SCHEMA = 10
+    UNSUPPORTED = 11
 
 
 class NativeTurnTableError(L1TurnProtocolError):
@@ -37,6 +38,7 @@ class NativeTurnTableError(L1TurnProtocolError):
 
 
 class NativeTableBinding(Protocol):
+    def project_settled(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None]: ...
     def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def lookup(self, turn_id: str) -> tuple[int, str, int]: ...
@@ -100,6 +102,24 @@ class NativeTurnTable:
         self._views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
         self._round_views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
         self._message_views: WeakValueDictionary[int, LLMMessageIR] = WeakValueDictionary()
+
+    def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
+        code, diagnostic, token = self._native.lookup(turn.turn_id)
+        if code == TableCode.MISSING:
+            return None
+        _check("projection lookup", code, diagnostic)
+        # The selected compatibility view must be the exact view the
+        # table issued for this token. A same-revision reconstruction
+        # or a stale replacement cannot claim native provenance.
+        if self._views.get(token) is not turn:
+            return None
+        code, diagnostic, table, returned_token, ids, handle = self._native.project_settled(turn.turn_id, token)
+        if code == TableCode.UNSUPPORTED:
+            return None
+        _check("project settled", code, diagnostic)
+        if token != returned_token or handle is None:
+            raise L1TurnProtocolError("native projection receipt changed its source token")
+        return NativeHistoryBatch(table, token, ids, handle)
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         code, diagnostic, table, keys, payload, raw_refs = self._native.checkpoint(prior)

@@ -99,6 +99,9 @@ private:
 #include "execution_result_converters.hpp"
 #include "execution_output_converters.hpp"
 #include "persistence_converters.hpp"
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+#include "native_batch_converters.hpp"
+#endif
 #ifdef PAL_NATIVE_MODEL_SERVICE
 #include "model_host_converters.hpp"
 #endif

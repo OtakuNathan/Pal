@@ -55,6 +55,17 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpo
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableProjectionBatch> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableProjectionBatch const& value) {
+    using namespace table_py_detail;
+    py_backend::object_ref ids(history_py_detail::checked(PyTuple_New(value.ids.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.ids.size(); ++i) PyTuple_SET_ITEM(ids.get(), i, history_py_detail::checked(converter<std::string>::to(ctx, value.ids[i])));
+    auto* batch = converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value.messages);
+    if(!batch) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(iNNNNN)", static_cast<int>(value.outcome.code), diagnostic(ctx, value.outcome), number(value.table),
+                                                    number(value.token.value), ids.release(), batch));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableNumber> {
   static optional<::pal::native_v1::history::TableNumber> from(context_t&, PyObject* value) {
     auto n = history_py_detail::integer(value);

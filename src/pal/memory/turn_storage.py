@@ -5,7 +5,7 @@ from dataclasses import replace
 from enum import IntEnum
 from typing import TYPE_CHECKING, Callable, Protocol
 
-from pal.llm.ir import LLMMessageIR, MessageRole
+from pal.llm.ir import LLMMessageIR, MessageRole, NativeHistoryBatch
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
@@ -44,6 +44,7 @@ class TurnReservation:
 
 
 class TurnTable(Protocol):
+    def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None: ...
     def ids(self) -> tuple[str, ...]: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
@@ -117,6 +118,9 @@ class PythonTurnTable:
         self._positions: dict[str, int] = {}
         self._rounds: dict[str, _ActiveRound] = {}
         self._epoch = 0
+
+    def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
+        return None  # Python history has no native batch authority.
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None:
         return None  # Explicitly unsupported on the Python table.

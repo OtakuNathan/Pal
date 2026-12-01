@@ -1007,7 +1007,11 @@ class LLMRuntime:
             "supports_vision": bool(endpoint.supports_vision),
             "input_modalities": list(endpoint.input_modalities_blob or ()),
             "output_modalities": list(endpoint.output_modalities_blob or ()),
-            "capabilities": dict(endpoint.capabilities_blob or {}),
+            "capabilities": {
+                **dict(endpoint.capabilities_blob or {}),
+                **({"_pal_native_direct_projection": True}
+                   if isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_direct_projection else {}),
+            },
             "replay_compatible_bindings": compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints),
             "thinking_levels": list(endpoint.thinking_levels_blob or ()),
             "default_thinking_level": endpoint.default_thinking_level,
@@ -1969,6 +1973,9 @@ class LLMRuntime:
             if bool(request.metadata.get("model_hooks_already_applied"))
             else self.model_adapters[endpoint.endpoint_id].apply(endpoint_request)
         )
+        if (hooked.native_history_projection is not None
+                and hooked.native_history_projection.source_messages is not hooked.messages):
+            hooked = replace(hooked, native_history_projection=None)
         from pal.llm.prompt_cache import CacheProfileError, validate_cache_policy
         from pal.llm.shapes.base import ShapeContext
         snapshot = request.metadata.get("cache_policy_snapshot")

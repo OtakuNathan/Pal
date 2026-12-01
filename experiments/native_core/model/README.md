@@ -219,10 +219,22 @@ diagnostics explicitly mark unavailable Python wire descriptions and prefix
 estimates, while actual native response/usage and submission receipts
 remain authoritative. Real Pal runtime JSON and SSE tests prohibit Python
 codec methods and synchronous native pulls, and compare the sent JSON to
-the independent legacy codec. The Python source adapter still uses weak
-message identities and canonical digests for recreated effective messages;
-direct HistoryRoot/L1 batch ownership and native visibility compilation
-are the next gate, not claimed here.
+the independent legacy codec. The native L1 source path now projects a closed eligible record once by
+its exact table/record token, retaining an owning immutable native
+MessageBatch. Portal transfers an owning typed batch handle (CPython capsule
+as ABI boundary, no retained raw table alias). The native recipe compares
+actual batch identities: unchanged recipes reuse the L token, a proven
+prefix appends only new fragments, and a changed same-length recipe cold
+replaces. A later table replacement cannot modify a pinned prior batch.
+The actual two-turn JSON/SSE runtime tests prohibit serialization of settled
+history through Python and still match the independent Python codec.
+Core's recipe is tied to the exact effective message tuple and revoked if
+a model hook changes it. Unsupported source transformations (artifacts,
+continuity, noncanonical metadata) explicitly use the compatibility-effective
+source adapter, still on the same native converter and no hidden provider
+fallback; attempt diagnostics identify native_table versus
+compatibility_effective. Python full-history selection, budget and
+remaining visibility/mutation policy still need migration.
 
 The current one-entry-per-binding wire cache is discarded on rebind. A replacement
 is published only after complete successful preparation, including R and root

@@ -45,22 +45,27 @@ class ModelHook:
         )
 
     def apply(self, request: LLMRequestIR) -> LLMRequestIR:
-        messages = list(_apply_messages(self.adjust_messages, request.messages))
-        insertion = next(
-            (index for index, message in enumerate(messages) if message.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER}),
-            len(messages),
-        )
-        hook_messages = [
-            LLMMessageIR(
-                role=MessageRole.DEVELOPER,
-                parts=(TextPartIR(text),),
-                semantic_kind="model_hook",
+        messages = _apply_messages(self.adjust_messages, request.messages)
+        if self.developer_instructions:
+            insertion = next(
+                (index for index, message in enumerate(messages) if message.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER}),
+                len(messages),
             )
-            for text in self.developer_instructions
-        ]
-        messages[insertion:insertion] = hook_messages
+            hook_messages = tuple(
+                LLMMessageIR(
+                    role=MessageRole.DEVELOPER,
+                    parts=(TextPartIR(text),),
+                    semantic_kind="model_hook",
+                )
+                for text in self.developer_instructions
+            )
+            messages = (*messages[:insertion], *hook_messages, *messages[insertion:])
         tools = _apply_tools(self.adjust_tools, request.tools)
-        return replace(request, messages=tuple(messages), tools=tools)
+        # No-op adapters preserve the exact immutable source tuple. Do
+        # not materialize an identical list merely to rebuild the request.
+        if messages is request.messages and tools is request.tools:
+            return request
+        return replace(request, messages=messages, tools=tools)
 
 
 @dataclass(frozen=True)

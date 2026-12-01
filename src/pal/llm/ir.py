@@ -236,6 +236,41 @@ class GenerationPolicyIR:
             )
 
 
+@dataclass(frozen=True, slots=True)
+class NativeHistoryBatch:
+    """Exact immutable native table value, not a Python-owned message copy."""
+    table_id: int
+    record_token: int
+    message_ids: tuple[str, ...]
+    handle: object = field(compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.table_id <= 0 or self.record_token <= 0 or self.handle is None:
+            raise ValueError("invalid native history batch receipt")
+        object.__setattr__(self, "message_ids", tuple(self.message_ids))
+        if len(set(self.message_ids)) != len(self.message_ids):
+            raise ValueError("duplicate native history message identities")
+
+
+@dataclass(frozen=True, slots=True)
+class NativeHistoryProjection:
+    preamble_count: int
+    batches: tuple[NativeHistoryBatch, ...]
+    source_messages: tuple[LLMMessageIR, ...] = field(compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.preamble_count < 0:
+            raise ValueError("invalid native projection preamble")
+        object.__setattr__(self, "batches", tuple(self.batches))
+        object.__setattr__(self, "source_messages", tuple(self.source_messages))
+        if self.prefix_count > len(self.source_messages):
+            raise ValueError("native projection exceeds source messages")
+
+    @property
+    def prefix_count(self) -> int:
+        return self.preamble_count + sum(len(batch.message_ids) for batch in self.batches)
+
+
 @dataclass(frozen=True)
 class LLMRequestIR:
     messages: tuple[LLMMessageIR, ...]
@@ -245,6 +280,9 @@ class LLMRequestIR:
     logical_scope_id: str = ""
     metadata: Mapping[str, Any] = field(default_factory=dict)
     request_instructions: str = ""
+    # Owner-local projection provenance, excluded from canonical semantic
+    # serialization/equality and never sent to a provider.
+    native_history_projection: NativeHistoryProjection | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "messages", tuple(self.messages))

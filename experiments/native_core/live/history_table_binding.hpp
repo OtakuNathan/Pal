@@ -36,6 +36,9 @@ public:
     return read_owner([&id](Table const& table) { return table.lookup(id); });
   }
   // Flattening a visible round may refresh its owner's derived cache.
+  auto project_settled(std::string const& id, TableNumber token) {
+    return write_owner([&id, token](Table& table) { return table.project_settled(id, token); });
+  }
   auto read(std::string const& id, TableNumber token) {
     return write_owner([&id, token](Table& table) { return table.read(id, token); });
   }

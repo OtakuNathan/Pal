@@ -188,3 +188,18 @@ stale mutation refusal, snapshot lifetime and no Python whole-turn read
 during fragments. Run `native_round_benchmark` in the Release native
 build to measure a small typed-fragment workload with two prefix sizes
 without transport or Python overhead.
+
+
+### Native settled projection source
+
+Closed typed records can publish an immutable, visibility-filtered
+`MessageBatch` cache using the exact current table record token. The
+basic projection removes excluded and retired authored context and handles
+only admitted ordinary message metadata; unsupported artifact/model
+transforms explicitly refuse this derived source. The owning batch pin
+does not borrow a mutable table record. Model-host recipes compare the
+actual batch identities and only compile newly appended fragments; a
+same-revision/same-length replacement cannot authorize stale content.
+The live Portal path does not serialize a settled batch into Python JSON.
+TLC guards cover stale source and false recipe ancestry; the
+exception-disabled table/IR driver exercises actual value lifetime.

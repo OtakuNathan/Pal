@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Protocol, cast
 
-from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMResponseIR
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch
 from pal.llm.serde import message_from_payload, message_to_payload, request_to_payload, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -196,6 +196,7 @@ class NativeModelBinding(Protocol):
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
+    def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
     def begin_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
     def take_poll(self, key: tuple[int, int]) -> tuple[tuple[int, int], Tagged | None]: ...
@@ -303,6 +304,24 @@ class NativeModelHost:
             raise NativeLeftError(LeftCode(code), diagnostic)
         if token <= 0 or count <= 0:
             raise LLMTransportError("invalid native left publication receipt")
+        return NativeLeftToken(endpoint, scope, token, count)
+
+    def synchronize_left(
+        self, endpoint: str, scope: str, preamble: tuple[LLMMessageIR, ...],
+        batches: tuple[NativeHistoryBatch, ...], *, base: NativeLeftToken | None = None,
+    ) -> NativeLeftToken:
+        if base is not None and (base.endpoint, base.scope) != (endpoint, scope):
+            raise NativeLeftError(LeftCode.INVALID, "left token belongs to another scope")
+        access = endpoint, scope, base.token if base is not None else 0
+        payload = json.dumps([message_to_payload(message) for message in preamble],
+                             ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        code, diagnostic, token, count = self._require().synchronize_left(
+            (access, payload, tuple(batch.handle for batch in batches))
+        )
+        if code != LeftCode.OK:
+            raise NativeLeftError(LeftCode(code), diagnostic)
+        if token <= 0 or count <= 0:
+            raise LLMTransportError("invalid native left recipe receipt")
         return NativeLeftToken(endpoint, scope, token, count)
 
     def forget_left(self, token: NativeLeftToken) -> None:

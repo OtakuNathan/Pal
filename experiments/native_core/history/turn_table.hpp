@@ -24,7 +24,8 @@ enum class TableCode : int {
   wrong_ticket = 7,
   syntax = 8,
   limit = 9,
-  schema = 10
+  schema = 10,
+  unsupported = 11
 };
 struct TableOutcome {
   TableCode code = TableCode::ok;
@@ -60,6 +61,13 @@ struct TableLookup {
 struct TableRead {
   TableOutcome outcome;
   std::string payload;
+};
+struct TableProjectionBatch {
+  TableOutcome outcome{};
+  std::uint64_t table = 0;
+  TableNumber token{};
+  std::vector<std::string> ids{};
+  ir::MessageBatch messages{};
 };
 struct VisibleMessages {
   ir::MessageBatch base;
@@ -204,6 +212,9 @@ class TurnTable final {
     std::optional<RoundDraft> draft;
     std::uint64_t refs_token = 0;
     ir::Json references{};
+    std::uint64_t projection_token = 0;
+    ir::MessageBatch projection{};
+    std::vector<std::string> projection_ids{};
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
@@ -365,6 +376,69 @@ public:
     auto const& r = *current_.index.find(id)->second;
     if(r.draft) return VisibleMessages{r.turn.messages, r.draft->prefix_count, r.draft->message, r.draft->revision};
     return VisibleMessages{r.turn.messages, r.turn.messages->size(), {}, r.turn.revision};
+  }
+  // The basic native projection uses exactly the settled visibility
+  // contract, independent of provider-specific artifact or instruction
+  // transformations. It caches an owning typed value by record token;
+  // Python never has to serialize this stable batch into the model lane.
+  [[nodiscard]] TableProjectionBatch project_settled(std::string const& id, TableNumber token) {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome};
+    if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}};
+    auto& record = *current_.index.find(id)->second;
+    if(record.draft || record.turn.state == TurnState::active) return {{TableCode::unsupported, "active turn is not a settled projection"}};
+    if(record.projection_token == record.token && record.projection) return {{}, table_id_, token, record.projection_ids, record.projection};
+    std::set<std::string, std::less<>> excluded;
+    auto context = record.turn.metadata.find("prompt_context_state");
+    if(context != record.turn.metadata.end()) {
+      if(!context->is_object()) return {{TableCode::schema, "invalid prompt context state"}};
+      auto values = context->find("excluded");
+      if(values != context->end()) {
+        if(!values->is_array()) return {{TableCode::schema, "invalid excluded message set"}};
+        for(auto const& value : *values) {
+          if(!value.is_string()) return {{TableCode::schema, "invalid excluded message id"}};
+          excluded.emplace(value.get<std::string>());
+        }
+      }
+    }
+    std::vector<ir::Message> visible;
+    std::vector<std::string> ids;
+    visible.reserve(record.turn.messages->size());
+    ids.reserve(record.turn.messages->size());
+    for(auto const& message : *record.turn.messages) {
+      if(message.semantic_kind == "runtime_context_summary" || excluded.contains(message.message_id)) continue;
+      bool authored = false;
+      if(auto flag = message.metadata.find("pal_authored"); flag != message.metadata.end()) {
+        if(!flag->is_boolean()) return {{TableCode::unsupported, "noncanonical authored context"}};
+        authored = flag->get<bool>();
+      }
+      if(message.semantic_kind == "pal_prompt_context" && authored) {
+        auto context_key = message.metadata.find("context_key");
+        if(context_key != message.metadata.end() && *context_key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
+        if(message.role == ir::Role::developer && message.instruction_scope != ir::Scope::next_user_message) continue;
+      }
+      if(message.instruction_scope == ir::Scope::next_user_message) continue;
+      if(message.state != ir::State::complete) return {{TableCode::unsupported, "unclosed settled projection message"}};
+      for(auto const& part : message.parts)
+        if(std::holds_alternative<ir::ArtifactRef>(part)) return {{TableCode::unsupported, "settled projection requires artifact exposure"}};
+      ir::Json metadata = ir::Json::object();
+      for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
+        if(it.key() == "committed_items") metadata[it.key()] = it.value();
+        else if(it.key() != "conversation_origin" && it.key() != "conversation_timestamp" && it.key() != "result_snapshots")
+          return {{TableCode::unsupported, "settled projection requires model metadata"}};
+      }
+      auto value = message;
+      value.prompt_region = ir::Region::settled_history;
+      value.metadata = std::move(metadata);
+      ids.push_back(value.message_id);
+      visible.push_back(std::move(value));
+    }
+    auto sealed = ir::NativeValues::seal_messages(std::move(visible));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+    record.projection = std::move(std::get<ir::MessageBatch>(sealed));
+    record.projection_ids = std::move(ids);
+    record.projection_token = record.token;
+    return {{}, table_id_, token, record.projection_ids, record.projection};
   }
   [[nodiscard]] TableRead read(std::string const& id, TableNumber token) const {
     auto key = lookup(id);

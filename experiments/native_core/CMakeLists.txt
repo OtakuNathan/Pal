@@ -515,7 +515,7 @@ if(PAL_NATIVE_BUILD_IR)
         add_executable(native_model_left_noexcept_driver ir/prompt_ir.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_left_noexcept_driver.cpp)
         target_include_directories(native_model_left_noexcept_driver PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/execution
+            ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/history
             ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
         target_link_libraries(native_model_left_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread)
         target_compile_options(native_model_left_noexcept_driver PRIVATE -fno-exceptions)

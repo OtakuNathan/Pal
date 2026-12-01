@@ -37,6 +37,10 @@ public:
     Unlock unlock;
     return lane_->prepare_left(std::move(value));
   }
+  auto synchronize_left(::pal::native_v1::model::LeftSync value) noexcept {
+    Unlock unlock;
+    return lane_->synchronize_left(std::move(value));
+  }
   auto forget_left(::pal::native_v1::model::LeftAccess value) noexcept {
     Unlock unlock;
     return lane_->forget_left(std::move(value));

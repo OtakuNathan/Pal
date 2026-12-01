@@ -1,5 +1,6 @@
 #include "left_table.hpp"
 #include "owner_cell.hpp"
+#include "turn_table.hpp"
 #include <cstdlib>
 namespace m = pal::native_v1::model;
 namespace ir = pal::native_v1::ir;
@@ -50,4 +51,44 @@ int main() {
   // The prior immutable owner pin remains safe after replacement and forget.
   check(parent->read([](ir::FrozenLeftData const& value) { return value.message_count; }) == 1);
   check(ref->read([](ir::FrozenLeftData const& value) { return value.message_count; }) == 2);
+  namespace h = pal::native_v1::history;
+  pal::native_v1::execution::OwnerCell<h::TurnTable> history(h::TableNumber{});
+  auto record = [](std::string text, std::uint64_t revision) {
+    auto item = ir::encode_message((*batch("history", std::move(text)))[0]);
+    check(std::holds_alternative<ir::Json>(item));
+    ir::Json body = {{"turn_id", "turn"},
+                     {"state", "settled"},
+                     {"revision", revision},
+                     {"metadata", ir::Json::object()},
+                     {"messages", ir::Json::array({std::move(std::get<ir::Json>(item))})}};
+    return body.dump();
+  };
+  auto publish = [&](h::TableChange change, std::string payload) {
+    auto prepared = history.write(
+        [change, payload = std::move(payload)](h::TurnTable& table) mutable { return table.prepare(change, h::TurnInputs{{std::move(payload)}}); });
+    check(bool(prepared.outcome) && prepared.tokens.size() == 1);
+    check(bool(history.write([ticket = prepared.ticket](h::TurnTable& table) { return table.publish(ticket); })));
+    return h::TableNumber{prepared.tokens.front()};
+  };
+  auto history_token = publish(h::TableChange::append, record("first", 1));
+  auto project = [&](h::TableNumber token) { return history.write([token](h::TurnTable& table) { return table.project_settled("turn", token); }); };
+  auto projected = project(history_token);
+  check(bool(projected.outcome) && projected.ids.size() == 1 && projected.messages);
+  auto repeated = project(history_token);
+  check(bool(repeated.outcome) && repeated.messages == projected.messages);
+  auto synced = owner.write([key, value = projected.messages](m::LeftTable& table) mutable { return table.synchronize({{key, 0}, "[]", {std::move(value)}}); });
+  check(bool(synced) && synced.count == 1);
+  auto same = owner.write(
+      [key, synced, value = repeated.messages](m::LeftTable& table) mutable { return table.synchronize({{key, synced.token}, "[]", {std::move(value)}}); });
+  check(bool(same) && same.token == synced.token);
+  auto new_history_token = publish(h::TableChange::replace, record("second", 2));
+  check(project(history_token).outcome.code == h::TableCode::stale);
+  auto newer = project(new_history_token);
+  check(bool(newer.outcome) && newer.messages != projected.messages);
+  auto new_recipe = owner.write(
+      [key, synced, value = newer.messages](m::LeftTable& table) mutable { return table.synchronize({{key, synced.token}, "[]", {std::move(value)}}); });
+  check(bool(new_recipe) && new_recipe.token != synced.token);
+  // Holding a native batch pin across record replacement preserves the
+  // original semantic value without owning any table address.
+  check(std::get<ir::Text>((*projected.messages)[0].parts[0]).text == "first");
 }

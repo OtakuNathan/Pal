@@ -32,7 +32,7 @@ from tests.test_runtime_stability import _MemoryEndpoint
     ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
     ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -237,8 +237,18 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     await asyncio.sleep(.01)
                 while handle.core.bridge.snapshot()["phase"] != "idle":
                     await asyncio.sleep(.01)
+                if native_second_turn:
+                    before = len(endpoint.sent_replies)
+                    endpoint.accept_raw({"text": "second offline native HTTP test"}, event_kind=EventKind.USER_MESSAGE,
+                                        reply_target={"session_id": "native-http"})
+                    while len(endpoint.sent_replies) <= before:
+                        if task.done():
+                            task.result()
+                        await asyncio.sleep(.01)
+                    while handle.core.bridge.snapshot()["phase"] != "idle":
+                        await asyncio.sleep(.01)
             assert any("native curl response" in text for text in endpoint.sent_replies), endpoint.sent_replies
-            assert len(requests) == 1 and requests[0]["model"] == "local"
+            assert len(requests) == (2 if native_second_turn else 1) and requests[0]["model"] == "local"
             if native_streaming:
                 assert requests[0]["stream"] is True and requests[0]["stream_options"] == {"include_usage": True}
         finally:
@@ -292,8 +302,9 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
     from pal.llm.endpoint_components import LLMEndpoint
     from pal.llm.native_model_service import NativeModelHost
     from pal.llm.shapes.base import ShapeContext
-    from pal.llm.ir import WireShape
-    from dataclasses import replace
+    from pal.llm.ir import PromptRegionIR, WireShape
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm import native_model_invocation, native_model_service
 
     def forbidden(*args, **kwargs):
         pytest.fail("native generation entered legacy Python frame/decoder path")
@@ -304,16 +315,30 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
     monkeypatch.setenv("PAL_NATIVE_MODEL_DIRECT_PILOT", "1" if native_route == "direct" else "0")
     wire = []
     sources = []
+    recipes = []
     old_encode = OpenAICompletionCodec.encode
-    old_prepare = NativeModelHost.prepare_left
+    old_prepare = NativeProjectionBridge.prepare
+    old_sync = NativeModelHost.synchronize_left
 
-    def observe_left(host, endpoint, scope, segment, **kwargs):
-        sources.append(tuple(segment))
-        return old_prepare(host, endpoint, scope, segment, **kwargs)
+    def observe_left(bridge, endpoint, request):
+        sources.append(request)
+        return old_prepare(bridge, endpoint, request)
 
-    monkeypatch.setattr(NativeModelHost, "prepare_left", observe_left)
+    def observe_sync(host, endpoint, scope, preamble, batches, **kwargs):
+        recipes.append(tuple(batches))
+        return old_sync(host, endpoint, scope, preamble, batches, **kwargs)
+
+    monkeypatch.setattr(NativeProjectionBridge, "prepare", observe_left)
+    monkeypatch.setattr(NativeModelHost, "synchronize_left", observe_sync)
     if native_route == "direct":
         monkeypatch.setattr(OpenAICompletionCodec, "encode", forbidden)
+        original_message = native_model_service.message_to_payload
+        def no_settled_json(message):
+            if message.prompt_region == PromptRegionIR.SETTLED_HISTORY:
+                raise AssertionError("native settled history was serialized through Python")
+            return original_message(message)
+        monkeypatch.setattr(native_model_service, "message_to_payload", no_settled_json)
+        monkeypatch.setattr(native_model_invocation, "message_to_payload", no_settled_json)
     calls = []
     original_generate = NativeModelHost.generate
 
@@ -328,26 +353,28 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
     test_native_http_through_runtime(
         native_module, tmp_path, monkeypatch, "payload", True, True, True, True,
         True, True, True, True, True, True, native_streaming=native_streaming, capture_wire=wire,
+        native_second_turn=native_route == "direct",
     )
-    assert len(calls) == 1
-    right, left = calls[0]
-    assert (left is not None) is native_projection
-    if native_projection:
-        from pal.llm.ir import PromptRegionIR
-        assert left.count > 0
-        assert right.messages[0].prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}
+    assert len(calls) == (2 if native_route == "direct" else 1)
+    for right, left in calls:
+        assert (left is not None) is native_projection
+        if native_projection:
+            assert left.count > 0
+            assert right.messages[0].prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}
 
     if native_route == "direct":
-        assert len(sources) == 1
-        full = replace(right, messages=(*sources[0], *right.messages))
-        reference = old_encode(OpenAICompletionCodec(), full, ShapeContext(
-            WireShape.OPENAI_COMPLETION, "test-local", "local", provider_id="test",
-        )).payload
-        if native_streaming:
-            reference["stream"] = True
-            reference["stream_options"] = {"include_usage": True}
-        assert wire == [reference]
-
+        assert len(sources) == len(recipes) == 2
+        assert not recipes[0] and recipes[1]
+        references = []
+        for full in sources:
+            reference = old_encode(OpenAICompletionCodec(), full, ShapeContext(
+                WireShape.OPENAI_COMPLETION, "test-local", "local", provider_id="test",
+            )).payload
+            if native_streaming:
+                reference["stream"] = True
+                reference["stream_options"] = {"include_usage": True}
+            references.append(reference)
+        assert wire == references
 
 
 def test_oauth_http_assembly_is_above_generic_port():

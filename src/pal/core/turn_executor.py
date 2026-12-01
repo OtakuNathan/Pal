@@ -52,6 +52,7 @@ from pal.llm.ir import (
     InstructionScopeIR,
     LLMFinishReason,
     LLMMessageIR,
+    NativeHistoryBatch, NativeHistoryProjection,
     LLMRequestIR,
     LLMResponseDeltaKind,
     LLMResponseIR,
@@ -1539,6 +1540,11 @@ class TurnExecutor:
             context_committed = True
         settled_messages: list[LLMMessageIR] = []
         memory_pack = metadata.get("memory_pack")
+        native_batches: list[NativeHistoryBatch] = []
+        native_source = bool(
+            memory_service is not None and facts.get("capabilities", {}).get("_pal_native_direct_projection")
+            and not (memory_pack.metadata.get("continuity_id") if memory_pack is not None else "")
+        )
         context_view = None
         if memory_service is not None and "active_turn" not in metadata.get("memory_context_errors", {}):
             view_builder = memory_service.l1_context_view
@@ -1588,6 +1594,16 @@ class TurnExecutor:
                 replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY)
                 for message in projected
             )
+            if native_source and memory_service is not None:
+                batch = memory_service.history.native_projection_batch(settled_turn)
+                if batch is None or batch.message_ids != tuple(message.message_id for message in projected):
+                    # An unavailable native source is not permission to
+                    # omit projected messages. The effective-IR adapter
+                    # will preserve them on the same native wire route.
+                    native_source = False
+                    native_batches.clear()
+                else:
+                    native_batches.append(batch)
         active_messages: list[LLMMessageIR] = []
         if active_turn is not None:
             from pal.memory.prompt_context import projected_context
@@ -1658,9 +1674,14 @@ class TurnExecutor:
             metadata["cache_policy_snapshot"] = continuation.turn_settings_snapshot["cache_policy_snapshot"]
         metadata["prompt_cache_scope_id"] = logical_scope_id
         metadata["llm_capabilities"] = self._resolve_llm_capabilities(continuation)
+        source_messages = tuple(prompt_messages)
+        recipe = None
+        if native_source and all(message.prompt_region == PromptRegionIR.STABLE_SYSTEM for message in stable_messages):
+            recipe = NativeHistoryProjection(len(stable_messages), tuple(native_batches), source_messages)
         prompt = replace(
             prompt,
-            messages=tuple(prompt_messages),
+            messages=source_messages,
+            native_history_projection=recipe,
             tools=tuple(tool_definition_ir_from_dict(tool) for tool in tools) if tools is not None else prompt.tools,
             logical_scope_id=logical_scope_id,
             metadata=metadata,

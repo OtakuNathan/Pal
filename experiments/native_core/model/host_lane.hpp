@@ -387,6 +387,11 @@ public:
     return lefts_.write([base = std::move(input.base), change = input.change, segment = std::move(std::get<ir::MessageBatch>(messages))](
                             LeftTable& table) mutable { return table.update(std::move(base), change, std::move(segment)); });
   }
+  LeftReceipt synchronize_left(LeftSync input) {
+    auto admission = registry_.bind(input.base.key.endpoint).status();
+    if(!admission && admission.code != RegistryCode::missing) return {LeftCode::stale, "native model registry not accepting left"};
+    return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.synchronize(std::move(input)); });
+  }
   LeftReceipt forget_left(LeftAccess input) {
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.forget(std::move(input)); });
   }
@@ -693,6 +698,10 @@ public:
   }
   LeftReceipt prepare_left(LeftUpdate value) noexcept {
     return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.prepare_left(std::move(value))); },
+                             {LeftCode::stale, "native model host closed"}, {LeftCode::capacity, "native model host queue full"});
+  }
+  LeftReceipt synchronize_left(LeftSync value) noexcept {
+    return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.synchronize_left(std::move(value))); },
                              {LeftCode::stale, "native model host closed"}, {LeftCode::capacity, "native model host queue full"});
   }
   LeftReceipt forget_left(LeftAccess value) noexcept {

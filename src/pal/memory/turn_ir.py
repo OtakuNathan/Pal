@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from pal.memory.context_view import L1ContextView
 
 from pal.llm.ir import (
-    LLMMessageIR,
+    LLMMessageIR, NativeHistoryBatch,
     MessageRole,
     MessageState,
     TextPartIR,
@@ -328,6 +328,9 @@ class L1TurnStore:
         self.continuity: Continuity | None = None
         self._summary_turn_id = ""
         self.replace_all(turns)
+
+    def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
+        return self._records.native_projection_batch(turn)
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         capture = self._records.checkpoint_native(prior)
