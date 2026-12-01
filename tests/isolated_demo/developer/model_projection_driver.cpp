@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
     m::Registry registry;
     auto config = m::EndpointConfig{"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()};
     if(config.shape.value != "openai_completion") config.model_options = {{"count_input", true}};
-    registry.publish(argv[1], config, {&http, nullptr, &storage});
+    check(bool(registry.publish(argv[1], config, {&http, nullptr, &storage})));
     auto service = registry.bind("endpoint");
     ir::FrozenLeftRef left;
     std::vector<m::StreamId> pending;
@@ -135,14 +135,14 @@ int main(int argc, char** argv) {
       } else if(action == "full") source = {};
       else if(action == "reload") {
         check(pending.empty());
-        registry.publish(argv[1], config, {&http, nullptr, &storage});
+        check(bool(registry.publish(argv[1], config, {&http, nullptr, &storage})));
         service = registry.bind("endpoint");
-        check(registry.collect_retired() == 1);
+        check(registry.collect_retired().value == 1);
       } else if(action == "no_storage") {
         check(pending.empty());
-        registry.publish(argv[1], config, {&http, nullptr, nullptr});
+        check(bool(registry.publish(argv[1], config, {&http, nullptr, nullptr})));
         service = registry.bind("endpoint");
-        check(registry.collect_retired() == 1);
+        check(registry.collect_retired().value == 1);
       } else check(action == "reuse" || action == "count_refused");
       auto ref = ir_test::take(ir::decode_request(std::move(step.at("request"))));
       auto request = *ref;
@@ -179,10 +179,10 @@ int main(int argc, char** argv) {
       metrics.push_back(std::move(row));
     }
     for(auto id : pending) join(loop, service, id);
-    check(registry.retire("endpoint"));
+    check(bool(registry.retire("endpoint")));
     service = {};
-    check(registry.collect_retired() == 1);
-    check(registry.shutdown());
+    check(registry.collect_retired().value == 1);
+    check(bool(registry.shutdown()));
     http.pool.retire();
     ff.close();
     uv_run(&loop, UV_RUN_DEFAULT);

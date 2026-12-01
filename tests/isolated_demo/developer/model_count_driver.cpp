@@ -98,13 +98,10 @@ int main(int argc, char** argv) {
     HostHttp first(loop), second(loop);
     m::Registry registry;
     if(mode == "bad_option") {
-      try {
-        registry.publish(argv[1], config, {&first, nullptr});
-        check(false);
-      } catch(std::runtime_error const&) {}
+      check(registry.publish(argv[1], config, {&first, nullptr}).code == m::RegistryCode::bind_refused);
       check(!registry.bind("endpoint") && registry.shutdown());
     } else {
-      registry.publish(argv[1], config, {&first, nullptr});
+      check(bool(registry.publish(argv[1], config, {&first, nullptr})));
       auto service = registry.bind("endpoint");
       check(bool(service));
       if(mode == "retire") {
@@ -112,16 +109,16 @@ int main(int argc, char** argv) {
         Pending pending;
         start(service.count({request, 3000}), pending);
         check(!pending.done);
-        registry.publish(argv[2], {"endpoint", "offline", argv[4], {"openai_completion"}, {}, ir::Json::object()}, {&second, nullptr});
-        check(registry.retired_count() == 1 && registry.collect_retired() == 0);
+        check(bool(registry.publish(argv[2], {"endpoint", "offline", argv[4], {"openai_completion"}, {}, ir::Json::object()}, {&second, nullptr})));
+        check(registry.retired_count().value == 1 && registry.collect_retired().value == 0);
         expect_stale(loop, std::move(prepared));
         expect_stale(loop, service.count({request, 3000}));
         pending.wait(loop);
         check(pending.value && std::get<m::Counted>(*pending.value).input_tokens == 17);
         service = {};
-        check(registry.collect_retired() == 1);
+        check(registry.collect_retired().value == 1);
         unloaded(argv[1]);
-        check(registry.shutdown());
+        check(bool(registry.shutdown()));
         unloaded(argv[2]);
         result = 17;
       } else if(mode == "capacity") {
@@ -158,10 +155,10 @@ int main(int argc, char** argv) {
         }
       }
       if(mode != "retire") {
-        check(registry.retire("endpoint"));
+        check(bool(registry.retire("endpoint")));
         service = {};
-        check(registry.collect_retired() == 1);
-        check(registry.shutdown());
+        check(registry.collect_retired().value == 1);
+        check(bool(registry.shutdown()));
         unloaded(argv[1]);
       }
     }

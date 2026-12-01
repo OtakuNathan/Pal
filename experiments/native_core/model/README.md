@@ -31,9 +31,40 @@ closes all new admission and returns false while retirement remains pending.
 Join old streams
 and callbacks before destroying the registry and its borrowed IO pool; a
 misordered registry destruction must not unload executable code that remains
-borrowed. The current single-owner registry does not yet use Lease access
-handles for mutable history. No dynamic compilation of user text, automatic
-module discovery, untrusted code loading or live endpoint activation occurs.
+borrowed. The registry map and each generation's lifecycle/callback count
+have separate stable OwnerCells. A foreign thread is refused before Lease
+access. Dynamic create, quiescence, destroy and dlclose execute outside all
+registry Lease scopes. Detached generation pins are revalidated at collection;
+the shared lifetime pin is intentional, since handles and outstanding Portal
+invocations genuinely outlive a map entry. Publication moves prepared nodes
+or the retired generation only after the candidate has been validated.
+There are typed outcomes for invalid path/identity, loader or descriptor
+failure, ABI mismatch, bind refusal, wrong owner, closed, capacity and
+missing identity. A failed candidate never changes the active mapping.
+
+Registry and generation lifecycles come from the Jacquard
+`registry_phase.inc` and `generation_phase.inc` specifications. The generated
+models plus guarded `ModelRegistrySafety` and `ModelRegistryReplacement`
+check active admission, atomic replacement, exact binding, and reclamation
+after handles/prepared calls/callbacks/streams join. The checker verifies
+nine targeted mutant counterexamples:
+
+```sh
+python experiments/native_core/spec/check_model_registry.py \
+  --jacquard <pinned-jacquard> --jar <approved-tla2tools.jar> \
+  --output <private-verification-dir>
+ctest --test-dir <native-build> -R native_model_registry_noexcept_test
+```
+
+The dedicated no-exception driver and a real test image compile consistently
+with `-fno-exceptions`, `JSON_NOEXCEPTION` and strict Portal closure checks;
+they exercise dynamic loading, failed admission, old-stream settlement,
+foreign-owner refusal and actual unload. The existing production shape
+images still contain converter exception paths and use a separate consistent
+exception-enabled ABI build; do not interpret the test image as evidence
+that those converters are exception-free. No dynamic compilation of user
+text, automatic module discovery, untrusted code loading or live endpoint
+activation occurs.
 
 ## Current verified scope
 

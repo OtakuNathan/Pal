@@ -454,9 +454,37 @@ endif()
 
 if(PAL_NATIVE_BUILD_IR)
     pal_native_require(PAL_NATIVE_PORTAL_INCLUDE_DIR "${PAL_NATIVE_PORTAL_PIN}" "Portal")
+    pal_native_require(PAL_NATIVE_JACQUARD_INCLUDE_DIR "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")
     add_library(pal_native_model_registry STATIC model/model_registry.cpp)
-    target_include_directories(pal_native_model_registry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_PORTAL_INCLUDE_DIR})
+    target_include_directories(pal_native_model_registry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
     target_link_libraries(pal_native_model_registry PUBLIC pal_native_ir ${CMAKE_DL_LIBS})
+    if(PAL_NATIVE_BUILD_TESTS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        # Separate consistent exception-free image/host ABI. Do not mix
+        # JSON exception modes with the production shape modules.
+        add_library(pal_model_registry_noexcept_test_image MODULE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_registry_noexcept_module.cpp)
+        add_executable(native_model_registry_noexcept_driver model/model_registry.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_registry_noexcept_driver.cpp)
+        foreach(target IN ITEMS pal_model_registry_noexcept_test_image native_model_registry_noexcept_driver)
+            target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
+                ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json pthread ${CMAKE_DL_LIBS})
+            target_compile_options(${target} PRIVATE -fno-exceptions)
+            target_compile_definitions(${target} PRIVATE JSON_NOEXCEPTION PORTAL_NO_EXCEPTION_STRICT=1)
+            if(PAL_NATIVE_LEASE_CHECKING)
+                target_compile_definitions(${target} PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
+            endif()
+        endforeach()
+        set_target_properties(pal_model_registry_noexcept_test_image PROPERTIES PREFIX ""
+            CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_compile_options(pal_model_registry_noexcept_test_image PRIVATE -fno-gnu-unique)
+        endif()
+        add_test(NAME native_model_registry_noexcept_test COMMAND native_model_registry_noexcept_driver
+            $<TARGET_FILE:pal_model_registry_noexcept_test_image>)
+    endif()
     foreach(shape IN ITEMS openai_completion anthropic_messages openai_response gemini_interactions)
         add_library(pal_model_${shape} MODULE model/shapes/${shape}.cpp)
         target_include_directories(pal_model_${shape} PRIVATE ${PAL_NATIVE_PORTAL_INCLUDE_DIR})

@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
     flux_foundry::uv_executor ff(&loop, 64);
     HostHttp http(loop);
     m::Registry registry;
-    registry.publish(argv[1], {"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()}, {&http, nullptr});
+    check(bool(registry.publish(argv[1], {"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()}, {&http, nullptr})));
     auto service = registry.bind("endpoint");
     check(bool(service));
     if(mode == "refused") {
@@ -154,10 +154,10 @@ int main(int argc, char** argv) {
       }
       check(std::holds_alternative<m::Joined>(run(loop, service.close({id}))));
     }
-    check(registry.retire("endpoint"));
+    check(bool(registry.retire("endpoint")));
     service = {};
-    check(registry.collect_retired() == 1);
-    check(registry.shutdown());
+    check(registry.collect_retired().value == 1);
+    check(bool(registry.shutdown()));
     http.pool.retire();
     ff.close();
     uv_run(&loop, UV_RUN_DEFAULT);

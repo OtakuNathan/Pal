@@ -1,142 +1,293 @@
 #include "pal_native/model_registry.hpp"
+#include "../execution/owner_cell.hpp"
 #include <dlfcn.h>
+#include <algorithm>
 #include <cstdio>
+#include <limits>
+#include <map>
+#include <thread>
 #include <utility>
+#define SM_DEF "registry_phase.inc"
+#include "jacquard/machine.hpp"
+#define SM_DEF "generation_phase.inc"
+#include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model {
+namespace {
+struct RegistryMachine final : jacquard::ModelRegistryPhase::Machine<RegistryMachine> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, RegistryMachine&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+struct GenerationMachine final : jacquard::ModelGenerationPhase::Machine<GenerationMachine> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, GenerationMachine&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(RegistryMachine::validate_rulebook() && GenerationMachine::validate_rulebook());
+struct GenerationState {
+  GenerationMachine phase;
+  std::size_t on_stack = 0;
+};
+[[noreturn]] void invariant(char const* diagnostic) noexcept {
+  std::fputs(diagnostic, stderr);
+  std::fputc('\n', stderr);
+  std::terminate();
+}
+}
 class Generation final {
+  execution::OwnerCell<GenerationState> state_;
+  const std::thread::id owner_ = std::this_thread::get_id();
+
 public:
+  // Local dynamic-image ABI resources. Nothing outside this owning
+  // generation retains the descriptor or the service pointer.
   void* library = nullptr;
   ModuleV1 const* descriptor = nullptr;
   Service* service = nullptr;
-  const std::thread::id owner = std::this_thread::get_id();
-  bool retired = false, unload_allowed = true;
-  unsigned on_stack = 0;
+  bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   ~Generation() {
-    // Unsafe unload is worse than keeping an unjoined image pinned. A
-    // correct Registry shutdown retires and joins everything first.
-    if(service && (!unload_allowed || std::this_thread::get_id() != owner || on_stack || !service->quiescent())) {
+    if(!on_owner()) {
+      std::fputs("Pal model module: foreign-owner generation quarantined\n", stderr);
+      return;
+    }
+    auto state = state_.read([](GenerationState const& s) { return s.phase.state(); });
+    if(state == GenerationMachine::State::Candidate) {
+      // Rejected detached candidates may unload only when the module has
+      // not started work. Dynamic code is called outside any Lease scope.
+      if(service && !service->quiescent()) {
+        std::fputs("Pal model module: active bind candidate quarantined\n", stderr);
+        return;
+      }
+      if(!state_.write([](GenerationState& s) { return s.phase.dispatch<GenerationMachine::Event::Discard>(); }))
+        invariant("Pal model candidate discard relation violated");
+    } else if(state != GenerationMachine::State::Reclaimable) {
       std::fputs("Pal model module: unjoined generation quarantined\n", stderr);
       return;
     }
     if(service) descriptor->destroy(service);
-    if(library) ::dlclose(library);
+    if(library && ::dlclose(library) != 0) std::fputs("Pal model module: loader close failed\n", stderr);
+  }
+  bool phase_is(GenerationMachine::State phase) const noexcept {
+    return on_owner() && state_.read([phase](GenerationState const& s) { return s.phase.state() == phase; });
+  }
+  bool active() const noexcept { return phase_is(GenerationMachine::State::Active); }
+  bool candidate() const noexcept { return phase_is(GenerationMachine::State::Candidate); }
+  bool publish() noexcept {
+    return on_owner() && state_.write([](GenerationState& s) { return s.phase.dispatch<GenerationMachine::Event::Publish>(); });
+  }
+  bool retire() noexcept {
+    return on_owner() && state_.write([](GenerationState& s) { return s.phase.dispatch<GenerationMachine::Event::Retire>(); });
+  }
+  bool idle_retired() const noexcept {
+    return on_owner() && state_.read([](GenerationState const& s) { return s.phase.state() == GenerationMachine::State::Retired && s.on_stack == 0; });
+  }
+  bool quiescent() const noexcept { return idle_retired() && service && service->quiescent(); }
+  bool reclaim() noexcept {
+    return on_owner() && state_.write([](GenerationState& s) { return s.on_stack == 0 && s.phase.dispatch<GenerationMachine::Event::Reclaim>(); });
+  }
+  std::error_code admission(bool start) const noexcept {
+    if(!on_owner()) return std::make_error_code(std::errc::operation_not_permitted);
+    auto state = state_.read([](GenerationState const& s) { return s.phase.state(); });
+    if(state == GenerationMachine::State::Active || (!start && state == GenerationMachine::State::Retired)) return {};
+    return std::make_error_code(std::errc::operation_canceled);
+  }
+  void enter() noexcept {
+    if(!on_owner() || !state_.write([](GenerationState& s) {
+         if(s.on_stack == std::numeric_limits<std::size_t>::max()) return false;
+         ++s.on_stack;
+         return true;
+       }))
+      invariant("Pal model callback entry authority violated");
+  }
+  void leave() noexcept {
+    if(!on_owner() || !state_.write([](GenerationState& s) {
+         if(!s.on_stack) return false;
+         --s.on_stack;
+         return true;
+       }))
+      invariant("Pal model callback exit authority violated");
   }
 };
 namespace detail {
-std::error_code admission_error(Generation const& g, bool new_work) noexcept {
-  if(std::this_thread::get_id() != g.owner) return std::make_error_code(std::errc::operation_not_permitted);
-  if(new_work && g.retired) return std::make_error_code(std::errc::operation_canceled);
-  return {};
-}
-void enter(Generation& g) noexcept {
-  if(std::this_thread::get_id() != g.owner) std::terminate();
-  ++g.on_stack;
-}
-void leave(Generation& g) noexcept { --g.on_stack; }
+std::error_code admission_error(Generation const& generation, bool new_work) noexcept { return generation.admission(new_work); }
+void enter(Generation& generation) noexcept { generation.enter(); }
+void leave(Generation& generation) noexcept { generation.leave(); }
 }
 namespace {
-std::shared_ptr<Generation> load(std::filesystem::path const& path, EndpointConfig const& config, IoPorts ports) {
-  if(!path.is_absolute() || !std::filesystem::is_regular_file(path)) throw std::invalid_argument("expected a trusted absolute model module path");
-  auto g = std::make_shared<Generation>();
-  g->library = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if(!g->library) throw std::runtime_error("cannot open trusted model module");
+using Pin = std::shared_ptr<Generation>;
+RegistryValue<Pin> load(std::filesystem::path const& path, EndpointConfig const& config, IoPorts ports) noexcept {
+  std::error_code error;
+  if(!path.is_absolute() || !std::filesystem::is_regular_file(path, error)) return {{RegistryCode::invalid_path, error}};
+  auto generation = std::make_shared<Generation>();
+  generation->library = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if(!generation->library) return {{RegistryCode::open_failed}};
   ::dlerror();
-  auto entry = reinterpret_cast<ModuleEntry>(::dlsym(g->library, "pal_model_module_v1"));
-  if(::dlerror() || !entry) throw std::runtime_error("model module entry missing");
-  g->descriptor = entry();
-  auto* d = g->descriptor;
-  if(!d || d->version != module_abi || d->size != sizeof(ModuleV1) || !d->shape_id || config.shape.value != d->shape_id || !d->create || !d->destroy)
-    throw std::runtime_error("model module contract mismatch");
-  g->service = d->create(config, ports);
-  if(!g->service) throw std::runtime_error("model module bind refused");
-  if(!g->service->quiescent()) throw std::runtime_error("model module bound with active work");
-  return g;
+  auto entry = reinterpret_cast<ModuleEntry>(::dlsym(generation->library, "pal_model_module_v1"));
+  if(::dlerror() || !entry) return {{RegistryCode::entry_missing}};
+  generation->descriptor = entry();
+  auto* descriptor = generation->descriptor;
+  if(!descriptor || descriptor->version != module_abi || descriptor->size != sizeof(ModuleV1) || !descriptor->shape_id ||
+     config.shape.value != descriptor->shape_id || !descriptor->create || !descriptor->destroy)
+    return {{RegistryCode::abi_mismatch}};
+  generation->service = descriptor->create(config, ports);
+  if(!generation->service) return {{RegistryCode::bind_refused}};
+  if(!generation->service->quiescent()) return {{RegistryCode::bound_with_work}};
+  return {{}, std::move(generation)};
 }
-template <class R, class Arg, portal::invocation<R> (Service::*Method)(Arg)> BoundInvocation<R> prepare(std::shared_ptr<Generation> gen, Arg arg, bool start) {
-  if(!gen || std::this_thread::get_id() != gen->owner) throw std::logic_error("model service used outside owner loop");
-  if(start && gen->retired) return BoundInvocation<R>(std::move(gen), {}, true);
-  detail::CallGuard guard(*gen);
-  auto call = (gen->service->*Method)(std::move(arg));
-  return BoundInvocation<R>(std::move(gen), std::optional<portal::invocation<R>>(std::move(call)), start);
+std::error_code unbound(RegistryStatus status) noexcept {
+  if(status.code == RegistryCode::wrong_owner) return std::make_error_code(std::errc::operation_not_permitted);
+  if(status.code == RegistryCode::missing) return std::make_error_code(std::errc::no_such_file_or_directory);
+  return std::make_error_code(std::errc::operation_canceled);
 }
+template <class R, class Arg, portal::invocation<R> (Service::*Method)(Arg)>
+BoundInvocation<R> prepare(Pin generation, RegistryStatus status, Arg arg, bool start) {
+  if(!generation) return {nullptr, {}, start, unbound(status)};
+  auto admission = generation->admission(start);
+  if(admission) return {std::move(generation), {}, start, admission};
+  detail::CallGuard guard(*generation);
+  auto call = (generation->service->*Method)(std::move(arg));
+  return {std::move(generation), std::optional<portal::invocation<R>>(std::move(call)), start};
+}
+struct RegistryData {
+  RegistryMachine phase;
+  std::map<std::string, Pin, std::less<>> active;
+  std::vector<Pin> retired;
+};
 }
 #define PAL_ADMISSION_start true
 #define PAL_ADMISSION_settle false
 #define PAL_MODEL_RPC(Name, Result, Argument, Mode)                                                                                                            \
   BoundInvocation<Result> BoundService::Name(Argument value) const {                                                                                           \
-    return prepare<Result, Argument, &Service::Name>(generation_, std::move(value), PAL_ADMISSION_##Mode);                                                     \
+    return prepare<Result, Argument, &Service::Name>(generation_, status(), std::move(value), PAL_ADMISSION_##Mode);                                           \
   }
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
 #undef PAL_ADMISSION_start
 #undef PAL_ADMISSION_settle
-Registry::Registry() : owner_(std::this_thread::get_id()) {}
+
+struct Registry::State {
+  const std::thread::id owner = std::this_thread::get_id();
+  execution::OwnerCell<RegistryData> data;
+  bool on_owner() const noexcept { return owner == std::this_thread::get_id(); }
+};
+Registry::Registry() : state_(std::make_unique<State>()) {}
 Registry::~Registry() {
-  // A service handle or an invocation is the other strong pin. Never
-  // unload a module from its own callback stack at registry destruction.
-  auto allow = [](auto const& g) noexcept {
-    g->retired = true;
-    g->unload_allowed = std::this_thread::get_id() == g->owner && g.use_count() == 1 && g->on_stack == 0 && g->service->quiescent();
-  };
-  for(auto const& [id, g] : active_) allow(g);
-  for(auto const& g : retired_) allow(g);
-}
-void Registry::require_owner() const {
-  if(std::this_thread::get_id() != owner_) throw std::logic_error("model registry wrong owner");
-}
-void Registry::publish(std::filesystem::path const& file, EndpointConfig const& config, IoPorts ports) {
-  require_owner();
-  if(!accepting_) throw std::logic_error("model registry closed");
-  if(config.endpoint_id.empty()) throw std::invalid_argument("empty endpoint identity");
-  auto next = load(file, config, ports);
-  auto found = active_.find(config.endpoint_id);
-  if(found == active_.end()) {
-    auto [where, ok] = active_.emplace(config.endpoint_id, std::move(next));
-    (void)ok;
-    where->second->unload_allowed = false;
+  if(!state_->on_owner()) {
+    std::fputs("Pal model registry: wrong-owner destruction; generations quarantined\n", stderr);
     return;
   }
-  retired_.push_back(found->second);
-  found->second->retired = true;
-  next->unload_allowed = false;
-  found->second = std::move(next);
+  auto result = shutdown();
+  if(!result) std::fputs("Pal model registry: unjoined generations quarantined\n", stderr);
 }
-BoundService Registry::bind(std::string const& id) const {
-  require_owner();
-  auto it = active_.find(id);
-  return it == active_.end() ? BoundService{} : BoundService(it->second);
-}
-bool Registry::retire(std::string const& id) {
-  require_owner();
-  auto it = active_.find(id);
-  if(it == active_.end()) return false;
-  retired_.push_back(it->second);
-  it->second->retired = true;
-  active_.erase(it);
-  return true;
-}
-std::size_t Registry::collect_retired() {
-  require_owner();
-  auto before = retired_.size();
-  std::erase_if(retired_, [](auto const& g) {
-    if(g.use_count() != 1 || g->on_stack || !g->service->quiescent()) return false;
-    g->unload_allowed = true;
-    return true;
+RegistryStatus Registry::publish(std::filesystem::path file, EndpointConfig config, IoPorts ports) noexcept {
+  if(!state_->on_owner()) return {RegistryCode::wrong_owner};
+  if(!state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; })) return {RegistryCode::closed};
+  if(config.endpoint_id.empty()) return {RegistryCode::invalid_identity};
+  // Load, validate and allocate a detached candidate outside all registry
+  // Lease scopes. A rejected candidate is destroyed on this same owner.
+  auto next = load(file, config, ports);
+  if(!next) return next.status;
+  std::map<std::string, Pin, std::less<>> prepared;
+  prepared.emplace(std::move(config.endpoint_id), std::move(next.value));
+  return state_->data.write([&prepared](RegistryData& data) -> RegistryStatus {
+    if(data.phase.state() != RegistryMachine::State::Open) return {RegistryCode::closed};
+    auto candidate = prepared.begin();
+    if(!candidate->second->candidate()) return {RegistryCode::invariant};
+    auto old = data.active.find(candidate->first);
+    if(old == data.active.end()) {
+      if(!candidate->second->publish()) invariant("Pal model candidate publication relation violated");
+      data.active.merge(prepared);
+      return {};
+    }
+    if(!old->second->active()) return {RegistryCode::invariant};
+    if(data.retired.size() == data.retired.max_size()) return {RegistryCode::capacity};
+    data.retired.reserve(data.retired.size() + 1);
+    if(!old->second->retire() || !candidate->second->publish()) invariant("Pal model replacement relation violated");
+    data.retired.push_back(std::move(old->second));
+    old->second = std::move(candidate->second);
+    return {};
   });
-  return before - retired_.size();
 }
-bool Registry::shutdown() {
-  require_owner();
-  if(active_.size() > retired_.max_size() - retired_.size()) throw std::length_error("too many retired model generations");
-  retired_.reserve(retired_.size() + active_.size());
-  accepting_ = false;
-  for(auto& [id, g] : active_) {
-    g->retired = true;
-    retired_.push_back(std::move(g));
-  }
-  active_.clear();
-  collect_retired();
-  return retired_.empty();
+BoundService Registry::bind(std::string id) const noexcept {
+  if(!state_->on_owner()) return BoundService(RegistryStatus{RegistryCode::wrong_owner});
+  return state_->data.read([id = std::move(id)](RegistryData const& data) {
+    if(data.phase.state() != RegistryMachine::State::Open) return BoundService(RegistryStatus{RegistryCode::closed});
+    auto found = data.active.find(id);
+    return found == data.active.end() ? BoundService(RegistryStatus{RegistryCode::missing}) : BoundService(found->second);
+  });
+}
+RegistryStatus Registry::retire(std::string id) noexcept {
+  if(!state_->on_owner()) return {RegistryCode::wrong_owner};
+  return state_->data.write([id = std::move(id)](RegistryData& data) -> RegistryStatus {
+    if(data.phase.state() != RegistryMachine::State::Open) return {RegistryCode::closed};
+    auto found = data.active.find(id);
+    if(found == data.active.end()) return {RegistryCode::missing};
+    if(data.retired.size() == data.retired.max_size()) return {RegistryCode::capacity};
+    if(!found->second->active()) return {RegistryCode::invariant};
+    data.retired.reserve(data.retired.size() + 1);
+    if(!found->second->retire()) invariant("Pal model retirement relation violated");
+    data.retired.push_back(std::move(found->second));
+    data.active.erase(found);
+    return {};
+  });
+}
+RegistryValue<std::size_t> Registry::collect_retired() noexcept {
+  if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
+  // The temporary owning pins are detached from the registry read lease.
+  // Quiescence and dynamic destruction must never run under that lease.
+  auto candidates = state_->data.read([](RegistryData const& data) {
+    std::vector<Pin> out;
+    out.reserve(data.retired.size());
+    for(auto const& generation : data.retired)
+      if(generation.use_count() == 1 && generation->idle_retired()) out.push_back(generation);
+    return out;
+  });
+  std::erase_if(candidates, [](Pin const& generation) { return !generation->quiescent(); });
+  std::vector<Pin> reclaimed;
+  reclaimed.reserve(candidates.size());
+  state_->data.write([&](RegistryData& data) {
+    for(auto const& generation : candidates) {
+      auto found = std::find(data.retired.begin(), data.retired.end(), generation);
+      // The registry and this detached candidate are the only pins.
+      if(found == data.retired.end() || generation.use_count() != 2 || !generation->idle_retired()) continue;
+      if(!generation->reclaim()) invariant("Pal model generation reclaim relation violated");
+      reclaimed.push_back(std::move(*found));
+      data.retired.erase(found);
+    }
+  });
+  return {{}, reclaimed.size()};
+}
+RegistryJoin Registry::shutdown() noexcept {
+  if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
+  auto status = state_->data.write([](RegistryData& data) -> RegistryStatus {
+    if(data.phase.state() != RegistryMachine::State::Open) return {};
+    if(data.active.size() > data.retired.max_size() - data.retired.size()) return {RegistryCode::capacity};
+    for(auto const& [id, generation] : data.active)
+      if(!generation->active()) return {RegistryCode::invariant};
+    data.retired.reserve(data.retired.size() + data.active.size());
+    if(!data.phase.dispatch<RegistryMachine::Event::Shutdown>()) invariant("Pal model registry shutdown relation violated");
+    for(auto& [id, generation] : data.active) {
+      if(!generation->retire()) invariant("Pal model shutdown retirement relation violated");
+      data.retired.push_back(std::move(generation));
+    }
+    data.active.clear();
+    return {};
+  });
+  if(!status) return {status};
+  auto collected = collect_retired();
+  if(!collected) return {collected.status};
+  return state_->data.write([](RegistryData& data) -> RegistryJoin {
+    if(data.phase.state() == RegistryMachine::State::Closed) return {{}, true};
+    if(!data.retired.empty()) return {{}, false};
+    if(!data.phase.dispatch<RegistryMachine::Event::Joined>()) invariant("Pal model registry join relation violated");
+    return {{}, true};
+  });
+}
+RegistryValue<std::size_t> Registry::retired_count() const noexcept {
+  if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
+  return {{}, state_->data.read([](RegistryData const& data) { return data.retired.size(); })};
 }
 }

@@ -1,0 +1,11 @@
+BEGIN_MACHINE(ModelRegistryPhase)
+  STATE(Open)
+  STATE(Draining)
+  STATE(Closed)
+  EVENT(Shutdown)
+  EVENT(Joined)
+  INIT(Open)
+  TERMINAL(Closed)
+  ON(Open, Shutdown, Draining)
+  ON(Draining, Joined, Closed)
+END_MACHINE

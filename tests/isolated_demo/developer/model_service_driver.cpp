@@ -7,6 +7,7 @@
 #include <iostream>
 #include <iterator>
 #include <source_location>
+#include <thread>
 #include <cstdlib>
 
 using namespace pal::native_v1;
@@ -112,14 +113,31 @@ int main(int argc, char** argv) {
                                : gemini    ? "gemini_interactions"
                                            : "openai_completion",
                                argv[3]);
-    registry.publish(active_image, first_config, {&first, nullptr});
+    check(registry.bind("endpoint").status().code == m::RegistryCode::missing);
+    check(registry.retire("endpoint").code == m::RegistryCode::missing);
+    check(registry.publish("relative-module.so", first_config, {&first, nullptr}).code == m::RegistryCode::invalid_path);
+    check(bool(registry.publish(active_image, first_config, {&first, nullptr})));
     auto old = registry.bind("endpoint");
     check(bool(old));
+    // Neither the registry nor a previously bound invocation grants a
+    // foreign thread a Lease or access to the module backend.
+    std::thread foreign([&] {
+      check(registry.bind("endpoint").status().code == m::RegistryCode::wrong_owner);
+      check(registry.publish(active_image, first_config, {&first, nullptr}).code == m::RegistryCode::wrong_owner);
+      check(registry.retire("endpoint").code == m::RegistryCode::wrong_owner);
+      check(registry.collect_retired().status.code == m::RegistryCode::wrong_owner);
+      check(registry.shutdown().status.code == m::RegistryCode::wrong_owner);
+      bool refused = false;
+      auto operation = old.generate({request, "foreign", false, 3000});
+      portal::ff::start_invocation(std::move(operation), [&](flux_foundry::result_t<m::GenerateResult, portal::async_error> result) noexcept {
+        check(!result.has_value() && result.error().code == std::errc::operation_not_permitted);
+        refused = true;
+      });
+      check(refused);
+    });
+    foreign.join();
     // Wrong shape cannot replace the published generation.
-    try {
-      registry.publish(anthropic ? argv[1] : argv[2], first_config, {&second, nullptr});
-      check(false);
-    } catch(std::runtime_error const&) {}
+    check(registry.publish(anthropic ? argv[1] : argv[2], first_config, {&second, nullptr}).code == m::RegistryCode::abi_mismatch);
     if(mode == "unsupported") {
       auto advanced = *request;
       advanced.metadata["unsupported"] = true;
@@ -237,8 +255,8 @@ int main(int argc, char** argv) {
       // publishes. It remains pinned under the old generation.
       Pending<m::Observation> pending;
       start(old.next({id}), pending);
-      registry.publish(argv[2], config(item_swap ? "gemini_interactions" : "anthropic_messages", argv[3]), {&second, nullptr});
-      check(registry.retired_count() == 1 && registry.collect_retired() == 0);
+      check(bool(registry.publish(argv[2], config(item_swap ? "gemini_interactions" : "anthropic_messages", argv[3]), {&second, nullptr})));
+      check(registry.retired_count().value == 1 && registry.collect_retired().value == 0);
       expect_stale(loop, std::move(stale));
       expect_stale(loop, old.generate({request, "new-forbidden", false, 3000}));
       auto replacement = registry.bind("endpoint");
@@ -251,13 +269,14 @@ int main(int argc, char** argv) {
       output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(a).response)));
       check(std::holds_alternative<m::Joined>(run(loop, old.close({id}))));
       old = {};
-      check(registry.collect_retired() == 1);
+      check(registry.collect_retired().value == 1);
       unloaded(argv[1]);
       // The native IR value has a core-owned control block, so it is
       // still valid and destructible after its converter image unloads.
       check(std::get<m::Completed>(a).response->message.message_id == "old-message");
-      check(!registry.shutdown());
-      check(!registry.bind("endpoint"));
+      auto draining = registry.shutdown();
+      check(bool(draining.status) && !draining.joined);
+      check(registry.bind("endpoint").status().code == m::RegistryCode::closed);
       auto b = terminal(loop, replacement, second_id, {}, &observations);
       check(std::holds_alternative<m::Completed>(b));
       output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(b).response)));
@@ -265,16 +284,13 @@ int main(int argc, char** argv) {
       replacement = {};
     }
     if(!swapping) {
-      check(registry.retire("endpoint"));
+      check(bool(registry.retire("endpoint")));
       old = {};
-      check(registry.collect_retired() == 1);
+      check(registry.collect_retired().value == 1);
     }
-    check(registry.shutdown());
+    check(bool(registry.shutdown()));
     unloaded(swapping ? argv[2] : active_image);
-    try {
-      registry.publish(argv[1], first_config, {&first, nullptr});
-      check(false);
-    } catch(std::logic_error const&) {}
+    check(registry.publish(argv[1], first_config, {&first, nullptr}).code == m::RegistryCode::closed);
     first.pool.retire();
     second.pool.retire();
     ff.close();

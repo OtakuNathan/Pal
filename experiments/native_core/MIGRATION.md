@@ -204,8 +204,13 @@ The integration order and gates are:
    exports the bound service. Do not encode a Portal RPC wire frame for an
    in-process call just to dispatch it: external JSON remains converter-owned.
    A trusted, validated replacement publishes a generation through
-   the existing endpoint refresh path; retire only after every old decoder,
-   callback, and object has joined. Stateless module, request-owned decoder
+   the native registry (production endpoint refresh mounting remains a gate);
+   retire only after every old decoder, callback, and object has joined.
+   The registry and individual generation state now use scoped Lease owners,
+   typed admission and loader outcomes, and generated/verified Jacquard
+   lifecycles. A dedicated no-exception host and test image exercise actual
+   replacement, retirement and unload; production converter exception paths
+   remain explicit debt. Stateless module, request-owned decoder
    state, resident-owned history and pools. Open typed codec identity, not a
    hard-coded provider switch in the core. The first isolated typed IR and
    ordinary JSON/SSE service modules for all four current shapes (text,
