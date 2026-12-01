@@ -2,7 +2,7 @@
 #include "pal_native/model_types.hpp"
 #include "legacy_ir_adapter.hpp"
 #include "model_failure.hpp"
-#include "semantic_draft.hpp"
+#include "codec_values.hpp"
 #include <algorithm>
 #include <concepts>
 #include <utility>
@@ -10,35 +10,15 @@
 #include <map>
 
 namespace pal::native_v1::model::shapes {
-inline bool semantic_terminal(Observation const& o) noexcept {
-  return std::holds_alternative<Completed>(o) || std::holds_alternative<Failure>(o) || std::holds_alternative<Cancelled>(o);
-}
-
-// Most wire events produce a single observation. Allocate the tail only
-// when an event commits multiple semantic receipts, preserving their order.
-struct ObservationBatch {
-  Observation first = Activity{};
-  std::vector<Observation> tail;
-  ObservationBatch() = default;
-  template <class T>
-    requires std::constructible_from<Observation, T>
-  ObservationBatch(T&& value) : first(std::forward<T>(value)) {}
+struct ObservationBatch : ObservationBatchCore {
+  using ObservationBatchCore::ObservationBatchCore;
   void add(Observation value) {
-    if(std::holds_alternative<Activity>(value)) return;
-    if(semantic_terminal(tail.empty() ? first : tail.back())) throw ir::SchemaError("observation after semantic terminal");
-    if(std::holds_alternative<Activity>(first)) first = std::move(value);
-    else tail.push_back(std::move(value));
+    if(auto error = add_result(std::move(value))) throw ir::SchemaError(*error);
   }
 };
-
-inline ir::Json parse_arguments(std::string_view raw) {
-  auto value = legacy_ir_value(ir::parse_json(raw.empty() ? "{}" : raw));
-  if(!value.is_object()) throw ir::SchemaError("tool arguments must be an object");
-  return value;
-}
+inline ir::Json parse_arguments(std::string_view raw) { return legacy_ir_value(parse_arguments_result(raw)); }
 inline ir::ToolCall typed_call(std::string id, std::string name, ir::Json arguments) {
-  if(blank(id) || blank(name) || !arguments.is_object()) throw ir::SchemaError("invalid tool call");
-  return {std::move(id), std::move(name), std::move(arguments)};
+  return legacy_ir_value(typed_call_result(std::move(id), std::move(name), std::move(arguments)));
 }
 inline std::string message_text(ir::Message const& m) {
   std::string out;
@@ -75,73 +55,24 @@ struct SemanticDraft final : SemanticDraftCore {
   }
 };
 
-// Partial usage snapshots must merge by field rather than treating a missing
-// counter as zero. The shape assigns the accounting convention and exact wire
-// names; there is no provider switch in this accumulator.
-class StreamUsage {
-  struct Field {
-    std::optional<std::int64_t> value;
-    std::string wire;
-  };
-  Field input_, output_, cached_, write_, reasoning_;
-  bool exclusive_;
-  static std::int64_t number(ir::Json const& v) {
-    if(v.is_number_unsigned()) {
-      auto n = v.get<std::uint64_t>();
-      if(n > std::uint64_t(std::numeric_limits<std::int64_t>::max())) throw ir::SchemaError("provider counter overflow");
-      return static_cast<std::int64_t>(n);
-    }
-    if(!v.is_number_integer() || v.get<std::int64_t>() < 0) throw ir::SchemaError("invalid usage counter");
-    return v.get<std::int64_t>();
-  }
-  static void read(Field& f, ir::Json const& object, char const* key, std::string path = {}) {
-    auto it = object.find(key);
-    if(it == object.end() || it->is_null()) return;
-    f.value = number(*it);
-    f.wire = path.empty() ? key : std::move(path);
-  }
-
+class StreamUsage : public StreamUsageCore {
 public:
-  explicit StreamUsage(bool exclusive) : exclusive_(exclusive) {}
-  void input(ir::Json const& v, char const* key) { read(input_, v, key); }
-  void output(ir::Json const& v, char const* key) { read(output_, v, key); }
-  void cached(ir::Json const& v, char const* key, std::string path = {}) { read(cached_, v, key, std::move(path)); }
-  void write(ir::Json const& v, char const* key, std::string path = {}) { read(write_, v, key, std::move(path)); }
-  void reasoning(ir::Json const& v, char const* key, std::string path = {}) { read(reasoning_, v, key, std::move(path)); }
-  ir::Usage finish() const {
-    ir::Usage u;
-    auto apply = [&](Field const& f, std::int64_t& value, char const* name) {
-      if(!f.value) return;
-      value = *f.value;
-      u.reported_fields.emplace_back(name);
-      u.raw_counters.push_back({f.wire, *f.value});
-    };
-    apply(input_, u.input_tokens, "input_tokens");
-    apply(output_, u.output_tokens, "output_tokens");
-    apply(cached_, u.cached_input_tokens, "cached_input_tokens");
-    apply(write_, u.cache_write_input_tokens, "cache_write_input_tokens");
-    apply(reasoning_, u.reasoning_tokens, "reasoning_tokens");
-    u.reasoning_tokens_reported = reasoning_.value.has_value();
-    u.raw_input_tokens = input_.value;
-    u.reported = !u.reported_fields.empty();
-    u.final = u.reported;
-    if(!u.reported) return u;
-    u.input_accounting = exclusive_ ? "exclusive_cache" : "inclusive_cache";
-    auto limit = std::numeric_limits<std::int64_t>::max();
-    if(u.cache_write_input_tokens > limit - u.cached_input_tokens) throw ir::SchemaError("usage cache overflow");
-    auto cached = u.cached_input_tokens + u.cache_write_input_tokens;
-    if(input_.value) {
-      if(exclusive_) {
-        if(u.input_tokens > limit - cached) throw ir::SchemaError("usage input overflow");
-        u.uncached_input_tokens = u.input_tokens;
-        u.input_tokens += cached;
-      } else {
-        if(cached > u.input_tokens) throw ir::SchemaError("cache counters exceed total input");
-        u.uncached_input_tokens = u.input_tokens - cached;
-      }
-    }
-    return u;
+  using StreamUsageCore::StreamUsageCore;
+  void input(ir::Json const& v, char const* key) {
+    if(auto e = input_result(v, key)) throw ir::SchemaError(*e);
   }
+  void output(ir::Json const& v, char const* key) {
+    if(auto e = output_result(v, key)) throw ir::SchemaError(*e);
+  }
+  void cached(ir::Json const& v, char const* key, std::string path = {}) {
+    if(auto e = cached_result(v, key, std::move(path))) throw ir::SchemaError(*e);
+  }
+  void write(ir::Json const& v, char const* key, std::string path = {}) {
+    if(auto e = write_result(v, key, std::move(path))) throw ir::SchemaError(*e);
+  }
+  void reasoning(ir::Json const& v, char const* key, std::string path = {}) {
+    if(auto e = reasoning_result(v, key, std::move(path))) throw ir::SchemaError(*e);
+  }
+  ir::Usage finish() const { return legacy_ir_value(finish_result()); }
 };
-
 }

@@ -46,8 +46,11 @@ IR parse/decode/encode/seal now return explicit typed outcomes and the
 standalone IR target compiles with exceptions disabled. Common shape request
 admission, Count response parsing, lower JSON exchange and the request-local
 semantic draft now return typed outcomes; a dedicated exception-disabled
-driver tests these actual implementations. Nested provider-specific
-decoders still use a temporary exception compatibility boundary, and
+driver tests these actual implementations. The same driver now exercises
+the actual Completion and Anthropic JSON/SSE decoders, including malformed
+wire values. Anthropic block transitions have generated topology and guarded
+TLC checks. The remaining Responses/Gemini decoders and shape encoders
+still use a temporary exception compatibility boundary, and
 regular shared IR/model modules retain one consistent JSON compilation
 mode. Allocation failure, direct native JSON/string producer admission,
 generic transport and other existing native code still need a

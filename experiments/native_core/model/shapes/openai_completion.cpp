@@ -1,38 +1,10 @@
 #include "tool_wire.hpp"
+#include "completion_decoder.hpp"
 namespace pal::native_v1::model::shapes {
 struct CompletionConverter {
   static constexpr char const* shape = "openai_completion";
   static constexpr SemanticFeatures features{true, true};
 
-  static ir::ToolCall call_from_wire(ir::Json const& value) {
-    require_basic_fields(value, {"id", "type", "function"});
-    if(present(value, "type") && value.at("type") != "function") throw ir::SchemaError("unsupported completion tool type");
-    auto const& fn = value.at("function");
-    require_basic_fields(fn, {"name", "arguments"});
-    return typed_call(value.at("id").get<std::string>(), fn.at("name").get<std::string>(),
-                      present(fn, "arguments") ? decode_arguments(fn.at("arguments")) : ir::Json::object());
-  }
-  static void read_message(SemanticDraft& draft, ir::Json const& message) {
-    require_basic_fields(message, {"role", "content", "reasoning_content", "tool_calls"});
-    if(message.at("role") != "assistant") throw ir::SchemaError("non-assistant completion response");
-    if(present(message, "reasoning_content")) draft.reason(message.at("reasoning_content").get<std::string>());
-    if(present(message, "content")) {
-      auto const& content = message.at("content");
-      if(content.is_string()) draft.append(content.get<std::string>());
-      else if(content.is_array()) {
-        for(auto const& block : content) {
-          require_basic_fields(block, {"type", "text"});
-          if(block.at("type") != "text" && block.at("type") != "output_text") throw ir::SchemaError("unsupported completion block");
-          draft.append(block.at("text").get<std::string>());
-        }
-      } else throw ir::SchemaError("invalid completion content");
-    }
-    if(present(message, "tool_calls")) {
-      auto const& calls = message.at("tool_calls");
-      if(!calls.is_array()) throw ir::SchemaError("invalid completion tool list");
-      for(auto const& call : calls) draft.call(call_from_wire(call));
-    }
-  }
   static ir::Json call_wire(ir::ToolCall const& call) {
     return {{"id", call.call_id}, {"type", "function"}, {"function", {{"name", call.name}, {"arguments", argument_string(call.arguments)}}}};
   }
@@ -75,9 +47,9 @@ struct CompletionConverter {
         auto const& payload = m.replay->payload;
         if(!payload.is_object() || payload.size() != 1 || !payload.contains("message")) throw Unsupported("completion replay envelope");
         auto const& message = payload.at("message");
-        SemanticDraft replay(m.message_id);
-        read_message(replay, message);
-        if(!replay.matches(m.parts)) throw Unsupported("completion replay semantics");
+        SemanticDraftCore replay(m.message_id);
+        if(auto error = read_completion_message(replay, message)) throw ir::SchemaError(*error);
+        if(!legacy_ir_value(replay.matches_result(m.parts))) throw Unsupported("completion replay semantics");
         messages.push_back(message);
         continue;
       }
@@ -158,181 +130,9 @@ struct CompletionConverter {
     request.body = body.dump();
     return request;
   }
-  static ir::Finish finish_reason(std::string const& value, bool has_tools) {
-    if(value == "length") return ir::Finish::length;
-    if(value == "content_filter") return ir::Finish::content_filter;
-    if(value == "tool_calls" || value == "stop") return value == "tool_calls" || has_tools ? ir::Finish::tool_calls : ir::Finish::stop;
-    throw ir::SchemaError("unsupported completion finish");
-  }
-  struct StreamDecoder {
-    SemanticDraft draft;
-    StreamUsage usage{false};
-    ir::Json message = ir::Json::object();
-    std::map<std::int64_t, ir::Json> tools;
-    std::map<std::string, std::int64_t> indices;
-    explicit StreamDecoder(std::string id) : draft(std::move(id)) {}
-    void counters(ir::Json const& v) {
-      if(v.is_null()) return;
-      require_basic_fields(v, {"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details"});
-      usage.input(v, "prompt_tokens");
-      usage.output(v, "completion_tokens");
-      if(auto it = v.find("prompt_tokens_details"); it != v.end() && !it->is_null()) {
-        require_basic_fields(*it, {"cached_tokens"});
-        usage.cached(*it, "cached_tokens", "prompt_tokens_details.cached_tokens");
-      }
-      if(auto it = v.find("completion_tokens_details"); it != v.end() && !it->is_null()) {
-        require_basic_fields(*it, {"reasoning_tokens"});
-        usage.reasoning(*it, "reasoning_tokens", "completion_tokens_details.reasoning_tokens");
-      }
-    }
-    void tool_deltas(ir::Json const& value) {
-      if(!value.is_array()) throw ir::SchemaError("invalid completion tool deltas");
-      if(!value.empty() && draft.finish_reason()) throw ir::SchemaError("tool delta after finish");
-      for(auto const& item : value) {
-        require_basic_fields(item, {"index", "id", "type", "function"});
-        auto id = present(item, "id") ? item.at("id").get<std::string>() : std::string{};
-        std::int64_t index;
-        if(present(item, "index")) index = counter(item, "index");
-        else if(!id.empty()) {
-          if(auto it = indices.find(id); it != indices.end()) index = it->second;
-          else {
-            if(!tools.empty() && tools.rbegin()->first == std::numeric_limits<std::int64_t>::max()) throw ir::SchemaError("tool index overflow");
-            index = tools.empty() ? 0 : tools.rbegin()->first + 1;
-          }
-        } else throw ir::SchemaError("missing tool delta identity");
-        if(!tools.contains(index) && tools.size() >= 128) throw ir::SchemaError("tool call limit");
-        auto& target = tools.try_emplace(index, ir::Json::object()).first->second;
-        if(!id.empty()) {
-          if(blank(id) || (present(target, "id") && target.at("id") != id)) throw ir::SchemaError("tool call id changed");
-          auto [it, inserted] = indices.emplace(id, index);
-          if(!inserted && it->second != index) throw ir::SchemaError("tool call id changed index");
-          target["id"] = id;
-        }
-        if(present(item, "type")) {
-          if(item.at("type") != "function") throw ir::SchemaError("unsupported completion tool delta");
-          target["type"] = "function";
-        }
-        for(auto it = item.begin(); it != item.end(); ++it) {
-          if(it.key() == "index" || it.key() == "id" || it.key() == "function" || it.key() == "type") continue;
-          if(!it->is_null() || !target.contains(it.key())) target[it.key()] = *it;
-        }
-        if(present(item, "function")) {
-          auto const& fn = item.at("function");
-          require_basic_fields(fn, {"name", "arguments"});
-          auto& dest = target["function"];
-          if(dest.is_null()) dest = ir::Json::object();
-          if(present(fn, "name")) dest["name"] = merge_name(dest.value("name", std::string{}), fn.at("name").get_ref<std::string const&>());
-          if(present(fn, "arguments")) {
-            auto const& args = fn.at("arguments");
-            if(args.is_string()) {
-              auto& raw = dest["arguments"];
-              if(raw.is_null()) raw = "";
-              if(!raw.is_string()) throw ir::SchemaError("mixed tool argument representations");
-              raw.get_ref<std::string&>() += args.get_ref<std::string const&>();
-            } else if(args.is_object() && !dest.contains("arguments")) dest["arguments"] = args;
-            else throw ir::SchemaError("invalid tool argument delta representation");
-          }
-          for(auto it = fn.begin(); it != fn.end(); ++it)
-            if(it.key() != "name" && it.key() != "arguments" && (!it->is_null() || !dest.contains(it.key()))) dest[it.key()] = *it;
-        }
-      }
-    }
-    ObservationBatch feed(EndpointConfig const& config, http::SseEvent const& event) {
-      if(event.data == "[DONE]") return Completed{std::move(*this).finish(config)};
-      auto parsed = ir::parse_json(event.data);
-      if(auto* error = std::get_if<ir::Error>(&parsed)) return ir_protocol_failure(*error);
-      auto v = std::get<0>(std::move(parsed));
-      if(present(v, "error")) return provider_failure(std::move(v));
-      draft.identity(v);
-      if(auto it = v.find("usage"); it != v.end()) counters(*it);
-      auto const& choices = v.at("choices");
-      if(!choices.is_array() || choices.size() > 1) throw ir::SchemaError("one completion choice required");
-      if(choices.empty()) return Activity{};
-      auto const& choice = choices[0];
-      if(choice.contains("index") && counter(choice, "index") != 0) throw ir::SchemaError("invalid completion choice index");
-      ObservationBatch observations;
-      if(present(choice, "delta")) {
-        auto const& delta = choice.at("delta");
-        require_basic_fields(delta, {"role", "content", "reasoning_content", "tool_calls"});
-        if(present(delta, "role")) {
-          if(delta.at("role") != "assistant") throw ir::SchemaError("invalid completion role");
-          message["role"] = "assistant";
-        }
-        auto append = [&](char const* key, bool reasoning) {
-          if(!delta.contains(key)) return;
-          auto const& value = delta.at(key);
-          if(value.is_null()) {
-            if(!message.contains(key)) message[key] = nullptr;
-            return;
-          }
-          auto text = value.get<std::string>();
-          auto& cumulative = message[key];
-          if(cumulative.is_null()) cumulative = "";
-          cumulative.get_ref<std::string&>() += text;
-          observations.add(reasoning ? draft.reason(std::move(text)) : draft.append(std::move(text)));
-        };
-        append("reasoning_content", true);
-        append("content", false);
-        if(delta.contains("tool_calls")) {
-          if(present(delta, "tool_calls")) tool_deltas(delta.at("tool_calls"));
-          if(tools.empty() && !message.contains("tool_calls")) message["tool_calls"] = ir::Json::array();
-        }
-        for(auto it = delta.begin(); it != delta.end(); ++it)
-          if(it.key() != "role" && it.key() != "content" && it.key() != "reasoning_content" && it.key() != "tool_calls" &&
-             (!it->is_null() || !message.contains(it.key())))
-            message[it.key()] = *it;
-      } else if(choice.contains("message")) throw ir::SchemaError("unexpected complete message in delta stream");
-      if(present(choice, "finish_reason")) {
-        auto reason = finish_reason(choice.at("finish_reason").get<std::string>(), !tools.empty());
-        if(!draft.finish_reason() && reason == ir::Finish::tool_calls) {
-          for(auto const& [index, tool] : tools) {
-            (void)index;
-            observations.add(draft.call(call_from_wire(tool)));
-          }
-        }
-        draft.mark(reason);
-      }
-      return observations;
-    }
-    ir::ResponseRef finish(EndpointConfig const& config) && {
-      message["role"] = "assistant";
-      if(!tools.empty()) {
-        message["tool_calls"] = ir::Json::array();
-        for(auto& [index, tool] : tools) {
-          (void)index;
-          message["tool_calls"].push_back(std::move(tool));
-        }
-      }
-      std::optional<ir::Json> source;
-      if(draft.finish_reason() && (*draft.finish_reason() == ir::Finish::length || *draft.finish_reason() == ir::Finish::content_filter) && !tools.empty()) {
-        source = ir::Json{{"message", message}};
-        message.erase("tool_calls");
-      }
-      SemanticDraft replay(draft.message_id());
-      read_message(replay, message);
-      if(!replay.matches(draft)) throw ir::SchemaError("completion replay semantics changed");
-      return std::move(draft).seal(config, {{"message", std::move(message)}}, usage.finish(), std::move(source));
-    }
-  };
-  static ir::ResponseRef decode(EndpointConfig const& config, ir::Json value, std::string message_id) {
-    if(present(value, "error")) throw ProviderRejected{provider_failure(std::move(value))};
-    auto const& choices = value.at("choices");
-    if(!choices.is_array() || choices.size() != 1) throw ir::SchemaError("one completion choice required");
-    auto const& choice = choices[0];
-    auto message = choice.at("message");
-    if(present(message, "tool_calls") && !message.at("tool_calls").is_array()) throw ir::SchemaError("invalid completion tool list");
-    auto reason = finish_reason(choice.at("finish_reason").get<std::string>(), present(message, "tool_calls") && !message.at("tool_calls").empty());
-    std::optional<ir::Json> source;
-    if((reason == ir::Finish::length || reason == ir::Finish::content_filter) && present(message, "tool_calls") && !message.at("tool_calls").empty()) {
-      source = ir::Json{{"message", message}};
-      message.erase("tool_calls");
-    }
-    StreamDecoder decoder(std::move(message_id));
-    decoder.draft.identity(value);
-    if(auto it = value.find("usage"); it != value.end()) decoder.counters(*it);
-    read_message(decoder.draft, message);
-    decoder.draft.mark(reason);
-    return std::move(decoder.draft).seal(config, {{"message", std::move(message)}}, decoder.usage.finish(), std::move(source));
+  using StreamDecoder = CompletionDecoder;
+  static Observation decode(EndpointConfig const& config, ir::Json value, std::string message_id) {
+    return StreamDecoder::decode(config, std::move(value), std::move(message_id));
   }
 };
 }

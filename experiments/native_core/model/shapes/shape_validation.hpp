@@ -70,18 +70,25 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::R
     if(blank(tool.name) || !tool.input_schema.is_object() || !names.insert(tool.name).second) return invalid_shape_request("invalid tool definition");
   return validate_messages(config, r.messages, features);
 }
-inline std::variant<std::int64_t, Failure> counter_result(ir::Json const& j, char const* key) {
-  if(!j.is_object()) return invalid_shape_response("expected provider object");
-  auto found = j.find(key);
-  if(found == j.end()) return invalid_shape_response("missing provider counter");
-  auto const& v = *found;
-  if(v.is_number_unsigned()) {
-    auto n = v.get<std::uint64_t>();
-    if(n > std::uint64_t(std::numeric_limits<std::int64_t>::max())) return invalid_shape_response("provider counter overflow");
+inline ir::Result<std::int64_t> counter_value(ir::Json const& value) {
+  if(value.is_number_unsigned()) {
+    auto n = value.get<std::uint64_t>();
+    if(n > std::uint64_t(std::numeric_limits<std::int64_t>::max())) return ir::Error{ir::ErrorKind::schema, "provider counter overflow"};
     return static_cast<std::int64_t>(n);
   }
-  if(!v.is_number_integer() || v.get<std::int64_t>() < 0) return invalid_shape_response("invalid provider counter");
-  return v.get<std::int64_t>();
+  if(!value.is_number_integer() || value.get<std::int64_t>() < 0) return ir::Error{ir::ErrorKind::schema, "invalid provider counter"};
+  return value.get<std::int64_t>();
+}
+inline ir::Result<std::int64_t> required_counter(ir::Json const& object, char const* key) {
+  if(!object.is_object()) return ir::Error{ir::ErrorKind::schema, "expected provider object"};
+  auto found = object.find(key);
+  if(found == object.end()) return ir::Error{ir::ErrorKind::schema, "missing provider counter"};
+  return counter_value(*found);
+}
+inline std::variant<std::int64_t, Failure> counter_result(ir::Json const& object, char const* key) {
+  auto value = required_counter(object, key);
+  if(auto* error = std::get_if<ir::Error>(&value)) return ir_protocol_failure(*error);
+  return std::get<0>(value);
 }
 inline CountResult decode_count_value(ir::Json value, char const* field) noexcept {
   if(!value.is_object()) return invalid_shape_response("expected provider object");

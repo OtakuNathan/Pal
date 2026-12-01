@@ -1,6 +1,8 @@
 #include "shape_validation.hpp"
 #include "json_exchange.hpp"
 #include "semantic_draft.hpp"
+#include "completion_decoder.hpp"
+#include "anthropic_decoder.hpp"
 #include <type_traits>
 #include <cstdlib>
 namespace m = pal::native_v1::model;
@@ -97,6 +99,106 @@ int main() {
     check(std::holds_alternative<m::ToolDelta>(draft.call_result({"call", "test", ir::Json::object()})));
     check(!draft.mark_result(ir::Finish::stop));
     check(std::holds_alternative<ir::Error>(std::move(draft).seal_result(config, ir::Json::object(), {})));
+  }
+  // Actual Completion decoder, compiled with exceptions disabled. Its JSON
+  // values are admitted only through the guarded parser/field contracts.
+  auto parse = [](std::string_view wire) {
+    auto result = ir::parse_json(wire);
+    check(std::holds_alternative<ir::Json>(result));
+    return std::move(std::get<0>(result));
+  };
+  auto protocol = [](m::Observation const& result) {
+    auto* f = std::get_if<m::Failure>(&result);
+    return f && f->kind == m::FailureKind::protocol && f->ir_error.has_value();
+  };
+  auto frame = [](std::string wire) { return http::SseEvent{"message", {}, std::move(wire), {}}; };
+  {
+    s::CompletionDecoder decoder("assistant");
+    auto first = decoder.feed(config, frame(R"({"id":"g","choices":[{"index":0,"delta":{"role":"assistant","content":"hel"}}]})"));
+    check(std::get<m::TextDelta>(first.first).text == "hel");
+    auto last =
+        decoder.feed(config, frame(R"({"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}})"));
+    check(std::get<m::TextDelta>(last.first).text == "lo");
+    auto end = decoder.feed(config, frame("[DONE]"));
+    auto* done = std::get_if<m::Completed>(&end.first);
+    check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hello" && done->response->usage.input_tokens == 12);
+  }
+  {
+    auto result = s::CompletionDecoder::decode(
+        config,
+        parse(
+            R"({"id":"g","choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c","function":{"name":"run","arguments":"{\"x\": 1}"}}]},"finish_reason":"tool_calls"}]})"),
+        "assistant");
+    auto* done = std::get_if<m::Completed>(&result);
+    check(done && done->response->finish_reason == ir::Finish::tool_calls);
+    check(std::get<ir::ToolCall>(done->response->message.parts[0]).arguments["x"] == 1);
+  }
+  for(auto bad :
+      {R"(null)", R"([])", R"({})", R"({"choices":null})", R"({"choices":[null]})", R"({"choices":[{"message":null,"finish_reason":"stop"}]})",
+       R"({"choices":[{"message":{"role":"assistant","content":7},"finish_reason":"stop"}]})",
+       R"({"choices":[{"message":{"role":"assistant","content":[{"type":"text","text":null}]},"finish_reason":"stop"}]})",
+       R"({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c","function":null}]},"finish_reason":"tool_calls"}]})",
+       R"({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c","function":{"name":"run","arguments":"["}}]},"finish_reason":"tool_calls"}]})",
+       R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":7}]})",
+       R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":-1}})"})
+    check(protocol(s::CompletionDecoder::decode(config, parse(bad), "assistant")));
+  for(auto bad :
+      {R"(null)", R"({"choices":false})", R"({"choices":[null]})", R"({"choices":[{"delta":{"role":"assistant","content":5}}]})",
+       R"({"choices":[{"delta":{"tool_calls":[{"index":"0"}]}}]})", R"({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":false}}]}}]})",
+       R"({"choices":[{"delta":{"tool_calls":[{"id":"c","index":0,"function":{"arguments":7}}]}}]})", R"({"choices":[{"delta":{},"finish_reason":false}]})",
+       R"({"choices":[],"usage":{"prompt_tokens":"bad"}})"}) {
+    s::CompletionDecoder decoder("assistant");
+    check(protocol(decoder.feed(config, frame(bad)).first));
+  }
+  {
+    s::CompletionDecoder decoder("assistant");
+    decoder.feed(config, frame(R"({"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]})"));
+    check(protocol(decoder.feed(config, frame(R"({"choices":[{"delta":{"content":"late"}}]})")).first));
+  }
+  {
+    auto config2 = config;
+    config2.shape = ir::ShapeId{"anthropic_messages"};
+    auto start = R"({"type":"message_start","message":{"role":"assistant","content":[],"id":"g","usage":{"input_tokens":5}}})";
+    s::AnthropicDecoder decoder("assistant");
+    check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(start)).first));
+    check(std::holds_alternative<m::Activity>(
+        decoder.feed(config2, frame(R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})")).first));
+    auto delta = decoder.feed(config2, frame(R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}})"));
+    check(std::get<m::TextDelta>(delta.first).text == "hello");
+    auto closed = decoder.feed(config2, frame(R"({"type":"content_block_stop","index":0})"));
+    check(std::holds_alternative<m::ItemCommitted>(closed.first));
+    check(std::holds_alternative<m::Activity>(
+        decoder.feed(config2, frame(R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}})")).first));
+    auto result = decoder.feed(config2, frame(R"({"type":"message_stop"})"));
+    auto* done = std::get_if<m::Completed>(&result.first);
+    check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hello" && done->response->usage.input_tokens == 5);
+    for(auto bad : {R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"early"}})", R"({"type":"message_start","message":null})",
+                    R"({"type":7})", R"({"type":"message_stop"})"}) {
+      s::AnthropicDecoder invalid("assistant");
+      check(protocol(invalid.feed(config2, frame(bad)).first));
+    }
+    for(auto bad : {R"({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}})",
+                    R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":5}})",
+                    R"({"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":[]}})",
+                    R"({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"a","name":"f","input":7}})",
+                    R"({"type":"message_start","message":{"role":"assistant","content":[]}})"}) {
+      s::AnthropicDecoder invalid("assistant");
+      invalid.feed(config2, frame(start));
+      check(protocol(invalid.feed(config2, frame(bad)).first));
+    }
+    for(auto bad : {R"({"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"bad"}})",
+                    R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":null}})",
+                    R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"bad"}})", R"({"type":"content_block_stop","index":0})",
+                    R"({"type":"message_stop"})"}) {
+      s::AnthropicDecoder invalid("assistant");
+      invalid.feed(config2, frame(start));
+      invalid.feed(config2, frame(R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}})"));
+      check(protocol(invalid.feed(config2, frame(bad)).first));
+    }
+    for(auto bad : {R"(null)", R"({"role":"assistant","content":null})",
+                    R"({"role":"assistant","content":[{"type":"thinking","thinking":"ok"}],"stop_reason":"end_turn"})",
+                    R"({"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":[]}],"stop_reason":"tool_use"})"})
+      check(protocol(s::AnthropicDecoder::decode(config2, parse(bad), "assistant")));
   }
   auto absent = s::validate_basic(config, {});
   check(absent && absent->kind == m::FailureKind::invalid_request && absent->ir_error == ir::ErrorKind::schema);

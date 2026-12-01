@@ -315,7 +315,14 @@ The real `native_shape_validation_noexcept_driver` is built with exceptions
 disabled and covers typed malformed inputs, identity atomicity, semantic
 transition guards, exact Count join and unresolved ownership. Generated
 relations and guarded models `JsonExchangeSafety` and `SemanticDraftSafety`
-are checked by TLC along with negative mutants. The older provider-specific
-encoder/decoder bodies, usage accumulator and wire storage still retain
-explicit exception migration debt; the shape images themselves are not yet
-exception-disabled.
+are checked by TLC along with negative mutants. The shared usage accumulator, argument parsing, counter reads and observation
+batch assembly now also use typed outcomes. The actual Completion and
+Anthropic response/stream decoders are compiled in the exception-disabled
+test target as well as the packaged images. Anthropic nested content blocks
+use the generated `AnthropicBlockPhase`; exact index, matching delta type,
+finish-before-open and signed-reasoning commitment are separately checked
+guard obligations. No nested block reference escapes its owner step.
+
+The remaining Responses/Gemini decoder bodies, encoders and wire storage
+still retain explicit exception migration debt; the complete shape images
+themselves are not yet exception-disabled.

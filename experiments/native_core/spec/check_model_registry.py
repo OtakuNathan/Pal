@@ -357,6 +357,35 @@ def main() -> int:
             (path / "SemanticDraftSafety.cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=draft)
+        block = SPEC / "AnthropicBlockPhase.tla"
+        block_safety = SPEC / "AnthropicBlockSafety.tla"
+        block_emitter = work / block.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="anthropic_block_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", block_emitter)
+        run(sys.executable, tool, "generate", "--emitter", block_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Stopped"}')
+        check(block, block.stem)
+        check(block_safety, block_safety.stem, extra_support=block)
+        for name, before, after, invariant, marker in (
+            ("anthropic_wrong_open_index", r"/\ i=committed+1", r"/\ TRUE", "OpenExact", "Open =="),
+            ("anthropic_open_after_finish", r"/\ committed<Limit /\ ~finished", r"/\ committed<Limit", "OpenBeforeFinish", "Open =="),
+            ("anthropic_wrong_delta_index", r"/\ i=openIndex", r"/\ TRUE", "DeltaExact", "Delta =="),
+            ("anthropic_wrong_delta_kind", r"/\ k=kind", r"/\ TRUE", "DeltaExact", "Delta =="),
+            ("anthropic_close_without_signature", r'/\ (kind#"thinking" \/ signature)', r"/\ TRUE", "CommitExact", "Close =="),
+            ("anthropic_wrong_close_index", r"/\ i=openIndex", r"/\ TRUE", "CommitExact", "Close =="),
+        ):
+            path = work / name
+            path.mkdir()
+            source = block_safety.read_text()
+            cut = source.index(marker)
+            body = source[cut:]
+            if before not in body:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / block_safety.name
+            module.write_text(source[:cut] + body.replace(before, after, 1))
+            (path / "AnthropicBlockSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nCONSTANT Limit=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=block)
     return 0
 
 

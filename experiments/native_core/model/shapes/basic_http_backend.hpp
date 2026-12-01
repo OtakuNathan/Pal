@@ -34,12 +34,7 @@ inline std::int64_t counter(ir::Json const& j, char const* key) {
   return std::get<std::int64_t>(value);
 }
 inline void require_basic_fields(ir::Json const& v, std::initializer_list<std::string_view> supported) {
-  if(!v.is_object()) throw ir::SchemaError("expected provider object");
-  for(auto it = v.begin(); it != v.end(); ++it) {
-    if(std::find(supported.begin(), supported.end(), it.key()) != supported.end()) continue;
-    if(it->is_null() || ((it->is_string() || it->is_array() || it->is_object()) && it->empty())) continue;
-    throw ir::SchemaError("unsupported provider response feature");
-  }
+  if(auto error = require_fields_result(v, supported)) throw ir::SchemaError(*error);
 }
 // JSON object key order is not provider semantics. Array order and
 // string-valued wire fields (including raw tool arguments) remain exact.
@@ -252,11 +247,19 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
               result = std::move(f);
             } else if(s.framing == http::ReceivedFraming::sse) {
               if(!s.decoder) result = failure(FailureKind::protocol, Extent::submitted);
-              else result = Completed{std::move(*s.decoder).finish(config)};
+              else {
+                auto decoded = std::move(*s.decoder).finish(config);
+                if constexpr(std::same_as<decltype(decoded), Observation>) result = std::move(decoded);
+                else result = Completed{std::move(decoded)};
+              }
             } else {
               auto parsed = ir::parse_json(s.body);
               if(auto* error = std::get_if<ir::Error>(&parsed)) result = ir_protocol_failure(*error);
-              else result = Completed{Converter::decode(config, std::get<0>(std::move(parsed)), std::move(s.response_message_id))};
+              else {
+                auto decoded = Converter::decode(config, std::get<0>(std::move(parsed)), std::move(s.response_message_id));
+                if constexpr(std::same_as<decltype(decoded), Observation>) result = std::move(decoded);
+                else result = Completed{std::move(decoded)};
+              }
             }
           } else if(auto* event = std::get_if<http::SseEvent>(&value)) {
             if(!s.status || !s.decoder) stage(failure(FailureKind::protocol, Extent::submitted));
@@ -266,7 +269,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
               attach_provider_detail(f, ir::parse_json(event->data));
               stage(std::move(f));
             } else {
-              ObservationBatch decoded = s.decoder->feed(config, *event);
+              auto decoded = s.decoder->feed(config, *event);
               if(semantic_terminal(decoded.first)) {
                 if(!decoded.tail.empty()) throw ir::SchemaError("observations after terminal");
                 stage(std::move(decoded.first));

@@ -2,10 +2,6 @@
 #include "basic_http_backend.hpp"
 
 namespace pal::native_v1::model::shapes {
-inline bool present(ir::Json const& value, char const* key) {
-  auto it = value.find(key);
-  return it != value.end() && !it->is_null();
-}
 inline std::string_view thinking_wire(ir::Thinking value) {
   switch(value) {
   case ir::Thinking::off:
@@ -56,15 +52,5 @@ inline std::string argument_string(ir::Json const& value) {
   write_argument(out, value);
   return out;
 }
-inline ir::Json decode_arguments(ir::Json const& wire) {
-  if(wire.is_string()) return parse_arguments(wire.get_ref<std::string const&>());
-  if(wire.is_object()) return wire;
-  throw ir::SchemaError("invalid tool argument representation");
-}
-inline std::string merge_name(std::string current, std::string_view fragment) {
-  if(fragment.empty()) return current;
-  if(fragment.starts_with(current)) return std::string(fragment);
-  if(!current.ends_with(fragment)) current.append(fragment);
-  return current;
-}
+inline ir::Json decode_arguments(ir::Json const& wire) { return legacy_ir_value(decode_arguments_result(wire)); }
 }
