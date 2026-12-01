@@ -6,7 +6,7 @@ The Portal envelope is not a provider payload or a provider-specific contract.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 import json
 import sys
 from threading import RLock
@@ -106,7 +106,7 @@ class NativeHttpPool:
                 self._closed = True
         self._parent._detach(self)
 
-    def exchange(self, request: HttpRequest, *, cancellation: CancellationPort | None = None) -> Iterator[HttpObservation]:
+    def exchange(self, request: HttpRequest, *, cancellation: CancellationPort | None = None) -> Generator[HttpObservation, None, None]:
         if cancellation is not None:
             cancellation.raise_if_cancelled()
         wire = json.dumps({

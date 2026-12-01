@@ -342,9 +342,7 @@ class BoundProviderHttp:
         finally:
             # An upper codec may stop before transport EOF (e.g. sentinel).
             # Close the owning iterator so its native request is joined.
-            close = getattr(observations, "close", None)
-            if close is not None:
-                close()
+            observations.close()
 
 
 def bind_http_endpoint(endpoint: EndpointCodec, port: HttpPort, *,

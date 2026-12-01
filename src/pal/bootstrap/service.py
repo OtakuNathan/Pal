@@ -129,11 +129,11 @@ def compose_runtime(
     native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
     native_ws_requested = native_core and os.environ.get("PAL_NATIVE_WS_PILOT") == "1"
     if native_http_requested or native_ws_requested:
-        from pal.core.native_backend import load_native_extension
-        extension = load_native_extension()
-        if native_http_requested and not getattr(extension, "HTTP_ENABLED", False):
+        from pal.core.native_backend import load_native_features
+        features = load_native_features()
+        if native_http_requested and not features.http:
             raise RuntimeError("PAL_NATIVE_HTTP_PILOT requires an HTTP-enabled native wheel")
-        if native_ws_requested and not getattr(extension, "WS_ENABLED", False):
+        if native_ws_requested and not features.websocket:
             raise RuntimeError("PAL_NATIVE_WS_PILOT requires a WebSocket-enabled native wheel")
     core = NativeCoreHost(context=context, config=config) if native_core else PalCore(config=config, context=context)
     core.context.execution_runtime.configure_runtime_root(registration.runtime.runtime_root)

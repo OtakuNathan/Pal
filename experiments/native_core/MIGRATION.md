@@ -161,8 +161,15 @@ The integration order and gates are:
    incarnation, accepted batch and compact installation receipts. Immutable
    wire chunks with item/block ownership and span indices; only new suffix
    and declared seam/cache overlays are assembled. No full-payload
-   serialize/decode/serialize round-trip. Lease expresses access authority,
-   independent of RAII and immutable segment ownership. Python fragment
+   serialize/decode/serialize round-trip. Expose a bounded byte-source cursor
+   over immutable wire chunks to the generic libcurl upload path, rather
+   than concatenating all old bytes on each request. Track submit/consumed/
+   reclaim extent separately following Portal's partial-send storage design;
+   consuming bytes does not establish a provider submission/acceptance receipt.
+   Keep libcurl the exclusive HTTPS/WSS socket/TLS owner. Portal's actual TCP
+   sender/ring is for Portal wire transports, not an extra in-process model
+   RPC serialization layer or a replacement for libcurl. Lease expresses
+   access authority, independent of RAII and immutable segment ownership. Python fragment
    contributors and L2/L3 policies remain extension data sources. The legacy
    Python backends remain valid for rollback and sidecars.
 5. **Execution:** one native registry generation, immutable bound actions,

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import sys
-
 from pal.foundation.diagnostics import diagnostic_text, diagnostic_reason, exception_report, exception_reason
 
 import asyncio
@@ -2422,9 +2420,9 @@ def _classify_retry_error(exc: Exception) -> str:
     # A rejected replay item cannot be repaired by resubmitting the same
     # history. Preserve its specificity across a Manager proxy error wrapper.
     from pal.llm.transport_contracts import LLMHTTPTransportError
-    api_error = getattr(sys.modules.get("openai"), "APIError", ())
+    from pal.llm.sdk_errors import is_openai_item_conflict
     http_errors = [item for item in _exception_chain(exc) if isinstance(item, LLMHTTPTransportError)]
-    if any((isinstance(item, api_error) and item.code == "item_conflict") or (
+    if any(is_openai_item_conflict(item) or (
         isinstance(item, LLMHTTPTransportError) and isinstance(item.payload.get("error"), Mapping)
         and item.payload["error"].get("code") == "item_conflict"
     ) or (
@@ -2594,10 +2592,7 @@ def _provider_error_reason(detail: Any) -> str:
 
 
 def _llm_failure_reason(exc: Exception) -> str:
-    sdk_status_errors = tuple(
-        error for name in ("anthropic", "openai")
-        if isinstance(error := getattr(sys.modules.get(name), "APIStatusError", None), type)
-    )
+    from pal.llm.sdk_errors import sdk_status_error
     from pal.llm.chatgpt import ChatGPTError
     from pal.llm.transport_contracts import LLMHTTPTransportError
 
@@ -2607,8 +2602,8 @@ def _llm_failure_reason(exc: Exception) -> str:
         seen.add(id(current))
         if isinstance(current, ChatGPTError):
             detail = current.diagnostic or {"code": current.code}
-        elif isinstance(current, sdk_status_errors):
-            detail = current.body or str(current)
+        elif (sdk_error := sdk_status_error(current)) is not None:
+            detail = sdk_error.body or str(sdk_error)
         elif isinstance(current, LLMHTTPTransportError):
             detail = current.payload
         else:

@@ -10,10 +10,10 @@ import hashlib
 import hmac
 import json
 import secrets
-import sys
 import time
 import webbrowser
 from collections.abc import Mapping
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode
@@ -130,12 +130,13 @@ def exception_error(exc: BaseException, *, include_http: bool = False) -> ChatGP
         if isinstance(exc, ChatGPTError):
             return exc
         if include_http:
-            status_error = getattr(sys.modules.get("openai"), "APIStatusError", ())
-            if isinstance(exc, status_error):
-                body = exc.body if isinstance(exc.body, Mapping) else {}
+            from pal.llm.sdk_errors import openai_status_error
+            status_error = openai_status_error(exc)
+            if status_error is not None:
+                body = status_error.body if isinstance(status_error.body, Mapping) else {}
                 if "code" in body and "error" not in body:
                     body = {"error": body}
-                return response_error(body, status=exc.status_code, request_id=str(exc.request_id or ""))
+                return response_error(body, status=status_error.status_code, request_id=str(status_error.request_id or ""))
         exc = exc.__cause__ or exc.__context__
     return None
 
@@ -225,13 +226,12 @@ class ChatGPTAuthService:
         if data is not None:
             fields.setdefault("content-type", "application/x-www-form-urlencoded")
             body = urlencode(data, doseq=True).encode()
-        pool = self.http_port.open_pool()
-        observations = pool.exchange(HttpRequest(method, url,
+        request = HttpRequest(method, url,
             tuple((name, value.encode()) for name, value in fields.items()),
-            body, Framing.BYTES, 20_000, 4 * 1024 * 1024))
-        head = None
-        chunks = bytearray()
-        try:
+            body, Framing.BYTES, 20_000, 4 * 1024 * 1024)
+        with closing(self.http_port.open_pool()) as pool, closing(pool.exchange(request)) as observations:
+            head = None
+            chunks = bytearray()
             for observation in observations:
                 if isinstance(observation, HttpHead):
                     head = observation
@@ -243,11 +243,6 @@ class ChatGPTAuthService:
             request_id = next((value.decode("utf-8", "replace") for name, value in head.headers
                                if name.lower() == "x-request-id"), "")
             return head.status, request_id, bytes(chunks)
-        finally:
-            close = getattr(observations, "close", None)
-            if close is not None:
-                close()
-            pool.close()
 
     def host_id(self) -> str:
         with self._transaction():

@@ -1,6 +1,7 @@
 """Select the resident implementation before opening runtime state."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from importlib import import_module
 from importlib.util import find_spec
 from types import ModuleType
@@ -19,6 +20,30 @@ def load_native_extension() -> ModuleType:
     if version != NATIVE_CONTRACT_VERSION:
         raise ImportError(f"native resident contract {version!r}; expected {NATIVE_CONTRACT_VERSION}")
     return module
+
+
+@dataclass(frozen=True)
+class NativeFeatures:
+    http: bool
+    websocket: bool
+
+
+def load_native_features() -> NativeFeatures:
+    """The optional feature declaration belongs to the native ABI boundary.
+
+    ABI-v2 wheels predating an optional service may omit its flag. That
+    explicitly means the service is unavailable, not an implicit fallback.
+    """
+    module = load_native_extension()
+    try:
+        http = module.HTTP_ENABLED
+    except AttributeError:
+        http = 0
+    try:
+        websocket = module.WS_ENABLED
+    except AttributeError:
+        websocket = 0
+    return NativeFeatures(http == 1, websocket == 1)
 
 
 def select_native_core(requested: bool | None) -> bool:

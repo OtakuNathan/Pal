@@ -810,3 +810,22 @@ whole-Pal PSS forecast nor a full native shape latency comparison. The
 current production history remains Python-owned; native L/R, complete
 converter parity, Execution and encrypted mapped persistence are still
 separate gates.
+
+### Final compatibility boundary and regression gate
+
+The architecture inventory identified unreviewed dynamic capability/close/SDK
+exception probing in the compatibility paths. Those are now explicit
+contracts (`NativeFeatures`, owning `HttpExchange`, concrete lazy SDK error
+adapters). No dynamic-access baseline was widened. Native provider error
+classification still does not load the SDKs solely to classify a failure.
+The final selected Python IR, L1/history, native host HTTP/WS, authentication,
+endpoint and architecture regression suite passed 234 tests and 83 subtests.
+Contract mypy passed 89 files, and formal inventory/generated relation checks
+passed. This is not a full TLC run or a claim that every project test batch
+was executed.
+The final transport wheel was rebuilt after the Python contract cleanup,
+verified to contain the final Python sources, and installed in the private
+interpreter. ABI v2 and both HTTP/WS capability flags were checked outside
+the checkout; all three private installed-runtime HTTP/OAuth/WS tests passed.
+The typed model modules remain a separate CMake candidate, not an implicitly
+activated wheel feature. The live Pal checkout and runtime root were untouched.
