@@ -11,7 +11,33 @@ void check(bool value) {
     std::abort();
   }
 }
+using pal::native_v1::execution::OwnerCell;
+struct EscapeRead {
+  int const& operator()(int const& x) const { return x; }
+};
+struct EscapePointer {
+  int* operator()(int& x) const { return &x; }
+};
+struct ReadValue {
+  int operator()(int const& x) const { return x; }
+};
+struct WriteValue {
+  int operator()(int& x) const { return ++x; }
+};
+template <class C, class F>
+concept CanRead = requires(C& c, F fn) { c.read(fn); };
+template <class C, class F>
+concept CanWrite = requires(C& c, F fn) { c.write(fn); };
+static_assert(CanRead<OwnerCell<int>, ReadValue>);
+static_assert(CanWrite<OwnerCell<int>, WriteValue>);
+static_assert(!CanRead<OwnerCell<int>, EscapeRead>);
+static_assert(!CanWrite<OwnerCell<int>, EscapePointer>);
+static_assert(!std::is_move_constructible_v<OwnerCell<int>>);
 int main() {
+  OwnerCell<int> cell(4);
+  check(cell.read(ReadValue{}) == 4);
+  check(cell.write(WriteValue{}) == 5);
+  check(cell.read(ReadValue{}) == 5);
   StorePool pool;
   auto first = pool.create(), second = pool.create();
   check(first.code == Code::ok && second.code == Code::ok && first.value != second.value);

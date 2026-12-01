@@ -2002,3 +2002,25 @@ directly to eliminate the remaining crossings. These are not production
 PSS/CPU or I-cache evidence. Successive relocated Release extension
 .text sizes were 1,124,328 and 1,393,448 bytes. No running resident or
 sidecar was installed, restarted or reconfigured.
+
+### Lease ownership refinement
+
+The logical store pool now uniquely owns immovable value cells whose
+stable value and sole Lease writer share one explicit lineage. Read-only
+grant/snapshot/visibility/bundle queries borrow a scoped read access;
+mutation and retirement use write access. The FF owner remains
+responsible for lifetime and serialization. No Lease or naked alias
+escapes the owner callback; direct reference, pointer, reference-wrapper
+and borrowed-range results are rejected by constraints. The standalone
+driver checks that reference/pointer-returning callbacks are not
+callable and that owner cells cannot be moved. This does not claim
+proof of arbitrary wrapper internals or of lifetimes outside the owner.
+
+Live native builds now require the existing pinned Lease headers even
+without HTTP/history IR; the minimal extension passed 25 logical/gate/
+worker cases. Release logical/gate CTests passed with the updated
+access path, and the exception-disabled optimized UBSan drivers passed
+with Lease checking explicitly enabled. No new state machine or RPC
+protocol was introduced.
+The selected logical/gate/file/runtime regression after this Lease
+refinement passed 301 tests.

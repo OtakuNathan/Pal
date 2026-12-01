@@ -193,6 +193,10 @@ public:
     return command<R>([this, id, fn = std::move(fn)](GateAuthority&) mutable noexcept { return logical_.apply<R>(id, std::move(fn)); },
                       R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
   }
+  template <class R, class F> [[nodiscard]] R logical_read(logical::StoreNumber id, F fn) noexcept {
+    return command<R>([this, id, fn = std::move(fn)](GateAuthority&) mutable noexcept { return logical_.inspect<R>(id, std::move(fn)); },
+                      R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+  }
   [[nodiscard]] GateSubmission submit(GateMode mode, int notify_fd, MountNumber mount = {}) {
     if(init_ != GateCode::ok) return {init_, {}};
     if(closing()) return {GateCode::closed, {}};

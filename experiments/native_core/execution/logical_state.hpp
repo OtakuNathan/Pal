@@ -1,5 +1,7 @@
 #pragma once
 #include "logical_delivery.hpp"
+#include "owner_cell.hpp"
+#include <memory>
 #define SM_DEF "logical_lifetime_phase.inc"
 #include "jacquard/machine.hpp"
 #define SM_DEF "logical_restore_phase.inc"
@@ -391,31 +393,42 @@ public:
   }
 };
 class StorePool {
-  std::map<StoreNumber, Store> stores_;
+  std::map<StoreNumber, std::unique_ptr<OwnerCell<Store>>> stores_;
   std::uint64_t next_ = 1;
 
 public:
   [[nodiscard]] Receipt<StoreNumber> create() {
     if(!next_) return {Code::overflow};
     auto id = StoreNumber{next_++};
-    stores_.try_emplace(id);
+    stores_.emplace(id, std::make_unique<OwnerCell<Store>>());
     return {Code::ok, id};
   }
   template <class R, class F> [[nodiscard]] R apply(StoreNumber id, F fn) {
     auto found = stores_.find(id);
-    if(found == stores_.end() || found->second.retired()) return {Code::missing};
-    return fn(found->second);
+    if(found == stores_.end()) return {Code::missing};
+    return found->second->write([fn = std::move(fn)](Store& store) mutable -> R {
+      if(store.retired()) return {Code::missing};
+      return fn(store);
+    });
+  }
+  template <class R, class F> [[nodiscard]] R inspect(StoreNumber id, F fn) const {
+    auto found = stores_.find(id);
+    if(found == stores_.end()) return {Code::missing};
+    return found->second->read([fn = std::move(fn)](Store const& store) mutable -> R {
+      if(store.retired()) return {Code::missing};
+      return fn(store);
+    });
   }
   [[nodiscard]] Status retire(StoreNumber id) noexcept {
     auto found = stores_.find(id);
     if(found == stores_.end()) return id.value && (!next_ || id.value < next_) ? Status{Code::ok, true} : Status{Code::missing};
-    auto code = found->second.close();
+    auto code = found->second->write([](Store& store) { return store.close(); });
     if(code == Code::ok) stores_.erase(found);
     return {code, code == Code::ok};
   }
   [[nodiscard]] Code close_all() noexcept {
     for(auto& [_, store] : stores_)
-      if(auto code = store.close(); code != Code::ok) return code;
+      if(auto code = store->write([](Store& value) { return value.close(); }); code != Code::ok) return code;
     stores_.clear();
     return Code::ok;
   }

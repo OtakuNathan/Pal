@@ -36,7 +36,7 @@ set(PAL_NATIVE_FF_INCLUDE_DIR "" CACHE PATH "Flux Foundry header root")
 set(PAL_NATIVE_JACQUARD_INCLUDE_DIR "" CACHE PATH "Jacquard DSL header root")
 set(PAL_NATIVE_PORTAL_INCLUDE_DIR "" CACHE PATH "Portal header root with the Python binding extension")
 set(PAL_NATIVE_LEASE_INCLUDE_DIR "" CACHE PATH "Lease header root")
-option(PAL_NATIVE_LEASE_CHECKING "Enable Lease access checking also in optimized native IR builds" OFF)
+option(PAL_NATIVE_LEASE_CHECKING "Enable Lease access checking also in optimized native builds" OFF)
 # The pinned Lease selects checking from NDEBUG, unconditionally. Keep
 # the assertion mode consistent across all native targets, including HTTP
 # and FF/Portal consumers, while retaining the selected optimization level.
@@ -129,12 +129,13 @@ if(PAL_NATIVE_BUILD_APP)
 endif()
 
 if(PAL_NATIVE_BUILD_LIVE)
+    pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
         live/python_module.cpp live/live_session.cpp kernel/resident.cpp)
     target_include_directories(_pal_native_resident PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
-        ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
+        ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution)
     target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
 endif()
@@ -189,11 +190,12 @@ if(PAL_NATIVE_BUILD_TESTS)
 
 
     if(PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
+        pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
         find_library(PAL_NATIVE_LIBUV_LIBRARY uv REQUIRED)
         add_executable(native_execution_gate_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_gate_driver.cpp)
         target_include_directories(native_execution_gate_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
-            ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
         target_link_libraries(native_execution_gate_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(native_execution_gate_driver PRIVATE -fno-exceptions)
@@ -204,7 +206,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_executable(native_logical_state_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/logical_state_driver.cpp)
         target_include_directories(native_logical_state_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
-            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(native_logical_state_driver PRIVATE -fno-exceptions)
             target_compile_definitions(native_logical_state_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)

@@ -59,8 +59,8 @@ public:
   }
   logical::Receipt<std::optional<std::vector<std::string>>> logical_visible(logical::StoreNumber id, std::string turn) noexcept {
     GateWithoutGil unlock;
-    return lane_.logical_call<logical::Receipt<std::optional<std::vector<std::string>>>>(
-        id, [turn = std::move(turn)](logical::Store& s) noexcept { return s.visible(turn); });
+    return lane_.logical_read<logical::Receipt<std::optional<std::vector<std::string>>>>(
+        id, [turn = std::move(turn)](logical::Store const& s) noexcept { return s.visible(turn); });
   }
   logical::Status logical_clear_visible(logical::StoreNumber id, std::string turn) noexcept {
     GateWithoutGil unlock;
@@ -68,7 +68,7 @@ public:
   }
   logical::Receipt<logical::StateBundle> logical_bundle(logical::StoreNumber id) noexcept {
     GateWithoutGil unlock;
-    return lane_.logical_call<logical::Receipt<logical::StateBundle>>(id, [](logical::Store& s) noexcept { return s.bundle(); });
+    return lane_.logical_read<logical::Receipt<logical::StateBundle>>(id, [](logical::Store const& s) noexcept { return s.bundle(); });
   }
   logical::Receipt<logical::Context> logical_record(logical::StoreNumber id, logical::DeliveryRequest request) noexcept {
     GateWithoutGil unlock;
@@ -76,13 +76,13 @@ public:
   }
   logical::Receipt<std::optional<logical::Grant>> logical_grant(logical::StoreNumber id, logical::GrantQuery query) noexcept {
     GateWithoutGil unlock;
-    return lane_.logical_call<logical::Receipt<std::optional<logical::Grant>>>(
-        id, [query = std::move(query)](logical::Store& s) noexcept { return s.file_grant(query); });
+    return lane_.logical_read<logical::Receipt<std::optional<logical::Grant>>>(
+        id, [query = std::move(query)](logical::Store const& s) noexcept { return s.file_grant(query); });
   }
   logical::Receipt<std::optional<logical::Snapshot>> logical_snapshot(logical::StoreNumber id, logical::FileQuery query) noexcept {
     GateWithoutGil unlock;
-    return lane_.logical_call<logical::Receipt<std::optional<logical::Snapshot>>>(
-        id, [query = std::move(query)](logical::Store& s) noexcept { return s.file_snapshot(query); });
+    return lane_.logical_read<logical::Receipt<std::optional<logical::Snapshot>>>(
+        id, [query = std::move(query)](logical::Store const& s) noexcept { return s.file_snapshot(query); });
   }
   logical::Status logical_set_snapshot(logical::StoreNumber id, logical::SnapshotRequest request) noexcept {
     GateWithoutGil unlock;
@@ -103,7 +103,7 @@ public:
   }
   logical::Receipt<logical::StateData> logical_state(logical::StoreNumber id) noexcept {
     GateWithoutGil unlock;
-    return lane_.logical_call<logical::Receipt<logical::StateData>>(id, [](logical::Store& s) noexcept { return s.snapshot(); });
+    return lane_.logical_read<logical::Receipt<logical::StateData>>(id, [](logical::Store const& s) noexcept { return s.snapshot(); });
   }
   logical::Receipt<logical::CandidateNumber> logical_prepare(logical::StoreNumber id, logical::StateBundle data) noexcept {
     GateWithoutGil unlock;

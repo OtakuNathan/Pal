@@ -18,7 +18,7 @@ class NativeResidentBuild(build_ext):
         destination = Path(self.get_ext_fullpath(ext.name)).resolve()
         build = Path(self.build_temp).resolve() / ext.name
         roots = {}
-        for dependency in ("FF", "JACQUARD", "PORTAL"):
+        for dependency in ("FF", "JACQUARD", "PORTAL", "LEASE"):
             variable = f"PAL_NATIVE_{dependency}_INCLUDE_DIR"
             value = os.environ.get(variable)
             if not value or not Path(value).is_dir():
@@ -30,12 +30,6 @@ class NativeResidentBuild(build_ext):
             "PAL_NATIVE_BUILD_HTTP": "ON" if http_enabled else "OFF",
             "PAL_NATIVE_BUILD_IR": "ON" if payload_enabled else "OFF",
         }
-        if payload_enabled:
-            variable = "PAL_NATIVE_LEASE_INCLUDE_DIR"
-            value = os.environ.get(variable)
-            if not value or not Path(value).is_dir():
-                raise RuntimeError(f"A payload-enabled native wheel requires a local {variable} directory")
-            roots[variable] = str(Path(value).resolve())
         if http_enabled or payload_enabled:
             for variable, cmake_name in (
                 ("PAL_NATIVE_CURL_INCLUDE_DIR", "PAL_NATIVE_CURL_INCLUDE_DIR"),

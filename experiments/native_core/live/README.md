@@ -13,6 +13,7 @@ cmake -S experiments/native_core -B build/native-live -G Ninja \
   -DPAL_NATIVE_FF_INCLUDE_DIR=<ff-headers> \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-headers> \
   -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<portal-headers> \
+  -DPAL_NATIVE_LEASE_INCLUDE_DIR=<lease-headers> \
   -DPAL_NATIVE_PYTHON_EXECUTABLE=<pal-python>
 cmake --build build/native-live --target _pal_native_resident
 ctest --test-dir build/native-live -R 'native_live_' --output-on-failure
@@ -34,13 +35,14 @@ PAL_BUILD_NATIVE=1 \
 PAL_NATIVE_FF_INCLUDE_DIR=<ff-headers> \
 PAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-headers> \
 PAL_NATIVE_PORTAL_INCLUDE_DIR=<portal-headers> \
+PAL_NATIVE_LEASE_INCLUDE_DIR=<lease-headers> \
 python -m pip wheel . --no-deps --no-build-isolation -w <wheel-directory>
 ```
 
-For the optional native L1 base-record pilot, also set
-`PAL_BUILD_NATIVE_HISTORY_PAYLOAD=1` and
-`PAL_NATIVE_LEASE_INCLUDE_DIR=<pinned-lease-headers>`; nlohmann-json 3.11+
-is required. This builds and packages the core IR library beside the
+Lease is also required by the minimal resident, where stable owner
+cells bind a single exclusive access lineage. For the optional native
+L1 base-record pilot, also set `PAL_BUILD_NATIVE_HISTORY_PAYLOAD=1`;
+nlohmann-json 3.11+ is required. This builds and packages the core IR library beside the
 Portal extension. At runtime the separate
 `PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1` selects native cut/run and base-record
 and streaming-round authority together; an unavailable declared round

@@ -395,6 +395,19 @@ are separate subsequent migration gates. The snapshot-compatible
 Python serialization is intentionally materialized only for checkpoint
 or inspection, not the ordinary grant path.
 
+### Stable value and Lease access
+
+Each mutable logical store is uniquely owned by an immovable
+`OwnerCell<T>` on the FF lane. The cell holds its value and one Lease
+write lineage, destroyed in that order's reverse. Read-only owner
+commands borrow a scoped read access; mutating operations use the
+exclusive writer. No access handle is returned across Portal or
+suspension. The cell rejects direct reference, pointer, reference
+wrapper and borrowed-range results at compile time. This is scoped
+authority discipline, not a claim that arbitrary owning wrapper values
+cannot conceal raw aliases. The pinned Lease headers are required by
+every live native build, including the no-HTTP/no-IR extension.
+
 ## Verify
 
 ```sh
