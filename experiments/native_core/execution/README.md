@@ -267,11 +267,56 @@ and refuses invalid proof. These are stateless value transforms, not
 new lifecycle state machines.
 
 Remaining Execution ownership: arbitrary Python callback payloads,
-search/schema compilation, author-owned Pydantic/custom and MCP
+author-side schema compilation and lexical/purpose/intent ranking, author-owned Pydantic/custom and MCP
 validation, Python callback execution, true async effects, text
 serialization/redaction, snapshot persistence/ownership and L1
 commit. Native result/output plans do not prove physical effects
 or authored validators. Sidecar Portal RPC stays unchanged.
+
+## Native immutable discovery catalog
+
+`PAL_NATIVE_EXECUTION_CATALOG_PILOT=1` selects the catalog alongside
+all preceding Execution pilots. The extension must declare
+`EXECUTION_CATALOG_ENABLED=1`. The candidate compiler still validates
+authored guidance, JSON schema, conditional terms and domain-alias
+ownership before publication. A pure native catalog receives the exact
+generation, normalized visibility fields, and opaque author-compiled JSON
+projections. It validates structural membership before making the
+candidate available; duplicates or malformed structure produce typed
+refusal. The JSON is schema/presentation data, not another invocation
+or RPC protocol, and the C++ owner does not parse untrusted author code.
+
+The native owner stores the immutable full search rows, input/output read
+contracts, provider specs and visible domain directory. It filters by
+owner, namespace, family, module and required tags, returning stable
+sorted alias identities and exact case-insensitive alias evidence.
+A selected/excluded alias is not execution authority. The existing
+registry mount/ticket path still controls actual invocation.
+
+Python compatibility mapping views retain the exact native instance,
+materializing immutable payloads only on access. The prompt surface
+gets the provider batch in one Portal operation, not one round trip for
+each tool. The compatibility model path lazily freezes that complete,
+identity-checked batch once per generation. Warm requests shallow-copy
+only the outer dictionaries; immutable nested schema views are reused.
+A partial or failed receipt never populates the cache. The cache is
+derived data, not a second publication authority; future native-only
+shape consumers need not materialize it at all. The read-tool path selects its compiled contract from the
+catalog. Old views remain readable after a generation is replaced and
+cannot look up new aliases. A failed candidate catalog cannot publish
+or revoke an existing mount. The selected factory propagates through
+adoption and scoped generations. There is no fallback when a requested
+native capability, build or receipt fails.
+
+The existing authors' Pydantic/MCP validators, callback records and
+lexical/purpose/intent/fuzzy ranking remain on the interpreter side.
+The ranking compatibility map contains only the fields it needs, not
+the full schema/presentation payloads; native selection supplies
+visibility, and only selected hits/suggestions materialize full search
+rows. Tokenization stays with the existing Unicode/Jieba owner. This
+slice is not a rewrite of the search relevance policy or a claim that
+all handler/schema ownership moved. The immutable lookup/filter
+relation introduces no lifecycle state machine.
 
 ## Verify
 

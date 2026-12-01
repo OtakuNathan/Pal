@@ -1,6 +1,7 @@
 #include "live_session.hpp"
 #include "history_cut_binding.hpp"
 #include "execution_dispatch_binding.hpp"
+#include "execution_catalog_binding.hpp"
 #include "execution_gate_binding.hpp"
 #include "execution_result_binding.hpp"
 #include "execution_output_binding.hpp"
@@ -85,6 +86,7 @@ private:
 #include "portal/backends/python.h"
 #include "history_cut_converters.hpp"
 #include "execution_dispatch_converters.hpp"
+#include "execution_catalog_converters.hpp"
 #include "execution_gate_converters.hpp"
 #include "execution_result_converters.hpp"
 #include "execution_output_converters.hpp"
@@ -125,6 +127,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::LiveSession::register_all(*state->context, module);
     portal::exports::HistoryCut::register_all(*state->context, module);
     portal::exports::ExecutionRoutes::register_all(*state->context, module);
+    portal::exports::ExecutionCatalog::register_all(*state->context, module);
     portal::exports::ExecutionGate::register_all(*state->context, module);
     portal::exports::ExecutionResultPolicy::register_all(*state->context, module);
     portal::exports::ExecutionOutputRules::register_all(*state->context, module);
@@ -143,9 +146,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 || PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }

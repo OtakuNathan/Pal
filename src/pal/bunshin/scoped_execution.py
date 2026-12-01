@@ -511,7 +511,7 @@ def _capture_legacy_finding_generation(runtime: ExecutionRuntime, subtree: Mount
             return compile_registry_generation(
                 generation_id=current.generation_id + 1,
                 mounted_subtrees=mounted,
-                dispatch_factory=current.dispatch_factory, result_rules=current.result_rules,
+                dispatch_factory=current.dispatch_factory, result_rules=current.result_rules, catalog_factory=current.catalog_factory,
             )
         except BaseException as error:
             runtime._discard_prepared_mount(prepared, error)
@@ -551,6 +551,7 @@ class _ExecutionOverlay:
             runtime_root=delegate.runtime_root,
             sync_executor=delegate.sync_executor,
             dispatch_factory=selected_generation.dispatch_factory,
+            catalog_factory=selected_generation.catalog_factory,
             result_rules=selected_generation.result_rules,
         )
         # The overlay changes only the immutable registry view. Output snapshots,
@@ -780,7 +781,7 @@ class BunshinScopedExecutionRuntime:
 
     def build_llm_tool_contracts(self) -> list[dict[str, Any]]:
         generation = self.registry_generation
-        return [dict(generation.provider_specs[alias]) for alias in sorted(generation.provider_specs)]
+        return generation.provider_contracts()
 
     def _handler(self, name: str) -> Any | None:
         if name == "op_bunshin_memory_candidate_write":

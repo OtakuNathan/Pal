@@ -75,7 +75,9 @@ parent lifecycle ticket until the owner accepts actual compatibility
 executor-completion evidence. Native result rules now own the pure
 effect, kind, retry and validation-branch relation. Native output rules
 also own the character budget plan, exact visible file-span geometry
-and metadata inclusion. These value transforms add no state machines.
+and metadata inclusion. The immutable discovery catalog owns full compiled
+search/read/provider projections and normalized visibility filtering. These
+value transforms add no state machines.
 Python callback execution, authored validation, raw payloads and
 physical snapshot ownership/delivery remain migration gates. Keep the existing rollout/rollback path intact while
 retiring it.
@@ -240,8 +242,12 @@ The integration order and gates are:
    kind, retry and output-validation branch decisions; repeated facts reuse
    cached native receipts. Native output geometry and metadata
    selection now project exactly the visible character spans; the
-   physical snapshot store still owns capture and retention. Continue
-   with native search/schema views, callback payload ownership,
+   physical snapshot store still owns capture and retention. The optional
+   native discovery catalog now holds compiled full search, read-contract,
+   provider schema and domain projections with exact generation identity.
+   Native visibility selection returns alias identities; compatibility
+   lexical ranking retains only its required authored metadata. Remaining:
+   native lexical/purpose/intent ranking, callback payload ownership,
    actual native invocation and snapshot persistence/ownership.
    Preserve Python/Pydantic Facade
    validation, existing provider handlers and RPC, approval, file grants,

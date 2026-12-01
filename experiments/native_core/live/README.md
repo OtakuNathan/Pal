@@ -184,3 +184,12 @@ Unix so the private socket fits the platform path limit. The strict isolated
 differential harness remains separate and still reports mismatches; the
 13-case observable projection matches. See [REPORT.md](../REPORT.md) and
 [MIGRATION.md](../MIGRATION.md).
+
+
+The immutable Execution catalog adds `EXECUTION_CATALOG_ENABLED=1`
+and `ExecutionCatalog`: exact generation build receipt, normalized
+visibility selection, typed single projection lookup and provider batch.
+It is available in the minimal live extension without HTTP or History IR.
+It owns compiled schema data, not callbacks or new invocation authority.
+The Python model path caches one immutable decoded provider view per
+requested generation instead of decoding unchanged schema every round.

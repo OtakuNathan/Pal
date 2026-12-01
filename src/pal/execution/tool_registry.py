@@ -12,6 +12,8 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel
 
 from pal.execution.contracts import CapabilityDescriptor
+from pal.execution.immutable_values import FrozenDict, FrozenList, _deep_freeze
+from pal.execution.discovery_catalog import CatalogFactory, DiscoveryCatalogPort
 from pal.execution.dispatch import DispatchFactory, DispatchPort, PythonDispatch
 from pal.execution.result_rules import PYTHON_RESULT_RULES, ResultRulesPort
 from pal.execution.discovery_terms import discovery_vocabulary, search_domain_catalog, tool_domain, validate_search_rules
@@ -26,35 +28,6 @@ from pal.execution.tool_facade import (
     model_validation_schema,
 )
 from pal.shared.capability_forest import BindingAdmissionPort, BoundCapabilityAction, MountedSubtreeHandle, SINGLETON_TARGET
-
-
-class FrozenDict(dict):
-    def _immutable(self, *_args: Any, **_kwargs: Any) -> None:
-        raise TypeError("registry generation values are immutable")
-
-    __setitem__ = _immutable
-    __delitem__ = _immutable
-    clear = _immutable
-    pop = _immutable
-    popitem = _immutable
-    setdefault = _immutable
-    update = _immutable
-
-
-class FrozenList(list):
-    def _immutable(self, *_args: Any, **_kwargs: Any) -> None:
-        raise TypeError("registry generation values are immutable")
-
-    __setitem__ = _immutable
-    __delitem__ = _immutable
-    append = _immutable
-    clear = _immutable
-    extend = _immutable
-    insert = _immutable
-    pop = _immutable
-    remove = _immutable
-    reverse = _immutable
-    sort = _immutable
 
 
 @dataclass(frozen=True)
@@ -171,20 +144,32 @@ class ToolRegistryGeneration:
     capability_registry: FrozenCapabilityRegistry
     direct_aliases: MappingProxyType
     indirect_aliases: MappingProxyType
-    search_records: MappingProxyType
-    provider_specs: MappingProxyType
+    search_records: Mapping[str, Any]
+    provider_specs: Mapping[str, Any]
     mounted_subtrees: MappingProxyType
     dispatch: DispatchPort = field(compare=False, repr=False)
     dispatch_factory: DispatchFactory = field(compare=False, repr=False)
     result_rules: ResultRulesPort = field(default=PYTHON_RESULT_RULES, compare=False, repr=False)
+    catalog: DiscoveryCatalogPort | None = field(default=None, compare=False, repr=False)
+    catalog_factory: CatalogFactory | None = field(default=None, compare=False, repr=False)
 
     @classmethod
-    def empty(cls, dispatch_factory: DispatchFactory | None = None, result_rules: ResultRulesPort = PYTHON_RESULT_RULES) -> "ToolRegistryGeneration":
+    def empty(cls, dispatch_factory: DispatchFactory | None = None, result_rules: ResultRulesPort = PYTHON_RESULT_RULES, catalog_factory: CatalogFactory | None = None) -> "ToolRegistryGeneration":
         return compile_registry_generation(
             generation_id=0,
             mounted_subtrees={},
-            dispatch_factory=dispatch_factory, result_rules=result_rules,
+            dispatch_factory=dispatch_factory, result_rules=result_rules, catalog_factory=catalog_factory,
         )
+
+    def provider_contracts(self) -> list[dict[str, Any]]:
+        if self.catalog is not None:
+            return self.catalog.provider_contracts()
+        return [dict(self.provider_specs[alias]) for alias in sorted(self.provider_specs)]
+
+    def visible_domains(self) -> Mapping[str, Any]:
+        if self.catalog is not None:
+            return self.catalog.domain_catalog()
+        return search_domain_catalog(self.search_records)
 
     def record_for_alias(self, alias: str) -> CompiledToolRecord | None:
         normalized = str(alias or "").strip()
@@ -201,6 +186,7 @@ def compile_registry_generation(
     mounted_subtrees: dict[str, MountedSubtreeHandle],
     dispatch_factory: DispatchFactory | None = None,
     result_rules: ResultRulesPort = PYTHON_RESULT_RULES,
+    catalog_factory: CatalogFactory | None = None,
 ) -> ToolRegistryGeneration:
     nodes: dict[str, Any] = {}
     forest_by_module: dict[str, list[str]] = {}
@@ -381,7 +367,7 @@ def compile_registry_generation(
                 },
             }
 
-    search_domain_catalog(search_records)  # Reject ambiguous ownership before publication.
+    domains = search_domain_catalog(search_records)  # Reject ambiguous ownership before publication.
     stable = {
         "presentation_version": 2,
         "provider_specs": provider_specs,
@@ -439,8 +425,13 @@ def compile_registry_generation(
     frozen_direct = _freeze_mapping(direct_aliases)
     frozen_indirect = _freeze_mapping(indirect_aliases)
     frozen_bindings = _freeze_mapping(immutable_bindings)
-    frozen_specs = _freeze_mapping(provider_specs)
     factory = dispatch_factory or PythonDispatch
+    catalog = None
+    if catalog_factory is not None:
+        contracts = {alias: tool_read_contract(record)
+                     for alias, record in {**frozen_direct, **frozen_indirect}.items()}
+        catalog = catalog_factory(generation_id, search_records, provider_specs, contracts, domains)
+    frozen_specs = catalog.provider_specs if catalog is not None else _freeze_mapping(provider_specs)
     dispatch = factory(generation_id, frozen_direct, frozen_indirect, frozen_bindings, frozen_specs)
     return ToolRegistryGeneration(
         generation_id=generation_id,
@@ -463,13 +454,25 @@ def compile_registry_generation(
         ),
         direct_aliases=frozen_direct,
         indirect_aliases=frozen_indirect,
-        search_records=_freeze_mapping(search_records),
+        search_records=catalog.search_records if catalog is not None else _freeze_mapping(search_records),
         provider_specs=frozen_specs,
         mounted_subtrees=_freeze_mapping(immutable_subtrees),
         dispatch=dispatch,
         dispatch_factory=factory,
         result_rules=result_rules,
+        catalog=catalog, catalog_factory=catalog_factory,
     )
+
+
+def tool_read_contract(record: CompiledToolRecord) -> dict[str, Any]:
+    return {
+        "alias": record.alias,
+        "invocation_mode": record.execution.invocation_mode.value,
+        "description": record.compiled_description,
+        "example": dict(record.example) if record.example is not None else None,
+        "input_schema": dict(record.input_schema),
+        "output_schema": dict(record.output_schema),
+    }
 
 
 def _compile_record(
@@ -851,18 +854,6 @@ def _freeze_subtree(
         bound_action_keys=tuple((str(path), str(target)) for path, target in subtree.bound_action_keys),
         search_record_ids=tuple(str(item) for item in subtree.search_record_ids),
     )
-
-
-def _deep_freeze(value: Any) -> Any:
-    if isinstance(value, FrozenDict | FrozenList):
-        return value
-    if isinstance(value, dict):
-        return FrozenDict({key: _deep_freeze(item) for key, item in value.items()})
-    if isinstance(value, list):
-        return FrozenList(_deep_freeze(item) for item in value)
-    if isinstance(value, tuple):
-        return tuple(_deep_freeze(item) for item in value)
-    return value
 
 
 def _project_llm_text(

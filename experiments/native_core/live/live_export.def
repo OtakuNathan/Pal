@@ -199,6 +199,23 @@ BEGIN_CLASS(pal_live, ExecutionRoutes)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Generation-pinned discovery catalog and compiled schema views.
+BEGIN_CLASS(pal_live, ExecutionCatalog)
+    DECL_CONSTRUCTOR(::pal::native_v1::execution::CatalogManifest)
+    BEGIN_MEMBER_CALLABLE_GROUP(build_receipt)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogBuild)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(select)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogSelection, ::pal::native_v1::execution::CatalogQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(payload)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogPayload, const std::string&, int)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(provider_batch)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogBatch)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Independent FF owner for the shared resident lifecycle fence.
 BEGIN_CLASS(pal_live, ExecutionGate)
     DECL_CONSTRUCTOR(::pal::native_v1::execution::GateConfiguration)

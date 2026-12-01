@@ -28,7 +28,9 @@ def native_gate_runtime_selection(monkeypatch):
 
     original = ExecutionRuntime.__post_init__
     dispatch = native_dispatch_factory(native)
-    output = os.environ.get("PAL_TEST_NATIVE_OUTPUT") == "1"
+    from pal.execution.native_catalog import native_catalog_factory
+    catalog = native_catalog_factory(native) if os.environ.get("PAL_TEST_NATIVE_CATALOG") == "1" else None
+    output = catalog is not None or os.environ.get("PAL_TEST_NATIVE_OUTPUT") == "1"
     result = native_result_rules(native, output=output) if output or os.environ.get("PAL_TEST_NATIVE_RESULT") == "1" else None
     owned = []
 
@@ -41,6 +43,8 @@ def native_gate_runtime_selection(monkeypatch):
             owned.append(runtime.lifecycle_gate)
         if runtime.dispatch_factory is None:
             runtime.dispatch_factory = dispatch
+        if catalog is not None and runtime.catalog_factory is None:
+            runtime.catalog_factory = catalog
         if result is not None and runtime.result_rules is PYTHON_RESULT_RULES:
             runtime.result_rules = result
         original(runtime)

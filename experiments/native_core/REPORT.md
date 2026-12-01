@@ -1795,3 +1795,90 @@ local timings, not production throughput, resident memory, or
 I-cache measurements. Successive relocated Release wheel extension
 .text sizes were 935,848 and 953,960 bytes (+18,112, about 1.94%).
 No running resident was installed, restarted, or reconfigured.
+
+## Immutable native discovery catalog and schema views
+
+`PAL_NATIVE_EXECUTION_CATALOG_PILOT=1` selects the generation-bound
+catalog together with the preceding Execution pilots. It owns the
+compiled search rows, complete read-tool contracts, provider schema
+records and visible owner directory. The author compiler still runs
+Pydantic/MCP and guidance validation, including conditional vocabulary
+and owner-alias collisions. It passes normalized filter facts and
+author-compiled opaque JSON data once at candidate construction. Native
+build, missing and invalid-request results are distinct typed receipts;
+there is no new RPC format or alternate admission authority.
+
+C++ sorts immutable aliases and tags, selects visible aliases for all
+supplied filters and returns global exact-alias and available-domain
+evidence. The Python lexical/purpose/intent/fuzzy ranker retains only
+the metadata it consumes; it does not own the full search projections.
+Directory browsing does not transfer those projections at all.
+Only hits/suggestions resolve their complete catalog rows. Full schema
+reads no longer cross the dispatch/handler map. Read and compatibility
+mapping views pin the exact generation object, including after registry
+replacement, without a cyclic Python owner reference. A candidate
+refusal does not publish or revoke the existing mount. A missing
+published projection is an explicit invariant failure, not an empty
+result. The factory propagates through replacement and private/scoped
+generations.
+
+The cold provider-schema compatibility batch was initially expensive:
+approximately 442 us for 120 previously compiled tools. The final
+adapter materializes and freezes that batch once on the Python model
+path, validates the exact ordered identities before installing the
+derived view, then reuses the nested immutable records after warmup.
+A failed or incomplete receipt installs no cache. The native catalog
+remains the source of truth; a future native-only model path need not
+allocate this compatibility cache. The cache is a memory/CPU trade-off,
+not a promise of reduced Python memory on the current model path.
+Direct author schemas, callback execution and lexical ranking still
+remain compatibility/migration gates. The native catalog is immutable
+and stateless with respect to lifecycle transitions; no new Jacquard
+machine was introduced.
+
+Release and optimized UBSan exception-disabled catalog drivers passed.
+Standalone CTest 22/22 passed. The 681-case initial discovery/schema
+and architecture selection passed on each backend; the later larger
+catalog-selected selection passed 1,341 with seven optional skips.
+Architecture boundary checks passed 21 and strict mypy passed 95
+contract source files; root formal inventory passed. The four local
+CI batches with native extension/shape/driver support active passed
+2,803 (core-a), 2,761 (core-b), 1,809 (bunshin-a) and 1,581 (bunshin-b):
+8,954 passed, 101 skipped, zero failures. Additional receipt guards,
+cache tests and compatibility refinements were followed by targeted
+retests, not a second complete four-batch run: ten catalog-specific
+cases, 640 final catalog-selected discovery/schema/scoped cases,
+and private real-runtime HTTP/bootstrap selection tests. The minimal
+extension passed 54 cases before the final cache refinement; the
+final rebuilt and relocated full wheel passed 76 cases using its
+packaged Python source and extension. Full TLC and the known
+legacy differential sink were not rerun for this stateless change.
+The real-provider, optional shell-native, unsupported projection,
+formal and legacy sink cases and untracked Rust experiment remain
+outside this ordinary regression run.
+
+Matched 120-tool synthetic catalog benchmark with identical Release
+native dispatch, same input descriptors and Python lexical policy
+on both paths; separate processes, CPU affinity 2-5 and five trials,
+warm median per operation:
+
+| Operation | Portable | Native catalog |
+| --- | ---: | ---: |
+| Visibility filter + exact alias evidence | 9.92 us | 4.18 us |
+| Read full contract | 1.12 us | 6.19 us |
+| Warm provider schema batch (120) | 10.04 us | 9.11 us |
+| Broad exact-alias search | 718.04 us | 774.66 us |
+| Domain directory | 72.23 us | 28.78 us |
+| Domain purpose search | 106.21 us | 104.24 us |
+| Compile entire fixture generation | 12.47 ms | 13.38 ms |
+
+The owner filter and directory benefit from immutable native facts.
+The full broad search is still dominated by the compatibility lexical
+policy; individual read projection decoding/copying is also slower.
+The warm provider batch no longer repeats JSON conversion. Subsequent
+work should move the lexical rank relation and model consumption into
+the native owner, not multiply conversions. This is not production
+latency or PSS evidence. Successive relocated Release .text sizes:
+953,960 and 988,648 bytes (+34,688, about 3.64%); I-cache events were not
+measured. No live resident or sidecar was installed, restarted or
+reconfigured.

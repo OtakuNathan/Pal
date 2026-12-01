@@ -150,6 +150,15 @@ if(PAL_NATIVE_BUILD_TESTS)
         target_compile_definitions(native_execution_dispatch_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
     endif()
     add_test(NAME native_execution_dispatch_test COMMAND native_execution_dispatch_driver)
+
+    add_executable(native_execution_catalog_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_catalog_driver.cpp)
+    target_include_directories(native_execution_catalog_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(native_execution_catalog_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_execution_catalog_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
+    add_test(NAME native_execution_catalog_test COMMAND native_execution_catalog_driver)
     add_executable(native_execution_result_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_result_driver.cpp)
     target_include_directories(native_execution_result_driver PRIVATE

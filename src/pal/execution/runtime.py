@@ -65,6 +65,7 @@ from pal.shared.diagnostics import diagnostic_text, diagnostic_value, diagnostic
 from pal.execution.tool_presentation import native_input_contract, render_tool_definition, render_tool_search
 from pal.shared.result_rendering import render_structured_for_llm
 from pal.execution.dispatch import DispatchCode, DispatchFactory, PythonDispatch
+from pal.execution.discovery_catalog import CatalogFactory, CatalogQuery, INDEX_FIELDS
 from pal.execution.native_worker import run_native_worker
 from pal.execution.result_rules import PYTHON_RESULT_RULES, ResultFacts, ResultRoute, ResultRulesPort, ResultSource
 from pal.execution.output_rules import (
@@ -73,6 +74,7 @@ from pal.execution.output_rules import (
 )
 from pal.execution.tool_registry import (
     CompiledToolRecord,
+    tool_read_contract,
     ToolRegistryGeneration,
     compile_registry_generation,
 )
@@ -159,6 +161,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
     _interrupt_state_lock: threading.Lock = field(default_factory=threading.Lock)
     _registry_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     dispatch_factory: DispatchFactory | None = field(default=None, kw_only=True, repr=False)
+    catalog_factory: CatalogFactory | None = field(default=None, kw_only=True, repr=False)
     result_rules: ResultRulesPort = field(default=PYTHON_RESULT_RULES, kw_only=True, repr=False)
     _registry_generation: ToolRegistryGeneration = field(init=False, repr=False)
     _staged_registry_base: int | None = field(default=None, init=False, repr=False)
@@ -185,6 +188,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         self._interrupt_state_lock = previous._interrupt_state_lock
         self._registry_lock = previous._registry_lock
         self.dispatch_factory = previous.dispatch_factory
+        self.catalog_factory = previous.catalog_factory
         self.result_rules = previous.result_rules
         self._registry_generation = previous.registry_generation
         self._staged_registry_base = None
@@ -195,7 +199,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         if isinstance(gate, NativeLifecycleGate) and gate.registry_enabled:
             self._native_registry_owner = gate
         self.dispatch_factory = self.dispatch_factory or PythonDispatch
-        self._registry_generation = ToolRegistryGeneration.empty(dispatch_factory=self.dispatch_factory, result_rules=self.result_rules)
+        self._registry_generation = ToolRegistryGeneration.empty(dispatch_factory=self.dispatch_factory, result_rules=self.result_rules, catalog_factory=self.catalog_factory)
         self.execution_sessions.state_backend = self.logical_state
         if self.result_snapshots is None:
             self.result_snapshots = ResultSnapshotStore(self.runtime_root)
@@ -581,7 +585,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 candidate = compile_registry_generation(
                     generation_id=current.generation_id + 1,
                     mounted_subtrees=mounted,
-                    dispatch_factory=current.dispatch_factory, result_rules=current.result_rules,
+                    dispatch_factory=current.dispatch_factory, result_rules=current.result_rules, catalog_factory=current.catalog_factory,
                 )
                 if retire_replaced:
                     if not self._publish_native_registry(current.generation_id, candidate):
@@ -639,7 +643,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 return []
             candidate = compile_registry_generation(
                 generation_id=current.generation_id + 1, mounted_subtrees=mounted,
-                dispatch_factory=current.dispatch_factory, result_rules=current.result_rules,
+                dispatch_factory=current.dispatch_factory, result_rules=current.result_rules, catalog_factory=current.catalog_factory,
             )
             native_committed = self._publish_native_registry(current.generation_id, candidate)
             for subtree, present in removed:
@@ -1184,11 +1188,12 @@ class ExecutionRuntime(ExecutionRuntimePort):
     def _search_scoped_generation(generation: ToolRegistryGeneration, args: dict[str, Any]) -> dict[str, Any]:
         from pal.execution.domain_search import search_domain
 
+        catalog = generation.catalog if isinstance(generation, ToolRegistryGeneration) else None
         if normalize_domain(str(args.get("domain") or "")):
-            return search_domain(generation, args)
+            return search_domain(generation, args, catalog=catalog)
         result = ExecutionRuntime._search_keywords(generation, args)
         if not result["hits"] and str(args.get("query") or "").strip():
-            purpose_result = search_domain(generation, args)
+            purpose_result = search_domain(generation, args, catalog=catalog)
             if purpose_result["hits"]:
                 return purpose_result
         return result
@@ -1208,6 +1213,10 @@ class ExecutionRuntime(ExecutionRuntimePort):
             for item in list(args.get("tags") or ())
             if str(item).strip()
         }
+        catalog = generation.catalog if isinstance(generation, ToolRegistryGeneration) else None
+        records = catalog.lexical_records if catalog is not None else generation.search_records
+        selection = catalog.select(CatalogQuery(domain, namespace, family, module_id, query, tuple(sorted(tags)))) if catalog is not None else None
+        selected = frozenset(selection.aliases) if selection is not None else None
         include_facets = bool(args.get("facets", False))
         browse_directory = not raw_query
         directory_records = []
@@ -1222,24 +1231,21 @@ class ExecutionRuntime(ExecutionRuntimePort):
         near_matches = []
         filtered_records = {}
         known_words = set()
-        available_domains = set()
-        for alias, item in generation.search_records.items():
-            available_domains.add(item.get("domain") or tool_domain(alias, str(item.get("module_id") or "")))
+        available_domains = set(selection.domains) if selection is not None else set()
+        for alias, item in records.items():
+            if selection is None:
+                available_domains.add(item.get("domain") or tool_domain(alias, str(item.get("module_id") or "")))
             known_words.update(tool_search_terms(alias))
             known_words.update(item.get("search_terms", item.get("search_objects", ())))
             for rule in item.get("search_term_rules", ()):
                 known_words.update(rule["terms"])
         purpose_scores = {} if browse_directory else purpose_relevance({
-            alias: item for alias, item in generation.search_records.items()
+            alias: item for alias, item in records.items()
             if not domain or (item.get("domain") or tool_domain(alias, str(item.get("module_id") or ""))) == domain
         }, terms)
         query_matches: list[dict[str, Any]] = []
-        for alias, item in generation.search_records.items():
-            item_namespace = str(item.get("namespace") or "").lower()
-            item_family = str(item.get("family") or "").lower()
-            item_module = str(item.get("module_id") or "").lower()
-            item_domain = item.get("domain") or tool_domain(alias, item_module)
-            item_tags = {str(tag).lower() for tag in item.get("tags", ())}
+        for alias, item in records.items():
+            item_domain = item.get("domain") or tool_domain(alias, str(item.get("module_id") or "").lower())
             alias_text = alias.lower()
             alias_terms = set(tool_search_terms(alias_text))
             object_terms = query_vocabulary(item, terms)
@@ -1260,11 +1266,14 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 tier = 3
             else:
                 tier = 0
-            filters_match = not ((domain and item_domain != domain)
-                    or (namespace and item_namespace != namespace)
-                    or (family and item_family != family)
-                    or (module_id and item_module != module_id)
-                    or (tags and not tags.issubset(item_tags)))
+            if selected is not None:
+                filters_match = alias in selected
+            else:
+                filters_match = not ((domain and item_domain != domain)
+                    or (namespace and str(item.get("namespace") or "").lower() != namespace)
+                    or (family and str(item.get("family") or "").lower() != family)
+                    or (module_id and str(item.get("module_id") or "").lower() != module_id)
+                    or (tags and not tags.issubset(str(tag).lower() for tag in item.get("tags", ()))))
             if filters_match:
                 filtered_records[alias] = item
             if filters_match and domain:
@@ -1320,7 +1329,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
             if not filters_match:
                 continue
             # This vocabulary belongs to the harness, not the model contract.
-            hit = {key: value for key, value in item.items() if key not in {"search_objects", "search_terms", "search_auxiliary_terms", "search_term_rules", "search_scope_terms", "search_intents", "search_domain_aliases", "search_domain_description"}}
+            hit = {"alias": alias, "namespace": item.get("namespace"), "module_id": item.get("module_id"), "family": item.get("family")}
             # Preserve structural specificity as a ranking boost.
             rank = (max(0, tier - 4), coverage, tier, scope_match)
             score = 0
@@ -1345,7 +1354,11 @@ class ExecutionRuntime(ExecutionRuntimePort):
             # A precise match should not be padded with weaker neighbours.
             # An explicit limit allows broader discovery when requested.
             candidates = [row for row in scored if row[-1]["score"] == scored[0][-1]["score"]]
-        hits = [row[-1] for row in candidates[:limit]]
+        hits = [
+            {**{key: value for key, value in generation.search_records[row[1]].items() if key not in INDEX_FIELDS},
+             **{key: value for key, value in row[-1].items() if key not in {"alias", "namespace", "module_id", "family"}}}
+            for row in candidates[:limit]
+        ]
         result: dict[str, Any] = {
             "hits": hits,
             "total_count": len(scored),
@@ -1391,8 +1404,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 result["suggestions"] = suggestions[:min(3, limit)]
                 for suggestion in result["suggestions"]:
                     suggestion['contract'] = {
-                        key: value for key, value in filtered_records[suggestion['alias']].items()
-                        if key not in {"search_objects", "search_terms", "search_auxiliary_terms", "search_term_rules", "search_scope_terms", "search_intents", "search_domain_aliases", "search_domain_description"}
+                        key: value for key, value in generation.search_records[suggestion['alias']].items()
+                        if key not in INDEX_FIELDS
                     }
                     suggestion['contract']['score'] = suggestion['score']
             result["usage_hint"] = (
@@ -1436,17 +1449,10 @@ class ExecutionRuntime(ExecutionRuntimePort):
 
     @staticmethod
     def _read_generation_tool(generation: ToolRegistryGeneration, alias: str) -> dict[str, Any] | None:
+        if generation.catalog is not None:
+            return generation.catalog.read_tool(alias.strip())
         record = generation.record_for_alias(alias)
-        if record is None:
-            return None
-        return {
-            "alias": record.alias,
-            "invocation_mode": record.execution.invocation_mode.value,
-            "description": record.compiled_description,
-            "example": dict(record.example) if record.example is not None else None,
-            "input_schema": dict(record.input_schema),
-            "output_schema": dict(record.output_schema),
-        }
+        return tool_read_contract(record) if record is not None else None
 
     @staticmethod
     def _complete_builtin(

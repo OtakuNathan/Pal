@@ -94,6 +94,13 @@ Notes:
   is explicitly refused without losing the operation result.
   Original text, snapshot I/O and lifetime, redaction and serialization
   remain with their existing owners.
+- the optional native discovery catalog owns immutable compiled search,
+  provider and read-tool schema projections and filters the exact captured
+  generation. Python lexical ranking reads a limited metadata view; full
+  projections are materialized only for selected results or compatibility
+  consumers. Provider batches use one typed Portal operation, then reuse
+  the lazily frozen compatibility schema view for that generation. Authored
+  validation and the invocation admission boundary remain unchanged.
 - lifecycle protection lasts until a synchronous handler's worker exits.
   Cancellation waits for that exit before propagating; repeated cancellation
   cannot release the fence early, and cancelled queued handlers do not start

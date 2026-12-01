@@ -10,13 +10,8 @@ from pal.execution.discovery_terms import (
     resolve_search_domain, search_domain_catalog, search_facets, tool_domain, tool_search_terms,
 )
 from pal.shared.tool_routing import TOOL_DISCOVERY_STOP_HINT
+from pal.execution.discovery_catalog import CatalogQuery, DiscoveryCatalogPort, INDEX_FIELDS
 
-
-_INDEX_FIELDS = frozenset({
-    "search_objects", "search_terms", "search_auxiliary_terms", "search_term_rules",
-    "search_scope_terms", "search_intents",
-    "search_domain_aliases", "search_domain_description",
-})
 
 
 def _noun_form(word: str) -> str:
@@ -75,10 +70,10 @@ def _rank(records: dict[str, Any], words: set[str], *, domain: str) -> list[dict
     return sorted(ranked, key=lambda row: (-row["score"], row["alias"]))
 
 
-def search_domain(generation: Any, args: dict[str, Any]) -> dict[str, Any]:
+def search_domain(generation: Any, args: dict[str, Any], *, catalog: DiscoveryCatalogPort | None = None) -> dict[str, Any]:
     """An empty owner supports broad purpose fallback, without global browsing."""
     query = str(args.get("query") or "").strip().lower()
-    domain = resolve_search_domain(str(args.get("domain") or ""), search_domain_catalog(generation.search_records))
+    domain = resolve_search_domain(str(args.get("domain") or ""), catalog.domain_catalog() if catalog is not None else search_domain_catalog(generation.search_records))
     namespace = str(args.get("namespace") or "").strip().lower()
     namespace = {"inspect": "introspection", "action": "operation"}.get(namespace, namespace)
     filters = {"namespace": namespace, "family": str(args.get("family") or "").strip().lower(),
@@ -89,20 +84,26 @@ def search_domain(generation: Any, args: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         limit = 3
     records = {}
-    domains = set()
-    for alias, record in generation.search_records.items():
-        owner = record.get("domain") or tool_domain(alias, str(record.get("module_id") or ""))
-        domains.add(owner)
-        if (not domain or owner == domain) and all(not value or str(record.get(key) or "").lower() == value
-                                   for key, value in filters.items()) and tags.issubset(str(tag).lower() for tag in record.get("tags", ())):
-            records[alias] = record
+    if catalog is not None:
+        selection = catalog.select(CatalogQuery(domain, namespace, filters["family"], filters["module_id"], query, tuple(sorted(tags))))
+        records = {alias: catalog.lexical_records[alias] for alias in selection.aliases}
+        domains = set(selection.domains)
+    else:
+        selection = None
+        domains = set()
+        for alias, record in generation.search_records.items():
+            owner = record.get("domain") or tool_domain(alias, str(record.get("module_id") or ""))
+            domains.add(owner)
+            if (not domain or owner == domain) and all(not value or str(record.get(key) or "").lower() == value
+                                       for key, value in filters.items()) and tags.issubset(str(tag).lower() for tag in record.get("tags", ())):
+                records[alias] = record
     applied = {key: value for key, value in {"query": query, "domain": domain, **filters,
                                           "tags": sorted(tags)}.items() if value}
     result = {"hits": [], "total_count": 0, "returned_count": 0, "top_k": limit,
               "truncated": False, "omitted_weaker_count": 0, "applied_filters": applied}
     browse = not query
     words = set(tool_search_terms(query))
-    requested_alias = next((alias for alias in sorted(generation.search_records) if alias.lower() == query), None)
+    requested_alias = selection.exact_alias if selection is not None else next((alias for alias in sorted(generation.search_records) if alias.lower() == query), None)
     excluded_alias = requested_alias is not None and requested_alias not in records
     ranked = [] if browse or excluded_alias else _rank(records, words, domain=domain)
     exact = next((alias for alias in sorted(records) if alias.lower() == query), None)
@@ -110,7 +111,7 @@ def search_domain(generation: Any, args: dict[str, Any]) -> dict[str, Any]:
         ranked = [{"alias": exact, "score": 1, "matched_terms": sorted(words), "unmatched_terms": []}]
 
     def contract(row: dict[str, Any]) -> dict[str, Any]:
-        return {**{key: value for key, value in records[row["alias"]].items() if key not in _INDEX_FIELDS},
+        return {**{key: value for key, value in generation.search_records[row["alias"]].items() if key not in INDEX_FIELDS},
                 **{key: value for key, value in row.items() if key != "retrieval_sources"}}
 
     if ranked:

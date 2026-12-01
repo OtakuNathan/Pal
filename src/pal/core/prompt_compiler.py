@@ -65,8 +65,7 @@ class PromptCompiler:
             return fragments
         runtime = self.context.execution_runtime
         if runtime is not None:
-            from pal.execution.discovery_terms import search_domain_catalog
-            catalog = search_domain_catalog(runtime.registry_generation.search_records)
+            catalog = runtime.registry_generation.visible_domains()
             if catalog:
                 lines = ["Available search_tools domains (search filters, not plugin names):"]
                 for domain, entry in sorted(catalog.items()):

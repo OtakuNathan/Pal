@@ -16,7 +16,7 @@ class ToolSurface:
 
     def build_llm_tool_contracts(self) -> list[dict[str, object]]:
         generation = self.context.execution_runtime.registry_generation
-        return [dict(generation.provider_specs[alias]) for alias in sorted(generation.provider_specs)]
+        return generation.provider_contracts()
 
     def build_tool_contracts_from_descriptors(self, descriptors: list[Any]) -> list[dict[str, object]]:
         contracts: list[dict[str, object]] = []
