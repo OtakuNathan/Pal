@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
   ir::Json output = ir::Json::array();
   {
     flux_foundry::uv_executor ff(&loop, 64);
-    HostHttp first(loop), second(loop);
+    auto first = std::make_shared<HostHttp>(loop), second = std::make_shared<HostHttp>(loop);
     m::Registry registry;
     bool stream_case = mode.starts_with("stream_");
     bool anthropic = mode.starts_with("stream_anthropic_");
@@ -119,15 +119,15 @@ int main(int argc, char** argv) {
                                argv[3]);
     check(registry.bind("endpoint").status().code == m::RegistryCode::missing);
     check(registry.retire("endpoint").code == m::RegistryCode::missing);
-    check(registry.publish("relative-module.so", first_config, {&first, nullptr}).code == m::RegistryCode::invalid_path);
-    check(bool(registry.publish(active_image, first_config, {&first, nullptr})));
+    check(registry.publish("relative-module.so", first_config, {first, nullptr}).code == m::RegistryCode::invalid_path);
+    check(bool(registry.publish(active_image, first_config, {first, nullptr})));
     auto old = registry.bind("endpoint");
     check(bool(old));
     // Neither the registry nor a previously bound invocation grants a
     // foreign thread a Lease or access to the module backend.
     std::thread foreign([&] {
       check(registry.bind("endpoint").status().code == m::RegistryCode::wrong_owner);
-      check(registry.publish(active_image, first_config, {&first, nullptr}).code == m::RegistryCode::wrong_owner);
+      check(registry.publish(active_image, first_config, {first, nullptr}).code == m::RegistryCode::wrong_owner);
       check(registry.retire("endpoint").code == m::RegistryCode::wrong_owner);
       check(registry.collect_retired().status.code == m::RegistryCode::wrong_owner);
       check(registry.shutdown().status.code == m::RegistryCode::wrong_owner);
@@ -141,7 +141,7 @@ int main(int argc, char** argv) {
     });
     foreign.join();
     // Wrong shape cannot replace the published generation.
-    check(registry.publish(anthropic ? argv[1] : argv[2], first_config, {&second, nullptr}).code == m::RegistryCode::abi_mismatch);
+    check(registry.publish(anthropic ? argv[1] : argv[2], first_config, {second, nullptr}).code == m::RegistryCode::abi_mismatch);
     if(mode == "unsupported") {
       auto advanced = *request;
       advanced.metadata["unsupported"] = true;
@@ -184,7 +184,7 @@ int main(int argc, char** argv) {
       if(mode.ends_with("_marker_cancel")) {
         // Wait until the converter has staged its semantic result
         // and initiated physical join, but do not pull the receipt.
-        while(!first.cancels) {
+        while(!first->cancels) {
           auto next = run(loop, old.next({id}));
           check(std::holds_alternative<m::Activity>(next) || std::holds_alternative<m::TextDelta>(next) || std::holds_alternative<m::ItemCommitted>(next));
         }
@@ -259,7 +259,7 @@ int main(int argc, char** argv) {
       // publishes. It remains pinned under the old generation.
       Pending<m::Observation> pending;
       start(old.next({id}), pending);
-      check(bool(registry.publish(argv[2], config(item_swap ? "gemini_interactions" : "anthropic_messages", argv[3]), {&second, nullptr})));
+      check(bool(registry.publish(argv[2], config(item_swap ? "gemini_interactions" : "anthropic_messages", argv[3]), {second, nullptr})));
       check(registry.retired_count().value == 1 && registry.collect_retired().value == 0);
       expect_stale(loop, std::move(stale));
       expect_stale(loop, old.generate({request, "new-forbidden", false, 3000}));
@@ -294,9 +294,9 @@ int main(int argc, char** argv) {
     }
     check(bool(registry.shutdown()));
     unloaded(swapping ? argv[2] : active_image);
-    check(registry.publish(argv[1], first_config, {&first, nullptr}).code == m::RegistryCode::closed);
-    first.pool->retire();
-    second.pool->retire();
+    check(registry.publish(argv[1], first_config, {first, nullptr}).code == m::RegistryCode::closed);
+    first->pool->retire();
+    second->pool->retire();
     ff.close();
     uv_run(&loop, UV_RUN_DEFAULT);
   }

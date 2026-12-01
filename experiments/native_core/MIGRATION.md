@@ -209,20 +209,32 @@ The integration order and gates are:
    exports the bound service. Do not encode a Portal RPC wire frame for an
    in-process call just to dispatch it: external JSON remains converter-owned.
    A trusted, validated replacement publishes a generation through
-   the native registry (production endpoint refresh mounting remains a gate);
+   the native registry. The opt-in production native model host mounts
+   the bound endpoint and pins its exact generation in one FF owner command;
    retire only after every old decoder, callback, and object has joined.
    The registry and individual generation state now use scoped Lease owners,
    typed admission and loader outcomes, and generated/verified Jacquard
    lifecycles. A dedicated no-exception host and test image exercise actual
    replacement, retirement and unload; production converter exception paths
-   remain explicit debt. Stateless module, request-owned decoder
+   remain explicit debt. The live host uses owned IO ports (ABI 8),
+   a Lease-owned stream index, typed admission and lower join receipts.
+   Generate stages the request; the first pull can submit only after the
+   compatibility cancellation capability has been bound. A cancel before
+   first pull never transmits. Stateless module, request-owned decoder
    state, resident-owned history and pools. Open typed codec identity, not a
    hard-coded provider switch in the core. The first isolated typed IR and
    ordinary JSON/SSE service modules for all four current shapes (text,
    standard tool calls/results, reasoning and explicitly enabled provider
    input counting) are now implemented in the bounded native candidate; see
-   [IR](ir/README.md) and [common service](model/README.md). Full converter
-   coverage, mutable history authority and production mounting remain gates.
+   [IR](ir/README.md) and [common service](model/README.md).
+   `PAL_NATIVE_MODEL_SERVICE_PILOT=1` selects the actual runtime's native
+   generation path for admitted ordinary HTTP API-key requests. A real
+   runtime loopback turn forbids the legacy frame and decoder paths.
+   The old request compiler supplies a temporary semantic-wire proof:
+   differing native encodings refuse before submission. This is not yet
+   elimination of Python request projection or its worker bridge. Full
+   converter coverage, direct native L/R request ownership, auxiliary
+   operations and provider-specific policy remain gates.
 4. **L/R and projection:** the isolated native effective-request handoff
    now has immutable L segment chains with scoped Lease read access and R
    batches. Each bound shape compiles L by immutable identity/ancestry;

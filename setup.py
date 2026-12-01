@@ -50,8 +50,12 @@ class NativeResidentBuild(build_ext):
             f"-DPAL_NATIVE_PYTHON_EXECUTABLE={sys.executable}",
             *(f"-D{variable}={value}" for variable, value in {**roots, **optional}.items()),
         ], check=True)
+        targets = [ext.name]
+        if http_enabled and payload_enabled:
+            targets += [f"pal_model_{shape}" for shape in (
+                "openai_completion", "anthropic_messages", "openai_response", "gemini_interactions")]
         command = ["cmake", "--build", str(build), "--config", "Release",
-                   "--target", ext.name]
+                   "--target", *targets]
         if self.parallel:
             command.extend(("--parallel", str(self.parallel)))
         subprocess.run(command, check=True)

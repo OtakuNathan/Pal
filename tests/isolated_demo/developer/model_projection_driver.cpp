@@ -39,10 +39,10 @@ struct Storage final : m::WireStorage {
 };
 struct HostHttp final : m::HttpIo {
   std::unique_ptr<http::Pool> pool;
-  Storage& storage;
+  std::shared_ptr<Storage> storage;
   std::size_t submitted = 0, reused = 0, chunks = 0, admissions = 0;
   bool chunked = false;
-  explicit HostHttp(uv_loop_t& loop, Storage& s) : storage(s) {
+  explicit HostHttp(uv_loop_t& loop, std::shared_ptr<Storage> s) : storage(std::move(s)) {
     auto created = http::Pool::create(loop, 8, {}, http::ProxyPolicy::direct);
     check(bool(created));
     pool = std::move(created.pool);
@@ -50,7 +50,7 @@ struct HostHttp final : m::HttpIo {
   void reset() {
     submitted = reused = chunks = admissions = 0;
     chunked = false;
-    storage.reset();
+    storage->reset();
   }
   http::Admission submit(http::Request r) noexcept override {
     ++admissions;
@@ -61,7 +61,7 @@ struct HostHttp final : m::HttpIo {
       for(auto const& chunk : r.chunk_body->chunks) {
         check(bool(chunk));
         submitted += chunk.bytes().size();
-        if(std::find(storage.new_chunks.begin(), storage.new_chunks.end(), chunk) == storage.new_chunks.end()) reused += chunk.bytes().size();
+        if(std::find(storage->new_chunks.begin(), storage->new_chunks.end(), chunk) == storage->new_chunks.end()) reused += chunk.bytes().size();
       }
     } else if(r.body) submitted = r.body->size();
     return pool->submit(std::move(r));
@@ -69,7 +69,7 @@ struct HostHttp final : m::HttpIo {
   http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return pool->next(id, std::move(receiver)); }
   bool cancel(http::RequestId id) noexcept override { return pool->cancel(id); }
   ir::Json metrics() const {
-    return {{"sealed", storage.sealed}, {"submitted", submitted}, {"reused", reused}, {"chunks", chunks}, {"chunked", chunked}, {"admissions", admissions}};
+    return {{"sealed", storage->sealed}, {"submitted", submitted}, {"reused", reused}, {"chunks", chunks}, {"chunked", chunked}, {"admissions", admissions}};
   }
 };
 template <class R> R run(uv_loop_t& loop, m::BoundInvocation<R> call) {
@@ -108,17 +108,21 @@ int main(int argc, char** argv) {
   ir::Json metrics = ir::Json::array();
   {
     flux_foundry::uv_executor ff(&loop, 64);
-    Storage storage;
-    HostHttp http(loop, storage);
+    auto storage = std::make_shared<Storage>();
+    auto http = std::make_shared<HostHttp>(loop, storage);
     m::Registry registry;
     auto config = m::EndpointConfig{"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()};
     if(config.shape.value != "openai_completion") config.model_options = {{"count_input", true}};
-    check(bool(registry.publish(argv[1], config, {&http, nullptr, &storage})));
+    check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
     auto service = registry.bind("endpoint");
     ir::FrozenLeftRef left;
-    std::vector<m::StreamId> pending;
+    struct Pending {
+      m::StreamId id;
+      std::shared_ptr<std::optional<m::Observation>> first;
+    };
+    std::vector<Pending> pending;
     for(auto& step : steps) {
-      http.reset();
+      http->reset();
       auto action = step.at("action").get<std::string>();
       auto source = left;
       if(action == "seal" || action == "extend" || action == "invalid_extend" || action == "invalid_seal" || action == "bad_projection" ||
@@ -129,22 +133,22 @@ int main(int argc, char** argv) {
                                                   action == "extend" || action == "invalid_extend" ? left : ir::FrozenLeftRef{});
         if(auto* error = std::get_if<ir::Error>(&sealed)) {
           check(invalid && error->kind == ir::ErrorKind::schema && !error->diagnostic.empty());
-          metrics.push_back(http.metrics());
+          metrics.push_back(http->metrics());
           continue;
         }
         check(!invalid);
         source = std::get<0>(std::move(sealed));
-        if(action == "storage_refused") storage.refuse_after = 1;
+        if(action == "storage_refused") storage->refuse_after = 1;
         else if(action != "bad_projection") left = source;
       } else if(action == "full") source = {};
       else if(action == "reload") {
         check(pending.empty());
-        check(bool(registry.publish(argv[1], config, {&http, nullptr, &storage})));
+        check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
         service = registry.bind("endpoint");
         check(registry.collect_retired().value == 1);
       } else if(action == "no_storage") {
         check(pending.empty());
-        check(bool(registry.publish(argv[1], config, {&http, nullptr, nullptr})));
+        check(bool(registry.publish(argv[1], config, {http, nullptr, nullptr})));
         service = registry.bind("endpoint");
         check(registry.collect_retired().value == 1);
       } else check(action == "reuse" || action == "count_refused");
@@ -173,21 +177,34 @@ int main(int argc, char** argv) {
         } else {
           auto* opened = std::get_if<m::StreamOpened>(&generated);
           check(opened);
-          if(step.value("defer", false)) pending.push_back(opened->id);
-          else join(loop, service, opened->id);
+          if(step.value("defer", false)) {
+            // Generate now owns a staged request, not a submitted exchange.
+            // Start the first pull (the submission authority) and keep its
+            // owning completion across the next projection replacement.
+            auto first = std::make_shared<std::optional<m::Observation>>();
+            portal::ff::start_invocation(service.next({opened->id}), [first](flux_foundry::result_t<m::Observation, portal::async_error> result) noexcept {
+              check(result.has_value());
+              first->emplace(std::move(result).value());
+            });
+            pending.push_back({opened->id, std::move(first)});
+          } else join(loop, service, opened->id);
         }
       }
-      auto row = http.metrics();
+      auto row = http->metrics();
       row["prepare_wall_ns"] = prepare_wall_ns;
       row["prepare_cpu_ns"] = prepare_cpu_ns;
       metrics.push_back(std::move(row));
     }
-    for(auto id : pending) join(loop, service, id);
+    for(auto const& item : pending) {
+      while(!*item.first) uv_run(&loop, UV_RUN_ONCE);
+      check(std::holds_alternative<m::Activity>(**item.first));
+      join(loop, service, item.id);
+    }
     check(bool(registry.retire("endpoint")));
     service = {};
     check(registry.collect_retired().value == 1);
     check(bool(registry.shutdown()));
-    http.pool->retire();
+    http->pool->retire();
     ff.close();
     uv_run(&loop, UV_RUN_DEFAULT);
   }

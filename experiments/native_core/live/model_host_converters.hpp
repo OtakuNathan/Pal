@@ -1,0 +1,201 @@
+#pragma once
+namespace portal {
+namespace model_host_py_detail {
+namespace m = ::pal::native_v1::model;
+namespace ir = ::pal::native_v1::ir;
+inline bool tuple(PyObject* value, Py_ssize_t size) noexcept { return PyTuple_CheckExact(value) && PyTuple_GET_SIZE(value) == size; }
+inline PyObject* text(py_backend::context_t& ctx, std::string value) { return py_backend::converter<std::string>::to(ctx, std::move(value)); }
+inline PyObject* bytes(std::string const& value) { return history_py_detail::checked(PyBytes_FromStringAndSize(value.data(), value.size())); }
+inline PyObject* number(std::uint64_t value) { return history_py_detail::checked(PyLong_FromUnsignedLongLong(value)); }
+inline PyObject* tagged(int kind, PyObject* payload) { return history_py_detail::checked(Py_BuildValue("(iN)", kind, payload)); }
+inline PyObject* failure(py_backend::context_t& ctx, m::Failure const& value) {
+  auto* http = value.http_status ? number(*value.http_status) : Py_NewRef(Py_None);
+  auto* ir_kind = value.ir_error ? number(static_cast<unsigned>(*value.ir_error)) : Py_NewRef(Py_None);
+  return history_py_detail::checked(Py_BuildValue("(iiNNNN)", static_cast<int>(value.kind), static_cast<int>(value.extent), text(ctx, value.diagnostic), http,
+                                                  text(ctx, value.provider_detail.dump()), ir_kind));
+}
+inline m::Failure encode_failure(ir::Error error) {
+  auto result = m::host_failure(m::FailureKind::protocol, m::Extent::submitted, std::string(error.diagnostic));
+  result.ir_error = error.kind;
+  return result;
+}
+inline PyObject* acknowledgement(py_backend::context_t& ctx, auto const& value) {
+  if(auto* error = std::get_if<m::Failure>(&value)) return tagged(1, failure(ctx, *error));
+  return tagged(0, Py_NewRef(Py_None));
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::model::EndpointIds> {
+  static optional<::pal::native_v1::model::EndpointIds> from(context_t& ctx, PyObject* value) {
+    if(!PyTuple_CheckExact(value)) return {};
+    ::pal::native_v1::model::EndpointIds result;
+    result.values.reserve(PyTuple_GET_SIZE(value));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+      auto item = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, i));
+      if(!item) return {};
+      result.values.push_back(std::move(*item));
+    }
+    return result;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::MountInput> {
+  static optional<::pal::native_v1::model::MountInput> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 10)) return {};
+    std::array<std::string, 8> strings;
+    for(Py_ssize_t i = 0; i < 8; ++i) {
+      auto item = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, i));
+      if(!item) return {};
+      strings[i] = std::move(*item);
+    }
+    auto* headers = PyTuple_GET_ITEM(value, 8);
+    auto* direct = PyTuple_GET_ITEM(value, 9);
+    if(!PyTuple_CheckExact(headers) || !PyBool_Check(direct)) return {};
+    std::vector<::pal::native_v1::http::Header> parsed;
+    parsed.reserve(PyTuple_GET_SIZE(headers));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(headers); ++i) {
+      auto* pair = PyTuple_GET_ITEM(headers, i);
+      if(!tuple(pair, 2)) return {};
+      auto name = converter<std::string>::from(ctx, PyTuple_GET_ITEM(pair, 0));
+      auto data = converter<std::string>::from(ctx, PyTuple_GET_ITEM(pair, 1));
+      if(!name || !data) return {};
+      parsed.push_back({std::move(*name), std::move(*data)});
+    }
+    return m::MountInput{std::move(strings[0]), std::move(strings[1]), std::move(strings[2]), std::move(strings[3]), std::move(strings[4]),
+                         std::move(strings[5]), std::move(strings[6]), std::move(strings[7]), std::move(parsed),     direct == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRequest> {
+  static optional<::pal::native_v1::model::HostRequest> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto request = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    if(!endpoint || !request || !timeout || *timeout > std::numeric_limits<std::uint32_t>::max()) return {};
+    return m::HostRequest{std::move(*endpoint), std::move(*request), static_cast<std::uint32_t>(*timeout)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
+  static optional<::pal::native_v1::model::HostGenerate> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 5)) return {};
+    auto request = converter<m::HostRequest>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto response = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto* stream = PyTuple_GET_ITEM(value, 2);
+    auto expected = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+    if(!request || !response || !expected || !PyBool_Check(stream)) return {};
+    std::optional<m::MountInput> mount;
+    auto* raw_mount = PyTuple_GET_ITEM(value, 4);
+    if(raw_mount != Py_None) {
+      auto parsed = converter<m::MountInput>::from(ctx, raw_mount);
+      if(!parsed) return {};
+      mount.emplace(std::move(*parsed));
+    }
+    return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected), std::move(mount)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCompact> {
+  static optional<::pal::native_v1::model::HostCompact> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto request = converter<m::HostRequest>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto target = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    if(!request || !target) return {};
+    return m::HostCompact{std::move(*request), *target};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostNumber> {
+  static optional<::pal::native_v1::model::HostNumber> from(context_t&, PyObject* value) {
+    auto id = history_py_detail::integer(value);
+    if(!id) return {};
+    return ::pal::native_v1::model::HostNumber{*id};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostInit> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::HostInit const& value) {
+    return history_py_detail::checked(Py_BuildValue("(ii)", static_cast<int>(value.code), value.system));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::RegistryStatus> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::RegistryStatus const& value) {
+    return history_py_detail::checked(Py_BuildValue("(ii)", static_cast<int>(value.code), value.system.value()));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::RegistryJoin> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::RegistryJoin const& value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iiO)", static_cast<int>(value.status.code), value.status.system.value(), value.joined ? Py_True : Py_False));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::MountReply> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::MountReply const& value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iiii)", static_cast<int>(value.status.code), value.status.system.value(), static_cast<int>(value.pool.code), value.pool.system));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerateResult const& value) {
+    using namespace model_host_py_detail;
+    if(auto* opened = std::get_if<m::HostOpened>(&value))
+      return tagged(0, history_py_detail::checked(Py_BuildValue("(NN)", number(opened->id.value), number(opened->wire_bytes))));
+    if(auto* refused = std::get_if<m::MountReply>(&value)) return tagged(2, converter<m::MountReply>::to(ctx, *refused));
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::Observation> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::Observation const& value) {
+    using namespace model_host_py_detail;
+    return std::visit(
+        [&](auto const& item) -> PyObject* {
+          using T = std::decay_t<decltype(item)>;
+          if constexpr(std::is_same_v<T, m::Activity>) {
+            if(!item.http_status) return tagged(0, Py_NewRef(Py_None));
+            py_backend::object_ref headers(history_py_detail::checked(PyTuple_New(item.headers.size())), py_backend::ref_policy::owned);
+            for(std::size_t i = 0; i < item.headers.size(); ++i)
+              PyTuple_SET_ITEM(headers.get(), i, history_py_detail::checked(Py_BuildValue("(NN)", bytes(item.headers[i].name), bytes(item.headers[i].value))));
+            return tagged(0, history_py_detail::checked(Py_BuildValue("(NN)", number(*item.http_status), headers.release())));
+          } else if constexpr(std::is_same_v<T, m::TextDelta>) return tagged(1, text(ctx, item.text));
+          else if constexpr(std::is_same_v<T, m::ReasoningDelta>)
+            return tagged(2, history_py_detail::checked(Py_BuildValue("(NO)", text(ctx, item.text), item.redacted ? Py_True : Py_False)));
+          else if constexpr(std::is_same_v<T, m::ToolDelta>) {
+            ir::Json call = {{"call_id", item.call.call_id}, {"name", item.call.name}, {"arguments", item.call.arguments}};
+            return tagged(3, text(ctx, call.dump()));
+          } else if constexpr(std::is_same_v<T, m::ItemCommitted>) {
+            auto* call = item.tool_call_id ? text(ctx, *item.tool_call_id) : Py_NewRef(Py_None);
+            return tagged(4, history_py_detail::checked(Py_BuildValue("(NiN)", text(ctx, item.item_id), static_cast<int>(item.kind), call)));
+          } else if constexpr(std::is_same_v<T, m::Completed>) {
+            if(!item.response) return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted)));
+            auto encoded = ir::encode_response(*item.response);
+            if(auto* error = std::get_if<ir::Error>(&encoded)) return tagged(7, failure(ctx, encode_failure(*error)));
+            return tagged(5, text(ctx, std::get<ir::Json>(encoded).dump()));
+          } else if constexpr(std::is_same_v<T, m::Cancelled>) return tagged(6, Py_NewRef(Py_None));
+          else return tagged(7, failure(ctx, item));
+        },
+        value);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CancelResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CancelResult const& value) { return model_host_py_detail::acknowledgement(ctx, value); }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CloseResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CloseResult const& value) { return model_host_py_detail::acknowledgement(ctx, value); }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CountResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CountResult const& value) {
+    using namespace model_host_py_detail;
+    if(auto* measured = std::get_if<m::Counted>(&value)) return tagged(0, number(measured->input_tokens));
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CompactResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CompactResult const& value) {
+    using namespace model_host_py_detail;
+    if(auto* proposal = std::get_if<m::CompactionProposal>(&value)) {
+      auto encoded = ir::encode_messages(proposal->messages);
+      if(auto* error = std::get_if<ir::Error>(&encoded)) return tagged(1, failure(ctx, encode_failure(*error)));
+      return tagged(0, text(ctx, std::get<ir::Json>(encoded).dump()));
+    }
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
+}

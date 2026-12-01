@@ -18,6 +18,7 @@ namespace pal::native_v1::http {
 // provider-specific interpretation belongs to this interface.
 struct Header {
   std::string name, value;
+  bool operator==(Header const&) const = default;
 };
 enum class Framing { bytes, auto_sse };
 enum class ProxyPolicy { environment, direct };

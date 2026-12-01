@@ -187,3 +187,16 @@ updates references, and keeps resident and role recovery journals unchanged.
 Interrupted migrations block startup and restore the backup on offline retry.
 A pure rename retains verified native replay aliases but starts a new local
 cache identity. Incompatible route changes require a source semantic handoff.
+
+
+### Native model generation pilot
+
+An HTTP+IR native wheel also contains prebuilt model shape images.
+`PAL_NATIVE_MODEL_SERVICE_PILOT=1` explicitly selects native generation
+for ordinary HTTP API-key endpoints whose compatibility request can be proved
+against the native converter. It moves shape decoding and physical stream
+lifetime into the FF-owned native host. Unsupported request features are
+typed refusals; no SDK fallback occurs. Provider-specific capabilities,
+continuation, explicit cache markers and auxiliary operations remain outside
+this pilot. The legacy request compiler is still the parity witness. See
+`experiments/native_core/model/README.md` for ownership and remaining gates.

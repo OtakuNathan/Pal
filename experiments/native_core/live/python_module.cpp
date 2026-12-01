@@ -7,6 +7,9 @@
 #include "execution_result_binding.hpp"
 #include "execution_output_binding.hpp"
 #include "persistence_binding.hpp"
+#ifdef PAL_NATIVE_MODEL_SERVICE
+#include "model_host_binding.hpp"
+#endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_binding.hpp"
 #endif
@@ -96,6 +99,9 @@ private:
 #include "execution_result_converters.hpp"
 #include "execution_output_converters.hpp"
 #include "persistence_converters.hpp"
+#ifdef PAL_NATIVE_MODEL_SERVICE
+#include "model_host_converters.hpp"
+#endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_converters.hpp"
 #endif
@@ -140,6 +146,12 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ExecutionOutputRules::register_all(*state->context, module);
     portal::exports::ResidentJournal::register_all(*state->context, module);
     portal::exports::AsyncResidentJournal::register_all(*state->context, module);
+#ifdef PAL_NATIVE_MODEL_SERVICE
+    portal::exports::ModelHost::register_all(*state->context, module);
+    constexpr int model_enabled = 1;
+#else
+    constexpr int model_enabled = 0;
+#endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
     constexpr int payload_enabled = 1;
@@ -152,9 +164,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int http_enabled = 0;
 #endif
     if(PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 || PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CHECKPOINT_DELTA_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 ||

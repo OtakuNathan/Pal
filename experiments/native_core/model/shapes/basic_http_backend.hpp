@@ -9,6 +9,8 @@
 #include <map>
 #include <set>
 #include <functional>
+#define SM_DEF "shape_stream_phase.inc"
+#include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model::shapes {
 struct Unsupported : std::invalid_argument {
@@ -96,6 +98,31 @@ inline void require_basic_fields(ir::Json const& v, std::initializer_list<std::s
     throw ir::SchemaError("unsupported provider response feature");
   }
 }
+// JSON object key order is not provider semantics. Array order and
+// string-valued wire fields (including raw tool arguments) remain exact.
+inline bool wire_equal(ir::Json const& left, ir::Json const& right) {
+  if(left.is_object() && right.is_object()) {
+    if(left.size() != right.size()) return false;
+    for(auto it = left.begin(); it != left.end(); ++it) {
+      auto found = right.find(it.key());
+      if(found == right.end() || !wire_equal(it.value(), found.value())) return false;
+    }
+    return true;
+  }
+  if(left.is_array() && right.is_array()) { return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(), wire_equal); }
+  return left == right;
+}
+struct ShapeStreamMachine final : jacquard::ShapeStreamPhase::Machine<ShapeStreamMachine> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, ShapeStreamMachine&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(ShapeStreamMachine::validate_rulebook());
+[[noreturn]] inline void shape_stream_invariant() noexcept {
+  std::fputs("native shape stream phase invariant violated\n", stderr);
+  std::terminate();
+}
 template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
   struct Pull final : http::Receiver {
     std::function<void(http::Observation&&)> callback;
@@ -103,6 +130,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     void resume(http::Observation&& value) noexcept override { callback(std::move(value)); }
   };
   struct Stream {
+    ShapeStreamMachine phase;
+    std::optional<http::Request> prepared;
     http::RequestId lower{0};
     std::string response_message_id;
     std::optional<unsigned> status;
@@ -110,7 +139,6 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::string body;
     std::optional<typename Converter::StreamDecoder> decoder;
     std::optional<Observation> terminal_candidate;
-    bool cancelled = false;
     std::vector<Observation> pending;
     std::size_t pending_index = 0;
     std::shared_ptr<Pull> pull;
@@ -118,8 +146,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
   struct context {
     using backend_t = BasicHttpBackend;
     EndpointConfig config;
-    HttpIo& io;
-    WireStorage* wire_storage;
+    std::shared_ptr<HttpIo> io;
+    std::shared_ptr<WireStorage> wire_storage;
     ProjectionCache<Converter> projection;
     std::map<std::uint64_t, Stream> streams;
     std::map<std::uint64_t, std::shared_ptr<http::Receiver>> counts;
@@ -140,7 +168,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       throw Unsupported("native endpoint option not implemented");
     }
     CountPolicy const count_policy;
-    context(EndpointConfig c, HttpIo& p, WireStorage* storage) : config(std::move(c)), io(p), wire_storage(storage), count_policy(bind_count_policy(config)) {}
+    context(EndpointConfig c, std::shared_ptr<HttpIo> p, std::shared_ptr<WireStorage> storage)
+        : config(std::move(c)), io(std::move(p)), wire_storage(std::move(storage)), count_policy(bind_count_policy(config)) {}
     static constexpr SemanticFeatures features = [] {
       if constexpr(requires { Converter::features; }) return Converter::features;
       else return SemanticFeatures{};
@@ -158,22 +187,35 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           request = projection.encode(config, *cmd.request, cmd.streaming, *wire_storage,
                                       [&](ir::MessageBatch const& segment) { validate_messages(config, segment, features); });
         } else request = Converter::encode(config, *cmd.request, cmd.streaming);
+        if(cmd.expected_wire) {
+          if(request.chunk_body || !request.body)
+            return complete<GenerateResult>(done,
+                                            failure(FailureKind::unsupported, Extent::not_submitted, "compatibility proof requires a contiguous request"));
+          auto actual = ir::parse_json(*request.body);
+          if(!std::holds_alternative<ir::Json>(actual) || !wire_equal(std::get<ir::Json>(actual), *cmd.expected_wire))
+            return complete<GenerateResult>(
+                done, failure(FailureKind::unsupported, Extent::not_submitted, "native wire projection differs from the compatibility proof"));
+        }
         request.timeout_ms = cmd.timeout_ms;
+        std::uint64_t wire_bytes = request.body ? request.body->size() : 0;
+        if(request.chunk_body) {
+          for(auto const& chunk : request.chunk_body->chunks) {
+            if(!chunk || chunk.bytes().size() > std::numeric_limits<std::uint64_t>::max() - wire_bytes)
+              return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
+            wire_bytes += chunk.bytes().size();
+          }
+        }
         // Prepare the entire stream slot before issuing external I/O.
         auto id = next_id;
         Stream s;
         s.response_message_id = std::move(cmd.response_message_id);
         if(cmd.streaming) s.decoder.emplace(s.response_message_id);
+        s.prepared.emplace(std::move(request));
         auto [where, inserted] = streams.emplace(id, std::move(s));
+        (void)where;
         if(!inserted) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
-        auto admitted = io.submit(std::move(request));
-        if(auto* f = std::get_if<http::Failure>(&admitted)) {
-          streams.erase(where);
-          return complete<GenerateResult>(done, lower_failure(*f));
-        }
-        where->second.lower = std::get<http::RequestId>(admitted);
         ++next_id;
-        return complete<GenerateResult>(done, StreamOpened{{id}});
+        return complete<GenerateResult>(done, StreamOpened{{id}, wire_bytes});
       } catch(WireStorageRejected const& e) {
         return complete<GenerateResult>(done, failure(FailureKind::unavailable, Extent::not_submitted, e.what()));
       } catch(Unsupported const& e) {
@@ -191,7 +233,24 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(it == streams.end()) return complete<Observation>(done, failure(FailureKind::closed));
       auto& s = it->second;
       if(s.pull) return complete<Observation>(done, failure(FailureKind::unavailable));
-      if(!s.cancelled && s.pending_index < s.pending.size()) {
+      if(s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
+        if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
+        streams.erase(it);
+        return complete<Observation>(done, Cancelled{});
+      }
+      if(s.phase.state() == ShapeStreamMachine::State::Prepared) {
+        if(!s.prepared) shape_stream_invariant();
+        auto admitted = io->submit(std::move(*s.prepared));
+        s.prepared.reset();
+        if(auto* failed = std::get_if<http::Failure>(&admitted)) {
+          if(!s.phase.template dispatch<ShapeStreamMachine::Event::Refuse>()) shape_stream_invariant();
+          streams.erase(it);
+          return complete<Observation>(done, lower_failure(*failed));
+        }
+        s.lower = std::get<http::RequestId>(admitted);
+        if(!s.phase.template dispatch<ShapeStreamMachine::Event::Submit>()) shape_stream_invariant();
+      }
+      if(s.phase.state() == ShapeStreamMachine::State::Submitted && s.pending_index < s.pending.size()) {
         auto value = std::move(s.pending[s.pending_index++]);
         if(s.pending_index == s.pending.size()) {
           s.pending.clear();
@@ -211,18 +270,22 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         // joined receipt. Stage it, cancel unread tail, then consume
         // the actual physical terminal on a later pull.
         auto stage = [&](Observation value) {
+          if(!s.phase.template dispatch<ShapeStreamMachine::Event::Stage>()) shape_stream_invariant();
           s.terminal_candidate.emplace(std::move(value));
-          if(!io.cancel(s.lower)) s.terminal_candidate.emplace(failure(FailureKind::transport, Extent::unknown));
+          if(!io->cancel(s.lower)) s.terminal_candidate.emplace(failure(FailureKind::transport, Extent::unknown));
         };
         try {
           if(auto* f = std::get_if<http::Failure>(&value)) result = lower_failure(*f);
-          else if(terminal && s.cancelled) result = Cancelled{};
-          else if(terminal && s.terminal_candidate) result = std::move(*s.terminal_candidate);
-          else if(std::holds_alternative<http::Cancelled>(value)) result = Cancelled{};
-          else if(s.cancelled || s.terminal_candidate) result = Activity{};
+          else if(terminal && s.phase.state() == ShapeStreamMachine::State::Cancelling) result = Cancelled{};
+          else if(terminal && s.phase.state() == ShapeStreamMachine::State::TerminalStaged) {
+            if(!s.terminal_candidate) shape_stream_invariant();
+            result = std::move(*s.terminal_candidate);
+          } else if(std::holds_alternative<http::Cancelled>(value)) result = Cancelled{};
+          else if(s.phase.state() == ShapeStreamMachine::State::Cancelling || s.phase.state() == ShapeStreamMachine::State::TerminalStaged) result = Activity{};
           else if(auto* h = std::get_if<http::Head>(&value)) {
             s.status = h->status;
             s.framing = h->framing;
+            result = Activity{h->status, std::move(h->headers)};
           } else if(auto* c = std::get_if<http::Chunk>(&value)) s.body.append(c->bytes);
           else if(std::holds_alternative<http::End>(value)) {
             if(!s.status) result = failure(FailureKind::protocol, Extent::unknown);
@@ -276,11 +339,14 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           if(terminal) result = std::move(failed);
           else stage(std::move(failed));
         }
-        if(terminal) streams.erase(it);
+        if(terminal) {
+          if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
+          streams.erase(it);
+        }
         (void)complete<Observation>(done, std::move(result));
       });
       s.pull = receiver;
-      if(io.next(s.lower, http::ReceiverPin(receiver)) != http::NextAdmission::queued) {
+      if(io->next(s.lower, http::ReceiverPin(receiver)) != http::NextAdmission::queued) {
         s.pull.reset();
         return complete<Observation>(done, failure(FailureKind::unavailable, Extent::unknown));
       }
@@ -292,11 +358,17 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(cmd.id.value && cmd.id.value < next_id) return complete<CancelResult>(done, CancelSignalled{});
         return complete<CancelResult>(done, failure(FailureKind::closed));
       }
-      if(!io.cancel(it->second.lower)) return complete<CancelResult>(done, failure(FailureKind::transport, Extent::unknown));
-      it->second.cancelled = true;
-      it->second.terminal_candidate.reset();
-      it->second.pending.clear();
-      it->second.pending_index = 0;
+      auto& s = it->second;
+      if(s.phase.state() == ShapeStreamMachine::State::Prepared || s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
+        s.prepared.reset();
+        if(!s.phase.template dispatch<ShapeStreamMachine::Event::Cancel>()) shape_stream_invariant();
+        return complete<CancelResult>(done, CancelSignalled{});
+      }
+      if(!io->cancel(s.lower)) return complete<CancelResult>(done, failure(FailureKind::transport, Extent::unknown));
+      if(!s.phase.template dispatch<ShapeStreamMachine::Event::Cancel>()) shape_stream_invariant();
+      s.terminal_candidate.reset();
+      s.pending.clear();
+      s.pending_index = 0;
       return complete<CancelResult>(done, CancelSignalled{});
     }
     template <class Done> portal::async_submission execute(Close cmd, Done done) {
@@ -306,6 +378,12 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         return complete<CloseResult>(done, failure(FailureKind::closed));
       }
       auto& s = it->second;
+      if(s.phase.state() == ShapeStreamMachine::State::Prepared || s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
+        s.prepared.reset();
+        if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
+        streams.erase(it);
+        return complete<CloseResult>(done, Joined{});
+      }
       // The outstanding pull must join before a second borrow is issued.
       if(s.pull) return complete<CloseResult>(done, failure(FailureKind::unavailable, Extent::unknown));
       auto receiver = std::make_shared<Pull>([this, id = cmd.id.value, done](http::Observation&& value) mutable noexcept {
@@ -313,13 +391,18 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(it == streams.end()) std::terminate();
         it->second.pull.reset();
         if(std::holds_alternative<http::End>(value) || std::holds_alternative<http::Cancelled>(value) || std::holds_alternative<http::Failure>(value)) {
+          if(!it->second.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
           streams.erase(it);
           (void)complete<CloseResult>(done, Joined{});
         } else (void)complete<CloseResult>(done, failure(FailureKind::transport, Extent::unknown));
       });
-      if(!io.cancel(s.lower)) return complete<CloseResult>(done, failure(FailureKind::transport, Extent::unknown));
+      if(!io->cancel(s.lower)) return complete<CloseResult>(done, failure(FailureKind::transport, Extent::unknown));
+      if(!s.phase.template dispatch<ShapeStreamMachine::Event::Cancel>()) shape_stream_invariant();
+      s.terminal_candidate.reset();
+      s.pending.clear();
+      s.pending_index = 0;
       s.pull = receiver;
-      if(io.next(s.lower, http::ReceiverPin(receiver)) != http::NextAdmission::queued) {
+      if(io->next(s.lower, http::ReceiverPin(receiver)) != http::NextAdmission::queued) {
         s.pull.reset();
         return complete<CloseResult>(done, failure(FailureKind::unavailable, Extent::unknown));
       }
@@ -350,7 +433,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           auto exchange = std::make_shared<Exchange>(io, std::move(settlement));
           auto [where, inserted] = counts.emplace(id, exchange);
           if(!inserted) return complete<CountResult>(done, failure(FailureKind::unavailable));
-          auto admitted = io.submit(std::move(request));
+          auto admitted = io->submit(std::move(request));
           if(auto* f = std::get_if<http::Failure>(&admitted)) {
             counts.erase(where);
             return complete<CountResult>(done, lower_failure(*f));
@@ -386,7 +469,7 @@ template <class Converter> Service* create_service(EndpointConfig const& config,
   using Backend = BasicHttpBackend<Converter>;
   try {
     if(!io.http || config.shape.value != Converter::shape || config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty()) return nullptr;
-    auto ctx = std::make_shared<typename Backend::context>(config, *io.http, io.wire_storage);
+    auto ctx = std::make_shared<typename Backend::context>(config, std::move(io.http), std::move(io.wire_storage));
     using Delegate = portal::pal_model_service<typename Backend::context>;
     return new ServiceAdapter<Backend>(std::move(ctx), typename Delegate::object_t{});
   } catch(...) { return nullptr; }

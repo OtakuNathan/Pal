@@ -1,0 +1,61 @@
+#pragma once
+#include "../model/host_lane.hpp"
+#include <Python.h>
+namespace portal::pal_live {
+class ModelHost {
+  using Lane = ::pal::native_v1::model::ModelHostLane;
+  struct Unlock {
+    PyThreadState* state = PyEval_SaveThread();
+    ~Unlock() { PyEval_RestoreThread(state); }
+  };
+  std::unique_ptr<Lane> lane_;
+
+public:
+  explicit ModelHost(unsigned capacity) : lane_(std::make_unique<Lane>(capacity)) {}
+  ~ModelHost() {
+    Unlock unlock;
+    lane_.reset();
+  }
+  auto status() const noexcept { return lane_->status(); }
+  auto mount(::pal::native_v1::model::MountInput value) noexcept {
+    Unlock unlock;
+    return lane_->mount(std::move(value));
+  }
+  auto retire(std::string endpoint) noexcept {
+    Unlock unlock;
+    return lane_->retire(std::move(endpoint));
+  }
+  auto retain(::pal::native_v1::model::EndpointIds value) noexcept {
+    Unlock unlock;
+    return lane_->retain(std::move(value));
+  }
+  auto shutdown() noexcept {
+    Unlock unlock;
+    return lane_->shutdown();
+  }
+  auto generate(::pal::native_v1::model::HostGenerate value) noexcept {
+    Unlock unlock;
+    return lane_->generate(std::move(value));
+  }
+  auto next(::pal::native_v1::model::HostNumber value) noexcept {
+    Unlock unlock;
+    return lane_->next(value);
+  }
+  auto cancel(::pal::native_v1::model::HostNumber value) noexcept {
+    Unlock unlock;
+    return lane_->cancel(value);
+  }
+  auto close_stream(::pal::native_v1::model::HostNumber value) noexcept {
+    Unlock unlock;
+    return lane_->close(value);
+  }
+  auto count(::pal::native_v1::model::HostRequest value) noexcept {
+    Unlock unlock;
+    return lane_->count(std::move(value));
+  }
+  auto compact(::pal::native_v1::model::HostCompact value) noexcept {
+    Unlock unlock;
+    return lane_->compact(std::move(value));
+  }
+};
+}

@@ -15,7 +15,7 @@ Portal erasure, not a second erased invocation with another operation state. The
 remain typed C++ values. There is no Portal RPC wire-frame encode/decode in
 this same-process calls path. The external JSON converter is instantiated
 only in its shape image; native IO is borrowed through the generic owner
-ports. The current modules use `HttpIo`, not an independent executor or a
+ports with actual shared lifetime across generation, pool and stream (ABI 8). The current modules use `HttpIo`, not an independent executor or a
 provider SDK. WebSocket is another generic owner interface in the contract.
 
 `Registry` loads an explicitly supplied, trusted prebuilt image with its
@@ -88,9 +88,10 @@ item), not accepted L1 authority. Explicit cancellation withdraws undelivered
 observations and the staged terminal. The existing lower physical join
 receipt is still necessary before completion; no new scheduler or second
 Portal operation state exists. ABI 4 added the call identity on the item
-receipt and the redacted-reasoning delta flag. ABI 7 now transfers an
+receipt and the redacted-reasoning delta flag. ABI 7 transfers an
 owning HTTP `ReceiverPin` rather than retaining an escaping receiver
-reference; rebuild older images before publication.
+reference; ABI 8 also makes generation IO ports owning values. Rebuild
+older images before publication.
 
 Native replay keeps its original wire values, including raw OpenAI argument
 strings, Anthropic signatures/redacted blocks, encrypted Responses reasoning
@@ -129,9 +130,36 @@ Compact, multimodal/artifact parts, subscription-specific and server-side
 continuation policies, model-specific hooks, transformed reasoning windows,
 request-scoped instruction/cache policies, and their complete recovery
 semantics remain explicit migration gates. None silently falls back or
-becomes a weaker request. Native service mounting and production L1 history
-authority remain separate; existing Python codecs continue to own those
-production behaviors.
+becomes a weaker request. The new production host is selectable via `PAL_NATIVE_MODEL_SERVICE_PILOT=1`.
+It admits basic HTTP/API-key generation through the dynamic shape images,
+with explicit rejection of unsupported access, cache markers, metadata and
+model hooks; it does not retry through another backend. The compatibility
+compiler provides an exact semantic JSON wire proof before the native
+converter stages a request. Native service mounting and production L/R
+history authority remain separate; existing Python request projection and
+auxiliary policies continue to own those production behaviors.
+
+### Live owner and stream paths
+
+A dedicated FF/libuv owner lane contains the registry, stable Lease cells for
+mount stamps, weak pool index and exact stream handles. The runtime
+compatibility admission fence checks endpoint identity before passing a value
+into the lane. Mount plus generation selection is one command; subsequent
+endpoint replacements cannot change a prepared stream's credentials,
+converter or pool. The generation and pool are pinned by owning values.
+No native Lease is held during an external IO callback, dlopen/dlclose, or
+Portal completion. The host submits only on first pull, after the caller can
+bind the cancellation capability. A prepared cancellation consumes the
+request without writing bytes; a semantic terminal waits until the lower
+physical receipt. Retired generations are collected on later FF commands,
+outside image callback stacks. The Jacquard host and shape stream phases and
+guarded TLC models exercise these paths, including mutants for premature
+release, stale credentials and unauthorized submission.
+
+The current bridge still crosses Python's synchronous iterator worker for
+each observation; a direct FF pollable receipt path and native request
+compiler remain required for the low-overhead cutover. The package includes
+all four trusted prebuilt shape modules beside the resident extension.
 
 ## Native L/R wire projection
 

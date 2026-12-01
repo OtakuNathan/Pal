@@ -29,6 +29,7 @@ from pal.llm.decode_diagnostics import DecodeFailureCapture
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
+from pal.llm.native_model_service import NativeModelHost
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -37,7 +38,7 @@ from pal.llm.response_hook_contracts import ProviderResponseHookContext
 from pal.llm.response_blocks import decode_response_blocks, materialize_replay
 from pal.llm.request_hooks import apply_provider_request_hooks
 from pal.llm.shapes.base import EncodedRequest, ShapeDecodeError
-from pal.llm.transport_contracts import LLMTransportAttemptReporter
+from pal.llm.transport_contracts import LLMEndpointSpecStaleError, LLMTransportAttemptReporter
 from pal.llm.transport import (
     DirectEndpointTransport,
     RequestSubmission,
@@ -92,9 +93,11 @@ class ShapeEndpointInvoker:
     keepalive: CacheKeepalive = field(default_factory=CacheKeepalive)
     attempt_sink: Callable[[LLMAttemptResult], Any] | None = None
     model_hooks: ModelHookRegistry = field(default_factory=lambda: ModelHookRegistry({}))
+    native_model_host: NativeModelHost | None = None
     _codecs: dict[str, tuple[str, EndpointCodec]] = field(default_factory=dict, init=False, repr=False)
     lineage: ResponseLineage = field(default_factory=ResponseLineage, init=False, repr=False)
     _binding_lock: RLock = field(default_factory=RLock, init=False, repr=False)
+    _native_closing: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if isinstance(self.transport, DirectEndpointTransport):
@@ -112,8 +115,9 @@ class ShapeEndpointInvoker:
             raise TypeError("ShapeEndpointInvoker requires an LLM JSON transport")
 
     def refresh_credentials(self) -> bool:
-        refresh = getattr(self.transport, "refresh_credentials", None)
-        return bool(refresh() if callable(refresh) else False)
+        with self._binding_lock:
+            refresh = getattr(self.transport, "refresh_credentials", None)
+            return bool(refresh() if callable(refresh) else False)
 
     def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
         if isinstance(self.transport, DirectEndpointTransport):
@@ -126,6 +130,10 @@ class ShapeEndpointInvoker:
 
     def close(self) -> None:
         self.keepalive.clear()
+        if self.native_model_host is not None:
+            with self._binding_lock:
+                self._native_closing = True
+            self.native_model_host.close()
         close = getattr(self.transport, "close", None)
         if callable(close):
             close()
@@ -133,6 +141,7 @@ class ShapeEndpointInvoker:
             self._codecs.clear()
 
     def prepare_endpoints(self, endpoints: Iterable[LLMEndpointModel]) -> None:
+        endpoints = tuple(endpoints)
         self.keepalive.clear()
         with self._binding_lock:
             if isinstance(self.transport, DirectEndpointTransport):
@@ -143,6 +152,19 @@ class ShapeEndpointInvoker:
                         compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), self.response_hooks, self.model_hooks))
                     for endpoint in endpoints
                 }
+
+            if self.native_model_host is not None:
+                self.native_model_host.retain_endpoints(tuple(str(endpoint.endpoint_id) for endpoint in endpoints))
+
+    @contextlib.contextmanager
+    def _native_admission(self, binding: LLMEndpoint):
+        # Short compatibility publication fence only: native mount and
+        # Generate pin the exact generation; no provider I/O until first pull.
+        with self._binding_lock:
+            if (self._native_closing or not isinstance(self.transport, DirectEndpointTransport)
+                    or not self.transport.is_current_binding(binding)):
+                raise LLMEndpointSpecStaleError("native endpoint composition retired before admission")
+            yield
 
     def _binding(self, endpoint: LLMEndpointModel) -> EndpointCodec:
         with self._binding_lock:
@@ -525,26 +547,47 @@ class ShapeEndpointInvoker:
         # drop it; semantics flow through untouched (pass-through iterator).
         from pal.llm.native_capture import decode_with_capture
 
-        capture = decode_with_capture(
-            codec.split(observed_frames(), context),
-            endpoint_id=str(endpoint.endpoint_id),
-            model_id=str(endpoint.model_id),
-        )
+        capture = None
+
+        def native_head(http_status: int, wire_size: int) -> None:
+            nonlocal first_frame_seconds
+            first_frame_seconds = time.monotonic() - started_at
+            record_send(False, wire_size)
+            observe_submission()
 
         try:
             hook_context = ProviderResponseHookContext(
                 str(endpoint.endpoint_id), str(endpoint.provider), str(endpoint.model_id), shape, request,
             )
-            decoded = decode_response_blocks(binding.response_hooks.normalize_blocks(hook_context, capture))
+            if self.native_model_host is not None:
+                from pal.llm.native_model_invocation import iterate_native_model
+                decoded = iterate_native_model(
+                    self.native_model_host, binding, request, encoded, stream=stream,
+                    timeout_seconds=timeout_seconds, response_id=request_id, chain=chain,
+                    control=stream_control, on_head=native_head, admission=self._native_admission,
+                )
+            else:
+                capture = decode_with_capture(
+                    codec.split(observed_frames(), context),
+                    endpoint_id=str(endpoint.endpoint_id), model_id=str(endpoint.model_id),
+                )
+                decoded = decode_response_blocks(binding.response_hooks.normalize_blocks(hook_context, capture))
             for update in decoded:
                 response = replace(update.response, attempt_ids=(request_id,))
+                if self.native_model_host is not None:
+                    evidence.usage = response.usage
+                    evidence.provider_generation_id = response.provider_generation_id
+                    evidence.returned_model = response.returned_model
+                    evidence.actual_provider = response.actual_provider
+                    evidence.service_tier = response.service_tier
+                    evidence.reasoning_context = response.reasoning_context
                 if (response.message.state == MessageState.COMPLETE
                         and response.finish_reason not in {LLMFinishReason.ERROR, LLMFinishReason.CONTENT_FILTER}):
                     from pal.llm.replay_acceptance import bind_accepted_replay
 
                     response = replace(response, message=bind_accepted_replay(
                         response.message,
-                        materialize_replay(response.message.replay or capture.replay, response.tool_calls),
+                        materialize_replay(response.message.replay or (capture.replay if capture is not None else None), response.tool_calls),
                         provider_id=str(endpoint.provider),
                     ))
                 last = replace(update, response=response)
@@ -605,7 +648,9 @@ class ShapeEndpointInvoker:
                 returned_model=evidence.returned_model, actual_provider=evidence.actual_provider,
                 service_tier=evidence.service_tier, elapsed_seconds=time.monotonic() - started_at,
                 error_type=error_type,
-                native_payload_json=_captured_native_payload(capture),
+                native_payload_json=(
+                    _captured_native_payload(capture) if capture is not None else ""
+                ),
             )
             diag = dict(
                 diagnostics, request_id=request_id, endpoint_id=attempt.endpoint_id,

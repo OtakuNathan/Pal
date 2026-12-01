@@ -132,7 +132,7 @@ RegistryValue<Pin> load(std::filesystem::path const& path, EndpointConfig const&
   if(!descriptor || descriptor->version != module_abi || descriptor->size != sizeof(ModuleV1) || !descriptor->shape_id ||
      config.shape.value != descriptor->shape_id || !descriptor->create || !descriptor->destroy)
     return {{RegistryCode::abi_mismatch}};
-  generation->service = descriptor->create(config, ports);
+  generation->service = descriptor->create(config, std::move(ports));
   if(!generation->service) return {{RegistryCode::bind_refused}};
   if(!generation->service->quiescent()) return {{RegistryCode::bound_with_work}};
   return {{}, std::move(generation)};

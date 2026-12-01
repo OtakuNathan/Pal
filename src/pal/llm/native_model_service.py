@@ -1,0 +1,297 @@
+"""Typed Portal facade for the FF-owned dynamic native model service.
+
+Shape images are trusted local package artifacts. The Python facade retains
+only the binding and exact stream identities, not provider decoder or
+generation ownership. Canonical IR JSON is the compatibility boundary until
+the direct native history/request compiler is mounted.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import IntEnum
+import json
+from pathlib import Path
+import re
+from typing import Any, Mapping, Protocol, cast
+
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMResponseIR
+from pal.llm.serde import message_from_payload, request_to_payload, response_from_payload
+from pal.llm.transport_contracts import LLMTransportError
+from pal.shared.tool_protocol import ToolCallIR
+
+
+class RegistryCode(IntEnum):
+    OK = 0
+    WRONG_OWNER = 1
+    CLOSED = 2
+    INVALID_IDENTITY = 3
+    INVALID_PATH = 4
+    OPEN_FAILED = 5
+    ENTRY_MISSING = 6
+    ABI_MISMATCH = 7
+    BIND_REFUSED = 8
+    BOUND_WITH_WORK = 9
+    MISSING = 10
+    CAPACITY = 11
+    INVARIANT = 12
+
+
+class FailureKind(IntEnum):
+    INVALID_REQUEST = 0
+    UNSUPPORTED = 1
+    UNAVAILABLE = 2
+    CLOSED = 3
+    TRANSPORT = 4
+    PROVIDER = 5
+    PROTOCOL = 6
+
+
+class SubmissionExtent(IntEnum):
+    NOT_SUBMITTED = 0
+    UNKNOWN = 1
+    SUBMITTED = 2
+
+
+@dataclass(frozen=True, slots=True)
+class NativeFailure:
+    kind: FailureKind
+    extent: SubmissionExtent
+    diagnostic: str = field(repr=False)
+    http_status: int | None = None
+    provider_detail: Any = field(default=None, repr=False)
+    ir_error: int | None = None
+
+
+class NativeModelError(LLMTransportError):
+    def __init__(self, failure: NativeFailure):
+        self.failure = failure
+        super().__init__(f"native model {failure.kind.name.lower()}; extent={failure.extent.name.lower()}")
+
+
+class NativeModelMountError(LLMTransportError):
+    def __init__(self, code: RegistryCode, system: int = 0, pool_code: int = 0, pool_system: int = 0):
+        self.code, self.system = code, system
+        self.pool_code, self.pool_system = pool_code, pool_system
+        super().__init__(f"native model registry {code.name.lower()}; system={system}; pool={pool_code}/{pool_system}")
+
+
+@dataclass(frozen=True, slots=True)
+class NativeEndpointConfig:
+    endpoint_id: str
+    model_id: str
+    base_url: str
+    shape: str
+    connection_scope: str
+    headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    options: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    ca_bundle: str = ""
+    direct: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class NativeStreamReceipt:
+    stream_id: int
+    wire_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class NativeActivity:
+    http_status: int | None = None
+    headers: tuple[tuple[bytes, bytes], ...] = field(default=(), repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeText:
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class NativeReasoning:
+    text: str
+    redacted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NativeTool:
+    call: ToolCallIR
+
+
+@dataclass(frozen=True, slots=True)
+class NativeItem:
+    item_id: str
+    kind: int
+    tool_call_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeComplete:
+    response: LLMResponseIR
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCancelled:
+    pass
+
+
+NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure
+
+RequestValue = tuple[str, str, int]
+Tagged = tuple[int, Any]
+MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
+
+
+class NativeModelBinding(Protocol):
+    def status(self) -> tuple[int, int]: ...
+    def mount(self, value: MountValue) -> tuple[int, int, int, int]: ...
+    def retire(self, endpoint: str) -> tuple[int, int]: ...
+    def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
+    def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None]) -> Tagged: ...
+    def next(self, number: int) -> Tagged: ...
+    def cancel(self, number: int) -> Tagged: ...
+    def close_stream(self, number: int) -> Tagged: ...
+    def count(self, value: RequestValue) -> Tagged: ...
+    def compact(self, value: tuple[RequestValue, int]) -> Tagged: ...
+    def shutdown(self) -> tuple[int, int, bool]: ...
+
+
+class NativeModelModule(Protocol):
+    MODEL_SERVICE_ENABLED: int
+    __file__: str
+    def ModelHost(self, capacity: int) -> NativeModelBinding: ...
+
+
+def _failure(value: tuple[int, int, str, int | None, str, int | None]) -> NativeFailure:
+    kind, extent, diagnostic, status, detail, ir_error = value
+    return NativeFailure(FailureKind(kind), SubmissionExtent(extent), diagnostic, status, json.loads(detail), ir_error)
+
+
+def _tagged(value: Tagged) -> Any:
+    kind, payload = value
+    if kind == 0:
+        return payload
+    if kind == 1:
+        raise NativeModelError(_failure(payload))
+    raise LLMTransportError("invalid native model receipt tag")
+
+
+class NativeModelHost:
+    def __init__(self, module: object, *, capacity: int = 16, image_root: Path | None = None):
+        binding_module = cast(NativeModelModule, module)
+        try:
+            enabled = binding_module.MODEL_SERVICE_ENABLED
+        except AttributeError as exc:
+            raise RuntimeError("native model service requires a model-enabled extension") from exc
+        if enabled != 1:
+            raise RuntimeError("native model service requires a model-enabled extension")
+        self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
+        self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
+        code, system = self._binding.status()
+        if code != 0:
+            raise NativeModelMountError(RegistryCode.BIND_REFUSED, system=system, pool_code=code)
+
+    def _require(self) -> NativeModelBinding:
+        binding = self._binding
+        if binding is None:
+            raise NativeModelMountError(RegistryCode.CLOSED)
+        return binding
+
+    def _image(self, shape: str) -> Path:
+        # Open native shape identity, not a provider switch. Constrain the
+        # trusted package lookup to a single local filename.
+        if not re.fullmatch(r"[a-z0-9_]{1,64}", shape):
+            raise NativeModelMountError(RegistryCode.INVALID_IDENTITY)
+        image = (self._image_root / f"pal_model_{shape}.so").resolve()
+        if image.parent != self._image_root or not image.is_file():
+            raise NativeModelMountError(RegistryCode.INVALID_PATH)
+        return image
+
+    def _mount_value(self, config: NativeEndpointConfig) -> MountValue:
+        return (
+            str(self._image(config.shape)), config.endpoint_id, config.model_id, config.base_url,
+            config.shape, config.connection_scope, json.dumps(dict(config.options), allow_nan=False, separators=(",", ":")),
+            config.ca_bundle, config.headers, config.direct,
+        )
+    @staticmethod
+    def _mount_receipt(receipt: tuple[int, int, int, int]) -> None:
+        code, system, pool_code, pool_system = receipt
+        if code != RegistryCode.OK or pool_code:
+            raise NativeModelMountError(RegistryCode(code), system, pool_code, pool_system)
+
+    def mount(self, config: NativeEndpointConfig) -> None:
+        self._mount_receipt(self._require().mount(self._mount_value(config)))
+
+    def retire(self, endpoint: str) -> None:
+        code, system = self._require().retire(endpoint)
+        if code != RegistryCode.OK:
+            raise NativeModelMountError(RegistryCode(code), system)
+
+    def retain_endpoints(self, endpoints: tuple[str, ...]) -> None:
+        code, system = self._require().retain(endpoints)
+        if code != RegistryCode.OK:
+            raise NativeModelMountError(RegistryCode(code), system)
+
+    @staticmethod
+    def _request(endpoint: str, request: LLMRequestIR, timeout_ms: int) -> RequestValue:
+        if not 0 < timeout_ms <= 0xFFFFFFFF:
+            raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
+        return endpoint, json.dumps(request_to_payload(request), ensure_ascii=False, allow_nan=False, separators=(",", ":")), timeout_ms
+
+    def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int, expected_wire: Mapping[str, Any] | None = None, config: NativeEndpointConfig | None = None) -> NativeStreamReceipt:
+        proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        mount = None if config is None else self._mount_value(config)
+        tagged = self._require().generate((self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount))
+        if tagged[0] == 2:
+            self._mount_receipt(tagged[1])
+            raise LLMTransportError("invalid native model mount refusal")
+        result = _tagged(tagged)
+        number, wire_bytes = result
+        if type(number) is not int or number <= 0 or type(wire_bytes) is not int or wire_bytes < 0:
+            raise LLMTransportError("invalid native model stream receipt")
+        return NativeStreamReceipt(number, wire_bytes)
+
+    def next(self, stream: int) -> NativeObservation:
+        kind, payload = self._require().next(stream)
+        if kind == 0:
+            return NativeActivity() if payload is None else NativeActivity(payload[0], payload[1])
+        if kind == 1:
+            return NativeText(payload)
+        if kind == 2:
+            return NativeReasoning(*payload)
+        if kind == 3:
+            call = json.loads(payload)
+            return NativeTool(ToolCallIR(call["call_id"], call["name"], call["arguments"]))
+        if kind == 4:
+            return NativeItem(*payload)
+        if kind == 5:
+            return NativeComplete(response_from_payload(json.loads(payload)))
+        if kind == 6:
+            return NativeCancelled()
+        if kind == 7:
+            return _failure(payload)
+        raise LLMTransportError("invalid native model observation tag")
+
+    def cancel(self, stream: int) -> None:
+        _tagged(self._require().cancel(stream))
+
+    def close_stream(self, stream: int) -> None:
+        _tagged(self._require().close_stream(stream))
+
+    def count(self, endpoint: str, request: LLMRequestIR, *, timeout_ms: int) -> int:
+        return int(_tagged(self._require().count(self._request(endpoint, request, timeout_ms))))
+
+    def compact(self, endpoint: str, request: LLMRequestIR, *, target: int, timeout_ms: int) -> tuple[LLMMessageIR, ...]:
+        payload = _tagged(self._require().compact((self._request(endpoint, request, timeout_ms), target)))
+        return tuple(message_from_payload(message) for message in json.loads(payload))
+
+    def shutdown(self) -> bool:
+        code, system, joined = self._require().shutdown()
+        if code != RegistryCode.OK:
+            raise NativeModelMountError(RegistryCode(code), system)
+        return joined
+
+    def close(self) -> None:
+        if self._binding is None:
+            return
+        if not self.shutdown():
+            raise NativeModelMountError(RegistryCode.BOUND_WITH_WORK)
+        self._binding = None

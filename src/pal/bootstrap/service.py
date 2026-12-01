@@ -177,6 +177,7 @@ def compose_runtime(
     else:
         execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules, catalog_factory=catalog_factory)
     context = MainContext(execution_runtime=execution_runtime)
+    native_model_requested = native_core and os.environ.get("PAL_NATIVE_MODEL_SERVICE_PILOT") == "1"
     native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
     native_ws_requested = native_core and os.environ.get("PAL_NATIVE_WS_PILOT") == "1"
     native_payload_requested = native_core and os.environ.get("PAL_NATIVE_HISTORY_PAYLOAD_PILOT") == "1"
@@ -217,6 +218,11 @@ def compose_runtime(
         from pal.foundation.native_websocket import NativeWebSocketTransport, WebSocketSessionPort
         assert isinstance(core, NativeCoreHost)
         native_ws = NativeWebSocketTransport(cast(WebSocketSessionPort, core.bridge.transport))
+    native_model_host = None
+    if native_model_requested:
+        from pal.core.native_backend import load_native_extension
+        from pal.llm.native_model_service import NativeModelHost
+        native_model_host = NativeModelHost(load_native_extension())
     llm_runtime = LLMRuntime(
         endpoint_resolver=EndpointResolver(repository=llm_repository),
         settings_repository=runtime_settings_repository,
@@ -225,6 +231,7 @@ def compose_runtime(
             runtime_root=registration.runtime.runtime_root,
             native_http=native_http,
             native_ws=native_ws,
+            native_model_host=native_model_host,
         ),
         config=config,
     )

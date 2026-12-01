@@ -79,6 +79,11 @@ class DirectEndpointTransport:
             previous.retire(close_transport=previous.transport is not bound.transport)
         return bound
 
+    def is_current_binding(self, binding: LLMEndpoint) -> bool:
+        """Compare identity, without publishing an obsolete binding."""
+        with self._lock:
+            return self._endpoints.get(binding.spec.endpoint_id) is binding
+
     def _http_count_frames(self, request: AuthenticatedTransportRequest, *, compiled: EndpointCodec) -> Iterator[_JSONFrame]:
         # counting_shape authorized this exact official public TLS counter.
         address = "https://api.openai.com/v1"

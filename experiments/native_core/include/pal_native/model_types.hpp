@@ -15,6 +15,9 @@ struct Generate {
   std::string response_message_id;
   bool streaming = false;
   std::uint32_t timeout_ms = 30000;
+  // Compatibility proof while the Python request compiler still exists.
+  // Native-owned projections omit this value.
+  std::optional<ir::Json> expected_wire{};
 };
 struct Next {
   StreamId id;
@@ -46,9 +49,14 @@ struct Failure {
 };
 struct StreamOpened {
   StreamId id;
+  std::uint64_t wire_bytes = 0;
 };
 using GenerateResult = std::variant<StreamOpened, Failure>;
-struct Activity {};
+struct Activity {
+  // Generic lower HTTP admission evidence, not provider semantic output.
+  std::optional<unsigned> http_status{};
+  std::vector<http::Header> headers{};
+};
 struct TextDelta {
   std::string text;
 };
@@ -93,7 +101,7 @@ struct EndpointConfig {
   std::vector<http::Header> headers;
   ir::Json model_options = ir::Json::object();
 };
-// Resident-owned transport services. Modules borrow generic ports, never
+// Resident-owned transport services. Generations retain owning port pins, never
 // link their own network executor or acquire a second scheduling authority.
 struct HttpIo {
   virtual http::Admission submit(http::Request) noexcept = 0;
@@ -117,8 +125,8 @@ struct WireStorage {
   virtual ~WireStorage() = default;
 };
 struct IoPorts {
-  HttpIo* http = nullptr;
-  WebSocketIo* websocket = nullptr;
-  WireStorage* wire_storage = nullptr;
+  std::shared_ptr<HttpIo> http{};
+  std::shared_ptr<WebSocketIo> websocket{};
+  std::shared_ptr<WireStorage> wire_storage{};
 };
 }

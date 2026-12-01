@@ -455,3 +455,42 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
+
+#ifdef PAL_NATIVE_MODEL_SERVICE
+BEGIN_CLASS(pal_live, ModelHost)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostInit)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(mount)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::MountReply, ::pal::native_v1::model::MountInput)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retire)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::RegistryStatus, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retain)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::RegistryStatus, ::pal::native_v1::model::EndpointIds)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(shutdown)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::RegistryJoin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(generate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostGenerateResult, ::pal::native_v1::model::HostGenerate)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(next)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::Observation, ::pal::native_v1::model::HostNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(cancel)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CancelResult, ::pal::native_v1::model::HostNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close_stream)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CloseResult, ::pal::native_v1::model::HostNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(count)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CountResult, ::pal::native_v1::model::HostRequest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(compact)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CompactResult, ::pal::native_v1::model::HostCompact)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+#endif

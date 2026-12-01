@@ -266,6 +266,24 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         thread.join(2)
 
 
+def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch):
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    from pal.llm.shapes.openai_completion import OpenAICompletionCodec
+    from pal.llm.endpoint_components import LLMEndpoint
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native generation entered legacy Python frame/decoder path")
+
+    monkeypatch.setenv("PAL_NATIVE_MODEL_SERVICE_PILOT", "1")
+    monkeypatch.setattr(LLMEndpoint, "frames", forbidden)
+    monkeypatch.setattr(OpenAICompletionCodec, "split", forbidden)
+    test_native_http_through_runtime(
+        native_module, tmp_path, monkeypatch, "payload", True, True, True, True,
+        True, True, True, True, True, True,
+    )
+
+
 def test_oauth_http_assembly_is_above_generic_port():
     from pal.foundation.http_contracts import HttpChunk, HttpHead, ReceivedFraming
     from pal.llm.chatgpt import ChatGPTAuthService

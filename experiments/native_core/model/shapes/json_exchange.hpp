@@ -16,7 +16,7 @@ class JsonExchange final : public http::Receiver, public std::enable_shared_from
   static_assert(std::is_nothrow_move_constructible_v<Completion>);
   static_assert(std::is_nothrow_invocable_v<Completion&, Result, JoinState>);
   static_assert(std::is_nothrow_move_constructible_v<Result>);
-  HttpIo& io_;
+  std::shared_ptr<HttpIo> io_;
   http::RequestId id_{0};
   std::optional<unsigned> status_;
   std::string body_;
@@ -34,12 +34,12 @@ class JsonExchange final : public http::Receiver, public std::enable_shared_from
       settle(failure(FailureKind::unavailable, Extent::unknown), JoinState::unresolved);
       return;
     }
-    if(io_.next(id_, http::ReceiverPin(self)) == http::NextAdmission::queued) return;
+    if(io_->next(id_, http::ReceiverPin(self)) == http::NextAdmission::queued) return;
     // A live owner lease normally guarantees one next admission. If
     // the borrowed port violates it, try to obtain the joined receipt,
     // but never pretend an unresolved lower request has joined.
-    (void)io_.cancel(id_);
-    if(io_.next(id_, http::ReceiverPin(self)) == http::NextAdmission::queued) {
+    (void)io_->cancel(id_);
+    if(io_->next(id_, http::ReceiverPin(self)) == http::NextAdmission::queued) {
       rejected_.emplace(failure(FailureKind::unavailable, Extent::unknown));
       return;
     }
@@ -47,7 +47,7 @@ class JsonExchange final : public http::Receiver, public std::enable_shared_from
   }
   void reject(Failure reason) noexcept {
     rejected_.emplace(std::move(reason));
-    (void)io_.cancel(id_);
+    (void)io_->cancel(id_);
   }
   Result terminal(http::Observation&& value) {
     if(auto* f = std::get_if<http::Failure>(&value)) return lower_failure(*f);
@@ -66,7 +66,7 @@ class JsonExchange final : public http::Receiver, public std::enable_shared_from
   }
 
 public:
-  JsonExchange(HttpIo& io, Completion completion) : io_(io), complete_(std::move(completion)) {}
+  JsonExchange(std::shared_ptr<HttpIo> io, Completion completion) : io_(std::move(io)), complete_(std::move(completion)) {}
   void start(http::RequestId id) noexcept {
     id_ = id;
     pull();

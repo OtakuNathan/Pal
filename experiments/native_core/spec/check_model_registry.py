@@ -33,12 +33,14 @@ def main() -> int:
                   ("generation_phase.inc", "ModelGenerationPhase", "Reclaimable"))
     modules = [SPEC / (name + ".tla") for _, name, _ in topologies]
 
-    def check(module, name, *, support=False, invariant=None):
+    def check(module, name, *, support=False, invariant=None, extra_support=None):
         command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
                    "--output", output / name, "--workers", "1", "--heap", "128m", "--timeout", "60"]
         if support:
             for topology in modules:
                 command += ["--support-module", topology]
+        if extra_support is not None:
+            command += ["--support-module", extra_support]
         if invariant is not None:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
@@ -100,6 +102,90 @@ def main() -> int:
             (path / "ModelRegistryReplacement.cfg").write_text(
                 f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, support=True, invariant=invariant)
+        host = SPEC / "ModelHostStreamPhase.tla"
+        host_safety = SPEC / "ModelHostStreamSafety.tla"
+        host_emitter = work / host.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="host_stream_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", host_emitter)
+        run(sys.executable, tool, "generate", "--emitter", host_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(host, host.stem)
+        check(host_safety, host_safety.stem, extra_support=host)
+        host_mutants = (
+            ("publish_without_provider", r"/\ lower' \in 1..2", r"/\ lower' \in 0..2", "ProviderPin"),
+            ("pull_follows_replacement", r"/\ usedGeneration'=generation", r"/\ usedGeneration'=current", "ExactPull"),
+            ("wrong_lower_join", r"/\ receipt=lower /\ joined'=receipt", r"/\ joined'=receipt", "ExactJoin"),
+            ("close_failure_drops_stream", r"/\ UNCHANGED <<lower,generation,current,usedLower,usedGeneration,joined>>",
+             r"/\ lower'=0 /\ UNCHANGED <<generation,current,usedLower,usedGeneration,joined>>", "FailureRetains"),
+        )
+        source = host_safety.read_text()
+        for name, before, after, invariant in host_mutants:
+            path = work / name
+            path.mkdir()
+            # The fourth guard has the same unchanged fact list as Refuse;
+            # target the actual CloseFailed action, not the earlier action.
+            if name == "close_failure_drops_stream":
+                marker = source.index("CloseFailed ==")
+                prefix, body = source[:marker], source[marker:]
+            else:
+                prefix, body = "", source
+            if before not in body:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / host_safety.name
+            module.write_text(prefix + body.replace(before, after, 1))
+            (path / "ModelHostStreamSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=host)
+
+        admission = SPEC / "ModelHostAdmissionSafety.tla"
+        check(admission, admission.stem, extra_support=host)
+        for name, before, after, invariant in (
+            ("mount_bind_interleaving", r"selected'=requested", r"selected'=current", "ExactSelect"),
+            ("pull_uses_new_credentials", r"wire'=selected", r"wire'=current", "ExactWire"),
+        ):
+            path = work / name
+            path.mkdir()
+            module = path / admission.name
+            original = admission.read_text()
+            if before not in original:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module.write_text(original.replace(before, after, 1))
+            (path / "ModelHostAdmissionSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=host)
+
+        shape = SPEC / "ShapeStreamPhase.tla"
+        shape_safety = SPEC / "ShapeStreamSafety.tla"
+        shape_emitter = work / shape.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="shape_stream_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", shape_emitter)
+        run(sys.executable, tool, "generate", "--emitter", shape_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Joined"}')
+        check(shape, shape.stem)
+        check(shape_safety, shape_safety.stem, extra_support=shape)
+        shape_mutants = (
+            ("submit_unauthorized", r'/\ state="Prepared" /\ authorized /\ prepared',
+             r'/\ state="Prepared" /\ prepared', "AuthorizedSubmit"),
+            ("semantic_releases_lower", r'/\ UNCHANGED <<authorized,prepared,lower,physical>>',
+             r"/\ lower'=FALSE /\ UNCHANGED <<authorized,prepared,physical>>", "LowerOwned", "Stage =="),
+            ("prepared_cancel_keeps_wire", r""" /\ prepared'=FALSE /\ last'="cancel_prepared" """.strip(),
+             r""" /\ prepared'=prepared /\ last'="cancel_prepared" """.strip(), "PreparedOwned"),
+            ("join_without_physical", r'/\ state \in {"Submitted","Cancelling","TerminalStaged"} /\ physical',
+             r'/\ state \in {"Submitted","Cancelling","TerminalStaged"}', "JoinedPhysical"),
+        )
+        source = shape_safety.read_text()
+        for name, before, after, invariant, *marker in shape_mutants:
+            path = work / name
+            path.mkdir()
+            cut = source.index(marker[0]) if marker else 0
+            body = source[cut:]
+            if before not in body:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / shape_safety.name
+            module.write_text(source[:cut] + body.replace(before, after, 1))
+            (path / "ShapeStreamSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=shape)
     return 0
 
 

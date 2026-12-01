@@ -99,13 +99,13 @@ int main(int argc, char** argv) {
   ir::Json result = nullptr;
   {
     flux_foundry::uv_executor ff(&loop, 64);
-    HostHttp first(loop), second(loop);
+    auto first = std::make_shared<HostHttp>(loop), second = std::make_shared<HostHttp>(loop);
     m::Registry registry;
     if(mode == "bad_option") {
-      check(registry.publish(argv[1], config, {&first, nullptr}).code == m::RegistryCode::bind_refused);
+      check(registry.publish(argv[1], config, {first, nullptr}).code == m::RegistryCode::bind_refused);
       check(!registry.bind("endpoint") && registry.shutdown());
     } else {
-      check(bool(registry.publish(argv[1], config, {&first, nullptr})));
+      check(bool(registry.publish(argv[1], config, {first, nullptr})));
       auto service = registry.bind("endpoint");
       check(bool(service));
       if(mode == "retire") {
@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
         Pending pending;
         start(service.count({request, 3000}), pending);
         check(!pending.done);
-        check(bool(registry.publish(argv[2], {"endpoint", "offline", argv[4], {"openai_completion"}, {}, ir::Json::object()}, {&second, nullptr})));
+        check(bool(registry.publish(argv[2], {"endpoint", "offline", argv[4], {"openai_completion"}, {}, ir::Json::object()}, {second, nullptr})));
         check(registry.retired_count().value == 1 && registry.collect_retired().value == 0);
         expect_stale(loop, std::move(prepared));
         expect_stale(loop, service.count({request, 3000}));
@@ -166,8 +166,8 @@ int main(int argc, char** argv) {
         unloaded(argv[1]);
       }
     }
-    first.pool->retire();
-    second.pool->retire();
+    first->pool->retire();
+    second->pool->retire();
     ff.close();
     uv_run(&loop, UV_RUN_DEFAULT);
   }
