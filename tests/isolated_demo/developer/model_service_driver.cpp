@@ -13,10 +13,11 @@ namespace m=pal::native_v1::model;
 void check(bool b,std::source_location loc=std::source_location::current()) { if(!b) { std::cerr<<"check failed "<<loc.line()<<"\n"; std::abort(); } }
 struct HostHttp final : m::HttpIo {
     http::Pool pool;
+    unsigned cancels=0;
     explicit HostHttp(uv_loop_t& loop):pool(loop,4,{},http::ProxyPolicy::direct) {}
     http::Admission submit(http::Request request) noexcept override { return pool.submit(std::move(request)); }
     http::NextAdmission next(http::RequestId id,http::Receiver& receiver) noexcept override { return pool.next(id,receiver); }
-    bool cancel(http::RequestId id) noexcept override { return pool.cancel(id); }
+    bool cancel(http::RequestId id) noexcept override { ++cancels; return pool.cancel(id); }
 };
 template<class R> struct Pending {
     std::optional<R> value;
@@ -50,14 +51,18 @@ void unloaded(char const* path) {
 m::EndpointConfig config(std::string shape,std::string url) {
     return {"endpoint","offline",std::move(url),{std::move(shape)},{{"X-Arbitrary","one"}},ir::Json::object()};
 }
-m::StreamId opened(uv_loop_t& loop,m::BoundService const& service,ir::RequestRef request,std::string id) {
-    auto value=run(loop,service.generate({std::move(request),std::move(id),false,3000}));
+m::StreamId opened(uv_loop_t& loop,m::BoundService const& service,ir::RequestRef request,std::string id,bool streaming=false) {
+    auto value=run(loop,service.generate({std::move(request),std::move(id),streaming,3000}));
     check(std::holds_alternative<m::StreamOpened>(value)); return std::get<m::StreamOpened>(value).id;
 }
-m::Observation terminal(uv_loop_t& loop,m::BoundService const& service,m::StreamId id,std::optional<m::Observation> first={}) {
+m::Observation terminal(uv_loop_t& loop,m::BoundService const& service,m::StreamId id,std::optional<m::Observation> first={},ir::Json* observations=nullptr) {
     for(unsigned i=0;i<1000;++i) {
         auto value=first?std::move(*first):run(loop,service.next({id})); first.reset();
-        if(!std::holds_alternative<m::Activity>(value)) return value;
+        if(auto* delta=std::get_if<m::TextDelta>(&value)) {
+            check(observations); observations->push_back({{"text",delta->text}});
+        } else if(auto* item=std::get_if<m::ItemCommitted>(&value)) {
+            check(observations && item->kind==m::ItemKind::message); observations->push_back({{"item_id",item->item_id}});
+        } else if(!std::holds_alternative<m::Activity>(value)) return value;
     }
     std::abort();
 }
@@ -69,12 +74,17 @@ int main(int argc,char** argv) {
     {
         flux_foundry::uv_executor ff(&loop,64);
         HostHttp first(loop),second(loop); m::Registry registry;
-        auto first_config=config("openai_completion",argv[3]);
-        registry.publish(argv[1],first_config,{&first,nullptr}); auto old=registry.bind("endpoint"); check(bool(old));
+        bool stream_case=mode.starts_with("stream_");
+        bool anthropic=mode.starts_with("stream_anthropic_");
+        bool swapping=mode=="swap"||mode=="stream_swap";
+        auto active_image=anthropic?argv[2]:argv[1];
+        auto first_config=config(anthropic?"anthropic_messages":"openai_completion",argv[3]);
+        registry.publish(active_image,first_config,{&first,nullptr}); auto old=registry.bind("endpoint"); check(bool(old));
         // Wrong shape cannot replace the published generation.
-        try { registry.publish(argv[2],first_config,{&second,nullptr}); check(false); } catch(std::runtime_error const&) {}
+        try { registry.publish(anthropic?argv[1]:argv[2],first_config,{&second,nullptr}); check(false); } catch(std::runtime_error const&) {}
         if(mode=="unsupported") {
-            auto invalid=run(loop,old.generate({request,"invalid",true,3000}));
+            auto advanced=*request; advanced.metadata["unsupported"]=true;
+            auto invalid=run(loop,old.generate({ir::NativeValues::seal_request(std::move(advanced)),"invalid",true,3000}));
             check(std::get<m::Failure>(invalid).kind==m::FailureKind::unsupported);
             check(std::get<m::Failure>(run(loop,old.count({request,3000}))).kind==m::FailureKind::unsupported);
             check(std::get<m::Failure>(run(loop,old.compact({request,100,3000}))).kind==m::FailureKind::unsupported);
@@ -96,8 +106,59 @@ int main(int argc,char** argv) {
             auto* f=std::get_if<m::Failure>(&result); check(f && f->kind==m::FailureKind::provider && f->http_status==429);
             check(f->provider_detail["error"]["code"]=="offline_limit");
             check(std::holds_alternative<m::Joined>(run(loop,old.close({id}))));
+        } else if(stream_case&&!swapping) {
+            auto id=opened(loop,old,request,"stream-message",true);
+            ir::Json observed=ir::Json::array();
+            if(mode.ends_with("_marker_cancel")) {
+                // Wait until the converter has staged its semantic result
+                // and initiated physical join, but do not pull the receipt.
+                while(!first.cancels) {
+                    auto next=run(loop,old.next({id}));
+                    check(std::holds_alternative<m::Activity>(next)||std::holds_alternative<m::TextDelta>(next)||std::holds_alternative<m::ItemCommitted>(next));
+                }
+                check(std::holds_alternative<m::CancelSignalled>(run(loop,old.cancel({id}))));
+                check(std::holds_alternative<m::Cancelled>(run(loop,old.next({id}))));
+            } else if(mode.ends_with("_cancel")) {
+                for(;;) {
+                    auto next=run(loop,old.next({id}));
+                    if(std::holds_alternative<m::TextDelta>(next)) break;
+                    check(std::holds_alternative<m::Activity>(next));
+                }
+                Pending<m::Observation> pending; start(old.next({id}),pending);
+                check(std::holds_alternative<m::CancelSignalled>(run(loop,old.cancel({id}))));
+                pending.wait(loop); check(pending.value&&std::holds_alternative<m::Cancelled>(*pending.value));
+            } else {
+                auto result=terminal(loop,old,id,{},&observed);
+                if(mode.ends_with("_error")||mode.ends_with("_malformed")||mode.ends_with("_truncated")) {
+                    auto* f=std::get_if<m::Failure>(&result);
+                    check(f&&f->extent==m::Extent::submitted);
+                    check(f->kind==(mode.ends_with("_error")?m::FailureKind::provider:m::FailureKind::protocol));
+                    if(mode.ends_with("_error")) check(f->provider_detail["error"]["code"]=="offline_limit");
+                } else {
+                    check(std::holds_alternative<m::Completed>(result));
+                    auto response=std::get<m::Completed>(result).response;
+                    output.push_back({{"response",ir::encode_response(*response)},{"observations",observed}});
+                    // Exact native replay is a typed response value, not a
+                    // second JSON boundary. A follow-up reuses that value.
+                    auto follow=*request;
+                    auto messages=*follow.messages; messages.push_back(response->message);
+                    follow.messages=ir::NativeValues::seal_messages(std::move(messages));
+                    auto ref=ir::NativeValues::seal_request(std::move(follow));
+                    auto next_id=opened(loop,old,ref,"followup",false);
+                    auto follow_result=terminal(loop,old,next_id);
+                    check(std::holds_alternative<m::Completed>(follow_result));
+                    check(std::holds_alternative<m::Joined>(run(loop,old.close({next_id}))));
+                    // Reject cross-lineage replay before wire submission.
+                    auto bad=*ref; auto batch=*bad.messages;
+                    batch.back().replay->endpoint_id="foreign";
+                    bad.messages=ir::NativeValues::seal_messages(std::move(batch));
+                    auto reject=run(loop,old.generate({ir::NativeValues::seal_request(std::move(bad)),"bad",true,3000}));
+                    check(std::get<m::Failure>(reject).kind==m::FailureKind::unsupported);
+                }
+            }
+            check(std::holds_alternative<m::Joined>(run(loop,old.close({id}))));
         } else {
-            auto id=opened(loop,old,request,"old-message");
+            auto id=opened(loop,old,request,"old-message",stream_case);
             auto stale=old.generate({request,"stale-message",false,3000});
             // A native operation is outstanding when a different shape image
             // publishes. It remains pinned under the old generation.
@@ -105,9 +166,10 @@ int main(int argc,char** argv) {
             registry.publish(argv[2],config("anthropic_messages",argv[3]),{&second,nullptr});
             check(registry.retired_count()==1 && registry.collect_retired()==0);
             expect_stale(loop,std::move(stale)); expect_stale(loop,old.generate({request,"new-forbidden",false,3000}));
-            auto replacement=registry.bind("endpoint"); auto second_id=opened(loop,replacement,request,"new-message");
+            auto replacement=registry.bind("endpoint"); auto second_id=opened(loop,replacement,request,"new-message",stream_case);
             pending.wait(loop); check(pending.value.has_value());
-            auto a=terminal(loop,old,id,std::move(pending.value)); check(std::holds_alternative<m::Completed>(a));
+            ir::Json observations=ir::Json::array();
+            auto a=terminal(loop,old,id,std::move(pending.value),&observations); check(std::holds_alternative<m::Completed>(a));
             output.push_back(ir::encode_response(*std::get<m::Completed>(a).response));
             check(std::holds_alternative<m::Joined>(run(loop,old.close({id}))));
             old={}; check(registry.collect_retired()==1); unloaded(argv[1]);
@@ -115,12 +177,12 @@ int main(int argc,char** argv) {
             // still valid and destructible after its converter image unloads.
             check(std::get<m::Completed>(a).response->message.message_id=="old-message");
             check(!registry.shutdown()); check(!registry.bind("endpoint"));
-            auto b=terminal(loop,replacement,second_id); check(std::holds_alternative<m::Completed>(b));
+            auto b=terminal(loop,replacement,second_id,{},&observations); check(std::holds_alternative<m::Completed>(b));
             output.push_back(ir::encode_response(*std::get<m::Completed>(b).response));
             check(std::holds_alternative<m::Joined>(run(loop,replacement.close({second_id})))); replacement={};
         }
-        if(mode!="swap") { check(registry.retire("endpoint")); old={}; check(registry.collect_retired()==1); }
-        check(registry.shutdown()); unloaded(mode=="swap"?argv[2]:argv[1]);
+        if(!swapping) { check(registry.retire("endpoint")); old={}; check(registry.collect_retired()==1); }
+        check(registry.shutdown()); unloaded(swapping?argv[2]:active_image);
         try { registry.publish(argv[1],first_config,{&first,nullptr}); check(false); } catch(std::logic_error const&) {}
         first.pool.retire(); second.pool.retire(); ff.close(); uv_run(&loop,UV_RUN_DEFAULT);
     }

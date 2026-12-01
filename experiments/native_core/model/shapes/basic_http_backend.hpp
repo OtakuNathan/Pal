@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_service.hpp"
+#include "text_stream.hpp"
 #include <limits>
 #include <algorithm>
 #include <map>
@@ -21,18 +22,24 @@ portal::async_submission complete(Done& done,Value&& value) noexcept {
 }
 
 // Initial native converter coverage is intentionally bounded to ordinary
-// nonstream text requests. Unsupported semantic features fail BEFORE the
+// text requests. Unsupported semantic features fail BEFORE the
 // provider request is submitted. They do not silently become weaker requests.
 inline void validate_basic(EndpointConfig const& config,Generate const& cmd) {
     if(!cmd.request || cmd.response_message_id.empty() || !cmd.timeout_ms) throw ir::SchemaError("invalid generation admission");
     auto const& r=*cmd.request; auto const& p=r.policy;
     if(!r.messages || !p.max_output_tokens) throw ir::SchemaError("invalid prompt");
-    if(cmd.streaming || !r.tools.empty() || !r.request_instructions.empty() || !r.metadata.empty() || !config.model_options.empty() ||
+    if(!r.tools.empty() || !r.request_instructions.empty() || !r.metadata.empty() || !config.model_options.empty() ||
        (p.thinking_level && *p.thinking_level!=ir::Thinking::off) || p.thinking_budget_tokens || p.reasoning_context ||
        p.thinking_selection!=ir::ThinkingSelection::configured || (p.tool_choice!="auto" && p.tool_choice!="omit")) throw Unsupported("native converter feature not yet implemented");
     for(auto const& m:*r.messages) {
-        if(m.role==ir::Role::tool || m.replay || m.state!=ir::State::complete || m.instruction_scope!=ir::Scope::persistent || !m.metadata.empty())
+        if(m.role==ir::Role::tool || m.state!=ir::State::complete || m.instruction_scope!=ir::Scope::persistent)
             throw Unsupported("native converter message feature not yet implemented");
+        // Committed item evidence is local metadata, not wire authority.
+        if(!m.metadata.empty() && (m.role!=ir::Role::assistant || m.metadata.size()!=1 ||
+            !m.metadata.contains("committed_items") || !m.metadata.at("committed_items").is_array()))
+            throw Unsupported("native converter metadata feature not yet implemented");
+        if(m.replay && (m.role!=ir::Role::assistant || !replay_identity(*m.replay,config)))
+            throw Unsupported("native converter replay lineage not supported");
         for(auto const& part:m.parts) if(!std::holds_alternative<ir::Text>(part)) throw Unsupported("native converter part feature not yet implemented");
     }
 }
@@ -71,7 +78,11 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
         http::RequestId lower{0};
         std::string response_message_id;
         std::optional<unsigned> status;
+        http::ReceivedFraming framing=http::ReceivedFraming::bytes;
         std::string body;
+        std::optional<typename Converter::StreamDecoder> decoder;
+        std::optional<Observation> terminal_candidate;
+        bool cancelled=false;
         std::shared_ptr<Pull> pull;
     };
     struct context {
@@ -86,10 +97,11 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
             try {
                 validate_basic(config,cmd);
                 if(!next_id || streams.size()>=8) return complete<GenerateResult>(done,failure(FailureKind::unavailable));
-                auto request=Converter::encode(config,*cmd.request);
+                auto request=Converter::encode(config,*cmd.request,cmd.streaming);
                 request.timeout_ms=cmd.timeout_ms;
                 // Prepare the entire stream slot before issuing external I/O.
                 auto id=next_id; Stream s; s.response_message_id=std::move(cmd.response_message_id);
+                if(cmd.streaming) s.decoder.emplace(s.response_message_id);
                 auto [where,inserted]=streams.emplace(id,std::move(s));
                 if(!inserted) return complete<GenerateResult>(done,failure(FailureKind::unavailable));
                 auto admitted=io.submit(std::move(request));
@@ -100,6 +112,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 return complete<GenerateResult>(done,StreamOpened{{id}});
             } catch(Unsupported const&) { return complete<GenerateResult>(done,failure(FailureKind::unsupported)); }
               catch(ir::SchemaError const&) { return complete<GenerateResult>(done,failure(FailureKind::invalid_request)); }
+              catch(ir::Json::exception const&) { return complete<GenerateResult>(done,failure(FailureKind::invalid_request)); }
         }
         template<class Done> portal::async_submission execute(Next cmd,Done done) {
             auto it=streams.find(cmd.id.value);
@@ -111,22 +124,48 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 auto& s=it->second; s.pull.reset();
                 bool terminal=std::holds_alternative<http::End>(value)||std::holds_alternative<http::Failure>(value)||std::holds_alternative<http::Cancelled>(value);
                 Observation result=Activity{};
+                // A semantic terminal marker is not the lower request's
+                // joined receipt. Stage it, cancel unread tail, then consume
+                // the actual physical terminal on a later pull.
+                auto stage=[&](Observation value) {
+                    s.terminal_candidate.emplace(std::move(value));
+                    if(!io.cancel(s.lower)) s.terminal_candidate.emplace(failure(FailureKind::transport,Extent::unknown));
+                };
                 try {
-                    if(auto* h=std::get_if<http::Head>(&value)) s.status=h->status;
-                    else if(auto* c=std::get_if<http::Chunk>(&value)) s.body.append(c->bytes);
-                    else if(auto* f=std::get_if<http::Failure>(&value)) result=lower_failure(*f);
+                    if(auto* f=std::get_if<http::Failure>(&value)) result=lower_failure(*f);
+                    else if(terminal && s.cancelled) result=Cancelled{};
+                    else if(terminal && s.terminal_candidate) result=std::move(*s.terminal_candidate);
                     else if(std::holds_alternative<http::Cancelled>(value)) result=Cancelled{};
+                    else if(s.cancelled||s.terminal_candidate) result=Activity{};
+                    else if(auto* h=std::get_if<http::Head>(&value)) { s.status=h->status; s.framing=h->framing; }
+                    else if(auto* c=std::get_if<http::Chunk>(&value)) s.body.append(c->bytes);
                     else if(std::holds_alternative<http::End>(value)) {
                         if(!s.status) result=failure(FailureKind::protocol,Extent::unknown);
                         else if(*s.status<200||*s.status>=300) {
                             auto f=failure(FailureKind::provider,Extent::submitted); f.http_status=s.status;
                             try { f.provider_detail=ir::parse_json(s.body); } catch(...) {}
                             result=std::move(f);
+                        } else if(s.framing==http::ReceivedFraming::sse) {
+                            if(!s.decoder) result=failure(FailureKind::protocol,Extent::submitted);
+                            else result=Completed{std::move(*s.decoder).finish(config)};
                         } else result=Completed{Converter::decode(config,ir::parse_json(s.body),std::move(s.response_message_id))};
-                    } else if(std::holds_alternative<http::SseEvent>(value)) {
-                        (void)io.cancel(s.lower); result=failure(FailureKind::protocol,Extent::submitted);
+                    } else if(auto* event=std::get_if<http::SseEvent>(&value)) {
+                        if(!s.status || !s.decoder) stage(failure(FailureKind::protocol,Extent::submitted));
+                        else if(*s.status<200||*s.status>=300) {
+                            auto f=failure(FailureKind::provider,Extent::submitted); f.http_status=s.status;
+                            try { f.provider_detail=ir::parse_json(event->data); } catch(...) {}
+                            stage(std::move(f));
+                        } else {
+                            auto decoded=s.decoder->feed(config,*event);
+                            if(semantic_terminal(decoded)) stage(std::move(decoded));
+                            else result=std::move(decoded);
+                        }
                     }
-                } catch(...) { if(!terminal) (void)io.cancel(s.lower); result=failure(FailureKind::protocol,s.status?Extent::submitted:Extent::unknown); }
+                } catch(...) {
+                    auto failed=failure(FailureKind::protocol,s.status?Extent::submitted:Extent::unknown);
+                    if(terminal) result=std::move(failed);
+                    else stage(std::move(failed));
+                }
                 if(terminal) streams.erase(it);
                 (void)complete<Observation>(done,std::move(result));
             });
@@ -141,6 +180,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 return complete<CancelResult>(done,failure(FailureKind::closed));
             }
             if(!io.cancel(it->second.lower)) return complete<CancelResult>(done,failure(FailureKind::transport,Extent::unknown));
+            it->second.cancelled=true; it->second.terminal_candidate.reset();
             return complete<CancelResult>(done,CancelSignalled{});
         }
         template<class Done> portal::async_submission execute(Close cmd,Done done) {

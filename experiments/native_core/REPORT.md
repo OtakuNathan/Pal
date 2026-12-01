@@ -829,3 +829,20 @@ interpreter. ABI v2 and both HTTP/WS capability flags were checked outside
 the checkout; all three private installed-runtime HTTP/OAuth/WS tests passed.
 The typed model modules remain a separate CMake candidate, not an implicitly
 activated wheel feature. The live Pal checkout and runtime root were untouched.
+
+### Typed streaming text and joined model observations
+
+The same two shape images now decode ordinary streaming text with
+request-local codec state. Semantic terminal markers are staged until the
+generic lower transport joins; the module never mistakes a marker for a
+released HTTP request. Explicit cancellation can discard a staged result.
+Native replay is checked for matching lineage and semantic text before
+reuse. The provider-specific event and usage logic remains inside the
+external shape images. No production model-service selection has changed.
+
+The first Release gate passed 23 isolated model/IR tests, including
+fragmented multibyte SSE, partial usage, committed blocks, same-lineage
+replay, JSON fallback, errors, truncated streams, cancellation both before
+and after the semantic marker, and module replacement during an outstanding
+pull. Tests use loopback only. Unsupported provider capabilities remain
+explicit, and production model-policy parity is still a separate gate.

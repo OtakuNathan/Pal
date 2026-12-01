@@ -37,16 +37,34 @@ module discovery, untrusted code loading or live endpoint activation occurs.
 
 ## Current verified scope
 
-The two initial converter images implement **ordinary non-stream text**
-OpenAI Completion and Anthropic Messages requests, using one common backend
-implementation template. They explicitly reject unsupported features before
-provider submission (streaming, tool features, native replay, nontrivial
-model options, request-scoped policies, and advanced context). Count and
-Compact return a typed unsupported result. The response decoder handles the
-basic text envelope/usage. This is a first real native data-plane slice, not
-provider-complete LLM behavior or a replacement for the production Python
-shape codecs. Future modules implement their own backend/converter and can
-reuse the core transport without changing this `.def`.
+The two converter images implement **bounded ordinary text**, both JSON and
+SSE, for OpenAI Completion and Anthropic Messages. Each streaming decoder is
+owned by one invocation, not the module or core. It captures ordered text
+deltas, Anthropic block commits, normalized partial usage and native replay.
+Same-endpoint/model/shape text replay is verified against semantic text before
+reuse; unsupported or foreign replay is refused before I/O. A streaming
+request may receive a successful complete JSON response instead of SSE.
+
+The shared backend interprets neither provider's SSE event names nor JSON
+schema. A decoder's semantic terminal is a candidate until the lower
+request's physical terminal has joined: it closes the remaining transport
+tail, waits for the joined receipt, and only then emits the semantic outcome.
+An explicit cancellation before that receipt discards the candidate; an
+already observed lower transport failure still wins. Shape decoders reject
+malformed or unsupported semantic events, and a missing finish cannot turn
+into a completed response. Completion supports clean EOF after a known finish;
+Messages requires a valid message_stop following its closed blocks and finish
+evidence. These are deliberately bounded pilot rules, not a claim of parity
+with every compatibility provider.
+
+The observation variant adds a typed ItemCommitted receipt; module ABI 2
+rejects old semantic layouts before construction. Count and Compact remain
+typed unsupported, as do tool and reasoning parts, advanced policies, opaque
+replay extensions and unimplemented model-specific behaviors. None silently
+falls back or becomes a weaker request. The production Python codecs remain
+the owner of unmigrated semantics, and the resident is not switched to this
+candidate. Future modules implement their own backend/converter and reuse the
+core transport without a new service method per shape.
 
 ## Private build
 
