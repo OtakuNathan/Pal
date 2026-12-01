@@ -1,0 +1,22 @@
+// The one-credit owned operation receipt; connection phase separately
+// decides whether a new operation may be reserved.
+BEGIN_MACHINE(WebSocketOperationPhase)
+  STATE(Idle)
+  STATE(Reserved)
+  STATE(Active)
+  STATE(Ready)
+  STATE(Retired)
+  EVENT(Reserve)
+  EVENT(Start)
+  EVENT(Finish)
+  EVENT(Deliver)
+  EVENT(Retire)
+  INIT(Idle)
+  TERMINAL(Retired)
+  ON(Idle, Reserve, Reserved)
+  ON(Reserved, Start, Active)
+  ON(Reserved, Finish, Ready)
+  ON(Active, Finish, Ready)
+  ON(Ready, Deliver, Idle)
+  ON(Idle, Retire, Retired)
+END_MACHINE

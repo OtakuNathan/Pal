@@ -136,7 +136,7 @@ struct HttpIo {
   virtual ~HttpIo() = default;
 };
 struct SocketIo {
-  virtual ws::Admission submit(ws::Action, ws::Receiver&) noexcept = 0;
+  virtual ws::Admission submit(ws::Action, ws::ReceiverPin) noexcept = 0;
   virtual void shutdown() noexcept = 0;
   virtual ~SocketIo() = default;
 };

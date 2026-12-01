@@ -1,9 +1,13 @@
+#if defined(PAL_NATIVE_REQUIRE_WEBSOCKET_NOEXCEPT) && defined(__cpp_exceptions)
+#error "WebSocket transport must compile with exceptions disabled"
+#endif
 #include "websocket_bridge.hpp"
 #include <uv.h>
 #include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <new>
 #include <thread>
 
 namespace pal::native_v1::ws {
@@ -20,7 +24,6 @@ struct Bridge::State {
     bool waiter = false, borrowed = false, cancelled = false, detached = false;
     Entry(State& s, Connect c) : owner(s), config(std::move(c)) {}
     void resume(Result&& value) noexcept override {
-      auto keep = shared_from_this();
       std::lock_guard lock(owner.mutex);
       borrowed = false;
       result.emplace(std::move(value));
@@ -64,28 +67,29 @@ struct Bridge::State {
       if(!e.action || e.borrowed || e.result) continue;
       auto action = std::move(*e.action);
       e.action.reset();
-      try {
-        if(!e.socket) {
-          if(std::holds_alternative<Probe>(action)) {
-            e.result.emplace(Available{false});
-            cv.notify_all();
-            continue;
-          }
-          if(!std::holds_alternative<Open>(action) || !e.config) {
-            e.result.emplace(unavailable());
-            cv.notify_all();
-            continue;
-          }
-          e.socket = std::make_unique<Connection>(*loop, std::move(*e.config));
-          e.config.reset();
-        }
-        auto status = e.socket->submit(std::move(action), e);
-        if(status == Admission::queued) e.borrowed = true;
-        else {
-          e.result.emplace(unavailable(http::FailureKind::internal));
+      if(!e.socket) {
+        if(std::holds_alternative<Probe>(action)) {
+          e.result.emplace(Available{false});
           cv.notify_all();
+          continue;
         }
-      } catch(...) {
+        if(!std::holds_alternative<Open>(action) || !e.config) {
+          e.result.emplace(unavailable());
+          cv.notify_all();
+          continue;
+        }
+        auto created = Connection::create(*loop, std::move(*e.config));
+        e.config.reset();
+        if(auto* refused = std::get_if<InitFailure>(&created)) {
+          e.result.emplace(Failure{http::FailureKind::unavailable, Extent::not_connected, refused->system});
+          cv.notify_all();
+          continue;
+        }
+        e.socket = std::move(std::get<std::unique_ptr<Connection>>(created));
+      }
+      auto status = e.socket->submit(std::move(action), ReceiverPin(p));
+      if(status == Admission::queued) e.borrowed = true;
+      else {
         e.result.emplace(unavailable(http::FailureKind::internal));
         cv.notify_all();
       }
@@ -133,11 +137,12 @@ std::optional<ConnectionId> Bridge::stage(Connect config) noexcept {
   auto& s = *state_;
   std::lock_guard lock(s.mutex);
   if(!s.accepting || s.entries.size() >= s.capacity || !s.next_id) return {};
-  try {
-    auto id = s.next_id++;
-    s.entries.emplace(id, std::make_shared<State::Entry>(s, std::move(config)));
-    return ConnectionId{id};
-  } catch(...) { return {}; }
+  auto entry = std::shared_ptr<State::Entry>(new(std::nothrow) State::Entry(s, std::move(config)));
+  if(!entry) return {};
+  auto id = s.next_id;
+  if(!s.entries.emplace(id, std::move(entry)).second) return {};
+  ++s.next_id;
+  return ConnectionId{id};
 }
 Result Bridge::perform(ConnectionId id, Action action) noexcept {
   auto& s = *state_;

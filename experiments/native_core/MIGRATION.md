@@ -76,10 +76,14 @@ merely to replace invalid-input exceptions with process aborts.
 The generated `ResidentPhase`, `WebSocketPhase`, `HistoryCutTxn` and
 `CompactRunPhase`, `TurnPublication`, `HistoryRoundPhase`,
 `ExecutionGatePhase`, `ExecutionGateTicket`, `ExecutionMountPhase` and
-`ExecutionWorkerPhase` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
-connection/admission phase is generated and guard-tested; its operation
-reservation, result delivery and libuv close-handle ownership are separate
-lifecycle obligations. The native host/shape stream and observation phases, JSON Count exchange
+`ExecutionWorkerPhase` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket connection/admission phase is generated and guard-tested.
+Its lower operation reservation, owned receiver pin and result delivery,
+and the libuv handle anchor/partial initialization/drain lifecycle now
+also have generated relations and guarded positive/negative TLC checks.
+The connection wrapper and FF awaitable transfer owning submission
+capabilities rather than escaping a naked connection or receiver reference.
+The cross-thread compatibility bridge's independent operation reservation
+is a remaining lifecycle obligation. The native host/shape stream and observation phases, JSON Count exchange
 and semantic draft also use generated relations with bounded TLC checks and
 negative mutants. The resident turn program now dispatches receipt-driven
 events through generated `TurnProgramPhase`, including the terminal release

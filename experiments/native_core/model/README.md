@@ -400,7 +400,7 @@ The existing JSON exchange phase owns physical join for both operations.
 Responses now also implements the standalone model/input-only compact
 request behind an explicit model option, including compact-source Count.
 Its typed proposal carries validated opaque output and provider usage, not
-history installation authority. The common module ABI base is now 11
+history installation authority. The common module ABI base is now 12
 (with the existing exception-mode bit). Actual loopback tests compare
 full and split payloads with Python, verify Count cache reuse and reject
 malformed or provider-failed compact responses. The common `prepare_aux` Portal method stages uncached Count/Compact in

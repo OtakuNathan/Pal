@@ -23,6 +23,16 @@ struct PreCancelReceiver final : Receiver {
     check(++calls == 1);
   }
 };
+struct LifetimeReceiver final : Receiver {
+  unsigned& receipts;
+  unsigned& destroyed;
+  LifetimeReceiver(unsigned& r, unsigned& d) : receipts(r), destroyed(d) {}
+  ~LifetimeReceiver() override { ++destroyed; }
+  void resume(Result&& value) noexcept override {
+    check(std::holds_alternative<Cancelled>(value));
+    ++receipts;
+  }
+};
 struct Test {
   Connection& socket;
   flux_foundry::uv_executor& ff;
@@ -38,9 +48,9 @@ struct Test {
     }
     socket.shutdown();
     socket.shutdown(); // repeated Stop must have no further effects
-    NeverReceiver never;
-    check(socket.submit(Open{}, never) == Admission::closed);
-    check(socket.submit(Probe{}, never) == Admission::closed);
+    auto never = std::make_shared<NeverReceiver>();
+    check(socket.submit(Open{}, ReceiverPin(never)) == Admission::closed);
+    check(socket.submit(Probe{}, ReceiverPin(never)) == Admission::closed);
     ff.close();
   }
   void issue(Action action) noexcept {
@@ -52,7 +62,7 @@ struct Test {
               }) |
               end();
     auto owner = make_lite_ptr<decltype(bp)>(std::move(bp));
-    make_runner(std::move(owner))(Command{&socket, std::move(action)});
+    make_runner(std::move(owner))(Command{socket.port(), std::move(action)});
   }
   void receive(Result value) noexcept {
     using FailureKind = pal::native_v1::http::FailureKind;
@@ -218,30 +228,49 @@ int main(int argc, char** argv) {
     config.timeout_ms = 3000;
     if(argc >= 4) config.ca_bundle = argv[3];
     if(std::string_view(argv[2]) == "limit") config.max_message_bytes = 10;
-    Connection connection(loop, std::move(config));
-    Test test{connection, ff, argv[2]};
-    if(test.mode == "pre_cancel") {
-      PreCancelReceiver receiver;
-      NeverReceiver never;
-      check(connection.submit(Open{}, receiver) == Admission::queued);
-      check(connection.submit(Probe{}, never) == Admission::busy);
-      connection.shutdown();
-      connection.shutdown();
-      check(connection.submit(Open{}, never) == Admission::closed);
+    auto created = Connection::create(loop, std::move(config));
+    check(std::holds_alternative<std::unique_ptr<Connection>>(created));
+    auto& owner = std::get<std::unique_ptr<Connection>>(created);
+    if(std::string_view(argv[2]) == "owner_pin") {
+      unsigned receipts = 0, destroyed = 0;
+      auto receiver = std::make_shared<LifetimeReceiver>(receipts, destroyed);
+      auto submission = owner->port();
+      check(submission.submit(Probe{}, ReceiverPin{}) == Admission::invalid);
+      check(submission.submit(Open{}, ReceiverPin(receiver)) == Admission::queued);
+      receiver.reset();
+      check(!destroyed);
+      owner.reset(); // no live Connection wrapper; the receipt and uv handles own their pins
+      check(submission.submit(Probe{}, ReceiverPin{}) == Admission::closed);
       ff.close();
       uv_run(&loop, UV_RUN_DEFAULT);
-      check(receiver.calls == 1);
+      check(receipts == 1 && destroyed == 1);
+      check(submission.submit(Open{}, ReceiverPin{}) == Admission::closed);
     } else {
-      if(test.mode == "cancel" || test.mode == "handshake_cancel") {
-        check(uv_timer_init(&loop, &test.timer) == 0);
-        test.timer_open = true;
-        test.timer.data = &test;
-        uv_timer_start(
-            &test.timer, [](uv_timer_t* h) noexcept { static_cast<Test*>(h->data)->socket.shutdown(); }, test.mode == "handshake_cancel" ? 500 : 100, 0);
+      auto& connection = *owner;
+      Test test{connection, ff, argv[2]};
+      if(test.mode == "pre_cancel") {
+        auto receiver = std::make_shared<PreCancelReceiver>();
+        auto never = std::make_shared<NeverReceiver>();
+        check(connection.submit(Open{}, ReceiverPin(receiver)) == Admission::queued);
+        check(connection.submit(Probe{}, ReceiverPin(never)) == Admission::busy);
+        connection.shutdown();
+        connection.shutdown();
+        check(connection.submit(Open{}, ReceiverPin(never)) == Admission::closed);
+        ff.close();
+        uv_run(&loop, UV_RUN_DEFAULT);
+        check(receiver->calls == 1);
+      } else {
+        if(test.mode == "cancel" || test.mode == "handshake_cancel") {
+          check(uv_timer_init(&loop, &test.timer) == 0);
+          test.timer_open = true;
+          test.timer.data = &test;
+          uv_timer_start(
+              &test.timer, [](uv_timer_t* h) noexcept { static_cast<Test*>(h->data)->socket.shutdown(); }, test.mode == "handshake_cancel" ? 500 : 100, 0);
+        }
+        if(test.mode == "fresh_probe") test.issue(Probe{});
+        else test.issue(Open{});
+        uv_run(&loop, UV_RUN_DEFAULT);
       }
-      if(test.mode == "fresh_probe") test.issue(Probe{});
-      else test.issue(Open{});
-      uv_run(&loop, UV_RUN_DEFAULT);
     }
   }
   uv_run(&loop, UV_RUN_DEFAULT);

@@ -55,26 +55,81 @@ struct Failure {
 };
 struct Cancelled {};
 using Result = std::variant<Opened, Sent, Message, Available, Closed, Rejected, Failure, Cancelled>;
-enum class Admission { queued, busy, closed };
+enum class Admission { queued, busy, closed, invalid };
 struct Receiver {
   virtual void resume(Result&&) noexcept = 0;
   virtual ~Receiver() = default;
+};
+// A receipt owns its receiver until the one joined delivery. FF awaitables
+// retain their intrusive frame; other callers may supply a genuine owner pin.
+class ReceiverPin {
+  using Intrusive = std::unique_ptr<Receiver, void (*)(Receiver*) noexcept>;
+  std::variant<std::monostate, std::shared_ptr<Receiver>, Intrusive> value_;
+  explicit ReceiverPin(Intrusive value) noexcept : value_(std::move(value)) {}
+  Receiver* address() const noexcept {
+    if(auto* shared = std::get_if<std::shared_ptr<Receiver>>(&value_)) return shared->get();
+    if(auto* intrusive = std::get_if<Intrusive>(&value_)) return intrusive->get();
+    return nullptr;
+  }
+
+public:
+  ReceiverPin() noexcept = default;
+  explicit ReceiverPin(std::shared_ptr<Receiver> value) noexcept : value_(std::move(value)) {}
+  ReceiverPin(ReceiverPin&&) noexcept = default;
+  ReceiverPin& operator=(ReceiverPin&&) noexcept = default;
+  ReceiverPin(ReceiverPin const&) = delete;
+  ReceiverPin& operator=(ReceiverPin const&) = delete;
+  explicit operator bool() const noexcept { return address() != nullptr; }
+  template <class T>
+    requires(std::derived_from<T, Receiver> &&
+             requires(T& value) {
+               { value.retain() } noexcept;
+               { value.release() } noexcept;
+             })
+  static ReceiverPin retain_intrusive(T& receiver) noexcept {
+    receiver.retain();
+    return ReceiverPin(Intrusive(&receiver, [](Receiver* value) noexcept { static_cast<T*>(value)->release(); }));
+  }
+  void resume(Result value) && noexcept {
+    auto keep = std::move(*this);
+    if(!keep) std::terminate();
+    keep.address()->resume(std::move(value));
+  }
+};
+enum class InitCode { curl_global, backend, wake, timer, deadline, allocation };
+struct InitFailure {
+  InitCode code;
+  int system = 0;
 };
 // All methods and completion callbacks belong to the supplied loop. At most
 // one operation and one prefetched complete message per connection. Shutdown
 // permanently detaches transport before returning its pending cancellation;
 // libuv handle close callbacks own their storage until the loop drains.
 class Connection final {
+  struct State;
+  explicit Connection(std::shared_ptr<State>) noexcept;
+  std::shared_ptr<State> state_;
+
 public:
-  Connection(uv_loop_s&, Connect);
+  // An owning submission capability can be staged in FF's frame without
+  // borrowing the Connection wrapper across a suspension.
+  class Port {
+    friend class Connection;
+    std::shared_ptr<State> state_;
+    explicit Port(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
+
+  public:
+    Port() noexcept = default;
+    explicit operator bool() const noexcept { return bool(state_); }
+    Admission submit(Action, ReceiverPin) const noexcept;
+  };
+  using Creation = std::variant<std::unique_ptr<Connection>, InitFailure>;
+  [[nodiscard]] static Creation create(uv_loop_s&, Connect) noexcept;
   ~Connection();
   Connection(Connection const&) = delete;
   Connection& operator=(Connection const&) = delete;
-  Admission submit(Action, Receiver&) noexcept;
+  Port port() const noexcept { return Port(state_); }
+  Admission submit(Action action, ReceiverPin pin) noexcept { return port().submit(std::move(action), std::move(pin)); }
   void shutdown() noexcept;
-
-private:
-  struct State;
-  std::shared_ptr<State> state_;
 };
 }

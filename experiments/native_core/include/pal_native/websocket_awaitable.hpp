@@ -5,7 +5,7 @@
 
 namespace pal::native_v1::ws {
 struct Command {
-  Connection* connection;
+  Connection::Port connection;
   Action action;
 };
 struct WaitFailure {
@@ -33,9 +33,11 @@ class Awaitable final : public flux_foundry::fast_awaitable_base<Awaitable, Resu
 public:
   using async_result_type = flux_foundry::result_t<Result, WaitFailure>;
   explicit Awaitable(flux_foundry::result_t<Command, WaitFailure>&& input) noexcept
-      : command_(input.has_value() ? std::move(input).value() : Command{nullptr, Open{}}) {}
-  bool available() noexcept { return command_.connection != nullptr; }
-  int submit() noexcept { return static_cast<int>(available() ? command_.connection->submit(std::move(command_.action), *this) : Admission::closed); }
+      : command_(input.has_value() ? std::move(input).value() : Command{{}, Open{}}) {}
+  bool available() noexcept { return bool(command_.connection); }
+  int submit() noexcept {
+    return static_cast<int>(available() ? command_.connection.submit(std::move(command_.action), ReceiverPin::retain_intrusive(*this)) : Admission::closed);
+  }
   WaitFailure make_submit_error(int code) const noexcept { return WaitFailure(static_cast<Admission>(code)); }
   void resume(Result&& value) noexcept override { Base::resume(async_result_type(flux_foundry::value_tag, std::move(value))); }
 };

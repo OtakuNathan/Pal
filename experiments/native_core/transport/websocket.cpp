@@ -1,18 +1,40 @@
+#if defined(PAL_NATIVE_REQUIRE_WEBSOCKET_NOEXCEPT) && defined(__cpp_exceptions)
+#error "WebSocket transport must compile with exceptions disabled"
+#endif
 #include "pal_native/websocket.hpp"
 #include "curl_common.hpp"
 #include "websocket_phase.hpp"
+#define SM_DEF "websocket_operation_phase.inc"
+#include "jacquard/machine.hpp"
+#define SM_DEF "websocket_handle_phase.inc"
+#include "jacquard/machine.hpp"
 #include <curl/websockets.h>
 #include <uv.h>
 #include <array>
 #include <charconv>
 #include <limits>
 #include <map>
+#include <new>
 #include <thread>
 #include <utility>
 
 namespace pal::native_v1::ws {
 using namespace transport_detail;
 using http::FailureKind;
+struct OperationPhase final : jacquard::WebSocketOperationPhase::Machine<OperationPhase> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, OperationPhase&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+struct HandlePhase final : jacquard::WebSocketHandlePhase::Machine<HandlePhase> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, HandlePhase&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(OperationPhase::validate_rulebook());
+static_assert(HandlePhase::validate_rulebook());
 struct Connection::State : std::enable_shared_from_this<State> {
   using Phase = phase_detail::ConnectionPhase::State;
   using Event = phase_detail::ConnectionPhase::Event;
@@ -25,6 +47,12 @@ struct Connection::State : std::enable_shared_from_this<State> {
   const std::thread::id owner = std::this_thread::get_id();
   Connect config;
   phase_detail::ConnectionPhase phase;
+  OperationPhase operation;
+  HandlePhase handle_phase;
+  using OpState = OperationPhase::State;
+  using OpEvent = OperationPhase::Event;
+  using HState = HandlePhase::State;
+  using HEvent = HandlePhase::Event;
   CURLM* multi = nullptr;
   CURL* easy = nullptr;
   curl_slist* headers = nullptr;
@@ -35,7 +63,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
   std::size_t handles = 0;
   std::shared_ptr<State> anchor;
   curl_socket_t socket = CURL_SOCKET_BAD;
-  Receiver* receiver = nullptr;
+  ReceiverPin receiver;
   std::optional<Action> action;
   std::optional<Result> result;
   std::optional<Message> prefetched;
@@ -44,26 +72,47 @@ struct Connection::State : std::enable_shared_from_this<State> {
   std::vector<http::Header> incoming;
   unsigned status = 0;
   std::size_t header_bytes = 0, sent = 0;
-  bool action_started = false;
   std::string rejection_body, assembled;
   std::optional<MessageKind> assembled_kind;
   explicit State(uv_loop_t& l, Connect c) : loop(l), config(std::move(c)) {}
   ~State() {
-    if(easy || multi || headers) std::terminate();
+    if(easy || multi || headers || handles || anchor) std::terminate();
   }
   void notify() noexcept {
     if(wake_ready && !uv_is_closing(reinterpret_cast<uv_handle_t*>(&wake))) (void)uv_async_send(&wake);
   }
   bool on_owner() const noexcept { return owner == std::this_thread::get_id(); }
+  template <OpEvent E> void advance_operation() noexcept {
+    if(!operation.template dispatch<E>()) std::terminate();
+  }
+  template <HEvent E> void advance_handle() noexcept {
+    if(!handle_phase.template dispatch<E>()) std::terminate();
+  }
+  void own_handle() noexcept {
+    if(handles == std::numeric_limits<std::size_t>::max()) std::terminate();
+    if(handles == 0) advance_handle<HEvent::Acquire>();
+    else advance_handle<HEvent::Add>();
+    ++handles;
+  }
+  std::shared_ptr<State> release_handle() noexcept {
+    if(!handles) std::terminate();
+    --handles;
+    if(handles) {
+      advance_handle<HEvent::CloseHandle>();
+      return {};
+    }
+    advance_handle<HEvent::LastClose>();
+    return std::move(anchor);
+  }
   static void handle_closed(uv_handle_t* h) noexcept {
     auto& s = *static_cast<State*>(h->data);
-    if(--s.handles == 0) { auto keep = std::move(s.anchor); }
+    auto keep = s.release_handle();
   }
   static void poll_closed(uv_handle_t* h) noexcept {
     auto* p = static_cast<Poll*>(h->data);
     auto& s = *p->owner;
     delete p;
-    if(--s.handles == 0) { auto keep = std::move(s.anchor); }
+    auto keep = s.release_handle();
   }
   void remove_poll(curl_socket_t fd) noexcept {
     auto it = polls.find(fd);
@@ -74,35 +123,34 @@ struct Connection::State : std::enable_shared_from_this<State> {
     uv_close(reinterpret_cast<uv_handle_t*>(&p->handle), poll_closed);
   }
   bool watch(curl_socket_t fd, int events) noexcept {
-    try {
-      auto it = polls.find(fd);
-      if(it == polls.end()) {
-        auto p = std::make_unique<Poll>();
-        p->owner = this;
-        p->fd = fd;
-        auto [where, inserted] = polls.emplace(fd, p.get());
-        if(!inserted) return false;
-        if(uv_poll_init_socket(&loop, &p->handle, fd)) {
-          polls.erase(where);
-          return false;
-        }
-        p->handle.data = p.get();
-        ++handles;
-        (void)p.release();
-        it = where;
+    auto it = polls.find(fd);
+    if(it == polls.end()) {
+      auto p = std::unique_ptr<Poll>(new(std::nothrow) Poll());
+      if(!p) return false;
+      p->owner = this;
+      p->fd = fd;
+      auto [where, inserted] = polls.emplace(fd, p.get());
+      if(!inserted) return false;
+      if(uv_poll_init_socket(&loop, &p->handle, fd)) {
+        polls.erase(where);
+        return false;
       }
-      return uv_poll_start(&it->second->handle, events, [](uv_poll_t* h, int status, int ev) noexcept {
-               auto* p = static_cast<Poll*>(h->data);
-               auto& s = *p->owner;
-               if(s.phase.state() == Phase::Upgrading)
-                 s.multi_action(p->fd, status < 0 ? CURL_CSELECT_ERR : ((ev & UV_READABLE ? CURL_CSELECT_IN : 0) | (ev & UV_WRITABLE ? CURL_CSELECT_OUT : 0)));
-               else if(s.phase.state() == Phase::Open) {
-                 (void)uv_poll_stop(h);
-                 if(status < 0) s.fail(FailureKind::network, status);
-                 else s.notify();
-               }
-             }) == 0;
-    } catch(...) { return false; }
+      p->handle.data = p.get();
+      own_handle();
+      (void)p.release();
+      it = where;
+    }
+    return uv_poll_start(&it->second->handle, events, [](uv_poll_t* h, int status, int ev) noexcept {
+             auto* p = static_cast<Poll*>(h->data);
+             auto& s = *p->owner;
+             if(s.phase.state() == Phase::Upgrading)
+               s.multi_action(p->fd, status < 0 ? CURL_CSELECT_ERR : ((ev & UV_READABLE ? CURL_CSELECT_IN : 0) | (ev & UV_WRITABLE ? CURL_CSELECT_OUT : 0)));
+             else if(s.phase.state() == Phase::Open) {
+               (void)uv_poll_stop(h);
+               if(status < 0) s.fail(FailureKind::network, status);
+               else s.notify();
+             }
+           }) == 0;
   }
   static int socket_cb(CURL*, curl_socket_t fd, int what, void* data, void*) noexcept {
     auto& s = *static_cast<State*>(data);
@@ -121,35 +169,49 @@ struct Connection::State : std::enable_shared_from_this<State> {
     return uv_timer_start(
         &s.timer, [](uv_timer_t* h) noexcept { static_cast<State*>(h->data)->multi_action(CURL_SOCKET_TIMEOUT, 0); }, static_cast<std::uint64_t>(ms), 0);
   }
-  void initialize() {
-    if(curl_init_status() != CURLE_OK) throw std::runtime_error("curl init");
+  std::optional<InitFailure> initialize() noexcept {
+    if(auto status = curl_init_status(); status != CURLE_OK) {
+      advance_handle<HEvent::Refuse>();
+      return InitFailure{InitCode::curl_global, static_cast<int>(status)};
+    }
     auto* info = curl_version_info(CURLVERSION_NOW);
-    if(!info || !(info->features & CURL_VERSION_ASYNCHDNS) || !info->ssl_version || !std::string_view(info->ssl_version).starts_with("OpenSSL/"))
-      throw std::runtime_error("WebSocket requires asynchronous DNS and OpenSSL");
+    if(!info || !(info->features & CURL_VERSION_ASYNCHDNS) || !info->ssl_version || !std::string_view(info->ssl_version).starts_with("OpenSSL/")) {
+      advance_handle<HEvent::Refuse>();
+      return InitFailure{InitCode::backend};
+    }
     anchor = shared_from_this();
-    if(uv_async_init(&loop, &wake, [](uv_async_t* h) noexcept { static_cast<State*>(h->data)->pump(); })) {
+    if(auto status = uv_async_init(&loop, &wake, [](uv_async_t* h) noexcept { static_cast<State*>(h->data)->pump(); }); status) {
+      advance_handle<HEvent::Refuse>();
       anchor.reset();
-      throw std::runtime_error("async init");
+      return InitFailure{InitCode::wake, status};
     }
     wake_ready = true;
     wake.data = this;
-    ++handles;
-    if(uv_timer_init(&loop, &timer)) {
+    own_handle();
+    if(auto status = uv_timer_init(&loop, &timer); status) {
       close_handles();
-      throw std::runtime_error("timer init");
+      return InitFailure{InitCode::timer, status};
     }
     timer_ready = true;
     timer.data = this;
-    ++handles;
-    if(uv_timer_init(&loop, &deadline)) {
+    own_handle();
+    if(auto status = uv_timer_init(&loop, &deadline); status) {
       close_handles();
-      throw std::runtime_error("deadline init");
+      return InitFailure{InitCode::deadline, status};
     }
     deadline_ready = true;
     deadline.data = this;
-    ++handles;
+    own_handle();
+    advance_handle<HEvent::Ready>();
+    return {};
   }
   void close_handles() noexcept {
+    if(handle_phase.state() == HState::Joined) return;
+    if(handle_phase.state() == HState::Live) {
+      if(operation.state() != OpState::Retired) std::terminate();
+      advance_handle<HEvent::BeginClose>();
+    } else if(handle_phase.state() == HState::Initializing) advance_handle<HEvent::BeginClose>();
+    if(handle_phase.state() != HState::Draining) std::terminate();
     if(wake_ready && !uv_is_closing(reinterpret_cast<uv_handle_t*>(&wake))) uv_close(reinterpret_cast<uv_handle_t*>(&wake), handle_closed);
     if(timer_ready && !uv_is_closing(reinterpret_cast<uv_handle_t*>(&timer))) uv_close(reinterpret_cast<uv_handle_t*>(&timer), handle_closed);
     if(deadline_ready && !uv_is_closing(reinterpret_cast<uv_handle_t*>(&deadline))) uv_close(reinterpret_cast<uv_handle_t*>(&deadline), handle_closed);
@@ -181,11 +243,12 @@ struct Connection::State : std::enable_shared_from_this<State> {
     return transitioned;
   }
   void finish(Result value) noexcept {
-    if(!receiver || result) return;
+    if(operation.state() != OpState::Reserved && operation.state() != OpState::Active) return;
+    if(!receiver || result || !action) std::terminate();
     if(deadline_ready) (void)uv_timer_stop(&deadline);
     result.emplace(std::move(value));
     action.reset();
-    action_started = false;
+    advance_operation<OpEvent::Finish>();
     notify();
   }
   void fail(FailureKind kind, int code = 0) noexcept {
@@ -200,45 +263,35 @@ struct Connection::State : std::enable_shared_from_this<State> {
     auto& s = *static_cast<State*>(data);
     if(size && count > std::numeric_limits<size_t>::max() / size) return 0;
     size_t n = size * count;
-    try {
-      if(n > 65536 - s.header_bytes) {
-        s.callback_failure = FailureKind::limit;
-        return 0;
-      }
-      s.header_bytes += n;
-      auto line = trim(std::string_view(ptr, n));
-      if(line.starts_with("HTTP/")) {
-        auto p = line.find(' ');
-        if(p == line.npos || line.size() < p + 4) return 0;
-        auto rc = std::from_chars(line.data() + p + 1, line.data() + p + 4, s.status);
-        if(rc.ec != std::errc{} || rc.ptr != line.data() + p + 4) return 0;
-        s.incoming.clear();
-        s.rejection_body.clear();
-      } else if(!line.empty()) {
-        auto colon = line.find(':');
-        if(colon != line.npos) s.incoming.push_back({std::string(line.substr(0, colon)), std::string(trim(line.substr(colon + 1)))});
-      }
-      return n;
-    } catch(...) {
-      s.callback_failure = FailureKind::internal;
+    if(n > 65536 - s.header_bytes) {
+      s.callback_failure = FailureKind::limit;
       return 0;
     }
+    s.header_bytes += n;
+    auto line = trim(std::string_view(ptr, n));
+    if(line.starts_with("HTTP/")) {
+      auto p = line.find(' ');
+      if(p == line.npos || line.size() < p + 4) return 0;
+      auto rc = std::from_chars(line.data() + p + 1, line.data() + p + 4, s.status);
+      if(rc.ec != std::errc{} || rc.ptr != line.data() + p + 4) return 0;
+      s.incoming.clear();
+      s.rejection_body.clear();
+    } else if(!line.empty()) {
+      auto colon = line.find(':');
+      if(colon != line.npos) s.incoming.push_back({std::string(line.substr(0, colon)), std::string(trim(line.substr(colon + 1)))});
+    }
+    return n;
   }
   static size_t body_cb(char* ptr, size_t size, size_t count, void* data) noexcept {
     auto& s = *static_cast<State*>(data);
     if(size && count > std::numeric_limits<size_t>::max() / size) return 0;
     auto n = size * count;
-    try {
-      if(n > std::min<std::size_t>(s.config.max_message_bytes, 1024 * 1024) - s.rejection_body.size()) {
-        s.callback_failure = FailureKind::limit;
-        return 0;
-      }
-      s.rejection_body.append(ptr, n);
-      return n;
-    } catch(...) {
-      s.callback_failure = FailureKind::internal;
+    if(n > std::min<std::size_t>(s.config.max_message_bytes, 1024 * 1024) - s.rejection_body.size()) {
+      s.callback_failure = FailureKind::limit;
       return 0;
     }
+    s.rejection_body.append(ptr, n);
+    return n;
   }
   bool configure() {
     multi = curl_multi_init();
@@ -266,27 +319,25 @@ struct Connection::State : std::enable_shared_from_this<State> {
       finish(Failure{FailureKind::invalid_request, Extent::not_connected});
       return;
     }
-    try {
-      if(!config.timeout_ms || !config.max_message_bytes || !valid_url(config.url, true) ||
-         !std::all_of(config.headers.begin(), config.headers.end(), [](auto const& h) { return token(h.name) && clean(h.value); })) {
-        fail(FailureKind::invalid_request);
-        return;
-      }
-      if(!phase.dispatch<Event::Begin>()) {
-        fail(FailureKind::internal);
-        return;
-      }
-      if(!configure()) {
-        fail(FailureKind::unavailable);
-        return;
-      }
-      if(curl_multi_add_handle(multi, easy) != CURLM_OK) {
-        (void)curl_multi_remove_handle(multi, easy);
-        fail(FailureKind::unavailable);
-        return;
-      }
-      added = true;
-    } catch(...) { fail(FailureKind::internal); }
+    if(!config.timeout_ms || !config.max_message_bytes || !valid_url(config.url, true) ||
+       !std::all_of(config.headers.begin(), config.headers.end(), [](auto const& h) { return token(h.name) && clean(h.value); })) {
+      fail(FailureKind::invalid_request);
+      return;
+    }
+    if(!phase.dispatch<Event::Begin>()) {
+      fail(FailureKind::internal);
+      return;
+    }
+    if(!configure()) {
+      fail(FailureKind::unavailable);
+      return;
+    }
+    if(curl_multi_add_handle(multi, easy) != CURLM_OK) {
+      (void)curl_multi_remove_handle(multi, easy);
+      fail(FailureKind::unavailable);
+      return;
+    }
+    added = true;
   }
   void multi_action(curl_socket_t fd, int bits) noexcept {
     if(phase.state() != Phase::Upgrading) return;
@@ -345,113 +396,118 @@ struct Connection::State : std::enable_shared_from_this<State> {
   }
   void peer_closed(std::string_view payload) noexcept {
     Closed value;
-    try {
-      if(payload.size() >= 2) {
-        value.code = (static_cast<unsigned char>(payload[0]) << 8) | static_cast<unsigned char>(payload[1]);
-        value.reason = payload.substr(2);
-        if(!utf8(value.reason)) {
-          fail(FailureKind::protocol);
-          return;
-        }
-      } else if(!payload.empty()) {
+    if(payload.size() >= 2) {
+      value.code = (static_cast<unsigned char>(payload[0]) << 8) | static_cast<unsigned char>(payload[1]);
+      value.reason = payload.substr(2);
+      if(!utf8(value.reason)) {
         fail(FailureKind::protocol);
         return;
       }
-      // One nonblocking close echo. Detachment is the authoritative
-      // local terminal even if the peer cannot receive the echo.
-      size_t n = 0;
-      (void)curl_ws_send(easy, payload.data(), payload.size(), &n, 0, CURLWS_CLOSE);
-      if(!detach()) {
-        fail(FailureKind::internal);
-        return;
-      }
-      terminal.emplace(Closed{value.code, std::move(value.reason)});
-      if(receiver && action && std::holds_alternative<Receive>(*action)) {
-        finish(std::move(*terminal));
-        terminal.reset();
-      }
-    } catch(...) { fail(FailureKind::internal); }
+    } else if(!payload.empty()) {
+      fail(FailureKind::protocol);
+      return;
+    }
+    // One nonblocking close echo. Detachment is the authoritative
+    // local terminal even if the peer cannot receive the echo.
+    size_t n = 0;
+    (void)curl_ws_send(easy, payload.data(), payload.size(), &n, 0, CURLWS_CLOSE);
+    if(!detach()) {
+      fail(FailureKind::internal);
+      return;
+    }
+    terminal.emplace(Closed{value.code, std::move(value.reason)});
+    if(receiver && action && std::holds_alternative<Receive>(*action)) {
+      finish(std::move(*terminal));
+      terminal.reset();
+    }
   }
   void drive_read() noexcept {
     if(prefetched) return;
-    try {
-      std::array<char, 16384> buffer;
-      // Bound work per event-loop tick, including ping/pong traffic.
-      for(unsigned i = 0; i < 8; ++i) {
-        size_t n = 0;
-        const curl_ws_frame* meta = nullptr;
-        auto rc = curl_ws_recv(easy, buffer.data(), buffer.size(), &n, &meta);
-        if(rc == CURLE_AGAIN) {
-          if(!watch(socket, UV_READABLE)) fail(FailureKind::internal);
+    std::array<char, 16384> buffer;
+    // Bound work per event-loop tick, including ping/pong traffic.
+    for(unsigned i = 0; i < 8; ++i) {
+      size_t n = 0;
+      const curl_ws_frame* meta = nullptr;
+      auto rc = curl_ws_recv(easy, buffer.data(), buffer.size(), &n, &meta);
+      if(rc == CURLE_AGAIN) {
+        if(!watch(socket, UV_READABLE)) fail(FailureKind::internal);
+        return;
+      }
+      if(rc == CURLE_GOT_NOTHING) {
+        if(!detach()) {
+          fail(FailureKind::internal);
           return;
         }
-        if(rc == CURLE_GOT_NOTHING) {
-          if(!detach()) {
-            fail(FailureKind::internal);
-            return;
-          }
-          terminal.emplace(Closed{});
-          if(receiver && action && std::holds_alternative<Receive>(*action)) finish(Closed{});
-          return;
-        }
-        if(rc != CURLE_OK || !meta || n > buffer.size() || meta->bytesleft < 0) {
-          fail(FailureKind::network, static_cast<int>(rc));
-          return;
-        }
-        auto flags = meta->flags;
-        bool frame_end = meta->bytesleft == 0;
-        if(flags & CURLWS_CLOSE) {
-          if(!frame_end || meta->offset != 0 || n > 125) {
-            fail(FailureKind::protocol);
-            return;
-          }
-          peer_closed({buffer.data(), n});
-          return;
-        }
-        if(flags & (CURLWS_PING | CURLWS_PONG)) continue; // libcurl handles automatic pong.
-        auto kind = (flags & CURLWS_TEXT) ? MessageKind::text : MessageKind::binary;
-        if(!(flags & (CURLWS_TEXT | CURLWS_BINARY)) || (assembled_kind && *assembled_kind != kind)) {
+        terminal.emplace(Closed{});
+        if(receiver && action && std::holds_alternative<Receive>(*action)) finish(Closed{});
+        return;
+      }
+      if(rc != CURLE_OK || !meta || n > buffer.size() || meta->bytesleft < 0) {
+        fail(FailureKind::network, static_cast<int>(rc));
+        return;
+      }
+      auto flags = meta->flags;
+      bool frame_end = meta->bytesleft == 0;
+      if(flags & CURLWS_CLOSE) {
+        if(!frame_end || meta->offset != 0 || n > 125) {
           fail(FailureKind::protocol);
           return;
         }
-        if(!assembled_kind) assembled_kind = kind;
-        if(n > config.max_message_bytes - assembled.size() || static_cast<std::uint64_t>(meta->bytesleft) > config.max_message_bytes - assembled.size() - n) {
-          fail(FailureKind::limit);
-          return;
-        }
-        assembled.append(buffer.data(), n);
-        if(frame_end && !(flags & CURLWS_CONT)) {
-          if(kind == MessageKind::text && !utf8(assembled)) {
-            fail(FailureKind::protocol);
-            return;
-          }
-          Message m{kind, std::move(assembled)};
-          assembled.clear();
-          assembled_kind.reset();
-          if(receiver && action && std::holds_alternative<Receive>(*action)) {
-            finish(std::move(m));
-            notify();
-          } else prefetched.emplace(std::move(m));
-          return;
-        }
+        peer_closed({buffer.data(), n});
+        return;
       }
-      notify();
-    } catch(...) { fail(FailureKind::internal); }
+      if(flags & (CURLWS_PING | CURLWS_PONG)) continue; // libcurl handles automatic pong.
+      auto kind = (flags & CURLWS_TEXT) ? MessageKind::text : MessageKind::binary;
+      if(!(flags & (CURLWS_TEXT | CURLWS_BINARY)) || (assembled_kind && *assembled_kind != kind)) {
+        fail(FailureKind::protocol);
+        return;
+      }
+      if(!assembled_kind) assembled_kind = kind;
+      if(n > config.max_message_bytes - assembled.size() || static_cast<std::uint64_t>(meta->bytesleft) > config.max_message_bytes - assembled.size() - n) {
+        fail(FailureKind::limit);
+        return;
+      }
+      assembled.append(buffer.data(), n);
+      if(frame_end && !(flags & CURLWS_CONT)) {
+        if(kind == MessageKind::text && !utf8(assembled)) {
+          fail(FailureKind::protocol);
+          return;
+        }
+        Message m{kind, std::move(assembled)};
+        assembled.clear();
+        assembled_kind.reset();
+        if(receiver && action && std::holds_alternative<Receive>(*action)) {
+          finish(std::move(m));
+          notify();
+        } else prefetched.emplace(std::move(m));
+        return;
+      }
+    }
+    notify();
   }
   void pump() noexcept {
     // Never deliver a receiver on libcurl's socket/header callback stack.
-    if(result) {
+    if(operation.state() == OpState::Ready) {
+      if(!result || !receiver || action) std::terminate();
       auto value = std::move(*result);
       result.reset();
-      auto* r = std::exchange(receiver, nullptr);
-      r->resume(std::move(value));
+      auto pin = std::move(receiver);
+      receiver = {};
+      advance_operation<OpEvent::Deliver>();
+      // The frame remains owned during its resume, including reentrant
+      // submission or destruction of the Connection wrapper.
+      std::move(pin).resume(std::move(value));
     }
     if(phase.state() == Phase::Stopping) {
-      close_handles();
+      if(operation.state() == OpState::Idle) advance_operation<OpEvent::Retire>();
+      if(operation.state() == OpState::Retired) close_handles();
+      else if(operation.state() == OpState::Ready) notify();
+      else std::terminate();
       return;
     }
-    if(action && !action_started) {
-      action_started = true;
+    if(operation.state() == OpState::Reserved) {
+      if(!action || !receiver || result) std::terminate();
+      advance_operation<OpEvent::Start>();
       if(std::holds_alternative<Open>(*action)) {
         begin_open();
         return;
@@ -515,19 +571,34 @@ struct Connection::State : std::enable_shared_from_this<State> {
       if(detached) finish(Cancelled{});
       else finish(Failure{FailureKind::internal, Extent::not_connected});
     }
-    if(receiver) notify();
-    else close_handles();
+    if(operation.state() == OpState::Ready) notify();
+    else if(operation.state() == OpState::Idle) {
+      advance_operation<OpEvent::Retire>();
+      close_handles();
+    } else if(operation.state() != OpState::Retired) std::terminate();
   }
 };
-Connection::Connection(uv_loop_t& loop, Connect config) : state_(std::make_shared<State>(loop, std::move(config))) { state_->initialize(); }
+Connection::Connection(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
+Connection::Creation Connection::create(uv_loop_t& loop, Connect config) noexcept {
+  auto state = std::shared_ptr<State>(new(std::nothrow) State(loop, std::move(config)));
+  if(!state) return InitFailure{InitCode::allocation};
+  if(auto refused = state->initialize()) return *refused;
+  auto connection = std::unique_ptr<Connection>(new(std::nothrow) Connection(state));
+  if(!connection) {
+    state->shutdown();
+    return InitFailure{InitCode::allocation};
+  }
+  return connection;
+}
 Connection::~Connection() { shutdown(); }
-Admission Connection::submit(Action action, Receiver& receiver) noexcept {
+Admission Connection::Port::submit(Action action, ReceiverPin receiver) const noexcept {
+  if(!state_ || !state_->on_owner() || state_->phase.state() == State::Phase::Stopping) return Admission::closed;
   auto& s = *state_;
-  if(!s.on_owner() || s.phase.state() == State::Phase::Stopping) return Admission::closed;
-  if(s.receiver) return Admission::busy;
+  if(s.operation.state() != State::OpState::Idle) return Admission::busy;
+  if(!receiver) return Admission::invalid;
   s.action.emplace(std::move(action));
-  s.receiver = &receiver;
-  s.action_started = false;
+  s.receiver = std::move(receiver);
+  s.advance_operation<State::OpEvent::Reserve>();
   s.notify();
   return Admission::queued;
 }

@@ -371,3 +371,9 @@ def test_websocket_phase_admission_and_irreversible_detach(driver, mode):
             release.set()
             server.shutdown()
             thread.join(2)
+
+
+def test_websocket_owner_pin_survives_connection_wrapper(driver):
+    result = subprocess.run([str(driver), "ws://127.0.0.1:1/test", "owner_pin"],
+                            capture_output=True, text=True, timeout=8)
+    assert result.returncode == 0, (result.stdout, result.stderr)

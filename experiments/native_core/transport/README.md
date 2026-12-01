@@ -223,3 +223,19 @@ stopped-admission-reopen mutants. TLA+ verifies the accepted event ordering, not
 codes or arbitrary runtime guards. This is the connection/admission phase,
 not yet a formal proof of all operation slot/receiver/callback and physical
 libuv handle lifecycle, nor an exception-free transport build.
+
+### Native WebSocket ownership contracts
+
+The lower WebSocket connection now creates through a typed result and both
+its actual transport and compatibility bridge translation units compile with
+exceptions disabled. Allocation exhaustion in STL dependencies remains an
+explicit audit, not a fabricated recoverable status. One generated operation
+machine owns the reservation, active receiver, staged result, delivery and
+retirement. The receiver is a move-only owning pin (including FF intrusive
+frames); a staged FF command owns a submission capability that remains safe
+after the unique Connection wrapper is destroyed. The separate generated
+handle machine owns the self-anchor from the first initialized handle
+until physical last-close, including partial initialization and asynchronously
+removed polls. `check_websocket_ownership.py` checks both generated relations,
+guarded TLC safety and nine deliberate mutations. The compatibility bridge's
+cross-thread reservation remains separate from the connection phase.
