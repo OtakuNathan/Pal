@@ -111,19 +111,57 @@ class LeftSnapshot:
         return tuple(message.message_id for turn in self.turns for message in turn.messages)
 
 
+@dataclass(frozen=True)
+class CompactRunState:
+    """Value receipt from the selected phase authority, not a writer."""
+    phase: CompactPhase
+    candidate_id: str = ""
+    committed_left_revision: int | None = None
+
+
 @dataclass
 class CompactRun:
     run_id: str
     reason: str
     parent_turn_id: str
     snapshot: LeftSnapshot
-    phase: CompactPhase = CompactPhase.RUNNING
+    _read_state: Callable[[str], CompactRunState] | None
     candidate: Any | None = None
-    candidate_id: str = ""
-    winner: str = "none"
     terminal_detail: str = ""
     deadline_at: float | None = None
-    committed_left_revision: int | None = None
+    _terminal_state: CompactRunState | None = None
+
+    @property
+    def state(self) -> CompactRunState:
+        if self._terminal_state is not None:
+            return self._terminal_state
+        if self._read_state is None:
+            raise HistoryRootError("compact run has no phase authority", run_id=self.run_id)
+        return self._read_state(self.run_id)
+
+    @property
+    def phase(self) -> CompactPhase:
+        return self.state.phase
+
+    @property
+    def candidate_id(self) -> str:
+        return self.state.candidate_id
+
+    @property
+    def winner(self) -> str:
+        phase = self.phase
+        return phase.value if phase.terminal else "none"
+
+    @property
+    def committed_left_revision(self) -> int | None:
+        return self.state.committed_left_revision
+
+    def _seal_terminal(self, state: CompactRunState) -> None:
+        """Keep only an immutable receipt once the payload retires."""
+        if not state.phase.terminal or self._terminal_state is not None:
+            raise HistoryRootError("invalid terminal receipt", run_id=self.run_id)
+        self._terminal_state = state
+        self._read_state = None
 
     @property
     def terminal(self) -> bool:

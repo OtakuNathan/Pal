@@ -21,9 +21,24 @@ startup error. The legacy owner is still selected by the ordinary path
 and explicit Python rollback. `MemoryService.borrow_context` propagates
 the factory but creates a separate owner and private tail.
 
+The same authority now admits unique compact-run IDs and owns their
+Jacquard-generated `CompactRunPhase` (Running, Ready, Committed, Cancelled,
+Failed), candidate identity and committed revision. A reserved install
+names the exact READY run and candidate; generic cut installation without
+a winner is refused. Cancellation/failure can win during preparation,
+invalidating the install reservation without mutating the cut. Successful
+publish consumes the reservation, commits the run, and advances the cut
+in one owner-local non-allocating section. Reset cancels the active run,
+clears the run archive and rolls the incarnation in one publication.
+Terminal decisions cannot be reopened. The Portal capability
+`HISTORY_RUN_ENABLED=1` is required together with `HISTORY_CUT_ENABLED=1`;
+a cut-only older extension is explicitly incompatible with this pilot.
+
 The existing HistoryRoot facade owns the physical L1 store, compact-run
-payload and phase, and actual closed-prefix/content/transport-receipt
-guards during this tranche. No native metadata operation pretends to
+payload and actual closed-prefix/content/transport-receipt guards during
+this tranche. Phase, candidate ID, winner and committed revision are
+read-only views of the selected owner; once retired a payload keeps an
+immutable receipt and drops its owner reference and captured content. No native metadata operation pretends to
 validate those external facts. A store mutation prepares and validates
 before publication, checks reentrant changes and the final compact
 guard, commits the already-reserved cut in the same non-awaiting section
@@ -33,9 +48,8 @@ through the proposed physical position, not just a count/forged target.
 Compact installation and reset update cut and visible payload together.
 A failed validator must not leave a partially changed cut.
 
-This is genuine opt-in production composition of cut metadata, not yet a
-replacement L1 payload store or the native compact-run phase/terminal
-archive. Actual L/R wire projection, native turn/message authority,
+This is genuine opt-in production composition of cut and compact-run
+authority, not yet a replacement L1 payload store. Actual L/R wire projection, native turn/message authority,
 model-service mounting and mmap persistence remain subsequent gates.
 STL/Portal/CPython allocation failure and an exception-disabled integrated
 extension remain separate design/build obligations; the prepared native
@@ -50,6 +64,9 @@ ctest --test-dir build/native-model -R '^native_history_cut_test$'
 python experiments/native_core/spec/check_history_cut.py \
   --jacquard <pinned-jacquard-source-root> --jar <approved-tla2tools.jar> \
   --output /tmp/pal-history-cut-formal
+python experiments/native_core/spec/check_compact_run.py \
+  --jacquard <pinned-jacquard-source-root> --jar <approved-tla2tools.jar> \
+  --output /tmp/pal-compact-run-formal
 
 # After building the private _pal_native_resident extension:
 PAL_NATIVE_LIVE_DIR=<private-native-build> python -m pytest -q \
@@ -64,5 +81,9 @@ HistoryRoot tests. This is separate from the actual bootstrap test with
 the pilot environment flag. The generated TLA models check the accepted
 reservation/publication topology and bounded abstract version facts,
 including required counterexamples from early-publish/overlapping-prepare
-mutants. Actual cut identity and Python L1 guard/effect correctness are
+mutants. The compact-run checks compose both generated relations for a
+single admitted run and an abstract left replacement, with negative tests
+for early commit, terminal rewrite, duplicate READY and split publication.
+Run-ID reuse across reset, candidate identity, deadlines and reentrant
+validators are tested at the actual owner/store seam. Actual cut identity and Python L1 guard/effect correctness are
 cross-boundary runtime obligations, not a claim made by the TLA topology.

@@ -51,8 +51,8 @@ generic transport and other existing native code still need a
 bounded-allocation and exception-disabled dependency/build audit. Do not enable `JSON_NOEXCEPTION` merely to replace invalid-input
 exceptions with process aborts.
 
-The generated `ResidentPhase`, `WebSocketPhase` and `HistoryCutTxn` relations
-and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
+The generated `ResidentPhase`, `WebSocketPhase`, `HistoryCutTxn` and
+`CompactRunPhase` relations and their TLA+ models are a start, not a blanket proof of the core. The WebSocket
 connection/admission phase is generated and guard-tested; its operation
 reservation, result delivery and libuv close-handle ownership are separate
 lifecycle obligations. The handwritten turn `Stage` transitions in

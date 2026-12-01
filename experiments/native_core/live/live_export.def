@@ -110,8 +110,26 @@ BEGIN_CLASS(pal_live, HistoryCut)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::PrepareReceipt, int, const ::pal::native_v1::history::OwnerStamp&, ::pal::native_v1::history::OwnerStamp)
     END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(publish)
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_install)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::PrepareReceipt, const ::pal::native_v1::history::OwnerStamp&, ::pal::native_v1::history::OwnerStamp, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(open_run)
+        DECL_MEMBER_FUNCTION(int, std::string, const ::pal::native_v1::history::OwnerStamp&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_run)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::RunReceipt, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(ready_run)
+        DECL_MEMBER_FUNCTION(int, const std::string&, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close_run)
+        DECL_MEMBER_FUNCTION(int, const std::string&, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(check_publish)
         DECL_MEMBER_FUNCTION(int, ::pal::native_v1::history::Ticket)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(publish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::PublishReceipt, ::pal::native_v1::history::Ticket)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(abort)
         DECL_MEMBER_FUNCTION(int, ::pal::native_v1::history::Ticket)

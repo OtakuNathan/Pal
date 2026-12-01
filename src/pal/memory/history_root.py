@@ -83,6 +83,7 @@ from pal.memory.history_contracts import (
     CutPosition,
     LeftSnapshot,
     CompactRun,
+    CompactRunState,
     CompactOutcome,
     ProducerToken,
     PreparedHistorySubmission,
@@ -174,8 +175,9 @@ class HistoryRoot:
         return self._owner_state().left_generation
 
     def _reserve_owner(self, kind: OwnerChangeKind, expected: HistoryOwnerState,
-                       replacement: HistoryOwnerState) -> OwnerReservation:
-        return OwnerReservation(self._owner, kind, expected, replacement)
+                       replacement: HistoryOwnerState, *, run_id: str = "", candidate_id: str = "") -> OwnerReservation:
+        return OwnerReservation(self._owner, kind, expected, replacement,
+                                run_id=run_id, candidate_id=candidate_id)
 
     @property
     def incarnation(self) -> str:
@@ -698,10 +700,11 @@ class HistoryRoot:
                 active_run_id=live.run_id,
                 requested_run_id=key,
             )
-        captured_cut = self._cut
+        owner = self._owner_state()
+        captured_cut = owner.cut
         if include_completed_tail:
             whole, intra = self.promotable_turn_count(include_active=True)
-            captured_cut = replace(self._cut, turn_count=whole, intra_messages=intra)
+            captured_cut = replace(owner.cut, turn_count=whole, intra_messages=intra)
         left = self._turns_through(captured_cut)
         if not left:
             raise NoBeneficialCompaction("left is empty; nothing to compact", run_id=key)
@@ -716,13 +719,16 @@ class HistoryRoot:
             turns=tuple(left),
             stamp=self._snapshot_stamp(captured_cut),
         )
-        self._run = CompactRun(
+        run = CompactRun(
             run_id=key,
             reason=str(reason or "unspecified"),
             parent_turn_id=str(parent_turn_id or "").strip(),
             snapshot=snapshot,
+            _read_state=self._owner.read_run,
             deadline_at=deadline_at,
         )
+        self._owner.open_run(key, owner)
+        self._run = run
         return snapshot
 
     def restrict_compaction_to_left(self, run_id: str) -> LeftSnapshot:
@@ -802,11 +808,10 @@ class HistoryRoot:
                 phase=run.phase.value,
                 winner=run.winner,
             )
-        run.phase = CompactPhase.READY
+        self._owner.ready_run(run.run_id, str(candidate_id or ""))
         run.candidate = candidate
-        run.candidate_id = str(candidate_id or "")
 
-    def _retire_run(self, run: CompactRun) -> None:
+    def _retire_run(self, run: CompactRun, state: CompactRunState) -> None:
         """Store a terminal record without pinning retired content (F5).
 
         The archive keeps identity, cut/stamp, candidate id, and committed
@@ -815,6 +820,8 @@ class HistoryRoot:
         object so compacted history can actually be collected.
         """
 
+        run._seal_terminal(state)
+        self._runs[run.run_id] = run
         run.snapshot = LeftSnapshot(
             run_id=run.snapshot.run_id,
             cut=run.snapshot.cut,
@@ -822,7 +829,6 @@ class HistoryRoot:
             stamp=run.snapshot.stamp,
         )
         run.candidate = None
-        self._runs[run.run_id] = run
 
     def close_run(
         self, run_id: str, *, cancelled: bool, reason: str = ""
@@ -882,10 +888,10 @@ class HistoryRoot:
         if run.phase.terminal:  # pragma: no cover - defensive
             raise TerminalClosed("run already terminal", run_id=key,
                                  phase=run.phase.value, winner=run.winner)
-        run.phase = CompactPhase.CANCELLED
-        run.winner = "cancelled"
-        run.terminal_detail = str(reason or "cancelled")
-        self._retire_run(run)
+        detail = str(reason or "cancelled")
+        self._owner.close_run(key, cancelled=True)
+        run.terminal_detail = detail
+        self._retire_run(run, self._owner.read_run(key))
         return CompactOutcome(
             run_id=key,
             status="cancelled",
@@ -905,10 +911,10 @@ class HistoryRoot:
                 detail=recorded.terminal_detail,
             )
         run = self._require_current_run(key)
-        run.phase = CompactPhase.FAILED
-        run.winner = "failed"
-        run.terminal_detail = str(reason or "failed")
-        self._retire_run(run)
+        detail = str(reason or "failed")
+        self._owner.close_run(key, cancelled=False)
+        run.terminal_detail = detail
+        self._retire_run(run, self._owner.read_run(key))
         return CompactOutcome(
             run_id=key,
             status="failed",
@@ -1024,14 +1030,13 @@ class HistoryRoot:
             if run.deadline_at is not None and time.monotonic() >= float(run.deadline_at):
                 self.fail(key, reason="deadline")
                 raise HistoryRootError("compact run deadline expired before publication", run_id=key, phase="failed")
+            reservation.check_publish()
 
-        with self._reserve_owner(OwnerChangeKind.INSTALL, owner, target) as reservation:
+        with self._reserve_owner(OwnerChangeKind.INSTALL, owner, target,
+                                 run_id=key, candidate_id=run.candidate_id) as reservation:
             def after_publish() -> None:
                 reservation.publish()
-                run.phase = CompactPhase.COMMITTED
-                run.winner = "committed"
-                run.committed_left_revision = candidate.revision
-                self._retire_run(run)
+                self._retire_run(run, self._owner.read_run(key))
             self.store.replace_all([seed_turn, *right], before_publish=before_publish,
                                    after_publish=after_publish)
         return CompactOutcome(
@@ -1120,12 +1125,20 @@ class HistoryRoot:
             def before_publish() -> None:
                 if self._run is not current_run:
                     raise HistoryRootError("compact lane changed during reset preparation")
+                reservation.check_publish()
             def after_publish() -> None:
-                reservation.publish()
-                run = self.active_run
-                if run is not None:
-                    self.cancel(run.run_id, reason="reset")
-                self._runs.clear()
+                retired = reservation.publish()
+                run = self._run
                 self._run = None
+                self._runs.clear()
+                if retired is not None:
+                    if run is None:
+                        raise HistoryRootError("reset returned a run without payload")
+                    run.terminal_detail = "reset"
+                    # Seal the authoritative reset disposition before releasing
+                    # any Python payload that could invoke finalizers.
+                    run._seal_terminal(retired)
+                    run.snapshot = replace(run.snapshot, turns=())
+                    run.candidate = None
             self.store.replace_all((), before_publish=before_publish, after_publish=after_publish)
         return replacement.incarnation

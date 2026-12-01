@@ -1179,3 +1179,60 @@ for net memory/latency savings; metadata reads are small typed crossings.
 The integrated Portal extension and allocator failures still need the
 global exception-disabled/allocation contract. No installed runtime,
 live Pal host, real provider, sidecar or runtime root was changed.
+
+### HistoryRoot native compact-run arbitration (second HistoryRoot tranche)
+
+The selected owner now owns run admission, unique run IDs per incarnation,
+candidate identity, generated phase and terminal outcome. The same
+CutAuthority admits a run against an expected owner stamp; only a READY
+run with the exact candidate ID may reserve an installation. It rejects
+generic install, a second live run, frozen-cut promotion/restore, duplicate
+READY, terminal rewrites, stale identity, and foreign threads. Run records
+are owner-local map values, with observers confined to the owner and
+reservation lifetime. There is no cross-thread mutable run sharing.
+
+The prepared installation does not freeze cancellation. A validator or
+deadline guard may cancel/fail the run while the cut is still reserved.
+Final prepublication admission then refuses, and abort releases the slot
+without changing the cut or physical history. When install wins, both the
+Jacquard run and cut machines dispatch and the new cut/revision/generation
+publish in the same native no-allocation, no-callback section. Reset
+cancels the live run and discards the archive with the incarnation change,
+returning an explicit retired-run receipt. Late events cannot rewrite a
+terminal decision. Old Python run views keep immutable receipts even after
+reset and intentional token reuse; retiring them drops the captured turns,
+candidate object and owner reader. The legacy path implements the same
+owner port; the native path never writes a parallel Python phase. The
+Python payload/guard facade remains responsible for actual closed source,
+deadline, right preservation and summary construction. The opt-in flag
+now requires the additive HISTORY_RUN_ENABLED capability in addition to
+HISTORY_CUT_ENABLED, so an older cut-only module cannot silently fall back.
+
+The new CompactRunPhase was generated from its Jacquard DSL and checked
+against the pinned emitter. Actual TLC passed the phase topology (7
+generated / 5 distinct states), terminal/candidate safety (7 / 7) and the
+coupled generated run/cut reservation model (16 / 15). Three generated
+DSL mutants (commit before READY, rewrite cancelled to failed, duplicate
+READY) and one split-effect mutant (cut publication without run commit)
+produced the expected CommitFromReady, OneWinner, CandidateOnce and
+AtomicWinner counterexamples. The coupled model bounds one run and one
+abstract replacement: it is not a proof of arbitrary runtime identity
+guards, physical Python effects or allocation failures.
+
+The exception-disabled history driver passed Release and optimized
+UBSan, including admission, candidate conflict, cancel during reservation,
+commit and reset receipts and wrong-thread refusal. The rebuilt private
+Portal extension passed 53 live/history/runtime/control tests. The
+existing native-owner conformance suite passed 103 tests plus 7 subtests.
+The legacy suite passed 118 tests plus 7 subtests, with 18 native-only
+cases skipped (those were exercised in the private live suite).
+Contract mypy passed 89 source files, architecture tests passed 21, and
+formal inventory/generated checks passed. Runtime tests directly check
+candidate binding, cancellation/failure reentry during store validation,
+reset receipt lifecycle, stale native archive, and explicit missing
+capability. The native publish itself does not allocate; Portal/CPython
+receipt conversion and STL admission allocation have not yet been made
+globally allocation-failure-safe. No speed or memory savings are claimed
+for this metadata tranche. The remaining L1 work is native typed payload
+authority and production projection mounting; the sidecar RPC contract,
+installed runtime, live host and selected runtime root stay untouched.

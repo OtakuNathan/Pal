@@ -62,4 +62,24 @@ template <> struct py_backend::converter<HistoryPrepareReceipt> {
     return history_py_detail::checked(Py_BuildValue("(iK)", static_cast<int>(result.status), static_cast<unsigned long long>(result.ticket.value)));
   }
 };
+namespace history_py_detail {
+inline PyObject* run_view(py_backend::context_t& ctx, std::optional<::pal::native_v1::history::RunView> const& view) {
+  if(!view) return Py_NewRef(Py_None);
+  py_backend::object_ref tuple(checked(PyTuple_New(3)), py_backend::ref_policy::owned);
+  PyTuple_SET_ITEM(tuple.get(), 0, checked(PyLong_FromLong(static_cast<int>(view->phase))));
+  PyTuple_SET_ITEM(tuple.get(), 1, py_backend::converter<std::string>::to(ctx, view->candidate_id));
+  PyTuple_SET_ITEM(tuple.get(), 2, checked(PyLong_FromUnsignedLongLong(view->committed_revision)));
+  return tuple.release();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::RunReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::RunReceipt const& result) {
+    return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(result.status), history_py_detail::run_view(ctx, result.run)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::PublishReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::PublishReceipt const& result) {
+    return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(result.status), history_py_detail::run_view(ctx, result.reset_run)));
+  }
+};
 }

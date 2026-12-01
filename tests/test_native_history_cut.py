@@ -268,3 +268,109 @@ def test_reset_validation_failure_does_not_cancel_live_compact(factory):
     root.store.remove_change_listener(listener)
     root.reset()
     assert root.active_run is None and root.all_turns() == ()
+
+
+def test_owner_cannot_publish_install_after_cancel_or_without_candidate(factory):
+    from pal.memory.history_contracts import CompactPhase
+
+    owner = factory(initial())
+    target = HistoryOwnerState("inc", CutPosition(1, 0, 1, "install"), 1)
+    with pytest.raises(HistoryOwnerError) as error:
+        owner.prepare(OwnerChangeKind.INSTALL, initial(), target)
+    assert error.value.status is OwnerStatus.STALE
+    owner.open_run("run", initial())
+    with pytest.raises(HistoryOwnerError) as error:
+        owner.prepare(OwnerChangeKind.INSTALL, initial(), target, run_id="run")
+    assert error.value.status is OwnerStatus.INVALID
+    owner.ready_run("run", "accepted")
+    with pytest.raises(HistoryOwnerError) as error:
+        owner.prepare(OwnerChangeKind.INSTALL, initial(), target,
+                      run_id="run", candidate_id="rejected")
+    assert error.value.status is OwnerStatus.CANDIDATE_CONFLICT
+    ticket = owner.prepare(OwnerChangeKind.INSTALL, initial(), target,
+                           run_id="run", candidate_id="accepted")
+    owner.close_run("run", cancelled=True)
+    for publish in (owner.check_publish, owner.publish):
+        with pytest.raises(HistoryOwnerError) as error:
+            publish(ticket)
+        assert error.value.status is OwnerStatus.TERMINAL_RUN
+    assert owner.read() == initial()
+    owner.abort(ticket)
+    assert owner.read_run("run").phase is CompactPhase.CANCELLED
+    assert owner.read_run("run").candidate_id == "accepted"
+    with pytest.raises(HistoryOwnerError) as error:
+        owner.open_run("run", initial())
+    assert error.value.status is OwnerStatus.DUPLICATE_RUN
+    owner.open_run("next", initial())
+    owner.ready_run("next", "")
+    ticket = owner.prepare(OwnerChangeKind.INSTALL, initial(), target, run_id="next")
+    assert owner.read_run("next").phase is CompactPhase.READY
+    owner.check_publish(ticket)
+    assert owner.publish(ticket) is None
+    assert owner.read() == target
+    run = owner.read_run("next")
+    assert run.phase is CompactPhase.COMMITTED and run.committed_left_revision == 1
+    with pytest.raises(HistoryOwnerError) as error:
+        owner.close_run("next", cancelled=False)
+    assert error.value.status is OwnerStatus.TERMINAL_RUN
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_validator_terminal_event_beats_prepared_install(factory, cancelled):
+    from pal.memory.history_contracts import CompactPhase, TerminalClosed
+
+    root = root_for_compact(factory)
+    run = root.active_run
+    before, turns = root._owner_state(), root.all_turns()
+    events = []
+
+    def listener(old, new):
+        events.append(new)
+
+    def validator(new):
+        root.close_run("compact", cancelled=cancelled, reason="validator won")
+
+    root.store.add_change_listener(listener, validate=validator)
+    with pytest.raises(TerminalClosed):
+        root.commit("compact")
+    assert root._owner_state() == before and root.all_turns() == turns
+    assert events == []
+    phase = CompactPhase.CANCELLED if cancelled else CompactPhase.FAILED
+    assert run.phase is phase and run.candidate is None and run.snapshot.turns == ()
+    assert root._owner.read_run("compact") == run.state
+    assert root.close_run("compact", cancelled=not cancelled).status == phase.value
+    root.store.remove_change_listener(listener)
+    root.begin_compact("new", reason="retry")
+    root.mark_ready("new", _Candidate("fresh"), candidate_id="next")
+    assert root.commit("new").status == "committed"
+
+
+def test_reset_receipt_preserves_old_view_and_releases_native_archive(factory):
+    from pal.memory.history_contracts import CompactPhase
+
+    root = root_for_compact(factory)
+    run = root.active_run
+    root.reset()
+    assert run.phase is CompactPhase.CANCELLED and run.winner == "cancelled"
+    assert run.candidate_id == "candidate" and run.terminal_detail == "reset"
+    assert run.candidate is None and run.snapshot.turns == ()
+    assert root.run_record("compact") is None and root.close_run("compact", cancelled=True) is None
+    with pytest.raises(HistoryOwnerError) as error:
+        root._owner.read_run("compact")
+    assert error.value.status is OwnerStatus.STALE
+    # A new incarnation may deliberately reuse a token; the old payload
+    # continues to expose its sealed receipt, not the new run's phase.
+    root.store.append(L1TurnIR(
+        turn_id="fresh", messages=(message(MessageRole.USER, "q", "fresh-q"),
+                                   message(MessageRole.ASSISTANT, "a", "fresh-a")),
+        state=L1TurnState.SETTLED,
+    ))
+    root.promote()
+    root.begin_compact("compact", reason="new incarnation")
+    assert root.active_run.phase is CompactPhase.RUNNING
+    assert run.phase is CompactPhase.CANCELLED
+
+
+def test_cut_only_wheel_cannot_silently_select_legacy_run_authority():
+    with pytest.raises(RuntimeError, match="history-enabled"):
+        native_history_owner_factory(SimpleNamespace(HISTORY_CUT_ENABLED=1))

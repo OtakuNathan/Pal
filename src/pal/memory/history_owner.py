@@ -1,11 +1,11 @@
-"""One selected cut/incarnation owner; the L1 payload remains a separate contract."""
+"""One selected cut and compact-lane owner; L1 payload is a separate contract."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Callable, Protocol, TypeAlias, cast
 
-from pal.memory.history_contracts import CutPosition, HistoryRootError
+from pal.memory.history_contracts import CompactPhase, CompactRunState, CutPosition, HistoryRootError
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,9 @@ class OwnerStatus(IntEnum):
     EXHAUSTED = 4
     WRONG_TICKET = 5
     WRONG_OWNER = 6
+    DUPLICATE_RUN = 7
+    TERMINAL_RUN = 8
+    CANDIDATE_CONFLICT = 9
 
 
 class HistoryOwnerError(HistoryRootError):
@@ -42,8 +45,13 @@ class HistoryOwnerError(HistoryRootError):
 class HistoryOwnerPort(Protocol):
     def read(self) -> HistoryOwnerState: ...
     def prepare(self, kind: OwnerChangeKind, expected: HistoryOwnerState,
-                replacement: HistoryOwnerState) -> int: ...
-    def publish(self, ticket: int) -> None: ...
+                replacement: HistoryOwnerState, *, run_id: str = "", candidate_id: str = "") -> int: ...
+    def open_run(self, run_id: str, expected: HistoryOwnerState) -> None: ...
+    def read_run(self, run_id: str) -> CompactRunState: ...
+    def ready_run(self, run_id: str, candidate_id: str) -> None: ...
+    def close_run(self, run_id: str, *, cancelled: bool) -> None: ...
+    def check_publish(self, ticket: int) -> None: ...
+    def publish(self, ticket: int) -> CompactRunState | None: ...
     def abort(self, ticket: int) -> None: ...
 
 
@@ -51,34 +59,102 @@ HistoryOwnerFactory = Callable[[HistoryOwnerState], HistoryOwnerPort]
 
 
 class PythonHistoryOwner:
-    """Legacy metadata writer; only one backend is selected per HistoryRoot."""
+    """Legacy owner; only one backend is selected per HistoryRoot."""
 
     def __init__(self, initial: HistoryOwnerState) -> None:
         self._state = initial
-        self._pending: tuple[int, HistoryOwnerState] | None = None
+        self._pending: tuple[int, HistoryOwnerState, OwnerChangeKind, str] | None = None
         self._next = 1
+        self._runs: dict[str, CompactRunState] = {}
+        self._active = ""
 
     def read(self) -> HistoryOwnerState:
         return self._state
 
+    def open_run(self, run_id: str, expected: HistoryOwnerState) -> None:
+        if self._state != expected:
+            raise HistoryOwnerError("open_run", OwnerStatus.STALE)
+        if not run_id.strip() or "\0" in run_id:
+            raise HistoryOwnerError("open_run", OwnerStatus.INVALID)
+        if run_id in self._runs:
+            raise HistoryOwnerError("open_run", OwnerStatus.DUPLICATE_RUN)
+        if self._active or self._pending is not None:
+            raise HistoryOwnerError("open_run", OwnerStatus.BUSY)
+        self._runs[run_id] = CompactRunState(CompactPhase.RUNNING)
+        self._active = run_id
+
+    def read_run(self, run_id: str) -> CompactRunState:
+        run = self._runs.get(run_id)
+        if run is None:
+            raise HistoryOwnerError("read_run", OwnerStatus.STALE)
+        return run
+
+    def _live(self, run_id: str, operation: str) -> CompactRunState:
+        run = self.read_run(run_id)
+        if self._active != run_id:
+            raise HistoryOwnerError(operation, OwnerStatus.TERMINAL_RUN)
+        return run
+
+    def ready_run(self, run_id: str, candidate_id: str) -> None:
+        run = self._live(run_id, "ready_run")
+        if run.phase is not CompactPhase.RUNNING:
+            raise HistoryOwnerError("ready_run", OwnerStatus.CANDIDATE_CONFLICT)
+        self._runs[run_id] = CompactRunState(CompactPhase.READY, candidate_id)
+
+    def close_run(self, run_id: str, *, cancelled: bool) -> None:
+        run = self._live(run_id, "close_run")
+        phase = CompactPhase.CANCELLED if cancelled else CompactPhase.FAILED
+        self._runs[run_id] = CompactRunState(phase, run.candidate_id)
+        self._active = ""
+
     def prepare(self, kind: OwnerChangeKind, expected: HistoryOwnerState,
-                replacement: HistoryOwnerState) -> int:
+                replacement: HistoryOwnerState, *, run_id: str = "", candidate_id: str = "") -> int:
         if self._pending is not None:
             raise HistoryOwnerError("prepare", OwnerStatus.BUSY)
         if self._state != expected:
             raise HistoryOwnerError("prepare", OwnerStatus.STALE)
+        if kind is OwnerChangeKind.INSTALL:
+            run = self._live(run_id, "prepare")
+            if run.phase is not CompactPhase.READY:
+                raise HistoryOwnerError("prepare", OwnerStatus.INVALID)
+            if run.candidate_id != candidate_id:
+                raise HistoryOwnerError("prepare", OwnerStatus.CANDIDATE_CONFLICT)
+        elif self._active and kind is not OwnerChangeKind.RESET:
+            raise HistoryOwnerError("prepare", OwnerStatus.BUSY)
         # Legacy HistoryRoot supplies already validated metadata transitions.
         ticket = self._next
         self._next += 1
-        self._pending = (ticket, replacement)
+        self._pending = (ticket, replacement, kind, run_id)
         return ticket
 
-    def publish(self, ticket: int) -> None:
+    def _checked_pending(self, ticket: int) -> tuple[int, HistoryOwnerState, OwnerChangeKind, str]:
         pending = self._pending
         if pending is None or pending[0] != ticket:
             raise HistoryOwnerError("publish", OwnerStatus.WRONG_TICKET)
-        self._state = pending[1]
+        if pending[2] is OwnerChangeKind.INSTALL and self._active != pending[3]:
+            raise HistoryOwnerError("publish", OwnerStatus.TERMINAL_RUN)
+        return pending
+
+    def check_publish(self, ticket: int) -> None:
+        self._checked_pending(ticket)
+
+    def publish(self, ticket: int) -> CompactRunState | None:
+        _, replacement, kind, run_id = self._checked_pending(ticket)
+        reset_run = None
+        if kind is OwnerChangeKind.INSTALL:
+            run = self._runs[run_id]
+            self._runs[run_id] = CompactRunState(CompactPhase.COMMITTED, run.candidate_id,
+                                                 replacement.cut.revision)
+            self._active = ""
+        elif kind is OwnerChangeKind.RESET:
+            if self._active:
+                run = self._runs[self._active]
+                reset_run = CompactRunState(CompactPhase.CANCELLED, run.candidate_id)
+            self._active = ""
+            self._runs.clear()
+        self._state = replacement
         self._pending = None
+        return reset_run
 
     def abort(self, ticket: int) -> None:
         if self._pending is None or self._pending[0] != ticket:
@@ -90,17 +166,22 @@ class OwnerReservation:
     """A caller receipt, not another writer. Abort unless explicitly published."""
 
     def __init__(self, owner: HistoryOwnerPort, kind: OwnerChangeKind,
-                 expected: HistoryOwnerState, replacement: HistoryOwnerState) -> None:
+                 expected: HistoryOwnerState, replacement: HistoryOwnerState, *,
+                 run_id: str = "", candidate_id: str = "") -> None:
         self._owner = owner
-        self._ticket = owner.prepare(kind, expected, replacement)
+        self._ticket = owner.prepare(kind, expected, replacement, run_id=run_id, candidate_id=candidate_id)
         self._published = False
 
     def __enter__(self) -> OwnerReservation:
         return self
 
-    def publish(self) -> None:
-        self._owner.publish(self._ticket)
+    def check_publish(self) -> None:
+        self._owner.check_publish(self._ticket)
+
+    def publish(self) -> CompactRunState | None:
+        result = self._owner.publish(self._ticket)
         self._published = True
+        return result
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         if not self._published:
@@ -108,17 +189,25 @@ class OwnerReservation:
 
 
 StampTuple: TypeAlias = tuple[str, str, int, int, int, int]
+RunTuple: TypeAlias = tuple[int, str, int]
 
 
 class NativeHistoryBinding(Protocol):
     def read(self) -> tuple[int, StampTuple | None]: ...
     def prepare(self, kind: int, expected: StampTuple, replacement: StampTuple) -> tuple[int, int]: ...
-    def publish(self, ticket: int) -> int: ...
+    def prepare_install(self, expected: StampTuple, replacement: StampTuple, run_id: str, candidate_id: str) -> tuple[int, int]: ...
+    def open_run(self, run_id: str, expected: StampTuple) -> int: ...
+    def read_run(self, run_id: str) -> tuple[int, RunTuple | None]: ...
+    def ready_run(self, run_id: str, candidate_id: str) -> int: ...
+    def close_run(self, run_id: str, cancelled: bool) -> int: ...
+    def check_publish(self, ticket: int) -> int: ...
+    def publish(self, ticket: int) -> tuple[int, RunTuple | None]: ...
     def abort(self, ticket: int) -> int: ...
 
 
 class NativeHistoryModule(Protocol):
     HISTORY_CUT_ENABLED: int
+    HISTORY_RUN_ENABLED: int
     HistoryCut: Callable[[StampTuple], NativeHistoryBinding]
 
 
@@ -142,6 +231,20 @@ def _check(operation: str, status: int) -> None:
         raise HistoryOwnerError(operation, outcome)
 
 
+_RUN_PHASES = {
+    1: CompactPhase.RUNNING, 2: CompactPhase.READY, 3: CompactPhase.COMMITTED,
+    4: CompactPhase.CANCELLED, 5: CompactPhase.FAILED,
+}
+
+
+def _decode_run(receipt: RunTuple) -> CompactRunState:
+    phase_code, candidate_id, revision = receipt
+    phase = _RUN_PHASES.get(phase_code)
+    if phase is None:
+        raise HistoryRootError("unknown native compact phase", phase=phase_code)
+    return CompactRunState(phase, candidate_id, revision if phase is CompactPhase.COMMITTED else None)
+
+
 class NativeHistoryOwner:
     """Typed owner-local Portal binding; no Python copy of current metadata."""
 
@@ -157,16 +260,40 @@ class NativeHistoryOwner:
             raise HistoryRootError("native history owner returned no stamp")
         return _decode_stamp(stamp)
 
+    def open_run(self, run_id: str, expected: HistoryOwnerState) -> None:
+        _check("open_run", self._native.open_run(run_id, _stamp(expected)))
+
+    def read_run(self, run_id: str) -> CompactRunState:
+        status, run = self._native.read_run(run_id)
+        _check("read_run", status)
+        if run is None:
+            raise HistoryRootError("native compact owner returned no run")
+        return _decode_run(run)
+
+    def ready_run(self, run_id: str, candidate_id: str) -> None:
+        _check("ready_run", self._native.ready_run(run_id, candidate_id))
+
+    def close_run(self, run_id: str, *, cancelled: bool) -> None:
+        _check("close_run", self._native.close_run(run_id, cancelled))
+
     def prepare(self, kind: OwnerChangeKind, expected: HistoryOwnerState,
-                replacement: HistoryOwnerState) -> int:
-        status, ticket = self._native.prepare(int(kind), _stamp(expected), _stamp(replacement))
+                replacement: HistoryOwnerState, *, run_id: str = "", candidate_id: str = "") -> int:
+        if kind is OwnerChangeKind.INSTALL:
+            status, ticket = self._native.prepare_install(_stamp(expected), _stamp(replacement), run_id, candidate_id)
+        else:
+            status, ticket = self._native.prepare(int(kind), _stamp(expected), _stamp(replacement))
         _check("prepare", status)
         if not isinstance(ticket, int) or ticket <= 0:
             raise HistoryRootError("native history owner returned no reservation")
         return ticket
 
-    def publish(self, ticket: int) -> None:
-        _check("publish", self._native.publish(ticket))
+    def check_publish(self, ticket: int) -> None:
+        _check("check_publish", self._native.check_publish(ticket))
+
+    def publish(self, ticket: int) -> CompactRunState | None:
+        status, run = self._native.publish(ticket)
+        _check("publish", status)
+        return _decode_run(run) if run is not None else None
 
     def abort(self, ticket: int) -> None:
         _check("abort", self._native.abort(ticket))
@@ -175,10 +302,10 @@ class NativeHistoryOwner:
 def native_history_owner_factory(module: object) -> HistoryOwnerFactory:
     binding = cast(NativeHistoryModule, module)
     try:
-        enabled = binding.HISTORY_CUT_ENABLED
+        enabled = binding.HISTORY_CUT_ENABLED == 1 and binding.HISTORY_RUN_ENABLED == 1
     except AttributeError as exc:
         raise RuntimeError("native history cut pilot requires a history-enabled native wheel") from exc
-    if enabled != 1:
+    if not enabled:
         raise RuntimeError("native history cut pilot requires a history-enabled native wheel")
     try:
         constructor = binding.HistoryCut
