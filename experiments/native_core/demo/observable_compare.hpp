@@ -12,13 +12,11 @@ namespace pal::native_v1::demo {
 // It is intentionally separate from v1 trace equality. A match covers ONLY the
 // named observations, not routing, archive metadata, timing or all live features.
 struct ObservableComparison {
-    bool matched{true};
-    std::vector<std::string> differences;
+  bool matched{true};
+  std::vector<std::string> differences;
 };
 
-ObservableComparison compare_observables(EvidenceReader& native, EvidenceReader& reference,
-                                         FixtureCorpus const& corpus,
-                                         std::filesystem::path const& native_root,
-                                         std::filesystem::path const& reference_root);
+ObservableComparison compare_observables(EvidenceReader& native, EvidenceReader& reference, FixtureCorpus const& corpus,
+                                         std::filesystem::path const& native_root, std::filesystem::path const& reference_root);
 
 } // namespace pal::native_v1::demo

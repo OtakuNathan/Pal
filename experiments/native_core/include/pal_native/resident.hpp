@@ -11,27 +11,50 @@ struct uv_loop_s;
 namespace pal::native_v1 {
 
 struct Idle {};
-struct Running { Lease owner; };
-struct Finalizing { Lease owner; };
+struct Running {
+  Lease owner;
+};
+struct Finalizing {
+  Lease owner;
+};
 using Phase = std::variant<Idle, Running, Finalizing>;
-struct View { Phase phase; std::set<std::string> barriers; std::size_t pending_users; bool other_work;
-    std::size_t pending_owner_events = 0; bool owner_work_active = false; bool source_scan_pending = false;
-    std::optional<ControlLease> control_hold = std::nullopt;
-    std::optional<ControlLease> temporary_hold = std::nullopt;
-    std::uint64_t admission_revision = 0; bool serving = true;
-    bool compaction_active = false; };
+struct View {
+  Phase phase;
+  std::set<std::string> barriers;
+  std::size_t pending_users;
+  bool other_work;
+  std::size_t pending_owner_events = 0;
+  bool owner_work_active = false;
+  bool source_scan_pending = false;
+  std::optional<ControlLease> control_hold = std::nullopt;
+  std::optional<ControlLease> temporary_hold = std::nullopt;
+  std::uint64_t admission_revision = 0;
+  bool serving = true;
+  bool compaction_active = false;
+};
 // Same priority of reasons as scheduling.admission_reason; a decision is not a
 // reservation. Only the native reducer accepts a background offer.
 enum class Admission { eligible, barrier, running, finalizing, draining, user_priority };
 Admission admission(View const&, TurnKind);
 
-struct Interrupt { Lease owner; };
-struct Barrier { std::string name; bool enabled; }; // distinct owners' named holds
+struct Interrupt {
+  Lease owner;
+};
+struct Barrier {
+  std::string name;
+  bool enabled;
+}; // distinct owners' named holds
 // Startup can arm deadlines and retain ingress without running business
 // handlers before the real module graph and history restore are ready.
-struct SetServing { bool enabled; };
-struct TaskFinished { Lease owner; }; // native task receipt; not a force-release command
-struct Limits { std::size_t queued_users, queued_events, outstanding_effects; }; // all >0, finite
+struct SetServing {
+  bool enabled;
+};
+struct TaskFinished {
+  Lease owner;
+}; // native task receipt; not a force-release command
+struct Limits {
+  std::size_t queued_users, queued_events, outstanding_effects;
+}; // all >0, finite
 
 // One-shot native deadline ownership. Identities are positive, strictly
 // increasing within a resident session. A queued offer reserves one receipt
@@ -40,30 +63,64 @@ struct Limits { std::size_t queued_users, queued_events, outstanding_effects; };
 // that the business callback started; an owner may still withdraw its exact
 // scope before starting that callback. Receivers only enqueue notifications.
 enum class TimerDisposition { due, cancelled, shutdown, unavailable };
-struct TimerReceipt { std::uint64_t identity; TimerDisposition disposition; };
+struct TimerReceipt {
+  std::uint64_t identity;
+  TimerDisposition disposition;
+};
 struct TimerOffer {
-    std::uint64_t identity;
-    std::uint64_t delay_ms;
-    std::function<void(TimerReceipt)> receive;
+  std::uint64_t identity;
+  std::uint64_t delay_ms;
+  std::function<void(TimerReceipt)> receive;
 };
 
-enum class Mark { queued_user, reserved, admission_refused, safe_point, effect_submitted,
-    effect_rejected, effect_completed, batch_accepted, result_recorded, stop_latched,
-    local_reply_accepted, point_saved, point_degraded, program_finished, cleanup_pending,
-    stale, illegal, released, failure, terminal_stream_accepted };
+enum class Mark {
+  queued_user,
+  reserved,
+  admission_refused,
+  safe_point,
+  effect_submitted,
+  effect_rejected,
+  effect_completed,
+  batch_accepted,
+  result_recorded,
+  stop_latched,
+  local_reply_accepted,
+  point_saved,
+  point_degraded,
+  program_finished,
+  cleanup_pending,
+  stale,
+  illegal,
+  released,
+  failure,
+  terminal_stream_accepted
+};
 // Semantic observation contract shared by the resident and the Python oracle.
 // The active TraceEvent alternative determines the mark, its subject type and
 // its status type together. detail is optional human prose, NEVER a status code.
 enum class TraceOp { open, preflight, interject, generate, accept, invoke, seal_round, reply, close_turn, present_update, compact };
-struct TraceEffect { Ticket ticket; TraceOp op; };
+struct TraceEffect {
+  Ticket ticket;
+  TraceOp op;
+};
 using TraceOwner = std::variant<std::monostate, Lease>;
 using TraceIdentity = std::variant<std::monostate, Lease, TraceEffect>;
-struct AdmissionDenied { TurnKind requested; Admission reason; }; // exact admission() result; never eligible
-struct FailureCode { FaultKind kind; Extent extent; }; // no exception text
+struct AdmissionDenied {
+  TurnKind requested;
+  Admission reason;
+}; // exact admission() result; never eligible
+struct FailureCode {
+  FaultKind kind;
+  Extent extent;
+}; // no exception text
 // Completion records the receipt, not another admission decision. Normal tool
 // domain errors are RecordedResult, not Fault. CloseTurn keeps BOTH stages.
 enum class MemoryStatus { closed, pending, unconfirmed };
-struct CloseCode { MemoryStatus memory; ClosePoint checkpoint; std::optional<FaultKind> diagnostic; };
+struct CloseCode {
+  MemoryStatus memory;
+  ClosePoint checkpoint;
+  std::optional<FaultKind> diagnostic;
+};
 
 // A background source offers a prepared observation without creating L1 or
 // starting its task. Queued admission is NOT a reservation. Every accepted
@@ -74,29 +131,41 @@ struct CloseCode { MemoryStatus memory; ClosePoint checkpoint; std::optional<Fau
 // Receivers must only enqueue owner-local notifications, never wait or drive
 // the resident reentrantly; they must be nonthrowing.
 enum class BackgroundUnavailable { closing, generation_exhausted, transition_rejected };
-struct BackgroundAdmitted { Lease owner; };
-struct BackgroundRefused { std::variant<Admission, BackgroundUnavailable> reason; };
-struct BackgroundEnded { Lease owner; ExitKind exit; std::optional<CloseCode> close; };
+struct BackgroundAdmitted {
+  Lease owner;
+};
+struct BackgroundRefused {
+  std::variant<Admission, BackgroundUnavailable> reason;
+};
+struct BackgroundEnded {
+  Lease owner;
+  ExitKind exit;
+  std::optional<CloseCode> close;
+};
 using BackgroundReceipt = std::variant<BackgroundAdmitted, BackgroundRefused, BackgroundEnded>;
 struct BackgroundOffer {
-    BackgroundInput input;
-    std::function<void(BackgroundReceipt)> receive;
+  BackgroundInput input;
+  std::function<void(BackgroundReceipt)> receive;
 };
 using Event = std::variant<UserInput, Interrupt, Barrier, TaskFinished, BackgroundOffer, ControlOffer, SetServing>;
 
 using CompletionCode = std::variant<std::monostate, FailureCode, CloseCode>;
 enum class Reduction { admit, program_finished, cancel, task_finished, effect_completion };
 enum class ObservedPhase { idle, running, finalizing };
-struct RejectedReduction { Reduction attempted; TraceIdentity expected; ObservedPhase phase; };
+struct RejectedReduction {
+  Reduction attempted;
+  TraceIdentity expected;
+  ObservedPhase phase;
+};
 // For stale/illegal, subject is the PRESENTED identity (including the original
 // sequence for a receipt), not a substituted successor. expected is the live
 // lease for a scheduling event, the awaited ticket for an effect completion,
 // or absent if none. phase is the phase at rejection, before any mutation.
 
-template<Mark M, class Subject, class Status = std::monostate> struct TraceEvent {
-    static constexpr Mark mark = M;
-    Subject subject;
-    Status status;
+template <Mark M, class Subject, class Status = std::monostate> struct TraceEvent {
+  static constexpr Mark mark = M;
+  Subject subject;
+  Status status;
 };
 // v1 decision_or_status is the JSON value after each alternative below. Enum
 // values are strings spelled exactly as declared; counts are JSON integers,
@@ -106,28 +175,27 @@ template<Mark M, class Subject, class Status = std::monostate> struct TraceEvent
 // is only the shared evidence reader's identity policy, never prose parsing.
 // reduction(r) = [attempted,identity(subject),identity(expected),phase]; thus
 // equal turn IDs with different kinds, generations or effect sequences differ.
-using TraceObservation = std::variant<
-    TraceEvent<Mark::queued_user, std::monostate, std::string>, // queued message_id
-    TraceEvent<Mark::reserved, Lease>,                         // subject.kind
-    TraceEvent<Mark::admission_refused, std::monostate, AdmissionDenied>, // [requested,reason]; candidate never reserved
-    TraceEvent<Mark::safe_point, TraceEffect, Merged>,          // acknowledged_prefix (not offered size)
-    TraceEvent<Mark::effect_submitted, TraceEffect>,            // "queued"
-    TraceEvent<Mark::effect_rejected, TraceEffect, Enqueue>,    // non-queued enqueue result
-    TraceEvent<Mark::effect_completed, TraceEffect, CompletionCode>, // see below
-    TraceEvent<Mark::batch_accepted, TraceEffect>,              // null (Accept confirmed; calls in history)
-    TraceEvent<Mark::result_recorded, TraceEffect, RecordedResult>, // [id.value,tool_ok]
-    TraceEvent<Mark::stop_latched, Lease>,                      // "stop_after_batch"
-    TraceEvent<Mark::local_reply_accepted, TraceEffect, OutboxAccepted>, // terminal Reply only: reply_id
-    TraceEvent<Mark::terminal_stream_accepted, TraceEffect, StreamAccepted>, // terminal stream: update_id
-    TraceEvent<Mark::point_saved, TraceEffect>,                 // "saved"
-    TraceEvent<Mark::point_degraded, TraceEffect>,              // "degraded"
-    TraceEvent<Mark::program_finished, Lease, ExitKind>,        // exit kind
-    TraceEvent<Mark::cleanup_pending, TraceEffect, CloseCode>,  // [memory,checkpoint,diagnostic]; memory != closed
-    TraceEvent<Mark::stale, TraceIdentity, RejectedReduction>,  // reduction(r); stale_owner
-    TraceEvent<Mark::illegal, TraceIdentity, RejectedReduction>,// reduction(r); illegal_transition
-    TraceEvent<Mark::released, Lease>,                          // subject.kind; only matching join
-    TraceEvent<Mark::failure, TraceIdentity, FailureCode>       // [kind,extent]
->;
+using TraceObservation = std::variant<TraceEvent<Mark::queued_user, std::monostate, std::string>,              // queued message_id
+                                      TraceEvent<Mark::reserved, Lease>,                                       // subject.kind
+                                      TraceEvent<Mark::admission_refused, std::monostate, AdmissionDenied>,    // [requested,reason]; candidate never reserved
+                                      TraceEvent<Mark::safe_point, TraceEffect, Merged>,                       // acknowledged_prefix (not offered size)
+                                      TraceEvent<Mark::effect_submitted, TraceEffect>,                         // "queued"
+                                      TraceEvent<Mark::effect_rejected, TraceEffect, Enqueue>,                 // non-queued enqueue result
+                                      TraceEvent<Mark::effect_completed, TraceEffect, CompletionCode>,         // see below
+                                      TraceEvent<Mark::batch_accepted, TraceEffect>,                           // null (Accept confirmed; calls in history)
+                                      TraceEvent<Mark::result_recorded, TraceEffect, RecordedResult>,          // [id.value,tool_ok]
+                                      TraceEvent<Mark::stop_latched, Lease>,                                   // "stop_after_batch"
+                                      TraceEvent<Mark::local_reply_accepted, TraceEffect, OutboxAccepted>,     // terminal Reply only: reply_id
+                                      TraceEvent<Mark::terminal_stream_accepted, TraceEffect, StreamAccepted>, // terminal stream: update_id
+                                      TraceEvent<Mark::point_saved, TraceEffect>,                              // "saved"
+                                      TraceEvent<Mark::point_degraded, TraceEffect>,                           // "degraded"
+                                      TraceEvent<Mark::program_finished, Lease, ExitKind>,                     // exit kind
+                                      TraceEvent<Mark::cleanup_pending, TraceEffect, CloseCode>,   // [memory,checkpoint,diagnostic]; memory != closed
+                                      TraceEvent<Mark::stale, TraceIdentity, RejectedReduction>,   // reduction(r); stale_owner
+                                      TraceEvent<Mark::illegal, TraceIdentity, RejectedReduction>, // reduction(r); illegal_transition
+                                      TraceEvent<Mark::released, Lease>,                           // subject.kind; only matching join
+                                      TraceEvent<Mark::failure, TraceIdentity, FailureCode>        // [kind,extent]
+                                      >;
 // admission_refused always has absent subject and null round, including when a
 // live owner blocks the candidate. The blocker is not the subject of the refusal.
 // failure identifies the work that failed, not the owner at observation time.
@@ -149,24 +217,28 @@ using TraceObservation = std::variant<
 // round is the original 1-based model round for round-scoped work, null otherwise;
 // never attribute a stale receipt to a successor's round. Both producers use these
 // projections, without reconstructing status from nearby marks or Trace::detail.
-struct Trace { TraceObservation observation; std::optional<std::uint64_t> round; std::string detail; };
+struct Trace {
+  TraceObservation observation;
+  std::optional<std::uint64_t> round;
+  std::string detail;
+};
 // In-order bounded-cost observer on the resident loop, borrowed through join;
 // no wait or reentrant drive. Evidence is out of band; not L1 or a provider prefix.
 class Observer {
 public:
-    virtual void observe(Trace const&) noexcept = 0;
-    // A new coherent snapshot has been published. An asynchronous owner may
-    // coalesce this notification without polling the reducer.
-    virtual void view_changed() noexcept {}
-    // Owner-loop exit notification. No effects remain in flight; a separate
-    // caller may join the worker without blocking on a business-owner await.
-    virtual void stopped() noexcept {}
-    virtual ~Observer() = default;
+  virtual void observe(Trace const&) noexcept = 0;
+  // A new coherent snapshot has been published. An asynchronous owner may
+  // coalesce this notification without polling the reducer.
+  virtual void view_changed() noexcept {}
+  // Owner-loop exit notification. No effects remain in flight; a separate
+  // caller may join the worker without blocking on a business-owner await.
+  virtual void stopped() noexcept {}
+  virtual ~Observer() = default;
 };
 struct Drain {
-    bool clean;
-    std::vector<Fault> unresolved;
-    std::optional<UnconfirmedCloseResidue> terminal_close;
+  bool clean;
+  std::vector<Fault> unresolved;
+  std::optional<UnconfirmedCloseResidue> terminal_close;
 };
 
 // One FF bounded libuv event/effect/completion loop; Jacquard drives the actual
@@ -211,51 +283,52 @@ struct Drain {
 // attach must still drain any initialized uv handles after shutdown().
 class LoopService {
 public:
-    virtual bool attach(uv_loop_s&) noexcept = 0;
-    virtual void shutdown() noexcept = 0;
-    virtual ~LoopService() = default;
+  virtual bool attach(uv_loop_s&) noexcept = 0;
+  virtual void shutdown() noexcept = 0;
+  virtual ~LoopService() = default;
 };
 
 class Resident final {
 public:
-    // Positive capacities; borrowed port must already be restored/ready. Throws
-    // on invalid limits or setup failure; no admission, worker or callback leaks.
-    Resident(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr, LoopService* = nullptr);
-    Resident(Resident const&) = delete;
-    Resident& operator=(Resident const&) = delete;
-    // Thread-safe ingress. queued is not admission. Full/closed/invalid/duplicate
-    // transfers no input. Duplicate means a chat ID is already pending or owns
-    // the live lease. Do not starve completion, cancellation or teardown behind
-    // a full user queue. Bad identity/event ordering is diagnosed on reduction.
-    Enqueue post(Event);
-    // Producer readiness is a coalesced hint, not an owner scan. Direct
-    // event references reserve the independent owner-event capacity before
-    // crossing into FF; a refused enqueue retains producer ownership.
-    bool notify_sources();
-    Enqueue post_owner_event(OwnerEventRef);
-    // Control claims use the bounded event ingress and get one decision.
-    // Matching release has independent capacity and remains legal while
-    // quiescing. Abandonment is only for a vanished business owner.
-    Enqueue release_control(ControlRelease);
-    bool withdraw_control_claim(std::uint64_t reference);
-    void abandon_control_owner();
-    // Separate bounded deadline slots (queued_events), with cancellation
-    // capacity independent of ordinary ingress. Both operations are safe on
-    // producers; only the FF owner arms/expires native deadlines.
-    Enqueue schedule_timer(TimerOffer);
-    bool cancel_timer(std::uint64_t identity);
-    View snapshot() const; // coherent value; never a live view or authority
-    // Quiesce ingress and wake the native loop without waiting for effects.
-    // The business owner must keep servicing outstanding effects until stopped.
-    void request_stop();
-    // Idempotent quiescence. Stop new admission, settle or diagnose owned work,
-    // join all tasks/callbacks and the FF loop while the port is still alive.
-    // Not called on its own loop. Destructor performs the same lifetime join.
-    Drain stop_and_join();
-    ~Resident();
+  // Positive capacities; borrowed port must already be restored/ready. Throws
+  // on invalid limits or setup failure; no admission, worker or callback leaks.
+  Resident(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr, LoopService* = nullptr);
+  Resident(Resident const&) = delete;
+  Resident& operator=(Resident const&) = delete;
+  // Thread-safe ingress. queued is not admission. Full/closed/invalid/duplicate
+  // transfers no input. Duplicate means a chat ID is already pending or owns
+  // the live lease. Do not starve completion, cancellation or teardown behind
+  // a full user queue. Bad identity/event ordering is diagnosed on reduction.
+  Enqueue post(Event);
+  // Producer readiness is a coalesced hint, not an owner scan. Direct
+  // event references reserve the independent owner-event capacity before
+  // crossing into FF; a refused enqueue retains producer ownership.
+  bool notify_sources();
+  Enqueue post_owner_event(OwnerEventRef);
+  // Control claims use the bounded event ingress and get one decision.
+  // Matching release has independent capacity and remains legal while
+  // quiescing. Abandonment is only for a vanished business owner.
+  Enqueue release_control(ControlRelease);
+  bool withdraw_control_claim(std::uint64_t reference);
+  void abandon_control_owner();
+  // Separate bounded deadline slots (queued_events), with cancellation
+  // capacity independent of ordinary ingress. Both operations are safe on
+  // producers; only the FF owner arms/expires native deadlines.
+  Enqueue schedule_timer(TimerOffer);
+  bool cancel_timer(std::uint64_t identity);
+  View snapshot() const; // coherent value; never a live view or authority
+  // Quiesce ingress and wake the native loop without waiting for effects.
+  // The business owner must keep servicing outstanding effects until stopped.
+  void request_stop();
+  // Idempotent quiescence. Stop new admission, settle or diagnose owned work,
+  // join all tasks/callbacks and the FF loop while the port is still alive.
+  // Not called on its own loop. Destructor performs the same lifetime join.
+  Drain stop_and_join();
+  ~Resident();
+
 private:
-    class State;
-    std::unique_ptr<State> state_;
+  class State;
+  std::unique_ptr<State> state_;
 };
 
 } // namespace pal::native_v1

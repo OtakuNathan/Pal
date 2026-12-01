@@ -15,16 +15,16 @@ namespace pal::native_v1::demo {
 inline constexpr std::size_t kMaxDifferences = 16;
 
 struct LaneTally {
-    EvidenceLane lane;
-    std::uint64_t native_records;
-    std::uint64_t reference_records;
+  EvidenceLane lane;
+  std::uint64_t native_records;
+  std::uint64_t reference_records;
 };
 
 struct EvidenceComparison {
-    bool matched{true};
-    std::uint64_t compared_records{0};
-    std::vector<std::string> differences;
-    std::vector<LaneTally> lanes; // all lanes, declaration order
+  bool matched{true};
+  std::uint64_t compared_records{0};
+  std::vector<std::string> differences;
+  std::vector<LaneTally> lanes; // all lanes, declaration order
 };
 
 std::string_view lane_name(EvidenceLane lane);
@@ -40,7 +40,6 @@ std::span<EvidenceLane const> all_lanes();
 // differences; both streams are drained for exact lane counts. Exceptions from
 // header()/next() propagate: an unreadable artifact is the caller's difference to
 // report, never an empty comparable stream.
-EvidenceComparison compare_evidence(EvidenceReader& native, EvidenceReader& reference,
-    FixtureCorpus const& corpus);
+EvidenceComparison compare_evidence(EvidenceReader& native, EvidenceReader& reference, FixtureCorpus const& corpus);
 
 } // namespace pal::native_v1::demo

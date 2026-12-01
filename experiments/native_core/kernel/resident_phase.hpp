@@ -27,37 +27,29 @@ constexpr std::size_t event_count() noexcept { return Definition::NE; }
 constexpr std::size_t edge_count() noexcept { return Definition::kNumEdges; }
 
 struct Edge {
-    State from;
-    Event event;
-    State to;
+  State from;
+  Event event;
+  State to;
 };
 
 constexpr Edge edge_at(std::size_t index) noexcept {
-    return Edge{Definition::Tab::kEdges[index].from,
-        Definition::Tab::kEdges[index].event,
-        Definition::Tab::kEdges[index].to};
+  return Edge{Definition::Tab::kEdges[index].from, Definition::Tab::kEdges[index].event, Definition::Tab::kEdges[index].to};
 }
 
 // First declared edge for (from, event). Declaration order is the lookup order, which
 // is why a guarded fork in the DSL resolves the same way as the generated TLA+.
 constexpr bool has_successor(State from, Event event) noexcept {
-    for (std::size_t i = 0; i < Definition::kNumEdges; ++i) {
-        if (Definition::Tab::kEdges[i].from == from
-            && Definition::Tab::kEdges[i].event == event) {
-            return true;
-        }
-    }
-    return false;
+  for(std::size_t i = 0; i < Definition::kNumEdges; ++i) {
+    if(Definition::Tab::kEdges[i].from == from && Definition::Tab::kEdges[i].event == event) { return true; }
+  }
+  return false;
 }
 
 constexpr State successor(State from, Event event) noexcept {
-    for (std::size_t i = 0; i < Definition::kNumEdges; ++i) {
-        if (Definition::Tab::kEdges[i].from == from
-            && Definition::Tab::kEdges[i].event == event) {
-            return Definition::Tab::kEdges[i].to;
-        }
-    }
-    return State::COUNT;
+  for(std::size_t i = 0; i < Definition::kNumEdges; ++i) {
+    if(Definition::Tab::kEdges[i].from == from && Definition::Tab::kEdges[i].event == event) { return Definition::Tab::kEdges[i].to; }
+  }
+  return State::COUNT;
 }
 
-}  // namespace pal::native_v1::phase_relation
+} // namespace pal::native_v1::phase_relation

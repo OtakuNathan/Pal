@@ -5,7 +5,10 @@
 namespace portal {
 // Generated imports capture owned command values. The prompt itself is a
 // pinned immutable native batch, not a copied DOM per invocation.
-#define PAL_MODEL_RPC(Name,Result,Argument,Mode) template<> struct async_capture<Argument> { static Argument capture(Argument value) noexcept { return value; } };
+#define PAL_MODEL_RPC(Name, Result, Argument, Mode)                                                                                                            \
+  template <> struct async_capture<Argument> {                                                                                                                 \
+    static Argument capture(Argument value) noexcept { return value; }                                                                                         \
+  };
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
 }
@@ -18,37 +21,38 @@ namespace pal::native_v1::model {
 // machinery, not a runtime JSON method/tag dispatcher. The vtable is only the
 // narrow native image ABI and is generated from the very same method table.
 struct Service {
-#define PAL_MODEL_RPC(Name,Result,Argument,Mode) virtual portal::invocation<Result> Name(Argument)=0;
+#define PAL_MODEL_RPC(Name, Result, Argument, Mode) virtual portal::invocation<Result> Name(Argument) = 0;
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
-    virtual bool quiescent() const noexcept=0;
-    virtual ~Service()=default;
+  virtual bool quiescent() const noexcept = 0;
+  virtual ~Service() = default;
 };
 
-template<class Backend>
-class ServiceAdapter final : public Service {
-    using Context=typename Backend::context;
-    using Delegate=portal::pal_model_service<Context>;
-    using Object=typename Delegate::object_t;
-    using View=decltype(portal::bind_erased_async<portal::pal_model_service>(std::declval<std::shared_ptr<Context>>(),std::declval<Object>()));
-    std::shared_ptr<Context> context_;
-    View view_;
+template <class Backend> class ServiceAdapter final : public Service {
+  using Context = typename Backend::context;
+  using Delegate = portal::pal_model_service<Context>;
+  using Object = typename Delegate::object_t;
+  using View = decltype(portal::bind_erased_async<portal::pal_model_service>(std::declval<std::shared_ptr<Context>>(), std::declval<Object>()));
+  std::shared_ptr<Context> context_;
+  View view_;
+
 public:
-    ServiceAdapter(std::shared_ptr<Context> context,Object object)
-        :context_(std::move(context)),view_(portal::bind_erased_async<portal::pal_model_service>(context_,std::move(object))) {}
-#define PAL_MODEL_RPC(Name,Result,Argument,Mode) portal::invocation<Result> Name(Argument arg) override { return view_.Name(std::move(arg)); }
+  ServiceAdapter(std::shared_ptr<Context> context, Object object)
+      : context_(std::move(context)), view_(portal::bind_erased_async<portal::pal_model_service>(context_, std::move(object))) {}
+#define PAL_MODEL_RPC(Name, Result, Argument, Mode)                                                                                                            \
+  portal::invocation<Result> Name(Argument arg) override { return view_.Name(std::move(arg)); }
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
-    bool quiescent() const noexcept override { return context_->quiescent(); }
+  bool quiescent() const noexcept override { return context_->quiescent(); }
 };
 
-inline constexpr std::uint32_t module_abi=5;
+inline constexpr std::uint32_t module_abi = 5;
 struct ModuleV1 {
-    std::uint32_t version;
-    std::size_t size;
-    char const* shape_id;
-    Service* (*create)(EndpointConfig const&,IoPorts) noexcept;
-    void (*destroy)(Service*) noexcept;
+  std::uint32_t version;
+  std::size_t size;
+  char const* shape_id;
+  Service* (*create)(EndpointConfig const&, IoPorts) noexcept;
+  void (*destroy)(Service*) noexcept;
 };
-using ModuleEntry=ModuleV1 const* (*)() noexcept;
+using ModuleEntry = ModuleV1 const* (*)() noexcept;
 }

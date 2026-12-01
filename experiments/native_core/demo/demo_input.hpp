@@ -35,7 +35,6 @@ bool selection_supported(RunMode mode, Replay script);
 // filesystem, bootstrap or the environment. Unknown names, wrong arity and an
 // unsupported mode/script pair yield nullopt plus a diagnostic so the caller can
 // fail before any state is opened.
-std::optional<DemoInput> parse_arguments(std::span<std::string const> arguments,
-    std::string& diagnostic);
+std::optional<DemoInput> parse_arguments(std::span<std::string const> arguments, std::string& diagnostic);
 
 } // namespace pal::native_v1::demo

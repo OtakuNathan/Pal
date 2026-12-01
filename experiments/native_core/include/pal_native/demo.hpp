@@ -6,8 +6,16 @@
 namespace pal::native_v1 {
 
 enum class RunMode { native, differential, measure };
-struct DemoInput { RunMode mode; ReplayInput replay; Limits limits; };
-struct Report { std::filesystem::path directory; bool matched; std::vector<std::string> differences, unavailable; };
+struct DemoInput {
+  RunMode mode;
+  ReplayInput replay;
+  Limits limits;
+};
+struct Report {
+  std::filesystem::path directory;
+  bool matched;
+  std::vector<std::string> differences, unavailable;
+};
 // Standalone pal-native-demo <native|differential|measure> <script> <wire>.
 // Script/wire names are the Replay/Wire enumerators. No production runtime-root,
 // credentials, tool, network or deployment option. Illegal input fails before

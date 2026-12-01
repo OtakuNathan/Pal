@@ -7,72 +7,127 @@
 #include <cstdlib>
 
 using namespace pal::native_v1::ws;
-void check(bool b,std::source_location l=std::source_location::current()) { if(!b) { std::cerr<<"check failed at "<<l.line()<<"\n"; std::abort(); } }
+void check(bool b, std::source_location l = std::source_location::current()) {
+  if(!b) {
+    std::cerr << "check failed at " << l.line() << "\n";
+    std::abort();
+  }
+}
 struct Test {
-    Connection& socket;
-    flux_foundry::uv_executor& ff;
-    std::string mode;
-    uv_timer_t timer{};
-    bool timer_open=false;
-    unsigned step=0;
-    void stop() noexcept {
-        if(timer_open) { uv_timer_stop(&timer); uv_close(reinterpret_cast<uv_handle_t*>(&timer),nullptr); timer_open=false; }
-        socket.shutdown(); ff.close();
+  Connection& socket;
+  flux_foundry::uv_executor& ff;
+  std::string mode;
+  uv_timer_t timer{};
+  bool timer_open = false;
+  unsigned step = 0;
+  void stop() noexcept {
+    if(timer_open) {
+      uv_timer_stop(&timer);
+      uv_close(reinterpret_cast<uv_handle_t*>(&timer), nullptr);
+      timer_open = false;
     }
-    void issue(Action action) noexcept {
-        using namespace flux_foundry;
-        auto bp=make_blueprint<Command,WaitFailure>() | await<Awaitable>() |
-            then([this](result_t<Result,WaitFailure>&& r) noexcept {
-                check(r.has_value()); receive(std::move(r).value()); return result_t<int,WaitFailure>(value_tag,0);
-            }) | end();
-        auto owner=make_lite_ptr<decltype(bp)>(std::move(bp));
-        make_runner(std::move(owner))(Command{&socket,std::move(action)});
+    socket.shutdown();
+    ff.close();
+  }
+  void issue(Action action) noexcept {
+    using namespace flux_foundry;
+    auto bp = make_blueprint<Command, WaitFailure>() | await<Awaitable>() | then([this](result_t<Result, WaitFailure>&& r) noexcept {
+                check(r.has_value());
+                receive(std::move(r).value());
+                return result_t<int, WaitFailure>(value_tag, 0);
+              }) |
+              end();
+    auto owner = make_lite_ptr<decltype(bp)>(std::move(bp));
+    make_runner(std::move(owner))(Command{&socket, std::move(action)});
+  }
+  void receive(Result value) noexcept {
+    if(auto* f = std::get_if<Failure>(&value)) {
+      std::cerr << "failure " << static_cast<int>(f->kind) << " code " << f->transport_code << " extent " << static_cast<int>(f->extent) << "\n";
+      check((mode == "limit" && f->kind == pal::native_v1::http::FailureKind::limit) ||
+            (mode == "timeout" && f->kind == pal::native_v1::http::FailureKind::timeout) || mode == "untrusted");
+      stop();
+      return;
     }
-    void receive(Result value) noexcept {
-        if(auto* f=std::get_if<Failure>(&value)) {
-            std::cerr<<"failure "<<static_cast<int>(f->kind)<<" code "<<f->transport_code<<" extent "<<static_cast<int>(f->extent)<<"\n";
-            check((mode=="limit" && f->kind==pal::native_v1::http::FailureKind::limit)||
-                  (mode=="timeout" && f->kind==pal::native_v1::http::FailureKind::timeout)||mode=="untrusted"); stop(); return;
-        }
-        if(mode=="rejected") { auto* r=std::get_if<Rejected>(&value); check(r && r->status==401); check(!r->headers.empty()); stop(); return; }
-        if(mode=="cancel" && std::holds_alternative<Cancelled>(value)) { stop(); return; }
-        if(step==0) {
-            check(std::holds_alternative<Opened>(value)); ++step;
-            if(mode=="large") issue(Send{{MessageKind::binary,std::string(2*1024*1024,'x')},3000});
-            else issue(Send{{MessageKind::text,"hello"},2000});
-            return;
-        }
-        if(step==1) { check(std::holds_alternative<Sent>(value)); ++step; issue(Receive{mode=="timeout"?100u:3000u}); return; }
-        if(step==2) {
-            auto* m=std::get_if<Message>(&value);
-            if(mode=="large") {
-                check(m && m->kind==MessageKind::binary && m->bytes.size()==2*1024*1024);
-                check(m->bytes==std::string(2*1024*1024,'y')); stop(); return;
-            }
-            check(m && m->kind==MessageKind::text && m->bytes=="hello\xe4\xb8\x96\xe7\x95\x8c");
-            ++step; issue(Send{{MessageKind::binary,std::string("\0\xff\x80",3)},2000}); return;
-        }
-        if(step==3) { check(std::holds_alternative<Sent>(value)); ++step; issue(Receive{2000}); return; }
-        if(step==4) {
-            auto* m=std::get_if<Message>(&value); check(m && m->kind==MessageKind::binary && m->bytes==std::string("\0\xff\x80",3));
-            ++step; issue(Receive{2000}); return;
-        }
-        auto* c=std::get_if<Closed>(&value); check(c && c->code==1000 && c->reason=="done"); stop();
+    if(mode == "rejected") {
+      auto* r = std::get_if<Rejected>(&value);
+      check(r && r->status == 401);
+      check(!r->headers.empty());
+      stop();
+      return;
     }
+    if(mode == "cancel" && std::holds_alternative<Cancelled>(value)) {
+      stop();
+      return;
+    }
+    if(step == 0) {
+      check(std::holds_alternative<Opened>(value));
+      ++step;
+      if(mode == "large") issue(Send{{MessageKind::binary, std::string(2 * 1024 * 1024, 'x')}, 3000});
+      else issue(Send{{MessageKind::text, "hello"}, 2000});
+      return;
+    }
+    if(step == 1) {
+      check(std::holds_alternative<Sent>(value));
+      ++step;
+      issue(Receive{mode == "timeout" ? 100u : 3000u});
+      return;
+    }
+    if(step == 2) {
+      auto* m = std::get_if<Message>(&value);
+      if(mode == "large") {
+        check(m && m->kind == MessageKind::binary && m->bytes.size() == 2 * 1024 * 1024);
+        check(m->bytes == std::string(2 * 1024 * 1024, 'y'));
+        stop();
+        return;
+      }
+      check(m && m->kind == MessageKind::text && m->bytes == "hello\xe4\xb8\x96\xe7\x95\x8c");
+      ++step;
+      issue(Send{{MessageKind::binary, std::string("\0\xff\x80", 3)}, 2000});
+      return;
+    }
+    if(step == 3) {
+      check(std::holds_alternative<Sent>(value));
+      ++step;
+      issue(Receive{2000});
+      return;
+    }
+    if(step == 4) {
+      auto* m = std::get_if<Message>(&value);
+      check(m && m->kind == MessageKind::binary && m->bytes == std::string("\0\xff\x80", 3));
+      ++step;
+      issue(Receive{2000});
+      return;
+    }
+    auto* c = std::get_if<Closed>(&value);
+    check(c && c->code == 1000 && c->reason == "done");
+    stop();
+  }
 };
-int main(int argc,char** argv) {
-    check(argc>=3); uv_loop_t loop{}; check(uv_loop_init(&loop)==0);
-    {
-        flux_foundry::uv_executor ff(&loop,32);
-        Connect config; config.url=argv[1]; config.proxy=pal::native_v1::http::ProxyPolicy::direct;
-        config.headers={{"X-Arbitrary","one"}}; config.timeout_ms=3000; if(argc>=4) config.ca_bundle=argv[3];
-        if(std::string_view(argv[2])=="limit") config.max_message_bytes=10;
-        Connection connection(loop,std::move(config)); Test test{connection,ff,argv[2]};
-        if(test.mode=="cancel") {
-            check(uv_timer_init(&loop,&test.timer)==0); test.timer_open=true; test.timer.data=&test;
-            uv_timer_start(&test.timer,[](uv_timer_t* h) noexcept {static_cast<Test*>(h->data)->socket.shutdown();},100,0);
-        }
-        test.issue(Open{}); uv_run(&loop,UV_RUN_DEFAULT);
+int main(int argc, char** argv) {
+  check(argc >= 3);
+  uv_loop_t loop{};
+  check(uv_loop_init(&loop) == 0);
+  {
+    flux_foundry::uv_executor ff(&loop, 32);
+    Connect config;
+    config.url = argv[1];
+    config.proxy = pal::native_v1::http::ProxyPolicy::direct;
+    config.headers = {{"X-Arbitrary", "one"}};
+    config.timeout_ms = 3000;
+    if(argc >= 4) config.ca_bundle = argv[3];
+    if(std::string_view(argv[2]) == "limit") config.max_message_bytes = 10;
+    Connection connection(loop, std::move(config));
+    Test test{connection, ff, argv[2]};
+    if(test.mode == "cancel") {
+      check(uv_timer_init(&loop, &test.timer) == 0);
+      test.timer_open = true;
+      test.timer.data = &test;
+      uv_timer_start(&test.timer, [](uv_timer_t* h) noexcept { static_cast<Test*>(h->data)->socket.shutdown(); }, 100, 0);
     }
-    uv_run(&loop,UV_RUN_DEFAULT); check(uv_loop_close(&loop)==0); std::cout<<"passed\n";
+    test.issue(Open{});
+    uv_run(&loop, UV_RUN_DEFAULT);
+  }
+  uv_run(&loop, UV_RUN_DEFAULT);
+  check(uv_loop_close(&loop) == 0);
+  std::cout << "passed\n";
 }

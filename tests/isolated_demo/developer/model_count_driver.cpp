@@ -10,118 +10,162 @@
 #include <cstdlib>
 
 using namespace pal::native_v1;
-namespace m=pal::native_v1::model;
-void check(bool b,std::source_location loc=std::source_location::current()) { if(!b) { std::cerr<<"check failed "<<loc.line()<<"\n"; std::abort(); } }
+namespace m = pal::native_v1::model;
+void check(bool b, std::source_location loc = std::source_location::current()) {
+  if(!b) {
+    std::cerr << "check failed " << loc.line() << "\n";
+    std::abort();
+  }
+}
 struct HostHttp final : m::HttpIo {
-    http::Pool pool;
-    explicit HostHttp(uv_loop_t& loop):pool(loop,12,{},http::ProxyPolicy::direct) {}
-    http::Admission submit(http::Request r) noexcept override { return pool.submit(std::move(r)); }
-    http::NextAdmission next(http::RequestId id,http::Receiver& receiver) noexcept override { return pool.next(id,receiver); }
-    bool cancel(http::RequestId id) noexcept override { return pool.cancel(id); }
+  http::Pool pool;
+  explicit HostHttp(uv_loop_t& loop) : pool(loop, 12, {}, http::ProxyPolicy::direct) {}
+  http::Admission submit(http::Request r) noexcept override { return pool.submit(std::move(r)); }
+  http::NextAdmission next(http::RequestId id, http::Receiver& receiver) noexcept override { return pool.next(id, receiver); }
+  bool cancel(http::RequestId id) noexcept override { return pool.cancel(id); }
 };
 struct Pending {
-    std::optional<m::CountResult> value;
-    std::optional<portal::async_error> error;
-    bool done=false;
-    void wait(uv_loop_t& loop) { while(!done) uv_run(&loop,UV_RUN_ONCE); }
+  std::optional<m::CountResult> value;
+  std::optional<portal::async_error> error;
+  bool done = false;
+  void wait(uv_loop_t& loop) {
+    while(!done) uv_run(&loop, UV_RUN_ONCE);
+  }
 };
-void start(m::BoundInvocation<m::CountResult> call,Pending& pending) {
-    portal::ff::start_invocation(std::move(call),[&pending](flux_foundry::result_t<m::CountResult,portal::async_error> value) noexcept {
-        if(value.has_value()) pending.value.emplace(std::move(value).value());
-        else pending.error.emplace(std::move(value).error());
-        pending.done=true;
-    });
+void start(m::BoundInvocation<m::CountResult> call, Pending& pending) {
+  portal::ff::start_invocation(std::move(call), [&pending](flux_foundry::result_t<m::CountResult, portal::async_error> value) noexcept {
+    if(value.has_value()) pending.value.emplace(std::move(value).value());
+    else pending.error.emplace(std::move(value).error());
+    pending.done = true;
+  });
 }
-m::CountResult run(uv_loop_t& loop,m::BoundInvocation<m::CountResult> call) {
-    Pending p; start(std::move(call),p); p.wait(loop); check(p.value.has_value()); return std::move(*p.value);
+m::CountResult run(uv_loop_t& loop, m::BoundInvocation<m::CountResult> call) {
+  Pending p;
+  start(std::move(call), p);
+  p.wait(loop);
+  check(p.value.has_value());
+  return std::move(*p.value);
 }
-void expect_stale(uv_loop_t& loop,m::BoundInvocation<m::CountResult> call) {
-    Pending p; start(std::move(call),p); p.wait(loop);
-    check(p.error&&p.error->code==std::errc::operation_canceled);
+void expect_stale(uv_loop_t& loop, m::BoundInvocation<m::CountResult> call) {
+  Pending p;
+  start(std::move(call), p);
+  p.wait(loop);
+  check(p.error && p.error->code == std::errc::operation_canceled);
 }
 void unloaded(char const* path) {
 #ifdef RTLD_NOLOAD
-    auto handle=::dlopen(path,RTLD_NOW|RTLD_NOLOAD);
-    if(handle) ::dlclose(handle);
-    check(!handle);
+  auto handle = ::dlopen(path, RTLD_NOW | RTLD_NOLOAD);
+  if(handle) ::dlclose(handle);
+  check(!handle);
 #else
-    (void)path;
+  (void)path;
 #endif
 }
-int main(int argc,char** argv) {
-    check(argc==6);
-    std::string input(std::istreambuf_iterator<char>(std::cin),{});
-    auto request=ir::decode_request(ir::parse_json(input),1024);
-    auto mode=std::string_view(argv[5]);
-    auto config=m::EndpointConfig{"endpoint","offline",argv[4],{argv[3]},{{"X-Arbitrary","one"}},{{"count_input",true}}};
-    if(mode=="disabled"||mode=="unsupported") config.model_options=ir::Json::object();
-    if(mode=="disabled_explicit") config.model_options={{"count_input",false}};
-    if(mode=="bad_option") config.model_options={{"count_input","yes"}};
-    if(mode=="unprojectable") {
-        // A model-output step's provider identity is not representable in
-        // this counting API. The count must be refused, not underestimated.
-        auto r=*request; auto messages=*r.messages;
-        for(auto& message:messages) if(message.role==ir::Role::assistant) {
-            message.replay=ir::Replay{config.shape,config.endpoint_id,config.model_id,
-                {{"steps",ir::Json::array({{{"type","model_output"},{"id","step-identity"},
-                    {"content",ir::Json::array({{{"type","text"},{"text","previous reply"}}})}}})}},{}};
-            break;
+int main(int argc, char** argv) {
+  check(argc == 6);
+  std::string input(std::istreambuf_iterator<char>(std::cin), {});
+  auto request = ir::decode_request(ir::parse_json(input), 1024);
+  auto mode = std::string_view(argv[5]);
+  auto config = m::EndpointConfig{"endpoint", "offline", argv[4], {argv[3]}, {{"X-Arbitrary", "one"}}, {{"count_input", true}}};
+  if(mode == "disabled" || mode == "unsupported") config.model_options = ir::Json::object();
+  if(mode == "disabled_explicit") config.model_options = {{"count_input", false}};
+  if(mode == "bad_option") config.model_options = {{"count_input", "yes"}};
+  if(mode == "unprojectable") {
+    // A model-output step's provider identity is not representable in
+    // this counting API. The count must be refused, not underestimated.
+    auto r = *request;
+    auto messages = *r.messages;
+    for(auto& message : messages)
+      if(message.role == ir::Role::assistant) {
+        message.replay = ir::Replay{config.shape,
+                                    config.endpoint_id,
+                                    config.model_id,
+                                    {{"steps", ir::Json::array({{{"type", "model_output"},
+                                                                 {"id", "step-identity"},
+                                                                 {"content", ir::Json::array({{{"type", "text"}, {"text", "previous reply"}}})}}})}},
+                                    {}};
+        break;
+      }
+    r.messages = ir::NativeValues::seal_messages(std::move(messages));
+    request = ir::NativeValues::seal_request(std::move(r));
+  }
+  uv_loop_t loop{};
+  check(uv_loop_init(&loop) == 0);
+  ir::Json result = nullptr;
+  {
+    flux_foundry::uv_executor ff(&loop, 64);
+    HostHttp first(loop), second(loop);
+    m::Registry registry;
+    if(mode == "bad_option") {
+      try {
+        registry.publish(argv[1], config, {&first, nullptr});
+        check(false);
+      } catch(std::runtime_error const&) {}
+      check(!registry.bind("endpoint") && registry.shutdown());
+    } else {
+      registry.publish(argv[1], config, {&first, nullptr});
+      auto service = registry.bind("endpoint");
+      check(bool(service));
+      if(mode == "retire") {
+        auto prepared = service.count({request, 3000});
+        Pending pending;
+        start(service.count({request, 3000}), pending);
+        check(!pending.done);
+        registry.publish(argv[2], {"endpoint", "offline", argv[4], {"openai_completion"}, {}, ir::Json::object()}, {&second, nullptr});
+        check(registry.retired_count() == 1 && registry.collect_retired() == 0);
+        expect_stale(loop, std::move(prepared));
+        expect_stale(loop, service.count({request, 3000}));
+        pending.wait(loop);
+        check(pending.value && std::get<m::Counted>(*pending.value).input_tokens == 17);
+        service = {};
+        check(registry.collect_retired() == 1);
+        unloaded(argv[1]);
+        check(registry.shutdown());
+        unloaded(argv[2]);
+        result = 17;
+      } else if(mode == "capacity") {
+        std::array<Pending, 8> pending;
+        for(auto& p : pending) start(service.count({request, 3000}), p);
+        auto refused = run(loop, service.count({request, 3000}));
+        auto* f = std::get_if<m::Failure>(&refused);
+        check(f && f->kind == m::FailureKind::unavailable && f->extent == m::Extent::not_submitted);
+        for(auto& p : pending) {
+          p.wait(loop);
+          check(p.value && std::get<m::Counted>(*p.value).input_tokens == 17);
         }
-        r.messages=ir::NativeValues::seal_messages(std::move(messages)); request=ir::NativeValues::seal_request(std::move(r));
-    }
-    uv_loop_t loop{}; check(uv_loop_init(&loop)==0);
-    ir::Json result=nullptr;
-    {
-        flux_foundry::uv_executor ff(&loop,64);
-        HostHttp first(loop),second(loop); m::Registry registry;
-        if(mode=="bad_option") {
-            try { registry.publish(argv[1],config,{&first,nullptr}); check(false); }
-            catch(std::runtime_error const&) {}
-            check(!registry.bind("endpoint")&&registry.shutdown());
+        result = std::get<m::Counted>(run(loop, service.count({request, 3000}))).input_tokens;
+      } else {
+        auto value = run(loop, service.count({request, mode == "timeout" ? 100u : 3000u}));
+        if(mode == "success" || mode == "zero") {
+          result = std::get<m::Counted>(value).input_tokens;
+          check(result == (mode == "zero" ? 0 : 17));
         } else {
-            registry.publish(argv[1],config,{&first,nullptr}); auto service=registry.bind("endpoint"); check(bool(service));
-            if(mode=="retire") {
-                auto prepared=service.count({request,3000});
-                Pending pending; start(service.count({request,3000}),pending);
-                check(!pending.done);
-                registry.publish(argv[2],{"endpoint","offline",argv[4],{"openai_completion"},{},ir::Json::object()},{&second,nullptr});
-                check(registry.retired_count()==1&&registry.collect_retired()==0);
-                expect_stale(loop,std::move(prepared)); expect_stale(loop,service.count({request,3000}));
-                pending.wait(loop); check(pending.value&&std::get<m::Counted>(*pending.value).input_tokens==17);
-                service={}; check(registry.collect_retired()==1); unloaded(argv[1]);
-                check(registry.shutdown()); unloaded(argv[2]);
-                result=17;
-            } else if(mode=="capacity") {
-                std::array<Pending,8> pending;
-                for(auto& p:pending) start(service.count({request,3000}),p);
-                auto refused=run(loop,service.count({request,3000}));
-                auto* f=std::get_if<m::Failure>(&refused); check(f&&f->kind==m::FailureKind::unavailable&&f->extent==m::Extent::not_submitted);
-                for(auto& p:pending) { p.wait(loop); check(p.value&&std::get<m::Counted>(*p.value).input_tokens==17); }
-                result=std::get<m::Counted>(run(loop,service.count({request,3000}))).input_tokens;
-            } else {
-                auto value=run(loop,service.count({request,mode=="timeout"?100u:3000u}));
-                if(mode=="success"||mode=="zero") {
-                    result=std::get<m::Counted>(value).input_tokens;
-                    check(result==(mode=="zero"?0:17));
-                } else {
-                    auto* f=std::get_if<m::Failure>(&value); check(f);
-                    if(mode=="disabled"||mode=="disabled_explicit"||mode=="unsupported"||mode=="unprojectable")
-                        check(f->kind==m::FailureKind::unsupported&&f->extent==m::Extent::not_submitted);
-                    else if(mode=="error"||mode=="json_error") {
-                        check(f->kind==m::FailureKind::provider&&f->extent==m::Extent::submitted);
-                        check(f->provider_detail.at("error").at("code")=="offline_limit");
-                        if(mode=="error") check(f->http_status==429);
-                    } else if(mode=="timeout") check(f->kind==m::FailureKind::transport);
-                    else check(f->kind==m::FailureKind::protocol&&f->extent==m::Extent::submitted);
-                }
-            }
-            if(mode!="retire") {
-                check(registry.retire("endpoint")); service={}; check(registry.collect_retired()==1);
-                check(registry.shutdown()); unloaded(argv[1]);
-            }
+          auto* f = std::get_if<m::Failure>(&value);
+          check(f);
+          if(mode == "disabled" || mode == "disabled_explicit" || mode == "unsupported" || mode == "unprojectable")
+            check(f->kind == m::FailureKind::unsupported && f->extent == m::Extent::not_submitted);
+          else if(mode == "error" || mode == "json_error") {
+            check(f->kind == m::FailureKind::provider && f->extent == m::Extent::submitted);
+            check(f->provider_detail.at("error").at("code") == "offline_limit");
+            if(mode == "error") check(f->http_status == 429);
+          } else if(mode == "timeout") check(f->kind == m::FailureKind::transport);
+          else check(f->kind == m::FailureKind::protocol && f->extent == m::Extent::submitted);
         }
-        first.pool.retire(); second.pool.retire(); ff.close(); uv_run(&loop,UV_RUN_DEFAULT);
+      }
+      if(mode != "retire") {
+        check(registry.retire("endpoint"));
+        service = {};
+        check(registry.collect_retired() == 1);
+        check(registry.shutdown());
+        unloaded(argv[1]);
+      }
     }
-    uv_run(&loop,UV_RUN_DEFAULT); check(uv_loop_close(&loop)==0);
-    std::cout<<result.dump()<<'\n';
+    first.pool.retire();
+    second.pool.retire();
+    ff.close();
+    uv_run(&loop, UV_RUN_DEFAULT);
+  }
+  uv_run(&loop, UV_RUN_DEFAULT);
+  check(uv_loop_close(&loop) == 0);
+  std::cout << result.dump() << '\n';
 }
