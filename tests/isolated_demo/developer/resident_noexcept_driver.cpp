@@ -21,6 +21,24 @@ struct Port final : EffectPort {
   Enqueue submit(Effect) noexcept override { return Enqueue::closed; }
   void cancel_generation(Ticket const&) noexcept override {}
 };
+struct LatePort final : EffectPort {
+  std::function<void(Terminal<Open>)> duplicate;
+  std::atomic<bool> opened{false};
+  Enqueue submit(Effect effect) noexcept override {
+    if(auto* open = std::get_if<Request<Open>>(&effect)) {
+      duplicate = open->finish;
+      open->finish(Fault{FaultKind::unavailable, Extent::not_applied, "offline"});
+      opened = true;
+      return Enqueue::queued;
+    }
+    if(auto* close = std::get_if<Request<CloseTurn>>(&effect)) {
+      close->finish(CloseReceipt{MemoryClosed{}, ClosePoint::saved, {}});
+      return Enqueue::queued;
+    }
+    return Enqueue::closed;
+  }
+  void cancel_generation(Ticket const&) noexcept override {}
+};
 struct TraceSink final : Observer {
   std::atomic<unsigned> stopped_count{0};
   std::atomic<bool> hold{false}, entered{false}, resume{false};
@@ -105,4 +123,17 @@ int main() {
   check(staged.stop_and_join().clean);
   for(auto const& count : receipts) check(count == 1);
   check(trace.stopped_count == 4);
+  LatePort late;
+  auto fourth = Resident::create({2, 8, 1}, late, trace);
+  auto& lifetime = std::get<std::unique_ptr<Resident>>(fourth);
+  check(lifetime->post(UserInput{"late", "hello", "binding"}) == Enqueue::queued);
+  wait([&] { return late.opened.load(); });
+  check(lifetime->stop_and_join().clean);
+  lifetime.reset();
+  // The original owning receipt route can be retained by a stale port,
+  // but the actual resident address has expired. This is deliberately
+  // after destruction, not just a stale ticket while State is alive.
+  check(bool(late.duplicate));
+  late.duplicate(Fault{FaultKind::unavailable, Extent::not_applied, "late duplicate"});
+  check(trace.stopped_count == 5);
 }

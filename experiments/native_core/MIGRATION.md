@@ -59,7 +59,11 @@ wire JSON validates UTF-8, finite values and bounded depth before serializing.
 The actual `kernel/resident.cpp` translation unit now compiles with
 `-fno-exceptions` in the normal Python-linked extension and standalone
 drivers. Its typed factory settles worker/loop admission before publication;
-owner receipt sinks return explicit delivery outcomes. The legacy throwing
+owner receipt sinks return explicit delivery outcomes. External effect
+callbacks pin a small revocable FF receipt route rather than the resident
+address: admission closes and all participating deliveries leave before
+the unique resident owner expires. A copied stale callback invoked after
+actual destruction is covered by the exception-disabled ASan/UBSan test. The legacy throwing
 C++ constructor/receiver adapters exist only in exception-enabled
 compatibility builds. The core object has no C++ exception-dispatch imports;
 STL allocation/length/system-error helpers remain a dependency/OOM audit,

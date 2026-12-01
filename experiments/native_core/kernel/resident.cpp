@@ -247,15 +247,44 @@ Admission admission(View const& view, TurnKind kind) {
 }
 
 class Resident::State {
+  // The resident itself has one unique lifetime owner. External effect
+  // callbacks may outlive a rejected/stale operation, so they pin this
+  // small revocable receipt route instead of a naked State pointer. FF's
+  // close gate excludes new participants before the owner address expires.
+  class ReceiptRoute {
+    flux_foundry::detail::close_gate gate_;
+    State* owner_;
+
+  public:
+    explicit ReceiptRoute(State* owner) noexcept : owner_(owner) {}
+    template <class F> void with(F fn) noexcept {
+      if(!gate_.try_acquire()) return;
+      struct Participant {
+        flux_foundry::detail::close_gate& gate;
+        ~Participant() noexcept { gate.release(); }
+      } participant{gate_};
+      fn(*owner_); // synchronous, non-escaping ingress capability only
+    }
+    void close() noexcept {
+      if(!gate_.request_close()) return;
+      while(!gate_.drained()) std::this_thread::yield();
+      owner_ = nullptr;
+    }
+  };
+
 public:
   State(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service)
-      : limits_(limits), port_(port), observer_(observer), owner_work_port_(owner_work), loop_service_(service) {}
+      : limits_(limits), port_(port), observer_(observer), owner_work_port_(owner_work), loop_service_(service),
+        receipt_route_(std::make_shared<ReceiptRoute>(this)) {}
   static bool valid_limits(Limits limits) noexcept {
     return limits.queued_users && limits.queued_events && limits.outstanding_effects &&
            limits.outstanding_effects <= std::numeric_limits<std::size_t>::max() - kDrainBudget - 8 &&
            limits.queued_events <= (std::numeric_limits<std::size_t>::max() - kDrainBudget - 8 - limits.outstanding_effects) / 3;
   }
-  ~State() { (void)join(); }
+  ~State() {
+    if(worker_started_ && pthread_equal(worker_, pthread_self())) std::terminate();
+    (void)join();
+  }
 
   int start() noexcept {
     auto code = pthread_create(
@@ -480,11 +509,17 @@ public:
 
   Drain join() {
     request_stop();
-    if(worker_started_ && pthread_equal(worker_, pthread_self())) return drain();
+    if(worker_started_ && pthread_equal(worker_, pthread_self())) {
+      auto refused = drain();
+      refused.clean = false;
+      refused.unresolved.push_back({FaultKind::unavailable, Extent::not_applied, "resident cannot join its own owner loop"});
+      return refused;
+    }
     if(worker_started_ && !worker_joined_) {
       if(pthread_join(worker_, nullptr) != 0) std::terminate();
       worker_joined_ = true;
     }
+    receipt_route_->close();
     retired_.store(true, std::memory_order_release); // no later callback may mutate a joined session
     if(final_drain_) return *final_drain_;
     return drain();
@@ -620,6 +655,7 @@ private:
   Observer& observer_;
   OwnerWorkPort* const owner_work_port_;
   LoopService* const loop_service_;
+  std::shared_ptr<ReceiptRoute> receipt_route_;
   bool service_shutdown_ = false;
   pthread_t worker_{};
   std::latch startup_{1};
@@ -1315,7 +1351,9 @@ private:
   Ticket next_ticket() { return Ticket{program_->lease, next_sequence_++}; }
 
   template <class Op> Enqueue dispatch(Ticket const& ticket, Op input, TraceOp op) {
-    Request<Op> request{ticket, std::move(input), [this, ticket, op](Terminal<Op> terminal) { deliver<Op>(ticket, op, std::move(terminal)); }};
+    Request<Op> request{ticket, std::move(input), [route = receipt_route_, ticket, op](Terminal<Op> terminal) noexcept {
+                          route->with([&](State& owner) noexcept { owner.deliver<Op>(ticket, op, std::move(terminal)); });
+                        }};
     Enqueue const result = port_.submit(Effect{std::move(request)});
     if(result == Enqueue::queued) {
       outstanding_ = Outstanding{ticket, op, false};
@@ -1666,7 +1704,9 @@ private:
     // Publish the settled reduction before making its request readable.
     publish_view();
     auto const accepted = owner_work_port_->submit_owner_work(
-        OwnerRequest<Op>{attempt, op, [this, attempt](OwnerTerminal<Op> terminal) { deliver_owner_work<Op>(attempt, std::move(terminal)); }});
+        OwnerRequest<Op>{attempt, op, [route = receipt_route_, attempt](OwnerTerminal<Op> terminal) noexcept {
+                           route->with([&](State& owner) noexcept { owner.deliver_owner_work<Op>(attempt, std::move(terminal)); });
+                         }});
     if(accepted == Enqueue::queued) return true;
     owner_active_.reset();
     release_owner_capacity(reserved);
@@ -2044,6 +2084,9 @@ private:
         service_shutdown_ = true;
         loop_service_->shutdown();
       }
+      // No outstanding receipt remains. Fence the callback ingress
+      // before FF stops accepting; in-flight stale receipts queue and join.
+      receipt_route_->close();
       if(executor_) executor_->close();
     }
   }
@@ -2100,6 +2143,7 @@ private:
   }
 
   void mark_stopped() {
+    receipt_route_->close();
     {
       std::lock_guard lock{timer_mutex_};
       if(!timers_.empty()) unresolved_.push_back({FaultKind::transport, Extent::uncertain, "unsettled deadline registry at owner join"});
@@ -2134,9 +2178,7 @@ Resident::Resident(Limits limits, EffectPort& port, Observer& observer, OwnerWor
   state_ = std::move(std::get<std::unique_ptr<Resident>>(created)->state_);
 }
 #endif
-Resident::~Resident() {
-  if(state_) (void)state_->join();
-}
+Resident::~Resident() = default;
 
 Enqueue Resident::post(Event event) { return state_->post(std::move(event)); }
 
