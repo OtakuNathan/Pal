@@ -395,3 +395,87 @@ def test_native_history_delta_rejects_stale_or_incomplete_capture(native_module,
     assert exc.value.code is JournalCode.INVALID
     assert MappedJournalStore(tmp_path, read_only=True).read() == prior_disk
     assert not store.save_history(shell, complete)
+
+
+def test_native_async_storage_exact_join_and_cancel(native_module, tmp_path, monkeypatch):
+    import asyncio
+
+    if not getattr(native_module, "PERSISTENCE_ASYNC_ENABLED", False):
+        pytest.skip("native asynchronous journal extension required")
+
+    async def run():
+        store = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+        try:
+            assert await store.read_async() is None
+            with pytest.raises(MappedJournalError) as error:
+                store.read()
+            assert error.value.code is JournalCode.UNAVAILABLE
+
+            value = snapshot("a durable value")
+            loop = asyncio.get_running_loop()
+            add_reader = loop.add_reader
+            deferred = []
+            # An actual FF submission proceeds, but the owner loop delays
+            # consuming its real descriptor until cancellation is latched.
+            with monkeypatch.context() as patches:
+                patches.setattr(loop, "add_reader", lambda fd, callback: deferred.append((fd, callback)))
+                writing = asyncio.create_task(store.save_async(value))
+                await asyncio.sleep(0)
+                assert len(deferred) == 1 and not writing.done()
+                with pytest.raises(MappedJournalError) as concurrent:
+                    await store.save_async(value)
+                assert concurrent.value.code is JournalCode.BUSY
+                with pytest.raises(MappedJournalError) as closing:
+                    store.close()
+                assert closing.value.code is JournalCode.BUSY
+                writing.cancel()
+                await asyncio.sleep(0)
+                assert not writing.done()
+                writing.cancel()
+                await asyncio.sleep(0)
+                assert not writing.done()
+                add_reader(*deferred[0])
+                with pytest.raises(asyncio.CancelledError):
+                    await writing
+            # Cancellation propagated only after the exact physical receipt
+            # was consumed and its durable cursor reflected.
+            assert store.sequence == 1
+            assert await store.read_async() == value
+            value["stage_key"] = "second"
+            assert await store.save_async(value)
+            value["sequence"] = 2
+            assert MappedJournalStore(tmp_path, read_only=True).read() == value
+            assert await store.reset_async(value)
+            assert store.sequence == 3
+        finally:
+            store.close()
+
+    asyncio.run(run())
+
+
+def test_native_async_history_delta_portable_rollback(native_module, tmp_path):
+    import asyncio
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnStore
+
+    if not getattr(native_module, "HISTORY_CHECKPOINT_DELTA_ENABLED", False):
+        pytest.skip("native history delta extension required")
+
+    async def run():
+        history = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+        history.begin("t", user_text="first")
+        store = NativeMappedJournalStore(tmp_path, native_module, history_delta=True, async_mode=True)
+        try:
+            shell = snapshot()
+            shell["modules"]["memory"]["payload"]["l1_turns"] = []
+            assert await store.save_history_async(shell, history.checkpoint_native(store.history_cursor))
+            history.begin("u", user_text="second")
+            assert await store.save_history_async(shell, history.checkpoint_native(store.history_cursor))
+            assert not await store.save_history_async(shell, history.checkpoint_native(store.history_cursor))
+            point = MappedJournalStore(tmp_path, read_only=True).read()
+            assert point["sequence"] == 2
+            assert [t["turn_id"] for t in point["modules"]["memory"]["payload"]["l1_turns"]] == ["t", "u"]
+        finally:
+            store.close()
+
+    asyncio.run(run())

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib
 import json
 from pathlib import Path
@@ -32,29 +33,35 @@ def serialize(history: L1TurnStore) -> list:
             for t in history.turns]
 
 
-def measure(module, roots: Path, count: int, repeats: int, mode: str) -> dict:
+async def measure(module, roots: Path, count: int, repeats: int, mode: str) -> dict:
     root = roots / f"{count}-{mode}"
     root.mkdir()
     source = [L1TurnIR(f"t{i}", (LLMMessageIR(MessageRole.USER, (TextPartIR("e" * 10240),),
                             message_id=f"m{i}"),), state=L1TurnState.SETTLED) for i in range(count)]
     source.append(L1TurnIR.begin("active", user_text="draft prefix"))
-    native_history = mode == "native_revision"
+    native_history = mode.startswith("native_revision")
+    native_async = mode == "native_revision_async"
     history = L1TurnStore(source, table_factory=native_turn_table_factory(module) if native_history else None)
     if mode == "legacy":
         store = LegacyResidentJournalStore(root)
     elif mode == "portable":
         store = MappedJournalStore(root)
     else:
-        store = NativeMappedJournalStore(root, module, history_delta=native_history)
+        store = NativeMappedJournalStore(root, module, history_delta=native_history, async_mode=native_async)
 
-    def save(stage):
+    async def save(stage):
         if native_history:
             capture = history.checkpoint_native(store.history_cursor)
-            return store.save_history(shell(stage, store.sequence + 1, []), capture)
+            envelope = shell(stage, store.sequence + 1, [])
+            if native_async:
+                return await store.save_history_async(envelope, capture)
+            if mode == "native_revision_thread":
+                return await asyncio.to_thread(store.save_history, envelope, capture)
+            return store.save_history(envelope, capture)
         return store.save(shell(stage, store.sequence + 1, serialize(history)))
 
     try:
-        assert save("base")
+        assert await save("base")
         results = {}
         for scenario in ("stage_only", "draft_change"):
             latency = []
@@ -64,7 +71,7 @@ def measure(module, roots: Path, count: int, repeats: int, mode: str) -> dict:
                     history.stream_assistant("active", LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(f"draft {i}"),),
                                                                    message_id="draft"))
                 started = time.perf_counter_ns()
-                assert save(f"{scenario}-{i}")
+                assert await save(f"{scenario}-{i}")
                 latency.append((time.perf_counter_ns() - started) / 1e6)
                 sizes.append(store.last_bytes)
             results[scenario] = {"median_ms": round(statistics.median(latency), 3),
@@ -86,9 +93,12 @@ def main() -> None:
         parser.error("positive repeat and turn counts required")
     module = importlib.import_module("_pal_native_resident")
     with tempfile.TemporaryDirectory(prefix="pal-history-bench-") as temp:
-        for count in args.turns:
-            for mode in ("legacy", "portable", "native_full", "native_revision"):
-                print(json.dumps(measure(module, Path(temp), count, args.repeats, mode)), flush=True)
+        async def run():
+            for count in args.turns:
+                for mode in ("legacy", "portable", "native_full", "native_revision",
+                             "native_revision_thread", "native_revision_async"):
+                    print(json.dumps(await measure(module, Path(temp), count, args.repeats, mode)), flush=True)
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

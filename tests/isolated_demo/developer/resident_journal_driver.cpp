@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <poll.h>
 #include <source_location>
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
 #error "resident journal must compile with exceptions disabled"
@@ -140,6 +141,32 @@ int main() {
     check(resumed.failure.ok() && resumed.sequence == 9);
     auto restored = decode_value(owner.read().snapshot);
     check(restored.failure.ok() && restored.value["modules"]["memory"]["payload"]["l1_turns"][0] == turn);
+  }
+  {
+    Lane lane(root, Key(key), false, true);
+    check(lane.status().ok() && lane.wake_fd() >= 0);
+    check(lane.read().failure.code == Code::unavailable);
+    auto submitted = lane.submit_read();
+    check(submitted.failure.ok() && submitted.ticket.value);
+    check(lane.submit_save(packed(value), false).failure.code == Code::busy);
+    check(lane.close_async().code == Code::busy);
+    check(lane.take({submitted.ticket.value + 1}).transport.code == Code::stale);
+    std::thread foreign([&] { check(lane.submit_read().failure.code == Code::unavailable); });
+    foreign.join();
+    auto join = [&](JournalNumber ticket) {
+      pollfd descriptor{lane.wake_fd(), POLLIN, 0};
+      check(::poll(&descriptor, 1, 5000) == 1);
+      auto result = lane.take(ticket);
+      check(result.transport.ok() && result.ready && result.reply.failure.ok());
+      return std::move(result.reply);
+    };
+    check(join(submitted.ticket).sequence == 9);
+    check(lane.take(submitted.ticket).transport.code == Code::stale);
+    auto write = lane.submit_save(packed(value), false);
+    check(write.failure.ok() && write.ticket.value != submitted.ticket.value);
+    check(join(write.ticket).sequence == 10);
+    check(lane.close_async().ok() && lane.close_async().ok());
+    check(lane.submit_read().failure.code == Code::unavailable);
   }
   // Malformed/deep/binary MessagePack fails without throwing or aborting.
   check(!decode_value(Bytes{0x81, 0xa1, 'x', 0xc4, 1, 0}).failure.ok());

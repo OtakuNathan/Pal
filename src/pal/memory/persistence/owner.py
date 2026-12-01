@@ -15,7 +15,7 @@ from pal.memory.persistence.archive import HistoryArchiveStore
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent
-from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort
+from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort
 from pal.llm.serde import message_from_payload
 from pal.memory.history_contracts import LeftSnapshot
 from pal.memory.contracts import MEMORY
@@ -40,7 +40,8 @@ class ResidentHistory:
     def __init__(self, root: Path, context: Any, diagnostics: list, *,
                  coordinator: RuntimeSnapshotCoordinatorPort, spec_hash: Callable[[], str],
                  timezone_name: str = "UTC", journal_store: ResidentJournalPort | None = None,
-                 native_history_store: NativeResidentJournalPort | None = None):
+                 native_history_store: NativeResidentJournalPort | None = None,
+                 native_async_store: AsyncResidentJournalPort | None = None):
         self.root = root
         self.context = context
         self.diagnostics = diagnostics
@@ -50,6 +51,9 @@ class ResidentHistory:
         if native_history_store is not None and self.store is not native_history_store:
             raise ValueError("native history capture and journal must share one selected owner")
         self.native_history_store = native_history_store
+        if native_async_store is not None and self.store is not native_async_store:
+            raise ValueError("native async transport must share the selected journal owner")
+        self.native_async_store = native_async_store
         self.text_store = ConversationTextJournal(root, timezone_name)
         self.archives = HistoryArchiveStore(root, self.text_store)
         self.archive_error = ""
@@ -158,6 +162,21 @@ class ResidentHistory:
         async with self.lock:
             return await self._checkpoint_locked(reason, rebase=rebase)
 
+    async def read_async(self) -> dict | None:
+        if self.native_async_store is not None:
+            return await self.native_async_store.read_async()
+        return await asyncio.to_thread(self.store.read)
+
+    async def _save_async(self, snapshot: dict, *, rebase: bool = False) -> bool:
+        if self.native_async_store is not None:
+            return await self.native_async_store.save_async(snapshot, rebase=rebase)
+        return await asyncio.to_thread(self.store.save, snapshot, rebase=rebase)
+
+    async def _reset_store_async(self, snapshot: dict) -> bool:
+        if self.native_async_store is not None:
+            return await self.native_async_store.reset_async(snapshot)
+        return await asyncio.to_thread(self.store.reset, snapshot)
+
     async def _checkpoint_locked(self, reason: str, *, rebase: bool) -> bool:
         if self.restore_failed:
             self._failed("save", ValueError("recovery requires operator attention"))
@@ -185,9 +204,12 @@ class ResidentHistory:
                 execution["payload"]["result_snapshots"] = {"refs": [ref.to_dict() for ref in references]}
             changed_spec = bool(self.store.runtime_spec_hash) and self.store.runtime_spec_hash != snapshot["runtime_spec_hash"]
             if native is not None and capture is not None:
-                await asyncio.to_thread(native.save_history, snapshot, capture, rebase=rebase or changed_spec)
+                if self.native_async_store is not None:
+                    await self.native_async_store.save_history_async(snapshot, capture, rebase=rebase or changed_spec)
+                else:
+                    await asyncio.to_thread(native.save_history, snapshot, capture, rebase=rebase or changed_spec)
             else:
-                await asyncio.to_thread(self.store.save, snapshot, rebase=rebase or changed_spec)
+                await self._save_async(snapshot, rebase=rebase or changed_spec)
             self._protect_references(references)
             self.status = "degraded" if self.archive_error else "saved"
             self.last_error = self.archive_error
@@ -282,10 +304,10 @@ class ResidentHistory:
                 # Reset is an explicit new recovery generation and may retire
                 # a corrupt old journal. Ordinary saves never overwrite it.
                 if not self.restore_failed:
-                    await asyncio.to_thread(self.store.save, empty)
-                    await asyncio.to_thread(self.store.save, empty, rebase=True)
+                    await self._save_async(empty)
+                    await self._save_async(empty, rebase=True)
                 else:
-                    await asyncio.to_thread(self.store.reset, empty)
+                    await self._reset_store_async(empty)
                 self.protect(empty)
                 self.restore_failed = False
                 self.status, self.last_error = "saved", ""
@@ -297,7 +319,7 @@ class ResidentHistory:
                     # authenticated cursor before deciding whether to roll
                     # back the already-applied in-memory reset.
                     try:
-                        actual = await asyncio.to_thread(self.store.read)
+                        actual = await self.read_async()
                     except Exception:
                         self.protect(before, conservative=True)
                         if reset_started:

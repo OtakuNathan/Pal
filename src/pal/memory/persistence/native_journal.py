@@ -1,8 +1,9 @@
 """Typed Portal facade for the native FF resident journal owner."""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Callable, Protocol, cast
 
 from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_runtime_master_key
 from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, validate_runtime_snapshot
@@ -10,9 +11,11 @@ from pal.memory.persistence.journal_fence import HEAD_NAME, entry_exists, journa
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack
 
 Receipt = tuple[int, int, int, int, int, int, str, bool, bytes]
+AdmissionReceipt = tuple[int, int, int]
+CompletionReceipt = tuple[int, int, bool, Receipt]
 
 
-class Binding(Protocol):
+class BlockingBinding(Protocol):
     def status(self) -> Receipt: ...
     def read(self) -> Receipt: ...
     def save(self, snapshot: bytes, rebase: bool) -> Receipt: ...
@@ -20,14 +23,27 @@ class Binding(Protocol):
     def save_history(self, shell: bytes, capture: bytes, rebase: bool) -> Receipt: ...
 
 
+class AsyncBinding(Protocol):
+    def status(self) -> Receipt: ...
+    def wake_fd(self) -> int: ...
+    def submit_read(self) -> AdmissionReceipt: ...
+    def submit_save(self, snapshot: bytes, rebase: bool) -> AdmissionReceipt: ...
+    def submit_history(self, shell: bytes, capture: bytes, rebase: bool) -> AdmissionReceipt: ...
+    def submit_reset(self, snapshot: bytes) -> AdmissionReceipt: ...
+    def take(self, ticket: int) -> CompletionReceipt: ...
+    def close_async(self) -> Receipt: ...
+
+
 class NativeJournalModule(Protocol):
     PERSISTENCE_V2_ENABLED: int
     HISTORY_CHECKPOINT_DELTA_ENABLED: int
-    def ResidentJournal(self, root: str, key: bytes, read_only: bool) -> Binding: ...
+    PERSISTENCE_ASYNC_ENABLED: int
+    def ResidentJournal(self, root: str, key: bytes, read_only: bool) -> BlockingBinding: ...
+    def AsyncResidentJournal(self, root: str, key: bytes, read_only: bool) -> AsyncBinding: ...
 
 
 class NativeMappedJournalStore:
-    def __init__(self, root: Path, module: object, *, read_only: bool = False, history_delta: bool = False) -> None:
+    def __init__(self, root: Path, module: object, *, read_only: bool = False, history_delta: bool = False, async_mode: bool = False) -> None:
         self.root = root.resolve()
         self.read_only = read_only
         module = cast(NativeJournalModule, module)
@@ -44,6 +60,14 @@ class NativeMappedJournalStore:
                 raise RuntimeError("native persistence requires a history delta-enabled extension") from exc
             if history_enabled != 1:
                 raise RuntimeError("native persistence requires a history delta-enabled extension")
+        if async_mode:
+            try:
+                async_enabled = module.PERSISTENCE_ASYNC_ENABLED
+            except AttributeError as exc:
+                raise RuntimeError("native persistence requires an async-enabled extension") from exc
+            if async_enabled != 1:
+                raise RuntimeError("native persistence requires an async-enabled extension")
+        self._reader_active = False
         with journal_fence(self.root, write=False) as directory:
             present = mapped_present(directory)
             legacy = entry_exists(directory, "resident_checkpoint.json") or entry_exists(directory, "resident_journal.jsonl")
@@ -55,14 +79,26 @@ class NativeMappedJournalStore:
             master = bytes(32)
         else:
             master = _load_or_create_runtime_master_key(self.root)
-        self._binding: Binding | None = module.ResidentJournal(str(self.root), master, read_only)
+        self._blocking_binding: BlockingBinding | None = None
+        self._async_binding: AsyncBinding | None = None
         self._history_cursor = EMPTY_HISTORY_CURSOR
         self.sequence = self.last_bytes = 0
         self.runtime_spec_hash = ""
-        self._receipt(self._require_binding().status())
+        if async_mode:
+            self._async_binding = module.AsyncResidentJournal(str(self.root), master, read_only)
+            self._receipt(self._async_binding.status())
+        else:
+            self._blocking_binding = module.ResidentJournal(str(self.root), master, read_only)
+            self._receipt(self._blocking_binding.status())
 
-    def _require_binding(self) -> Binding:
-        binding = self._binding
+    def _require_blocking(self) -> BlockingBinding:
+        binding = self._blocking_binding
+        if binding is None:
+            raise MappedJournalError(JournalCode.UNAVAILABLE)
+        return binding
+
+    def _require_async(self) -> AsyncBinding:
+        binding = self._async_binding
         if binding is None:
             raise MappedJournalError(JournalCode.UNAVAILABLE)
         return binding
@@ -70,7 +106,12 @@ class NativeMappedJournalStore:
     def close(self) -> None:
         # Resident shutdown calls this only after checkpoint tasks join.
         # Portal keeps any already-entered method receiver alive until return.
-        self._binding = None
+        if self._async_binding is not None:
+            code, system, *_ = self._async_binding.close_async()
+            if JournalCode(code) is not JournalCode.OK:
+                raise MappedJournalError(JournalCode(code), system=system)
+        self._async_binding = None
+        self._blocking_binding = None
 
     def _receipt(self, value: Receipt) -> tuple[bool, bytes]:
         code, system, extent, cleanup, sequence, written, spec, changed, payload = value
@@ -81,6 +122,69 @@ class NativeMappedJournalStore:
             raise MappedJournalError(status, extent=applied, system=system, cleanup=cleanup)
         return changed, payload
 
+    async def _submit(self, send: Callable[[AsyncBinding], AdmissionReceipt]) -> tuple[bool, bytes]:
+        if self._reader_active:
+            # The owner loop has one descriptor reader. The native slot
+            # independently owns admission/receipt authority.
+            raise MappedJournalError(JournalCode.BUSY)
+        binding = self._require_async()
+        loop = asyncio.get_running_loop()
+        fd = binding.wake_fd()
+        if fd < 0:
+            raise MappedJournalError(JournalCode.UNAVAILABLE)
+        result: asyncio.Future[CompletionReceipt] = loop.create_future()
+        ticket = 0
+        registered = False
+        self._reader_active = True
+
+        def ready() -> None:
+            if result.done():
+                return
+            try:
+                completion = binding.take(ticket)
+                code, _, taken, _ = completion
+                if not taken and JournalCode(code) is JournalCode.OK:
+                    return  # A spurious readiness did not consume a ticket.
+                loop.remove_reader(fd)
+                result.set_result(completion)
+            except Exception as exc:
+                loop.remove_reader(fd)
+                result.set_exception(exc)
+
+        try:
+            # Register the reader before native admission. A call that
+            # cannot establish its receiving owner must issue no disk work.
+            loop.add_reader(fd, ready)
+            registered = True
+            code, system, ticket = send(binding)
+            status = JournalCode(code)
+            if status is not JournalCode.OK:
+                raise MappedJournalError(status, system=system)
+            if not ticket:
+                raise RuntimeError("native journal admitted an empty ticket")
+            cancelled = False
+            while True:
+                try:
+                    transport, system, taken, receipt = await asyncio.shield(result)
+                    break
+                except asyncio.CancelledError:
+                    # Cancellation cannot abandon an admitted disk effect.
+                    # Join exact receipt even if cancelled repeatedly.
+                    cancelled = True
+            transport_code = JournalCode(transport)
+            if not taken:
+                raise MappedJournalError(transport_code, system=system)
+            value = self._receipt(receipt)
+            if transport_code is not JournalCode.OK:
+                raise MappedJournalError(transport_code, extent=WriteExtent(receipt[2]), system=system)
+            if cancelled:
+                raise asyncio.CancelledError
+            return value
+        finally:
+            if registered:
+                loop.remove_reader(fd)
+            self._reader_active = False
+
     @property
     def path(self) -> Path:
         return self.root / "data/core" / HEAD_NAME
@@ -90,8 +194,32 @@ class NativeMappedJournalStore:
         return self._history_cursor
 
     def read(self) -> dict[str, Any] | None:
+        binding = self._require_blocking()
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        _, payload = self._receipt(self._require_binding().read())
+        _, payload = self._receipt(binding.read())
+        return self._restore_payload(payload)
+
+    def save(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool:
+        binding = self._require_blocking()
+        self._history_cursor = EMPTY_HISTORY_CURSOR
+        changed, _ = self._receipt(binding.save(_pack_native(validate_runtime_snapshot(snapshot)), rebase))
+        return changed
+
+    def save_history(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
+        binding = self._require_blocking()
+        self._history_cursor = EMPTY_HISTORY_CURSOR
+        changed, _ = self._receipt(binding.save_history(
+            _pack_native(validate_runtime_snapshot(shell)), capture.payload, rebase))
+        self._history_cursor = capture.cursor
+        return changed
+
+    def reset(self, snapshot: dict[str, Any]) -> bool:
+        binding = self._require_blocking()
+        self._history_cursor = EMPTY_HISTORY_CURSOR
+        changed, _ = self._receipt(binding.reset(_pack_native(validate_runtime_snapshot(snapshot))))
+        return changed
+
+    def _restore_payload(self, payload: bytes) -> dict[str, Any] | None:
         if not payload:
             return None
         restored = validate_runtime_snapshot(_unpack(payload))
@@ -99,19 +227,26 @@ class NativeMappedJournalStore:
             raise MappedJournalError(JournalCode.INVALID)
         return restored
 
-    def save(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool:
+    async def read_async(self) -> dict[str, Any] | None:
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        changed, _ = self._receipt(self._require_binding().save(_pack_native(validate_runtime_snapshot(snapshot)), rebase))
+        _, payload = await self._submit(lambda binding: binding.submit_read())
+        return self._restore_payload(payload)
+
+    async def save_async(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool:
+        self._history_cursor = EMPTY_HISTORY_CURSOR
+        packed = _pack_native(validate_runtime_snapshot(snapshot))
+        changed, _ = await self._submit(lambda binding: binding.submit_save(packed, rebase))
         return changed
 
-    def save_history(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
+    async def save_history_async(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        changed, _ = self._receipt(self._require_binding().save_history(
-            _pack_native(validate_runtime_snapshot(shell)), capture.payload, rebase))
+        packed = _pack_native(validate_runtime_snapshot(shell))
+        changed, _ = await self._submit(lambda binding: binding.submit_history(packed, capture.payload, rebase))
         self._history_cursor = capture.cursor
         return changed
 
-    def reset(self, snapshot: dict[str, Any]) -> bool:
+    async def reset_async(self, snapshot: dict[str, Any]) -> bool:
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        changed, _ = self._receipt(self._require_binding().reset(_pack_native(validate_runtime_snapshot(snapshot))))
+        packed = _pack_native(validate_runtime_snapshot(snapshot))
+        changed, _ = await self._submit(lambda binding: binding.submit_reset(packed))
         return changed

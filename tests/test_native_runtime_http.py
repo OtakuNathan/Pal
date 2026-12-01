@@ -160,6 +160,14 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                                    channel_kind="memory", binding_key="memory://native-http"))
         handle.channel_runtime.register_endpoint(endpoint)
         app = PalRuntimeApp(handle)
+        if snapshot_pilot:
+            from pal.memory.persistence.native_journal import NativeMappedJournalStore
+
+            def forbidden_blocking_journal(*args, **kwargs):
+                raise AssertionError("native resident called the blocking journal facade")
+
+            for method in ("read", "save", "save_history", "reset"):
+                monkeypatch.setattr(NativeMappedJournalStore, method, forbidden_blocking_journal)
         if snapshot_pilot and history_payload:
             from pal.memory.runtime_state import MemoryRuntimeStatePort
             legacy_capture = MemoryRuntimeStatePort.snapshot_state

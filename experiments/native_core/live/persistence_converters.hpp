@@ -23,4 +23,23 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::Reply> {
                                                     static_cast<unsigned long long>(r.last_bytes), spec, r.changed ? Py_True : Py_False, bytes));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::JournalNumber> {
+  static optional<::pal::native_v1::persistence::JournalNumber> from(context_t&, PyObject* value) {
+    auto number = history_py_detail::integer(value);
+    if(!number) return {};
+    return ::pal::native_v1::persistence::JournalNumber{*number};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::Admission> {
+  static PyObject* to(context_t&, ::pal::native_v1::persistence::Admission const& value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iiK)", static_cast<int>(value.failure.code), value.failure.system, static_cast<unsigned long long>(value.ticket.value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::Taken> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::persistence::Taken const& value) {
+    return history_py_detail::checked(Py_BuildValue("(iiON)", static_cast<int>(value.transport.code), value.transport.system, value.ready ? Py_True : Py_False,
+                                                    converter<::pal::native_v1::persistence::Reply>::to(ctx, value.reply)));
+  }
+};
 }

@@ -12,9 +12,13 @@ an unselected empty/legacy root retains v1.
 ## Ownership and commit protocol
 
 The native journal lives in a stable Lease owner cell on a dedicated bounded
-FF/libuv storage lane. Synchronous disk work blocks only that lane; the
-resident's existing async checkpoint coordinator joins the Portal call via
-its compatibility worker. An exclusive read/write directory-inode flock is
+FF/libuv storage lane. Synchronous disk work blocks only that lane.
+The native resident selects the separate `AsyncResidentJournal` Portal
+service (`PERSISTENCE_ASYNC_ENABLED=1`); its owner loop submits owning
+values to FF and joins the exact ticket through a descriptor wake and FF
+SPSC completion queue, without a Python worker thread. The three-argument
+blocking `ResidentJournal` service remains available for private/offline
+synchronous callers. An exclusive read/write directory-inode flock is
 shared by the current v1 and v2 writers. Readers hold the shared fence until
 encrypted mapping, decoding and value reconstruction join. No naked native
 history references or Lease tokens cross the storage lane.
@@ -135,9 +139,22 @@ following ownership path:
   crosses the storage lane. The wire format is unchanged, so the current
   Python runtime reads the same durable recovery points.
 
-The compatibility `asyncio.to_thread` submission remains around the
-blocking Portal call. Searchable dialogue archive, sidecar state and
-runtime key provisioning are unchanged. The new TLA+ payload-guard model
+The storage producer accesses only its own journal Lease cell, completion
+queue and write descriptor. The resident thread holds a separate Lease
+cell for one generated admission slot and consumes its exact ticket after
+observing readiness; stale joins and second submissions are refused.
+The owner asyncio loop never enters the FF worker or reads the descriptor
+itself. Its reader is installed before admission, and cancellation (even
+repeated cancellation) joins the actual completion before it propagates.
+Close refuses an outstanding ticket. A failed notification preserves the
+physical receipt and reports the transport failure; destructor retirement
+joins the producer before destroying the queue. The generated
+`ResidentJournalSlot` topology and `ResidentJournalSlotSafety` model
+check the one-credit protocol, exact joins and wake/receipt order with
+wrong-ticket, early-take and dropped-cancellation-ticket mutants.
+
+Searchable dialogue archive, sidecar state and runtime key provisioning
+are unchanged. The TLA+ payload-guard model
 (`ResidentHistoryRevision`) checks an exact reconstructed image, the
 acknowledged base and invalidation on uncertain write; stale-base,
 missing-change and unknown-ack mutants are checked in addition to the
@@ -160,7 +177,9 @@ malformed MessagePack, stale writers, shared-reader refusal, authenticated
 head/record corruption, uncommitted tails, and a real head rename followed
 by injected directory-sync failure. The actual native resident loopback
 test saved v2 at shutdown and reopened the same runtime root with the
-current Python resident, which restored and durably rebased it.
+current Python resident, which restored and durably rebased it. The
+selected runtime test forbids all blocking native journal facade calls;
+the revision mode also forbids full Python L1 capture.
 
 In a local checkpoint-only microbenchmark (12 stage-only changes after a
 base containing 32 or 256 turns with ~10 KiB text each), median save times
@@ -186,4 +205,12 @@ and v2 full capture emitted equal median delta sizes (267 bytes stage
 only, 424 bytes draft change). These measurements include L1 capture and
 synchronized writes, but exclude other module capture, transport and
 overall resident process resources; they are not a blanket runtime
-speed improvement claim.
+speed improvement claim. The benchmark additionally measures
+`native_revision_thread` (the former Python compatibility worker) and
+`native_revision_async` (FF descriptor receipt) on the same workload.
+In one 12-sample run, the 32-turn medians for stage-only capture+save were
+0.213 ms with the worker and 0.184 ms with the descriptor; at 256 turns
+they were 0.482 and 0.533 ms, with draft-change medians 0.583 and 0.580 ms.
+The direct FF path removes the extra Python scheduling context and gives
+an exact cancellation/closure contract; these small samples do not
+establish a universal latency reduction from the crossing change alone.

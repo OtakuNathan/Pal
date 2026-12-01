@@ -31,11 +31,11 @@ def main() -> int:
     topology = SPEC / "ResidentJournalPhase.tla"
     safety = SPEC / "ResidentJournalSafety.tla"
 
-    def check(module, name, *, support=False, invariant=None):
+    def check(module, name, *, support=False, invariant=None, support_module=None):
         command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
                    "--output", output / name, "--workers", "1", "--heap", "128m", "--timeout", "60"]
-        if support:
-            command += ["--support-module", topology]
+        if support or support_module is not None:
+            command += ["--support-module", topology if support_module is None else support_module]
         if invariant is not None:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
@@ -84,6 +84,32 @@ def main() -> int:
             # invariant reported by a different TLC state exploration order.
             (path / "ResidentHistoryRevision.cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\n")
             check(module, name, invariant=invariant)
+        slot = SPEC / "ResidentJournalSlot.tla"
+        slot_safety = SPEC / "ResidentJournalSlotSafety.tla"
+        slot_emitter = work / slot.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="journal_slot.inc"', jacquard / "tools/emit_tla.cpp", "-o", slot_emitter)
+        run(sys.executable, tool, "generate", "--emitter", slot_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(slot, slot.stem)
+        check(slot_safety, slot_safety.stem, support_module=slot)
+        slot_mutants = (
+            ("journal_wrong_ticket", r"/\ claimed=pending", r"/\ TRUE", "ExactJoin"),
+            ("journal_early_take", r'/\ state="Running" /\ receipt=pending /\ wake',
+             r'/\ state="Running" /\ receipt=pending', "WakeHasReceipt"),
+            ("journal_cancel_drops_ticket", r"/\ UNCHANGED <<state,event,next,pending,receipt,wake,notifyDue,joined>>",
+             r"/\ pending'=0 /\ UNCHANGED <<state,event,next,receipt,wake,notifyDue,joined>>", "CancelledKeepsTicket"),
+        )
+        source = slot_safety.read_text()
+        for name, before, after, invariant in slot_mutants:
+            path = work / name
+            path.mkdir()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / slot_safety.name
+            module.write_text(source.replace(before, after, 1))
+            (path / "ResidentJournalSlotSafety.cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, support_module=slot)
     return 0
 
 

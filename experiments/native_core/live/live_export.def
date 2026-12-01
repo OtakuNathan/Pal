@@ -427,3 +427,31 @@ BEGIN_CLASS(pal_live, ResidentJournal)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
+
+BEGIN_CLASS(pal_live, AsyncResidentJournal)
+    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::persistence::PackedValue, bool)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(wake_fd)
+        DECL_MEMBER_FUNCTION(int)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_save)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_history)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::PackedValue, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_reset)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(take)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Taken, ::pal::native_v1::persistence::JournalNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close_async)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

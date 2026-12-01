@@ -1,5 +1,6 @@
 #pragma once
 #include "journal.hpp"
+#include "async_slot.hpp"
 #include "../execution/owner_cell.hpp"
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
 #include <flux_foundry/executor/uv_executor.h>
@@ -23,6 +24,7 @@ class Lane {
     bool read_only;
   };
   std::optional<Start> start_;
+  std::unique_ptr<AsyncTransport> async_;
   uv_loop_t loop_{};
   uv_thread_t thread_{};
   std::binary_semaphore ready_{0};
@@ -56,6 +58,7 @@ class Lane {
   }
   template <class F> Reply dispatch(F fn) noexcept {
     if(!init_.ok()) return {init_};
+    if(async_) return {{Code::unavailable}};
     struct Receipt {
       std::binary_semaphore done{0};
       Reply reply;
@@ -71,9 +74,31 @@ class Lane {
     receipt->done.acquire();
     return std::move(receipt->reply);
   }
+  template <class F> Admission submit(F fn) noexcept {
+    if(!init_.ok()) return {init_};
+    if(!async_) return {{Code::unavailable}};
+    auto admission = async_->preview();
+    if(!admission.failure.ok()) return admission;
+    auto ticket = admission.ticket;
+    Task task{[this, ticket, fn = std::move(fn)]() mutable noexcept { async_->complete(ticket, cell_->write(std::move(fn))); }};
+    if(executor_->try_dispatch_batch(&task, 1) != 1) return {{Code::busy}};
+    // No caller can take until this owner-local admission returns. The
+    // FF task may already publish; it never reads or changes the slot.
+    if(!async_->admit(ticket)) {
+      std::fputs("native journal admitted receipt lost its slot\n", stderr);
+      std::terminate();
+    }
+    return admission;
+  }
 
 public:
-  Lane(std::string root, Key key, bool read_only) : start_(Start{std::move(root), std::move(key), read_only}) {
+  Lane(std::string root, Key key, bool read_only, bool async_mode = false) : start_(Start{std::move(root), std::move(key), read_only}) {
+    if(async_mode) {
+      async_ = std::make_unique<AsyncTransport>();
+      init_ = async_->status();
+      if(!init_.ok()) return;
+      init_ = {Code::unavailable};
+    }
     if(auto error = uv_thread_create(&thread_, entry, this); error != 0) {
       init_.system = error;
       return;
@@ -90,6 +115,7 @@ public:
       if(executor_) executor_->close();
       if(uv_thread_join(&thread_) != 0) std::terminate();
     }
+    if(async_) async_->after_producer_join();
   }
   [[nodiscard]] Reply read() noexcept {
     return dispatch([](Journal& journal) { return journal.read(); });
@@ -105,6 +131,23 @@ public:
   [[nodiscard]] Reply reset(PackedValue value) noexcept {
     return dispatch([value = std::move(value)](Journal& journal) mutable { return journal.reset(std::move(value)); });
   }
+  [[nodiscard]] Admission submit_read() noexcept {
+    return submit([](Journal& journal) { return journal.read(); });
+  }
+  [[nodiscard]] Admission submit_save(PackedValue value, bool rebase) noexcept {
+    return submit([value = std::move(value), rebase](Journal& journal) mutable { return journal.save(std::move(value), rebase); });
+  }
+  [[nodiscard]] Admission submit_history(PackedValue shell, PackedValue history, bool rebase) noexcept {
+    return submit([shell = std::move(shell), history = std::move(history), rebase](Journal& journal) mutable {
+      return journal.save_history(std::move(shell), std::move(history), rebase);
+    });
+  }
+  [[nodiscard]] Admission submit_reset(PackedValue value) noexcept {
+    return submit([value = std::move(value)](Journal& journal) mutable { return journal.reset(std::move(value)); });
+  }
+  [[nodiscard]] int wake_fd() const noexcept { return async_ && init_.ok() ? async_->fd() : -1; }
+  [[nodiscard]] Taken take(JournalNumber ticket) noexcept { return async_ && init_.ok() ? async_->take(ticket) : Taken{{Code::unavailable}}; }
+  [[nodiscard]] Failure close_async() noexcept { return async_ ? async_->close() : Failure{Code::unavailable}; }
   [[nodiscard]] Failure status() const noexcept { return init_; }
 };
 }

@@ -282,9 +282,12 @@ The integration order and gates are:
    the storage lane independently validates its acknowledged base and
    installs prepared map nodes after commit, without touching stable L1
    payloads. Explicit rebase/restore/archive boundaries remain cold full
-   materialization. Remaining: remove the blocking compatibility worker
-   crossing and migrate other resident payload owners at their own
-   boundaries. Searchable archive and sidecar storage unchanged.
+   materialization. Native resident checkpoints now submit owning values
+   to FF and await exact one-credit descriptor receipts, with no Python
+   compatibility worker crossing. The distinct synchronous Portal service
+   remains for explicit offline use. Remaining: migrate other resident
+   payload owners at their own boundaries. Searchable archive and sidecar
+   storage unchanged.
 
 All gates require the matching existing Python behavior suites and native
 lifecycle/failure tests. The installed native wheel must be verified in a
