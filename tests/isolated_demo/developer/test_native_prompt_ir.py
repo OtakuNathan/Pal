@@ -96,3 +96,65 @@ def test_frozen_left_chain_preserves_canonical_request(driver):
     assert run(driver, "frozen_request", {"request": payload, "segments": [1, 2]}) == payload
     # A promotion cannot cut through an unclosed tool group.
     run(driver, "frozen_request", {"request": payload, "segments": [2]}, valid=False)
+
+
+@pytest.mark.parametrize(("raw", "kind"), [
+    ("", "syntax"),
+    ("{", "syntax"),
+    ("{} {}", "syntax"),
+    ('"\\ud800"', "syntax"),
+    ('{"a": 1, "a": 2}', "schema"),
+    (str(2**64), "schema"),
+    (str(-(2**63)-1), "schema"),
+    ("1e10000", "syntax"),
+    ("[" * 129 + "0" + "]" * 129, "limit"),
+    (b'"\xff"', "syntax"),
+    (b"{}\0junk", "syntax"),
+    (b"{}\0", "syntax"),
+    (b"1\0junk", "syntax"),
+])
+def test_parse_error_is_a_typed_failure(driver, raw, kind):
+    data = raw if isinstance(raw, bytes) else raw.encode()
+    result = subprocess.run([str(driver), "parse"], input=data, capture_output=True, timeout=10)
+    assert result.returncode == 1 and not result.stdout, (result.returncode, result.stdout, result.stderr)
+    assert result.stderr.startswith(f"{kind}: ".encode()), result.stderr
+
+
+def test_parser_boundary_exact_values(driver):
+    for raw, expected in [
+        (str(2**64-1), 2**64-1),
+        (str(-(2**63)), -(2**63)),
+        ("0.25", .25),
+        ('{"z": 1, "a": "中文"}', {"z": 1, "a": "中文"}),
+        ("null", None),
+        ('"\\u0000"', "\0"),
+    ]:
+        assert run(driver, "parse", raw, raw=True) == expected
+
+
+@pytest.mark.parametrize("mode", ["invalid_native_enum", "invalid_native_counter"])
+def test_typed_native_values_cannot_encode_invalid_state(driver, mode):
+    result = subprocess.run([str(driver), mode], input="null", text=True, capture_output=True, timeout=10)
+    assert result.returncode == 1 and not result.stdout
+    assert result.stderr.startswith("schema: "), result.stderr
+
+
+@pytest.mark.parametrize("field,value", [
+    ("role", 17), ("message_id", "  "), ("parts", {}), ("parts", [{"kind": "unknown"}]),
+    ("parts", [{"text": "no tag"}]), ("replay", {"wire_shape": "shape"}), ("metadata", []),
+    ("instruction_scope", "invalid"), ("state", "unknown"),
+])
+def test_malformed_semantic_fields_are_not_process_aborts(driver, field, value):
+    source = message_to_payload(messages()[2])
+    source[field] = value
+    result = subprocess.run([str(driver), "messages"], input=json.dumps([source]), text=True, capture_output=True, timeout=10)
+    assert result.returncode == 1 and not result.stdout
+    assert result.stderr.startswith("schema: "), result.stderr
+
+
+def test_parser_node_limit(driver):
+    # Array itself + 2 million scalar nodes crosses the explicit limit.
+    raw = b"[" + b"0," * 1_999_999 + b"0]"
+    result = subprocess.run([str(driver), "parse"], input=raw, capture_output=True, timeout=15)
+    assert result.returncode == 1 and not result.stdout
+    assert result.stderr.startswith(b"limit: IR JSON node limit"), result.stderr

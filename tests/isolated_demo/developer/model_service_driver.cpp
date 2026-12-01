@@ -1,4 +1,5 @@
 #include "pal_native/model_registry.hpp"
+#include "ir_test_support.hpp"
 #include <portal/extensions/flux_foundry/async.h>
 #include <executor/uv_executor.h>
 #include <uv.h>
@@ -90,7 +91,7 @@ m::Observation terminal(uv_loop_t& loop, m::BoundService const& service, m::Stre
 int main(int argc, char** argv) {
   check(argc == 5);
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
-  auto request = ir::decode_request(ir::parse_json(input), 1024);
+  auto request = ir_test::take(ir::decode_request(ir_test::take(ir::parse_json(input)), 1024));
   auto mode = std::string_view(argv[4]);
   uv_loop_t loop{};
   check(uv_loop_init(&loop) == 0);
@@ -122,7 +123,7 @@ int main(int argc, char** argv) {
     if(mode == "unsupported") {
       auto advanced = *request;
       advanced.metadata["unsupported"] = true;
-      auto invalid = run(loop, old.generate({ir::NativeValues::seal_request(std::move(advanced)), "invalid", true, 3000}));
+      auto invalid = run(loop, old.generate({ir_test::take(ir::NativeValues::seal_request(std::move(advanced))), "invalid", true, 3000}));
       check(std::get<m::Failure>(invalid).kind == m::FailureKind::unsupported);
       check(std::get<m::Failure>(run(loop, old.count({request, 3000}))).kind == m::FailureKind::unsupported);
       check(std::get<m::Failure>(run(loop, old.compact({request, 100, 3000}))).kind == m::FailureKind::unsupported);
@@ -137,11 +138,16 @@ int main(int argc, char** argv) {
       pending.wait(loop);
       check(pending.value && std::holds_alternative<m::Cancelled>(*pending.value));
       check(std::holds_alternative<m::Joined>(run(loop, old.close({id}))));
-    } else if(mode == "advanced_response") {
+    } else if(mode == "advanced_response" || mode == "bad_json" || mode == "bad_error_json") {
       auto id = opened(loop, old, request, "advanced-message");
       auto result = terminal(loop, old, id);
       auto* f = std::get_if<m::Failure>(&result);
-      check(f && f->kind == m::FailureKind::protocol && f->extent == m::Extent::submitted);
+      check(f && f->extent == m::Extent::submitted);
+      check(f->kind == (mode == "bad_error_json" ? m::FailureKind::provider : m::FailureKind::protocol));
+      if(mode != "advanced_response") {
+        check(f->ir_error == ir::ErrorKind::syntax && !f->diagnostic.empty());
+        if(mode == "bad_error_json") check(f->http_status == 429 && f->provider_detail.is_null());
+      }
       check(std::holds_alternative<m::Joined>(run(loop, old.close({id}))));
     } else if(mode == "error") {
       auto id = opened(loop, old, request, "failure-message");
@@ -179,6 +185,7 @@ int main(int argc, char** argv) {
           auto* f = std::get_if<m::Failure>(&result);
           check(f && f->extent == m::Extent::submitted);
           check(f->kind == (mode.ends_with("_error") ? m::FailureKind::provider : m::FailureKind::protocol));
+          if(mode.ends_with("_malformed") && !responses && !gemini) check(f->ir_error == ir::ErrorKind::syntax && !f->diagnostic.empty());
           if(mode.ends_with("_error")) {
             auto const& detail = f->provider_detail;
             check(detail.contains("error") || detail.contains("response") || detail.contains("interaction"));
@@ -187,14 +194,14 @@ int main(int argc, char** argv) {
         } else {
           check(std::holds_alternative<m::Completed>(result));
           auto response = std::get<m::Completed>(result).response;
-          output.push_back({{"response", ir::encode_response(*response)}, {"observations", observed}});
+          output.push_back({{"response", ir_test::take(ir::encode_response(*response))}, {"observations", observed}});
           // Exact native replay is a typed response value, not a
           // second JSON boundary. A follow-up reuses that value.
           auto follow = *request;
           auto messages = *follow.messages;
           messages.push_back(response->message);
-          follow.messages = ir::NativeValues::seal_messages(std::move(messages));
-          auto ref = ir::NativeValues::seal_request(std::move(follow));
+          follow.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
+          auto ref = ir_test::take(ir::NativeValues::seal_request(std::move(follow)));
           auto next_id = opened(loop, old, ref, "followup", false);
           auto follow_result = terminal(loop, old, next_id);
           check(std::holds_alternative<m::Completed>(follow_result));
@@ -206,8 +213,8 @@ int main(int argc, char** argv) {
             auto bad = *ref;
             auto batch = *bad.messages;
             batch.back().replay->endpoint_id = "foreign";
-            bad.messages = ir::NativeValues::seal_messages(std::move(batch));
-            auto reject = run(loop, old.generate({ir::NativeValues::seal_request(std::move(bad)), "bad", true, 3000}));
+            bad.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(batch)));
+            auto reject = run(loop, old.generate({ir_test::take(ir::NativeValues::seal_request(std::move(bad))), "bad", true, 3000}));
             check(std::get<m::Failure>(reject).kind == m::FailureKind::unsupported);
             // A matching lineage alone does not authorize a replay
             // whose wire content differs from its accepted IR.
@@ -215,8 +222,8 @@ int main(int argc, char** argv) {
               auto corrupt = *ref;
               auto items = *corrupt.messages;
               items.back().parts = {ir::Text{"different semantic text"}};
-              corrupt.messages = ir::NativeValues::seal_messages(std::move(items));
-              auto denied = run(loop, old.generate({ir::NativeValues::seal_request(std::move(corrupt)), "mismatch", true, 3000}));
+              corrupt.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(items)));
+              auto denied = run(loop, old.generate({ir_test::take(ir::NativeValues::seal_request(std::move(corrupt))), "mismatch", true, 3000}));
               check(std::get<m::Failure>(denied).kind == m::FailureKind::unsupported);
             }
           }
@@ -241,7 +248,7 @@ int main(int argc, char** argv) {
       ir::Json observations = ir::Json::array();
       auto a = terminal(loop, old, id, std::move(pending.value), &observations);
       check(std::holds_alternative<m::Completed>(a));
-      output.push_back(ir::encode_response(*std::get<m::Completed>(a).response));
+      output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(a).response)));
       check(std::holds_alternative<m::Joined>(run(loop, old.close({id}))));
       old = {};
       check(registry.collect_retired() == 1);
@@ -253,7 +260,7 @@ int main(int argc, char** argv) {
       check(!registry.bind("endpoint"));
       auto b = terminal(loop, replacement, second_id, {}, &observations);
       check(std::holds_alternative<m::Completed>(b));
-      output.push_back(ir::encode_response(*std::get<m::Completed>(b).response));
+      output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(b).response)));
       check(std::holds_alternative<m::Joined>(run(loop, replacement.close({second_id}))));
       replacement = {};
     }

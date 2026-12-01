@@ -53,3 +53,39 @@ production integration.
 
 Only the explicit canonical `encode_request` compatibility/debug path
 flattens the chain. Native request admission and hot Generate do not.
+
+## Explicit IR errors and exception-disabled evidence
+
+Every fallible parse, decode, encode and NativeValues seal operation now
+returns a nodiscard `Result<T>`: either the actual typed value or an
+`Error` with a syntax/limit/schema category and a static, payload-free
+diagnostic. Validation short-circuits on the first failure. A failed seal
+never publishes an owning Ref or modifies an existing frozen chain.
+SAX callbacks return false on rejected syntax, duplicate keys, depth,
+node count and numeric range; they do not throw or turn invalid input
+into a default JSON value. The sealed enum/usage checks also protect
+native typed producers, not just canonical JSON inputs.
+
+The separate `native_ir_noexcept_driver` compiles both the IR implementation
+and its standalone consumer with `-fno-exceptions`; a compile-time guard
+rejects an exception-enabled build of that target. Run the same canonical
+IR and malformed-input tests against either driver:
+
+```sh
+cmake --build build/native-model --target native_ir_driver native_ir_noexcept_driver -j1
+PAL_NATIVE_IR_DRIVER="$PWD/build/native-model/native_ir_noexcept_driver"   python -m pytest -q tests/isolated_demo/developer/test_native_prompt_ir.py
+```
+
+The current shared IR/model image build still uses a consistent
+exception-enabled nlohmann compilation mode; mixing different inline
+JSON configurations across those images is not the target design.
+Legacy nested shape decoders temporarily adapt typed IR outcomes at the
+explicit shape boundary. Allocation failure of STL/nlohmann/Lease storage
+is not yet a recoverable bounded-allocation contract in the isolated
+exception-disabled executable. Do not take input-rejection tests as an
+OOM-safety proof or a claim that all native modules compile with exceptions
+disabled. Open JSON and string fields constructed by native producers still
+require a canonical-value/serialization admission audit (for example nonfinite
+JSON extension values or invalid UTF-8 manufactured directly in C++); the SAX
+input checks do not prove that separate boundary. This slice does not add or alter a state-machine transition
+relation.

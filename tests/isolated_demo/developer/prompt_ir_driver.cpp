@@ -4,78 +4,123 @@
 #include <fstream>
 #include <ctime>
 #include <chrono>
+#include <charconv>
+#include <limits>
+namespace ir = pal::native_v1::ir;
+
 std::optional<std::uint64_t> pss() {
   std::ifstream stream("/proc/self/smaps_rollup");
   std::string line;
-  while(std::getline(stream, line))
-    if(line.starts_with("Pss:")) return std::stoull(line.substr(4));
+  while(std::getline(stream, line)) {
+    if(!line.starts_with("Pss:")) continue;
+    auto first = line.find_first_not_of(" \t", 4);
+    if(first == line.npos) return {};
+    std::uint64_t value = 0;
+    if(std::from_chars(line.data() + first, line.data() + line.size(), value).ec == std::errc{}) return value;
+  }
   return {};
 }
-int main(int argc, char** argv) {
-  using namespace pal::native_v1::ir;
-  if(argc != 2) return 2;
-  try {
-    auto baseline = pss();
-    std::string input(std::istreambuf_iterator<char>(std::cin), {});
-    auto mode = std::string_view(argv[1]);
-    auto start = std::chrono::steady_clock::now();
-    auto cpu = std::clock();
-    auto json = parse_json(input);
-    if(mode == "measure") {
-      auto hint = json.size();
-      auto batch = decode_messages(std::move(json), hint);
-      std::string{}.swap(input);
-      std::uint64_t parts = 0, bytes = 0;
-      for(auto const& m : *batch)
-        for(auto const& part : m.parts) {
-          ++parts;
-          if(auto* t = std::get_if<Text>(&part)) bytes += t->text.size();
-        }
-      auto duration = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-      auto measured = pss();
-      std::cout << Json{{"mode", "native"},
-                        {"messages", batch->size()},
-                        {"parts", parts},
-                        {"text_bytes", bytes},
-                        {"baseline_pss_kib", baseline ? Json(*baseline) : Json(nullptr)},
-                        {"held_pss_kib", measured ? Json(*measured) : Json(nullptr)},
-                        {"cpu_seconds", double(std::clock() - cpu) / CLOCKS_PER_SEC},
-                        {"wall_seconds", duration}}
-                       .dump()
-                << '\n';
-      return 0;
-    }
-    if(mode == "messages") std::cout << encode_messages(decode_messages(std::move(json), 1024)).dump();
-    else if(mode == "request") std::cout << encode_request(*decode_request(std::move(json), 1024)).dump();
-    else if(mode == "frozen_request") {
-      auto request = *decode_request(std::move(json.at("request")), 1024);
-      auto const original = request.messages;
-      FrozenLeftRef left;
-      std::size_t offset = 0, revision = 0;
-      for(auto const& size : json.at("segments")) {
-        auto count = size.get<std::size_t>();
-        if(count > original->size() - offset) throw SchemaError("invalid fixture cut");
-        std::vector<Message> segment(original->begin() + offset, original->begin() + offset + count);
-        auto previous = left;
-        ++revision;
-        left = NativeValues::seal_left({"scope", "cut-" + std::to_string(revision), revision, 0}, NativeValues::seal_messages(std::move(segment)), left);
-        offset += count;
-        left->read([&](FrozenLeftData const& data) {
-          if(data.parent != previous || data.message_count != offset || data.depth != revision) throw SchemaError("invalid frozen chain");
-        });
-      }
-      request.left = left;
-      request.messages = NativeValues::seal_messages(std::vector<Message>(original->begin() + offset, original->end()));
-      std::cout << encode_request(*NativeValues::seal_request(std::move(request))).dump();
-    } else if(mode == "response") std::cout << encode_response(*decode_response(std::move(json))).dump();
-    else return 2;
-    std::cout << '\n';
-    return 0;
-  } catch(SchemaError const& e) {
-    std::cerr << e.what() << '\n';
-    return 1;
-  } catch(std::exception const& e) {
-    std::cerr << e.what() << '\n';
-    return 2;
-  }
+int reject(ir::Error const& error) {
+  constexpr std::string_view kinds[] = {"syntax", "limit", "schema"};
+  std::cerr << kinds[static_cast<unsigned>(error.kind)] << ": " << error.diagnostic << '\n';
+  return 1;
 }
+#define DRIVER_TRY(name, expression)                                                                                                                           \
+  auto name##_result = (expression);                                                                                                                           \
+  if(auto* error = std::get_if<ir::Error>(&name##_result)) return reject(*error);                                                                              \
+  auto name = std::get<0>(std::move(name##_result))
+int main(int argc, char** argv) {
+  using namespace ir;
+  if(argc != 2) return 2;
+  auto baseline = pss();
+  std::string input(std::istreambuf_iterator<char>(std::cin), {});
+  auto mode = std::string_view(argv[1]);
+  auto start = std::chrono::steady_clock::now();
+  auto cpu = std::clock();
+  DRIVER_TRY(json, parse_json(input));
+  if(mode == "parse") {
+    std::cout << json.dump() << '\n';
+    return 0;
+  }
+  if(mode == "measure") {
+    auto hint = json.size();
+    DRIVER_TRY(batch, decode_messages(std::move(json), hint));
+    std::string{}.swap(input);
+    std::uint64_t parts = 0, bytes = 0;
+    for(auto const& m : *batch)
+      for(auto const& part : m.parts) {
+        ++parts;
+        if(auto* text = std::get_if<Text>(&part)) bytes += text->text.size();
+      }
+    auto duration = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    auto measured = pss();
+    std::cout << Json{{"mode", "native"},
+                      {"messages", batch->size()},
+                      {"parts", parts},
+                      {"text_bytes", bytes},
+                      {"baseline_pss_kib", baseline ? Json(*baseline) : Json(nullptr)},
+                      {"held_pss_kib", measured ? Json(*measured) : Json(nullptr)},
+                      {"cpu_seconds", double(std::clock() - cpu) / CLOCKS_PER_SEC},
+                      {"wall_seconds", duration}}
+                     .dump()
+              << '\n';
+    return 0;
+  }
+  if(mode == "messages") {
+    DRIVER_TRY(batch, decode_messages(std::move(json), 1024));
+    DRIVER_TRY(out, encode_messages(batch));
+    std::cout << out.dump();
+  } else if(mode == "request") {
+    DRIVER_TRY(request, decode_request(std::move(json), 1024));
+    DRIVER_TRY(out, encode_request(*request));
+    std::cout << out.dump();
+  } else if(mode == "frozen_request") {
+    if(!json.is_object() || !json.contains("request") || !json.contains("segments") || !json.at("segments").is_array())
+      return reject({ErrorKind::schema, "invalid fixture envelope"});
+    DRIVER_TRY(ref, decode_request(std::move(json.at("request")), 1024));
+    auto request = *ref;
+    auto const original = request.messages;
+    FrozenLeftRef left;
+    std::size_t offset = 0, revision = 0;
+    for(auto const& size : json.at("segments")) {
+      if(!size.is_number_unsigned()) return reject({ErrorKind::schema, "invalid fixture cut"});
+      auto count = size.get<std::uint64_t>();
+      if(count > original->size() - offset) return reject({ErrorKind::schema, "invalid fixture cut"});
+      std::vector<Message> segment(original->begin() + offset, original->begin() + offset + count);
+      auto previous = left;
+      ++revision;
+      DRIVER_TRY(batch, NativeValues::seal_messages(std::move(segment)));
+      DRIVER_TRY(sealed, NativeValues::seal_left(LeftStamp{"scope", "cut-" + std::to_string(revision), revision, 0}, std::move(batch), left));
+      left = std::move(sealed);
+      offset += count;
+      if(!left->read([&](FrozenLeftData const& data) { return data.parent == previous && data.message_count == offset && data.depth == revision; }))
+        return reject({ErrorKind::schema, "invalid frozen chain"});
+    }
+    request.left = left;
+    DRIVER_TRY(tail, NativeValues::seal_messages(std::vector<Message>(original->begin() + offset, original->end())));
+    request.messages = std::move(tail);
+    DRIVER_TRY(bound, NativeValues::seal_request(std::move(request)));
+    DRIVER_TRY(out, encode_request(*bound));
+    std::cout << out.dump();
+  } else if(mode == "response") {
+    DRIVER_TRY(response, decode_response(std::move(json)));
+    DRIVER_TRY(out, encode_response(*response));
+    std::cout << out.dump();
+  } else if(mode == "invalid_native_enum") {
+    Message message;
+    message.message_id = "id";
+    message.role = static_cast<Role>(100);
+    DRIVER_TRY(out, encode_message(message));
+    std::cout << out.dump(); // no success expected
+  } else if(mode == "invalid_native_counter") {
+    Response response;
+    response.message.message_id = "id";
+    response.message.role = Role::assistant;
+    response.usage.raw_counters.push_back({"bad", std::numeric_limits<double>::infinity()});
+    DRIVER_TRY(out, encode_response(response));
+    std::cout << out.dump();
+  } else return 2;
+  std::cout << '\n';
+  return 0;
+}
+#undef DRIVER_TRY

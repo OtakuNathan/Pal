@@ -131,6 +131,20 @@ assembly. Storage refusal reports unavailable/not_submitted without altering
 the previous cache. Old in-flight uploads pin their own immutable bytes
 independently of the derived cache.
 
+## Typed parse rejection (ABI 6)
+
+All four shape modules consume the core IR's result-returning parser.
+A malformed SSE item or successful HTTP body settles explicit protocol
+failure with the original IR error category and safe diagnostic; a malformed
+HTTP rejection body retains the provider failure and HTTP status instead of
+pretending the detail was successfully decoded. The same rule applies to
+Count. ABI 6 also covers result-returning core value operations.
+The legacy nested argument/response-seal adapter is isolated in
+`shapes/legacy_ir_adapter.hpp`: it translates typed IR failures only for the
+remaining throwing shape decoder code, with the original category retained
+at settlement. This is a migration boundary, not an exception-free model
+service claim.
+
 ## Private build
 
 ```sh
@@ -144,7 +158,7 @@ cmake -S experiments/native_core -B build/native-model \
   -Dnlohmann_json_DIR=<json-cmake-package>
 cmake --build build/native-model --target native_ir_driver \
   native_model_service_driver native_model_count_driver native_model_tool_driver \
-  native_model_projection_driver pal_model_openai_completion \
+  native_ir_noexcept_driver native_model_projection_driver pal_model_openai_completion \
   pal_model_anthropic_messages pal_model_openai_response \
   pal_model_gemini_interactions -j1
 PAL_NATIVE_IR_DRIVER="$PWD/build/native-model/native_ir_driver" \

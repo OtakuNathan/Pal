@@ -183,7 +183,9 @@ struct AnthropicConverter {
       usage.write(v, "cache_creation_input_tokens");
     }
     ObservationBatch feed(EndpointConfig const& config, http::SseEvent const& event) {
-      auto v = ir::parse_json(event.data);
+      auto parsed = ir::parse_json(event.data);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return ir_protocol_failure(*error);
+      auto v = std::get<0>(std::move(parsed));
       auto type = v.at("type").get<std::string>();
       event_identity(event, type);
       if(type == "error") return provider_failure(std::move(v));

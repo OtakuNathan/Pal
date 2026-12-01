@@ -1013,3 +1013,61 @@ clang-format output, and compact/human formatter configs support the
 single-source review branch workflow. No production wheel rebuild or runtime
 activation, no sidecar changes, no full project test batches or full native
 life-cycle TLC run.
+
+### Exception-free IR value boundary (ABI 6)
+
+All public IR parse, decode, encode and seal operations now return
+`[[nodiscard]] Result<T>` or an explicit validation status. No native IR
+business operation throws to signal an invalid input or failed seal. The
+same ordered JSON representation, exact integer limits, scoped Lease reads,
+sealed L ancestry and request/response schema remain in place. Enum and
+raw counter validation also rejects invalid directly constructed native
+values. An invalid result cannot publish a partial Ref or masquerade as
+empty successful output.
+
+The SAX sink uses explicit rejection and retains syntax, limit and schema
+error categories. A newly exposed parser edge case was fixed: nlohmann's
+text lexer treats raw NUL as EOF, so the canonical boundary now rejects
+raw NUL anywhere in the input rather than silently accepting its prefix.
+Escaped JSON NUL is preserved. The four model shapes' top-level parsing
+and Count return typed terminal failure with the original error category
+and payload-free diagnostic. Malformed HTTP error detail retains the
+provider rejection and status. The old nested throwing shape decoders
+still use a localized compatibility adapter; ABI 6 rejects stale images.
+
+The Release and optimized UBSan + Lease access-checking model/IR/LR
+suites each passed all 194 selected tests, with new
+malformed nonstream/stream/Count cases and native schema rejection.
+The standalone IR implementation and test driver compiled together with
+`-fno-exceptions` and passed 30 canonical/error tests in both Release and
+optimized UBSan + Lease-checking configurations, including malformed
+UTF-8, raw NUL, duplicate keys, exact integer range and depth/node limits.
+An additional deterministic 512-input byte mutation probe (seed
+`0x50414c`) yielded 28 valid JSON outputs and 484 explicit rejections,
+with no process abort in that probe. The pre-fix/stale standalone binary
+failed all three raw-NUL regression cases, as expected; the final rebuilt
+binary passed them. The architecture-boundary suite passed 21 tests
+(two dependency warnings), and formal inventory/generated checks passed;
+no transition relation was changed in this slice, and no full TLC run is
+claimed.
+
+An isolated source/object-size comparison uses the final identical
+`prompt_ir.cpp` source, GCC 14, AArch64, `-O3 -DNDEBUG -std=c++20`, the
+same headers, and only changes `-fexceptions` to `-fno-exceptions`
+(the latter also defines the compile-time exception-mode guard):
+
+| Section | Exceptions enabled | Exceptions disabled |
+| --- | ---: | ---: |
+| Total .text* | 135,140 B | 105,664 B |
+| .gcc_except_table* | 5,701 B | 0 B |
+| .eh_frame* | 12,576 B | 9,776 B |
+
+The .text reduction is 21.8% for this same-source object comparison,
+not a whole-agent speed/size claim or a measurement of hardware I-cache
+misses. The currently integrated shared IR/model build retains one
+consistent exception-enabled JSON compilation mode. STL/nlohmann/Lease
+allocation failure still needs a bounded recoverable allocation design;
+the standalone no-exceptions result is not an OOM guarantee. Native-created
+open JSON/string values still need a separate canonical serialization admission
+audit; the tested SAX boundary does not prove that native producer contract.
+No production wheel rebuild, live activation, provider calls or sidecar changes.

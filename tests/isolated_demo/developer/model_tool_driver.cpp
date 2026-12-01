@@ -1,4 +1,5 @@
 #include "pal_native/model_registry.hpp"
+#include "ir_test_support.hpp"
 #include <portal/extensions/flux_foundry/async.h>
 #include <executor/uv_executor.h>
 #include <uv.h>
@@ -61,7 +62,7 @@ bool terminal(m::Observation const& value) {
 int main(int argc, char** argv) {
   check(argc == 5);
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
-  auto request = ir::decode_request(ir::parse_json(input), 1024);
+  auto request = ir_test::take(ir::decode_request(ir_test::take(ir::parse_json(input)), 1024));
   auto mode = std::string_view(argv[4]);
   uv_loop_t loop{};
   check(uv_loop_init(&loop) == 0);
@@ -101,7 +102,7 @@ int main(int argc, char** argv) {
         auto* done = std::get_if<m::Completed>(&finish);
         check(done);
         auto response = done->response;
-        output["response"] = ir::encode_response(*response);
+        output["response"] = ir_test::take(ir::encode_response(*response));
         if(mode == "length") {
           check(response->finish_reason == ir::Finish::length);
           check(response->message.replay && response->message.replay->source_payload);
@@ -109,8 +110,8 @@ int main(int argc, char** argv) {
           auto follow = *request;
           auto messages = *follow.messages;
           messages.push_back(response->message);
-          follow.messages = ir::NativeValues::seal_messages(std::move(messages));
-          auto refused = run(loop, service.generate({ir::NativeValues::seal_request(std::move(follow)), "not-accepted", false, 3000}));
+          follow.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
+          auto refused = run(loop, service.generate({ir_test::take(ir::NativeValues::seal_request(std::move(follow))), "not-accepted", false, 3000}));
           check(std::get<m::Failure>(refused).kind == m::FailureKind::unsupported);
         } else {
           check(response->finish_reason == ir::Finish::tool_calls);
@@ -130,8 +131,8 @@ int main(int argc, char** argv) {
             }
           check(!results.parts.empty());
           messages.push_back(std::move(results));
-          follow.messages = ir::NativeValues::seal_messages(std::move(messages));
-          auto follow_ref = ir::NativeValues::seal_request(std::move(follow));
+          follow.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
+          auto follow_ref = ir_test::take(ir::NativeValues::seal_request(std::move(follow)));
           auto follow_id = opened(loop, service, follow_ref, "followup", false);
           m::Observation next;
           do { next = run(loop, service.next({follow_id})); } while(!terminal(next));
@@ -146,8 +147,8 @@ int main(int argc, char** argv) {
               call->arguments["injected"] = true;
               break;
             }
-          altered.messages = ir::NativeValues::seal_messages(std::move(batch));
-          auto rejected = run(loop, service.generate({ir::NativeValues::seal_request(std::move(altered)), "forged", false, 3000}));
+          altered.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(batch)));
+          auto rejected = run(loop, service.generate({ir_test::take(ir::NativeValues::seal_request(std::move(altered))), "forged", false, 3000}));
           check(std::get<m::Failure>(rejected).kind == m::FailureKind::unsupported);
         }
       }

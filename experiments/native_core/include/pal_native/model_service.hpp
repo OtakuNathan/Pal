@@ -46,7 +46,7 @@ public:
   bool quiescent() const noexcept override { return context_->quiescent(); }
 };
 
-inline constexpr std::uint32_t module_abi = 5;
+inline constexpr std::uint32_t module_abi = 6;
 struct ModuleV1 {
   std::uint32_t version;
   std::size_t size;

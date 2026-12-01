@@ -287,13 +287,15 @@ struct GeminiConverter {
         response.message.state = ir::State::complete;
         if(!steps.empty()) response.message.replay = ir::Replay{config.shape, config.endpoint_id, config.model_id, {{"steps", std::move(steps)}}, {}};
         response.usage = usage.finish();
-        return ir::NativeValues::seal_response(std::move(response));
+        return legacy_ir_value(ir::NativeValues::seal_response(std::move(response)));
       }
       return std::move(draft).seal(config, {{"steps", std::move(steps)}}, usage.finish());
     }
     ObservationBatch feed(EndpointConfig const& config, http::SseEvent const& frame) {
       if(frame.data == "[DONE]") throw ir::SchemaError("interaction stream lacks semantic terminal");
-      auto value = ir::parse_json(frame.data);
+      auto parsed = ir::parse_json(frame.data);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return ir_protocol_failure(*error);
+      auto value = std::get<0>(std::move(parsed));
       if(!nonnull(value, "event_type")) {
         if(nonnull(value, "error") || has_evidence(value, "errors")) return provider_failure(std::move(value));
         return Completed{settle(config, value)};

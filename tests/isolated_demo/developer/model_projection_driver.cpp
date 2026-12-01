@@ -1,4 +1,5 @@
 #include "pal_native/model_registry.hpp"
+#include "ir_test_support.hpp"
 #include <portal/extensions/flux_foundry/async.h>
 #include <executor/uv_executor.h>
 #include <uv.h>
@@ -96,7 +97,7 @@ ir::LeftStamp stamp(ir::Json const& value) {
 int main(int argc, char** argv) {
   check(argc == 4);
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
-  auto steps = ir::parse_json(input);
+  auto steps = ir_test::take(ir::parse_json(input));
   check(steps.is_array());
   uv_loop_t loop{};
   check(uv_loop_init(&loop) == 0);
@@ -118,17 +119,17 @@ int main(int argc, char** argv) {
       auto source = left;
       if(action == "seal" || action == "extend" || action == "invalid_extend" || action == "invalid_seal" || action == "bad_projection" ||
          action == "storage_refused") {
-        auto batch = ir::decode_messages(std::move(step.at("segment")));
+        auto batch = ir_test::take(ir::decode_messages(std::move(step.at("segment"))));
         bool invalid = action == "invalid_extend" || action == "invalid_seal";
-        try {
-          source = ir::NativeValues::seal_left(stamp(step.at("stamp")), std::move(batch),
-                                               action == "extend" || action == "invalid_extend" ? left : ir::FrozenLeftRef{});
-          check(!invalid);
-        } catch(ir::SchemaError const&) {
-          check(invalid);
+        auto sealed = ir::NativeValues::seal_left(stamp(step.at("stamp")), std::move(batch),
+                                                  action == "extend" || action == "invalid_extend" ? left : ir::FrozenLeftRef{});
+        if(auto* error = std::get_if<ir::Error>(&sealed)) {
+          check(invalid && error->kind == ir::ErrorKind::schema && !error->diagnostic.empty());
           metrics.push_back(http.metrics());
           continue;
         }
+        check(!invalid);
+        source = std::get<0>(std::move(sealed));
         if(action == "storage_refused") storage.refuse_after = 1;
         else if(action != "bad_projection") left = source;
       } else if(action == "full") source = {};
@@ -143,10 +144,10 @@ int main(int argc, char** argv) {
         service = registry.bind("endpoint");
         check(registry.collect_retired() == 1);
       } else check(action == "reuse" || action == "count_refused");
-      auto ref = ir::decode_request(std::move(step.at("request")));
+      auto ref = ir_test::take(ir::decode_request(std::move(step.at("request"))));
       auto request = *ref;
       request.left = source;
-      auto bound = ir::NativeValues::seal_request(std::move(request));
+      auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
       std::uint64_t prepare_wall_ns = 0, prepare_cpu_ns = 0;
       if(action == "count_refused") {
         auto counted = run(loop, service.count({bound, 3000}));

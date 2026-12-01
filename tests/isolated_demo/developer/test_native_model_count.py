@@ -32,7 +32,7 @@ def build():
 
 @pytest.mark.parametrize("shape,case", [
     (shape, case) for shape in SHAPES
-    for case in ("success", "tools", "zero", "error", "json_error", "invalid", "missing", "timeout", "disabled", "disabled_explicit", "bad_option")
+    for case in ("success", "tools", "zero", "error", "json_error", "bad_json", "bad_error_json", "invalid", "missing", "timeout", "disabled", "disabled_explicit", "bad_option")
 ] + [
     (WireShape.OPENAI_RESPONSE, "retire"),
     (WireShape.ANTHROPIC_MESSAGES, "capacity"),
@@ -70,9 +70,9 @@ def test_native_count(build, shape, case):
                 # Keep all admitted slots pending until the ninth operation
                 # receives its explicit refusal. No extra provider call.
                 release.wait(.2)
-            encoded = json.dumps(payload).encode()
+            encoded = b"not-json" if case in {"bad_json", "bad_error_json"} else json.dumps(payload).encode()
             try:
-                self.send_response(429 if case == "error" else 200)
+                self.send_response(429 if case in {"error", "bad_error_json"} else 200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(encoded)))
                 self.end_headers()

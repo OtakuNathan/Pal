@@ -299,7 +299,9 @@ struct ResponsesConverter {
     }
     ObservationBatch feed(EndpointConfig const& config, http::SseEvent const& frame) {
       if(frame.data == "[DONE]") throw ir::SchemaError("responses stream lacks semantic terminal");
-      auto value = ir::parse_json(frame.data);
+      auto parsed = ir::parse_json(frame.data);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return ir_protocol_failure(*error);
+      auto value = std::get<0>(std::move(parsed));
       if(nonnull(value, "sequence_number")) {
         auto next = counter(value, "sequence_number");
         if(sequence && next <= *sequence) throw ir::SchemaError("repeated responses event sequence");

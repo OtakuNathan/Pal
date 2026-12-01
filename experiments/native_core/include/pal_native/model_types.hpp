@@ -42,6 +42,7 @@ struct Failure {
   std::string diagnostic;
   std::optional<unsigned> http_status;
   ir::Json provider_detail = nullptr;
+  std::optional<ir::ErrorKind> ir_error = {};
 };
 struct StreamOpened {
   StreamId id;

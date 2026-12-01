@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_types.hpp"
+#include "legacy_ir_adapter.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>

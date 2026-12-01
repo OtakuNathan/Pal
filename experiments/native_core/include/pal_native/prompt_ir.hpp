@@ -1,4 +1,7 @@
 #pragma once
+#if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
+#error "IR no-exceptions target compiled with exceptions enabled"
+#endif
 #include <nlohmann/json.hpp>
 #include <lease/lease.hpp>
 #if defined(PAL_NATIVE_REQUIRE_LEASE_CHECKS) && !LSE_ACCESS_CHECKING
@@ -9,7 +12,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -19,9 +21,15 @@ namespace pal::native_v1::ir {
 // Extension fields retain JSON order; the semantic IR itself is not a JSON
 // tree. New provider shapes are open identities, not resident enum changes.
 using Json = nlohmann::ordered_json;
-struct SchemaError : std::invalid_argument {
-  using std::invalid_argument::invalid_argument;
+enum class ErrorKind { syntax, limit, schema };
+struct Error {
+  ErrorKind kind;
+  // Static, payload-free diagnostic; safe to report across a boundary.
+  std::string_view diagnostic;
 };
+template <class T> using Result = std::variant<T, Error>;
+using Status = std::optional<Error>; // empty only means a successful validation
+
 struct ShapeId {
   std::string value;
 };
@@ -192,22 +200,22 @@ using ResponseRef = Ref<Response>;
 // response may remain in history after its converter image has unloaded.
 class NativeValues final {
 public:
-  static MessageBatch seal_messages(std::vector<Message>);
-  static FrozenLeftRef seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
-  static RequestRef seal_request(Request);
-  static ResponseRef seal_response(Response);
+  [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
+  [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
+  [[nodiscard]] static Result<RequestRef> seal_request(Request);
+  [[nodiscard]] static Result<ResponseRef> seal_response(Response);
 };
 
 // Canonical native boundary (not a replacement for the permissive legacy
 // journal importer). Move open values out of the temporary JSON DOM. Reject
 // duplicate keys and integers outside JSON's exact 64-bit native range.
-Json parse_json(std::string_view);
-Message decode_message(Json);
-Json encode_message(Message const&);
-MessageBatch decode_messages(Json, std::size_t reserve_hint = 0);
-Json encode_messages(MessageBatch const&);
-RequestRef decode_request(Json, std::size_t reserve_hint = 0);
-Json encode_request(Request const&);
-ResponseRef decode_response(Json);
-Json encode_response(Response const&);
+[[nodiscard]] Result<Json> parse_json(std::string_view);
+[[nodiscard]] Result<Message> decode_message(Json);
+[[nodiscard]] Result<Json> encode_message(Message const&);
+[[nodiscard]] Result<MessageBatch> decode_messages(Json, std::size_t reserve_hint = 0);
+[[nodiscard]] Result<Json> encode_messages(MessageBatch const&);
+[[nodiscard]] Result<RequestRef> decode_request(Json, std::size_t reserve_hint = 0);
+[[nodiscard]] Result<Json> encode_request(Request const&);
+[[nodiscard]] Result<ResponseRef> decode_response(Json);
+[[nodiscard]] Result<Json> encode_response(Response const&);
 } // namespace pal::native_v1::ir

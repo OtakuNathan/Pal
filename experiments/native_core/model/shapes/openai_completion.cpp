@@ -239,7 +239,9 @@ struct CompletionConverter {
     }
     ObservationBatch feed(EndpointConfig const& config, http::SseEvent const& event) {
       if(event.data == "[DONE]") return Completed{std::move(*this).finish(config)};
-      auto v = ir::parse_json(event.data);
+      auto parsed = ir::parse_json(event.data);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return ir_protocol_failure(*error);
+      auto v = std::get<0>(std::move(parsed));
       if(present(v, "error")) return provider_failure(std::move(v));
       draft.identity(v);
       if(auto it = v.find("usage"); it != v.end()) counters(*it);

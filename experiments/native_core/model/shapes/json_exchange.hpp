@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model_failure.hpp"
+#include "legacy_ir_adapter.hpp"
 #include <type_traits>
 
 // A one-shot operation uses the same borrowed HttpIo and owner loop. It
@@ -51,12 +52,12 @@ class JsonExchange final : public http::Receiver, public std::enable_shared_from
     if(*status_ < 200 || *status_ >= 300) {
       auto f = failure(FailureKind::provider, Extent::submitted);
       f.http_status = status_;
-      try {
-        f.provider_detail = ir::parse_json(body_);
-      } catch(...) {}
+      attach_provider_detail(f, ir::parse_json(body_));
       return f;
     }
-    return Decode(ir::parse_json(body_));
+    auto parsed = ir::parse_json(body_);
+    if(auto* error = std::get_if<ir::Error>(&parsed)) return ir_protocol_failure(*error);
+    return Decode(std::get<0>(std::move(parsed)));
   }
 
 public:
@@ -70,8 +71,13 @@ public:
     if(std::holds_alternative<http::End>(value) || std::holds_alternative<http::Failure>(value) || std::holds_alternative<http::Cancelled>(value)) {
       try {
         settle(terminal(std::move(value)), JoinState::joined);
-      } catch(ProviderRejected& rejected) { settle(std::move(rejected.outcome), JoinState::joined); } catch(...) {
-        settle(failure(FailureKind::protocol, status_ ? Extent::submitted : Extent::unknown), JoinState::joined);
+      } catch(ProviderRejected& rejected) { settle(std::move(rejected.outcome), JoinState::joined); } catch(ir::SchemaError const& e) {
+        auto failed = failure(FailureKind::protocol, status_ ? Extent::submitted : Extent::unknown, e.what());
+        failed.ir_error = e.ir_kind;
+        settle(std::move(failed), JoinState::joined);
+      } catch(...) {
+        settle(failure(FailureKind::protocol, status_ ? Extent::submitted : Extent::unknown, "legacy decoder failed without typed IR evidence"),
+               JoinState::joined);
       }
       return;
     }

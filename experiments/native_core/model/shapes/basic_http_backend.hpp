@@ -179,9 +179,15 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         return complete<GenerateResult>(done, StreamOpened{{id}});
       } catch(WireStorageRejected const& e) {
         return complete<GenerateResult>(done, failure(FailureKind::unavailable, Extent::not_submitted, e.what()));
-      } catch(Unsupported const&) { return complete<GenerateResult>(done, failure(FailureKind::unsupported)); } catch(ir::SchemaError const&) {
-        return complete<GenerateResult>(done, failure(FailureKind::invalid_request));
-      } catch(ir::Json::exception const&) { return complete<GenerateResult>(done, failure(FailureKind::invalid_request)); }
+      } catch(Unsupported const& e) {
+        return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, e.what()));
+      } catch(ir::SchemaError const& e) {
+        auto failed = failure(FailureKind::invalid_request, Extent::not_submitted, e.what());
+        failed.ir_error = e.ir_kind;
+        return complete<GenerateResult>(done, std::move(failed));
+      } catch(ir::Json::exception const&) {
+        return complete<GenerateResult>(done, failure(FailureKind::invalid_request, Extent::not_submitted, "invalid JSON request field or type"));
+      }
     }
     template <class Done> portal::async_submission execute(Next cmd, Done done) {
       auto it = streams.find(cmd.id.value);
@@ -226,22 +232,22 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             else if(*s.status < 200 || *s.status >= 300) {
               auto f = failure(FailureKind::provider, Extent::submitted);
               f.http_status = s.status;
-              try {
-                f.provider_detail = ir::parse_json(s.body);
-              } catch(...) {}
+              attach_provider_detail(f, ir::parse_json(s.body));
               result = std::move(f);
             } else if(s.framing == http::ReceivedFraming::sse) {
               if(!s.decoder) result = failure(FailureKind::protocol, Extent::submitted);
               else result = Completed{std::move(*s.decoder).finish(config)};
-            } else result = Completed{Converter::decode(config, ir::parse_json(s.body), std::move(s.response_message_id))};
+            } else {
+              auto parsed = ir::parse_json(s.body);
+              if(auto* error = std::get_if<ir::Error>(&parsed)) result = ir_protocol_failure(*error);
+              else result = Completed{Converter::decode(config, std::get<0>(std::move(parsed)), std::move(s.response_message_id))};
+            }
           } else if(auto* event = std::get_if<http::SseEvent>(&value)) {
             if(!s.status || !s.decoder) stage(failure(FailureKind::protocol, Extent::submitted));
             else if(*s.status < 200 || *s.status >= 300) {
               auto f = failure(FailureKind::provider, Extent::submitted);
               f.http_status = s.status;
-              try {
-                f.provider_detail = ir::parse_json(event->data);
-              } catch(...) {}
+              attach_provider_detail(f, ir::parse_json(event->data));
               stage(std::move(f));
             } else {
               ObservationBatch decoded = s.decoder->feed(config, *event);
@@ -263,8 +269,13 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         } catch(ProviderRejected& rejected) {
           if(terminal) result = std::move(rejected.outcome);
           else stage(std::move(rejected.outcome));
+        } catch(ir::SchemaError const& e) {
+          auto failed = failure(FailureKind::protocol, s.status ? Extent::submitted : Extent::unknown, e.what());
+          failed.ir_error = e.ir_kind;
+          if(terminal) result = std::move(failed);
+          else stage(std::move(failed));
         } catch(...) {
-          auto failed = failure(FailureKind::protocol, s.status ? Extent::submitted : Extent::unknown);
+          auto failed = failure(FailureKind::protocol, s.status ? Extent::submitted : Extent::unknown, "legacy decoder failed without typed IR evidence");
           if(terminal) result = std::move(failed);
           else stage(std::move(failed));
         }
@@ -350,9 +361,15 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           ++next_count;
           exchange->start(std::get<http::RequestId>(admitted));
           return portal::async_submission::accept();
-        } catch(Unsupported const&) { return complete<CountResult>(done, failure(FailureKind::unsupported)); } catch(ir::SchemaError const&) {
-          return complete<CountResult>(done, failure(FailureKind::invalid_request));
-        } catch(ir::Json::exception const&) { return complete<CountResult>(done, failure(FailureKind::invalid_request)); }
+        } catch(Unsupported const& e) {
+          return complete<CountResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, e.what()));
+        } catch(ir::SchemaError const& e) {
+          auto failed = failure(FailureKind::invalid_request, Extent::not_submitted, e.what());
+          failed.ir_error = e.ir_kind;
+          return complete<CountResult>(done, std::move(failed));
+        } catch(ir::Json::exception const&) {
+          return complete<CountResult>(done, failure(FailureKind::invalid_request, Extent::not_submitted, "invalid JSON request field or type"));
+        }
       }
     }
   };

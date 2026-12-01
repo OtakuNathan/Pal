@@ -42,10 +42,13 @@ The isolated executable is the migration harness, not the deployment entrypoint.
 
 The exception-free and generated-machine rules apply to the target, including
 all migrated resident C++ modules. This branch is not yet conformant:
-the IR parser/schema validation and shape decoders still use throwing JSON
-operations and typed exception translation; the generic transport and
-other existing native code also need an exception-disabled dependency/build
-audit. Do not enable `JSON_NOEXCEPTION` merely to replace invalid-input
+IR parse/decode/encode/seal now return explicit typed outcomes and the
+standalone IR target compiles with exceptions disabled. Nested shape
+decoders still use a temporary exception compatibility boundary, and
+regular shared IR/model modules retain one consistent JSON compilation
+mode. Allocation failure, direct native JSON/string producer admission,
+generic transport and other existing native code still need a
+bounded-allocation and exception-disabled dependency/build audit. Do not enable `JSON_NOEXCEPTION` merely to replace invalid-input
 exceptions with process aborts.
 
 The existing generated `ResidentPhase` relation and TLA+ module are a start,

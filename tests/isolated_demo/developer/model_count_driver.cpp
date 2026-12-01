@@ -1,4 +1,5 @@
 #include "pal_native/model_registry.hpp"
+#include "ir_test_support.hpp"
 #include <portal/extensions/flux_foundry/async.h>
 #include <executor/uv_executor.h>
 #include <uv.h>
@@ -64,7 +65,7 @@ void unloaded(char const* path) {
 int main(int argc, char** argv) {
   check(argc == 6);
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
-  auto request = ir::decode_request(ir::parse_json(input), 1024);
+  auto request = ir_test::take(ir::decode_request(ir_test::take(ir::parse_json(input)), 1024));
   auto mode = std::string_view(argv[5]);
   auto config = m::EndpointConfig{"endpoint", "offline", argv[4], {argv[3]}, {{"X-Arbitrary", "one"}}, {{"count_input", true}}};
   if(mode == "disabled" || mode == "unsupported") config.model_options = ir::Json::object();
@@ -86,8 +87,8 @@ int main(int argc, char** argv) {
                                     {}};
         break;
       }
-    r.messages = ir::NativeValues::seal_messages(std::move(messages));
-    request = ir::NativeValues::seal_request(std::move(r));
+    r.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
+    request = ir_test::take(ir::NativeValues::seal_request(std::move(r)));
   }
   uv_loop_t loop{};
   check(uv_loop_init(&loop) == 0);
@@ -148,6 +149,10 @@ int main(int argc, char** argv) {
             check(f->kind == m::FailureKind::provider && f->extent == m::Extent::submitted);
             check(f->provider_detail.at("error").at("code") == "offline_limit");
             if(mode == "error") check(f->http_status == 429);
+          } else if(mode == "bad_json" || mode == "bad_error_json") {
+            check(f->kind == (mode == "bad_error_json" ? m::FailureKind::provider : m::FailureKind::protocol));
+            check(f->extent == m::Extent::submitted && f->ir_error == ir::ErrorKind::syntax && !f->diagnostic.empty());
+            if(mode == "bad_error_json") check(f->http_status == 429 && f->provider_detail.is_null());
           } else if(mode == "timeout") check(f->kind == m::FailureKind::transport);
           else check(f->kind == m::FailureKind::protocol && f->extent == m::Extent::submitted);
         }

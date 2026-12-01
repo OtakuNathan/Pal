@@ -1,5 +1,7 @@
 #pragma once
 #include "pal_native/model_types.hpp"
+#include "legacy_ir_adapter.hpp"
+#include "model_failure.hpp"
 #include <algorithm>
 #include <concepts>
 #include <utility>
@@ -48,7 +50,7 @@ inline void append_reasoning_part(std::vector<ir::Part>& parts, std::string_view
   parts.emplace_back(ir::Reasoning{std::string(text), redacted});
 }
 inline ir::Json parse_arguments(std::string_view raw) {
-  auto value = ir::parse_json(raw.empty() ? "{}" : raw);
+  auto value = legacy_ir_value(ir::parse_json(raw.empty() ? "{}" : raw));
   if(!value.is_object()) throw ir::SchemaError("tool arguments must be an object");
   return value;
 }
@@ -188,7 +190,7 @@ struct SemanticDraft {
     response.message.state = ir::State::complete;
     response.message.replay = ir::Replay{config.shape, config.endpoint_id, config.model_id, std::move(replay), std::move(source)};
     response.usage = std::move(usage);
-    return ir::NativeValues::seal_response(std::move(response));
+    return legacy_ir_value(ir::NativeValues::seal_response(std::move(response)));
   }
 };
 

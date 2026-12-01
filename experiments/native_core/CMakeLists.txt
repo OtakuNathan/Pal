@@ -267,6 +267,20 @@ if(PAL_NATIVE_BUILD_IR)
     if(PAL_NATIVE_BUILD_TESTS)
         add_executable(native_ir_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/prompt_ir_driver.cpp)
         target_link_libraries(native_ir_driver PRIVATE pal_native_ir)
+        # Separate all-no-exceptions IR evidence target. Do not mix nlohmann
+        # inline exception modes across the existing shape image ABI.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            add_executable(native_ir_noexcept_driver ir/prompt_ir.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/prompt_ir_driver.cpp)
+            target_include_directories(native_ir_noexcept_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_link_libraries(native_ir_noexcept_driver PRIVATE nlohmann_json::nlohmann_json)
+            target_compile_options(native_ir_noexcept_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_ir_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+            if(PAL_NATIVE_LEASE_CHECKING)
+                target_compile_definitions(native_ir_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
+            endif()
+        endif()
     endif()
 endif()
 

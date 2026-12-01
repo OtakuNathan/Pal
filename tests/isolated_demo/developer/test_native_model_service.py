@@ -34,7 +34,7 @@ def request():
     ), (), GenerationPolicyIR(128, .2, ThinkingLevel.OFF))
 
 
-@pytest.mark.parametrize("mode", ["swap", "unsupported", "error", "cancel", "advanced_response"])
+@pytest.mark.parametrize("mode", ["swap", "unsupported", "error", "cancel", "advanced_response", "bad_json", "bad_error_json"])
 def test_native_shape_module_call_and_retirement(native, mode):
     seen = []
     release = threading.Event()
@@ -61,8 +61,8 @@ def test_native_shape_module_call_and_retirement(native, mode):
                 value = {"error": {"code": "offline_limit"}}
             elif mode == "advanced_response":
                 value["choices"][0]["message"]["reasoning_details"] = [{"opaque": "unsupported semantic evidence"}]
-            data = json.dumps(value).encode()
-            self.send_response(429 if mode == "error" else 200)
+            data = b"not-json" if mode in {"bad_json", "bad_error_json"} else json.dumps(value).encode()
+            self.send_response(429 if mode in {"error", "bad_error_json"} else 200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
