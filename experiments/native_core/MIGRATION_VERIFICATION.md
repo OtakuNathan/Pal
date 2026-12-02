@@ -1574,3 +1574,19 @@ outgoing message identities and reject reads through a stale token.
   full record decoding and 1.195 ms with native slicing. For the right
   projection it was 47.663 ms and 0.667 ms. The comparison checks
   identical projected records on every read.
+
+## Admission revision and typed inspection — `b62963c8`
+
+Resident view listeners read the published revision. Explicit scheduler
+inspection retains the Python snapshot contract through a typed Portal
+converter. A new immutable view is allocated only when an observed field
+changes. Every wake still reaches the observer.
+
+- The release and minimal builds passed, as did 41/41 CTest cases, 55
+  focused regressions, 24 boundary and host checks, and the 102-file
+  mypy contract check. Full batches passed 3,003/2 skipped, 2,793/11
+  skipped, 1,833/44 skipped and 1,624/52 skipped (9,253/109).
+- The installed wheel passed 92 cases and both three-turn cross-backend
+  restarts. The integrated Memcheck process passed both functional cases
+  and exited 99 with 2,664 B definite, zero indirect and 1,264 B
+  possible across 23 error contexts.
