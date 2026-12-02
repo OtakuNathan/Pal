@@ -844,3 +844,100 @@ Sidecar or user runtime configuration was changed or activated.
 The four-batch full regression completed **9,172 passed, 109 skipped,
 zero failures** (core-a 2,998/1, core-b 2,723/12, bunshin-a 1,833/44,
 bunshin-b 1,618/52).
+
+## Native record actions, terminal closure and stateless shape replay repair
+
+Business revision `051dcd40`. Native discard and delivered reply
+metadata publish locally; optional absent/unchanged operations issue no
+candidate. The FF resident close effect consumes native status and the
+terminal publication receipt, not the legacy returned L1 record. Physical
+cut identity and message membership are read without Python record
+materialization. Normal settlement enforces closed calls and preserves
+the frozen prefix. Interrupted/aborted closure retains private draft
+diagnostics, revokes only pending calls, filters authored tool contexts
+using actual committed result IDs, and adds the protocol closure message
+when needed. The generated closure ID is a native UUIDv4. Predecessor
+rollback proofs bind owner, turn and successor token and are not usable
+after intervening publication.
+
+All four shape images export the same stateless typed replay-repair
+descriptor. The native history owner obtains the exact trusted package
+image, validates its independent ABI, invokes the pure shape operation
+while the image is pinned, and releases it before publishing the new
+record. Missing images and missing repair-entry refusals leave history
+unchanged. No provider-specific replay switch was added to the native
+history owner. Scope/replay source, accepted tool calls and committed
+tool-context authority remain equivalent to the portable implementation.
+
+Twelve differential cases cover reply/discard, normal settlement,
+after-commit rollback, stale proofs, generated closure UUID/tool
+protocol, incomplete draft diagnostics, and both interruption and abort
+for each of the four shape images (including existing source payload
+and Completion batched replay). They prohibit Python record
+materialization, whole-record prepare and portable replay repair on
+the native paths. Native C++ drivers prove message-batch identity reuse
+on metadata-only replies, appended-draft discard, unchanged normal
+settlement and early abort, and invoke all four actual shape repair
+images from exception-disabled code. The default two-turn SSE runtime
+audit forbids Python history reconstruction inside the native close
+and delivered-reply operations.
+
+Installed-wheel isolated record-action benchmark, median of seven,
+milliseconds (active prefix messages each contain 1 KiB; both wheels
+receive the same native-owned initial history; the discarded draft is
+already appended before timing):
+
+| Active prefix | Old reply | Native reply | Old discard | Native discard | Old settle | Native settle | Old interrupt | Native interrupt |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.8365 | 0.0183 | 0.8063 | 0.0140 | 0.9911 | 0.0419 | 0.9739 | 0.0192 |
+| 256 | 6.3627 | 0.0333 | 6.6865 | 0.0256 | 8.6216 | 0.0688 | 8.1984 | 0.0457 |
+| 1,024 | 28.8882 | 0.0450 | 29.9347 | 0.0404 | 34.9680 | 0.1132 | 36.9464 | 0.0922 |
+
+The previous resident effect used the whole-record compatibility
+operations; the new route consumes local publication receipts. For the
+unchanged inputs used here, the native message batch itself is reused.
+The complete retained record and revision are checked outside each timed
+operation. Reproduce via `history/benchmark_record_actions.py`.
+This excludes provider transport, checkpoint IO, callbacks, complete-turn
+latency and RSS; interrupted closures requiring replay repair are not
+the fast unchanged-interrupt workload.
+
+Exact installed instruction-section sizes in bytes:
+
+| Image | Previous .text | Current .text |
+|---|---:|---:|
+| Resident extension | 2,633,272 | 2,686,968 |
+| Native model host | 459,688 | 459,688 |
+| Completion | 244,392 | 251,176 |
+| Responses | 339,221 | 345,781 |
+| Anthropic | 267,090 | 274,386 |
+| Gemini | 282,642 | 289,602 |
+
+Hardware I-cache counters remain unavailable locally; no I-cache
+improvement is inferred.
+
+Release CTest 40/40; exception-disabled ASan/UBSan record driver and
+all four dynamic repair invocations passed. The existing generated
+TurnPublication and HistoryRound models, snapshot ledger and new guarded
+RecordClosureRollback model completed 29 actual TLC outcomes (9 safety,
+20 required mutant counterexamples). The new model exercises stale
+closure, stale/foreign rollback and pending-settlement guard mutants.
+Formal inventory and generated relation conformance passed. Mypy: 102
+contract files passed. The non-payload extension compiled and declared
+both record-action and replay-repair capabilities disabled.
+The exact installed business wheel passed 141 focused cases (23
+deselected), including the native real SSE close/reply audit, actual
+four-image repair parity and portable replay-persistence regressions.
+Both private alternating native/portable/native and
+portable/native/portable restart sequences retained three settled turns.
+No live Pal process, Sidecar or user runtime configuration was changed
+or activated.
+
+The complete four-batch regression recorded **9,184 passed, 109 skipped,
+zero remaining failures** (core-a 3,010/1, core-b 2,723/12, bunshin-a
+1,833/44, bunshin-b 1,618/52). The original bunshin-a run had one
+verified-HTTPS upload failure (libcurl SSL connect code 35) under
+concurrent build/test load. Its isolated HTTPS rerun passed, followed
+by a passing full bunshin-a rerun on the same business revision and
+driver. The other batches passed their original runs. The transport
+implementation was not changed in this tranche.
