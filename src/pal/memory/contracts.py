@@ -36,6 +36,18 @@ L2HeatLevel = HeatLevel
 L2HeatState = HeatState
 
 
+class InterjectionRejectedError(RuntimeError):
+    """The native owner refused to prepare the prefix before any L1 publication."""
+
+    def __init__(self, kind: str, diagnostic: str) -> None:
+        super().__init__(diagnostic)
+        self.kind = kind
+
+
+class InterjectionPublishedError(RuntimeError):
+    """L1 published the complete prefix before an observer failed."""
+
+
 class L3RecallView(StrEnum):
     SUMMARY = "summary"
     ORIGIN = "origin"
@@ -396,6 +408,8 @@ class MemoryServicePort(Protocol):
         ...
 
     def publish_native_l1_user(self, turn_id: str, message: "LLMMessageIR") -> bool: ...
+
+    def publish_native_interjection(self, turn_id: str, members: tuple[tuple["LLMMessageIR", str], ...], *, track_sources: bool) -> bool: ...
 
     def publish_native_l1_user_contexts(
         self, turn_id: str, messages: tuple["LLMMessageIR", ...], *, coverage_namespace: str = "",

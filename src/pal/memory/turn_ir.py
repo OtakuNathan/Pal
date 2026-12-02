@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import MappingProxyType
 
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResultIR
@@ -9,7 +10,8 @@ from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import IndexedMessages, PreamblePin, RoundSafetyEvidence
 from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
-from pal.memory.turn_storage import ContextAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.memory.contracts import InterjectionPublishedError
+from pal.memory.turn_storage import ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -567,7 +569,7 @@ class L1TurnStore:
             for _, changed in hooks:
                 changed(turn_id, facts)
 
-    def publish_native_context(self, turn_id: str, request: ContextAppend) -> bool:
+    def publish_native_context(self, turn_id: str, request: ContextAppend | InterjectionAppend) -> bool:
         key = str(turn_id or "").strip()
         hooks = self._native_mutation_hooks()
         if hooks is None:
@@ -576,7 +578,12 @@ class L1TurnStore:
         if receipt is None:
             return False
         if receipt.mutation is not None:
-            self._publish_native_mutation(key, receipt.mutation, hooks)
+            try:
+                self._publish_native_mutation(key, receipt.mutation, hooks)
+            except (Exception, asyncio.CancelledError) as error:
+                if isinstance(request, InterjectionAppend) and receipt.mutation.reservation.published:
+                    raise InterjectionPublishedError("interjection observer failed after publication") from error
+                raise
         return True
 
     def publish_native_tool_contexts(self, turn_id: str, pin: NativeIRPin,

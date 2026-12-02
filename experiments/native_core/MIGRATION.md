@@ -919,3 +919,21 @@ Delivery receipts and other extension sources still use source discovery.
 An observed model submission interrupted before draft publication records
 cancellation after its stream has joined. Shutdown preserves an uncertain
 extent if the owner lacks that evidence.
+
+## Interjection publication at the native L1 table
+
+The FF effect names its eligible FIFO prefix. The channel owner resolves
+those references to the original user inputs and receipt timestamps.
+The native L1 table constructs the single message, records source metadata
+and publishes through its existing prepared mutation. Ordinary text crosses
+as typed string fields. Multipart messages use the lossless IR reader.
+The batch ID matches existing Python-authored journals, including escaped
+and non-ASCII source IDs. Replaying the same sources compares their content
+and reuses the original publication timestamp. A conflicting identity
+refuses the preparation.
+
+The effect acknowledges the prefix after publication. A post-publication
+observer or secondary delivery fault retains its diagnostic. Older extension
+images and whole-turn observers select the existing compatibility operation
+before preparation. Channel normalization, route handles and notifications
+still belong to the channel/effects owner.

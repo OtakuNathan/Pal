@@ -3,7 +3,7 @@
 #include "pal_native/prompt_ir.hpp"
 #include "round_phase.hpp"
 #include "submission.hpp"
-#include "prompt_context.hpp"
+#include "interjection.hpp"
 #include "replay_repair_loader.hpp"
 #include <openssl/rand.h>
 #include <array>
@@ -1614,7 +1614,7 @@ private:
   [[nodiscard]] TableContextPrepared prepare_context_values(std::string const& id, ContextAppendKind kind, std::size_t authored_count,
                                                             std::optional<std::uint64_t> expected_revision, std::string const& coverage_namespace,
                                                             std::string const& timestamp, bool include_refs, ReadMetadata read_metadata,
-                                                            ReadMessage read_message) {
+                                                            ReadMessage read_message, bool replay_interjection = false) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     auto const& record = *current_.index.find(id)->second;
@@ -1668,15 +1668,25 @@ private:
         if(message.semantic_kind != "pal_prompt_context" || (message.role != ir::Role::user && message.role != ir::Role::developer))
           return {{TableCode::schema, "invalid prompt context record"}};
       } else if(message.role != ir::Role::user) return {{TableCode::schema, "only user messages can use append_user_once"}};
+      auto found = identities.find(message.message_id);
       if(kind == ContextAppendKind::user) {
         auto tracking = record.turn.metadata.find("conversation_tracking");
         if(tracking != record.turn.metadata.end() && visibility::truthy(*tracking)) {
           message.metadata["conversation_origin"] = "user";
           auto prior_timestamp = message.metadata.find("conversation_timestamp");
-          if(prior_timestamp == message.metadata.end() || !visibility::truthy(*prior_timestamp)) message.metadata["conversation_timestamp"] = timestamp;
+          if(prior_timestamp == message.metadata.end() || !visibility::truthy(*prior_timestamp)) {
+            // A public append timestamp is generated once. On an interjection
+            // retry compare against its original timestamp and all actual input.
+            auto& stamp = message.metadata["conversation_timestamp"];
+            stamp = timestamp;
+            if(replay_interjection && found != identities.end()) {
+              auto const& metadata = visible_at(record, found->second.position).metadata;
+              auto original = metadata.find("conversation_timestamp");
+              if(original != metadata.end() && original->is_string()) stamp = *original;
+            }
+          }
         }
       }
-      auto found = identities.find(message.message_id);
       if(found != identities.end()) {
         auto position = found->second.position;
         auto const& prior = position < base ? visible_at(record, position) : additions[position - base];
@@ -1736,6 +1746,16 @@ public:
           if(auto* error = std::get_if<ir::Error>(&decoded)) return table_error(*error);
           return std::get<ir::Message>(std::move(decoded));
         });
+  }
+  [[nodiscard]] TableContextPrepared prepare_interjection(std::string const& id, InterjectionAppend input, bool include_refs) {
+    return prepare_context_values(
+        id, ContextAppendKind::user, 1, {}, {}, input.timestamp, include_refs, []() -> ContextMetadataResult { return ir::Json(nullptr); },
+        [&](std::size_t) -> ContextMessageResult {
+          auto merged = merge_interjection(std::move(input.members), input.track_sources);
+          if(auto* error = std::get_if<ir::Error>(&merged)) return table_error(*error);
+          return std::get<ir::Message>(std::move(merged));
+        },
+        true);
   }
   [[nodiscard]] TableContextPrepared prepare_tool_contexts(std::string const& id, ToolContexts input, bool include_refs) {
     auto key = lookup(id);

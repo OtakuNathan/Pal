@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
 from pal.control.runtime_contracts import BackgroundObservation
 from pal.core.agent_turn_runtime import AgentTurnRuntime
 from pal.core.core_events import TURN_END, TURN_START, TURN_INPUT_ADMITTED
-from pal.core.interjection import prepare_interjection_batch, _acknowledge_cross_scope_interjection_async
+from pal.core.interjection import interjection_input, prepare_interjection_batch, _acknowledge_cross_scope_interjection_async
 from pal.core.native_backend import load_native_extension
 from pal.core.native_bridge import NativeInputFull, NativeLease
 from pal.core.turn_executor import PreparedLLMRound
@@ -25,7 +25,7 @@ from pal.core.native_effect_values import read_accepted_output
 from pal.llm.ir import LLMMessageIR, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeToolCallSequence
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.prompt_context import completed_tool_contexts, completed_tool_context_candidates
-from pal.memory.contracts import L1CloseKind
+from pal.memory.contracts import InterjectionPublishedError, InterjectionRejectedError, L1CloseKind
 from pal.shared import ChannelStreamUpdateKind, EventKind, LLMFinishReason, LLMPreflightStatus, PromptAssemblyContext, RuntimeStatus
 from pal.shared.agent_io import ChannelEnvelope, ChannelStreamUpdate, TurnDeliveryBinding
 
@@ -484,44 +484,72 @@ class NativeRoundEffects:
     async def _interject(self, active: _Active, prefix: list[dict[str, Any]]) -> Mapping[str, Any]:
         if active.lease.kind != "chat":
             return _fault("schema", "not_applied", "background turn cannot consume user input")
-        registered = []
+        batch = []
+        members = []
         for item in prefix:
             envelope = self._users.get(item["binding"])
             if envelope is None or envelope.event.event_id != item["message_id"]:
                 break
-            registered.append(envelope)
-        batch, message = prepare_interjection_batch(self.agent.context, tuple(registered))
-        if message is None:
+            message = interjection_input(envelope)
+            if message is None:
+                break
+            batch.append(envelope)
+            members.append((message, envelope.event.created_at))
+        if not members:
             return _ok(acknowledged_prefix=0)
         memory = self.executor.memory.current
         ctx = active.context
-        # A cancelled caller cannot leave an applied append without its prefix
-        # acknowledgement. FF keeps the effect outstanding until this settles.
-        async def commit() -> bool:
+        tracking = self.agent.context.port_registry.get(RESIDENT_HISTORY.name) is not None
+        # Keep publication and prefix acknowledgement together across caller cancellation.
+        async def commit() -> None:
             try:
-                if not memory.publish_native_l1_user(ctx.turn_id, message):
-                    await memory.append_interjection(ctx.turn_id, message)
-            except Exception:
-                if not memory.contains_l1_message(ctx.turn_id, message.message_id):
-                    return False
+                published = memory.publish_native_interjection(ctx.turn_id, tuple(members), track_sources=tracking)
+            except InterjectionPublishedError as error:
+                self.agent.state.diagnostics.append({"kind": "native.interjection.after_commit", "error": exception_report(error)})
+                published = True
+            if not published:
+                _, merged = prepare_interjection_batch(self.agent.context, tuple(batch))
+                if merged is None:
+                    raise RuntimeError("accepted interjection prefix became empty")
+                existed = memory.contains_l1_message(ctx.turn_id, merged.message_id)
+                try:
+                    if not memory.publish_native_l1_user(ctx.turn_id, merged):
+                        await memory.append_interjection(ctx.turn_id, merged)
+                except Exception as error:
+                    self.agent.state.diagnostics.append({"kind": "native.interjection.compatibility", "error": exception_report(error)})
+                    if existed or not memory.contains_l1_message(ctx.turn_id, merged.message_id):
+                        raise
             for item, envelope in zip(prefix, batch):
                 self._users.pop(item["binding"])
                 source = envelope.opening_delivery_binding
                 binding = ctx.delivery_binding
                 if source is not None and binding is not None:
-                    self.agent.context.core_event_bus.emit(TURN_INPUT_ADMITTED, {"turn_id": ctx.turn_id,
-                        "endpoint_id": source.endpoint.endpoint_id, "request_id": source.response_handle.reply_target.get("request_id", ""),
-                        "reply_endpoint_id": binding.endpoint.endpoint_id,
-                        "reply_request_id": binding.response_handle.reply_target.get("request_id", ""), "scope_key": binding.control_scope_key})
+                    try:
+                        self.agent.context.core_event_bus.emit(TURN_INPUT_ADMITTED, {"turn_id": ctx.turn_id,
+                            "endpoint_id": source.endpoint.endpoint_id, "request_id": source.response_handle.reply_target.get("request_id", ""),
+                            "reply_endpoint_id": binding.endpoint.endpoint_id,
+                            "reply_request_id": binding.response_handle.reply_target.get("request_id", ""), "scope_key": binding.control_scope_key})
+                    except (Exception, asyncio.CancelledError) as error:
+                        self.agent.state.diagnostics.append({"kind": "native.interjection.notification_failed", "error": exception_report(error)})
             for envelope in batch:
-                await _acknowledge_cross_scope_interjection_async(context=self.agent.context, envelope=envelope, continuation=ctx)
-            return True
+                try:
+                    error = await _acknowledge_cross_scope_interjection_async(context=self.agent.context, envelope=envelope, continuation=ctx)
+                except asyncio.CancelledError as cancelled:
+                    error = cancelled
+                if error is not None:
+                    self.agent.state.diagnostics.append({"kind": "native.interjection.delivery_failed", "error": exception_report(error)})
+
         task = asyncio.create_task(commit())
         try:
-            committed = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            committed = await asyncio.shield(task)
-        return _ok(acknowledged_prefix=len(batch) if committed else 0)
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+            task.result()
+        except InterjectionRejectedError as error:
+            return _fault(error.kind, "not_applied", exception_report(error))
+        return _ok(acknowledged_prefix=len(batch))
 
     async def _close(self, turn: str, active: _Active | None, exit_kind: str, reason: str) -> Mapping[str, Any]:
         memory = self.executor.memory.current

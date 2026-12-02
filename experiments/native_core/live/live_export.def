@@ -298,6 +298,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_context)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableContextPrepared, const std::string&, ::pal::native_v1::history::ContextAppend, bool)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_interjection)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableContextPrepared, const std::string&, ::pal::native_v1::history::InterjectionAppend, bool)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_tool_contexts)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableContextPrepared, const std::string&, ::pal::native_v1::history::ToolContexts, bool)
     END_MEMBER_CALLABLE_GROUP

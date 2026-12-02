@@ -1370,3 +1370,68 @@ def test_native_generated_closure_preserves_tool_protocol_and_uuid(native_module
     assert UUID(actual.messages[-1].message_id).version == 4
     assert replace(actual.messages[-1], message_id=expected.messages[-1].message_id) == expected.messages[-1]
     assert actual.messages[:-1] == expected.messages[:-1]
+
+
+@pytest.mark.parametrize("tracking", [False, True])
+@pytest.mark.parametrize("count", [1, 2])
+def test_native_interjection_matches_portable_identity_parts_and_retry(native_module, table_factory, tracking, count):
+    from pal.core.interjection import prepare_interjection_batch
+    from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.contracts import InterjectionRejectedError
+    from pal.memory.persistence.contracts import RESIDENT_HISTORY
+    from pal.memory.turn_storage import InterjectionAppend
+
+    if not getattr(native_module, "HISTORY_INTERJECTION_ENABLED", False):
+        pytest.skip("native interjection required")
+    store = L1TurnStore(table_factory=table_factory)
+    store.begin("t", user_text="fixed", metadata={"conversation_tracking": True})
+    members = (
+        (LLMMessageIR(MessageRole.USER, (TextPartIR("first\0中"),),
+                      message_id='quote"\\\x7f🙂', metadata={"nested": [1, False]}), "source-a"),
+        (LLMMessageIR(MessageRole.USER, (TextPartIR("two"), ArtifactRefPartIR("article"), TextPartIR("three")),
+                      message_id="line\nb"), "source-b"),
+    )[:count]
+    context = SimpleNamespace(port_registry={RESIDENT_HISTORY.name: True} if tracking else {})
+    envelopes = tuple(SimpleNamespace(event=SimpleNamespace(payload=msg, created_at=stamp)) for msg, stamp in members)
+    _, expected = prepare_interjection_batch(context, envelopes)
+    expected = replace(expected, metadata={**dict(expected.metadata), "conversation_origin": "user",
+                                          "conversation_timestamp": expected.metadata.get("conversation_timestamp", "original")})
+
+    request = InterjectionAppend(members, tracking, "original")
+    assert store.publish_native_context("t", request)
+    initial = store.get("t")
+    assert initial.messages[-1] == expected
+    assert store.publish_native_context("t", replace(request, timestamp="later"))
+    assert store.get("t") is initial
+    conflict = ((replace(members[0][0], parts=(TextPartIR("different"),)), members[0][1]), *members[1:])
+    with pytest.raises(InterjectionRejectedError, match="different content"):
+        store.publish_native_context("t", replace(request, members=conflict))
+    assert store.get("t") is initial
+
+
+def test_native_interjection_publication_tracks_observer_failure(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.contracts import InterjectionPublishedError
+    from pal.memory.turn_storage import InterjectionAppend
+
+    if not getattr(native_module, "HISTORY_INTERJECTION_ENABLED", False):
+        pytest.skip("native interjection required")
+    store = L1TurnStore(table_factory=table_factory)
+    base = store.begin("t", user_text="opening")
+    msg = LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="next")
+    request = InterjectionAppend(((msg, "received"),), False, "append")
+    def reject(*_):
+        raise ValueError("hook refused")
+    def accept(*_):
+        pass
+    store.add_change_listener(accept, validate_references=reject, changed_references=accept)
+    with pytest.raises(ValueError, match="hook refused"):
+        store.publish_native_context("t", request)
+    assert store.get("t") is base
+    store.remove_change_listener(accept)
+    store.add_change_listener(accept, validate_references=accept, changed_references=reject)
+    with pytest.raises(InterjectionPublishedError) as error:
+        store.publish_native_context("t", request)
+    assert isinstance(error.value.__cause__, ValueError)
+    assert store.publish_native_context("t", request)
+    assert [m.message_id for m in store.get("t").messages].count("next") == 1

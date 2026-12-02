@@ -982,3 +982,40 @@ def test_default_native_tool_context_batch_keeps_user_authority(native_module, t
     index = next(i for i, message in enumerate(messages) if message.get("tool_call_id") == "native-call")
     assert messages[index + 1]["role"] == "user"
     assert any("native authored context 继续" in part.get("text", "") for part in messages[index + 1]["content"])
+
+
+def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_module, tmp_path, monkeypatch):
+    import pal.core.native_effects as effects
+    from pal.memory.persistence.journal import ResidentJournalStore
+    from pal.shared import EventKind
+
+    if not getattr(native_module, "HISTORY_INTERJECTION_ENABLED", False):
+        pytest.skip("native interjection required")
+    original = effects.NativeRoundEffects._invoke
+    async def interject(owner, active, *args):
+        channel = owner.agent.context.require_port("channel:channel")
+        endpoint = channel.get_endpoint(active.context.delivery_binding.endpoint.endpoint_id)
+        for text in ("first interjection", "second interjection"):
+            endpoint.accept_raw({"text": text}, event_kind=EventKind.USER_MESSAGE, reply_target={"session_id": "native-http"})
+        async with asyncio.timeout(5):
+            while len(owner._users) != 2:
+                await asyncio.sleep(.001)
+        return await original(owner, active, *args)
+    monkeypatch.setattr(effects.NativeRoundEffects, "_invoke", interject)
+    monkeypatch.setattr(effects, "prepare_interjection_batch", lambda *_: pytest.fail("Python assembled the native prefix"))
+    wire = []
+    test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
+        True, True, True, True, True, True, True, True, True, True, native_streaming=True,
+        native_tool_round=True, default_profile=True, capture_wire=wire)
+    expected = "first interjection\n\nsecond interjection"
+    messages = wire[1]["messages"]
+    assert any(m["role"] == "user" and expected in "".join(p.get("text", "") for p in m["content"])
+               for m in messages if isinstance(m.get("content"), list))
+    journal = ResidentJournalStore(tmp_path / "runtime", read_only=True)
+    try:
+        turns = journal.read()["modules"]["memory"]["payload"]["l1_turns"]
+        merged, = (m for turn in turns for m in turn["messages"] if m["semantic_kind"] == "user_interjection")
+        assert "".join(p["text"] for p in merged["parts"]) == expected
+        assert [s["conversation_text"] for s in merged["metadata"]["interjection_sources"]] == expected.split("\n\n")
+    finally:
+        journal.close()

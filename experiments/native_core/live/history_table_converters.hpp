@@ -169,6 +169,35 @@ template <> struct py_backend::converter<::pal::native_v1::history::ContextAppen
     return ContextAppend{static_cast<ContextAppendKind>(*kind), std::move(*inputs), expected, std::move(*ns), std::move(*payload), std::move(*timestamp)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::InterjectionAppend> {
+  static optional<::pal::native_v1::history::InterjectionAppend> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 3) return {};
+    auto* members = PyTuple_GET_ITEM(value, 0);
+    auto* tracking = PyTuple_GET_ITEM(value, 1);
+    auto timestamp = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    if(!PyTuple_CheckExact(members) || !PyBool_Check(tracking) || !timestamp) return {};
+    InterjectionAppend out{{}, tracking == Py_True, std::move(*timestamp)};
+    out.members.reserve(PyTuple_GET_SIZE(members));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(members); ++i) {
+      auto* row = PyTuple_GET_ITEM(members, i);
+      if(!PyTuple_CheckExact(row)) return {};
+      auto width = PyTuple_GET_SIZE(row);
+      if(width != 2 && width != 4) return {};
+      auto stamp = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 0));
+      auto body = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 1));
+      if(!stamp || !body) return {};
+      if(width == 2) out.members.push_back({std::move(*body), std::move(*stamp)});
+      else {
+        auto text = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 2));
+        auto meta = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 3));
+        if(!text || !meta) return {};
+        out.members.push_back({IngressText{std::move(*body), std::move(*text), std::move(*meta)}, std::move(*stamp)});
+      }
+    }
+    return out;
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::ToolContexts> {
   static optional<::pal::native_v1::history::ToolContexts> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1;

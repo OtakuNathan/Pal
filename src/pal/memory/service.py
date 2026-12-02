@@ -67,7 +67,7 @@ from pal.memory.visibility_values import RoundSafetyEvidence
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
-from pal.memory.turn_storage import ContextAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
+from pal.memory.turn_storage import ContextAppend, InterjectionAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
 from pal.memory.native_selection import NativeActiveTurn
 from pal.memory.turn_ir import (
     L1TurnIR,
@@ -939,6 +939,9 @@ class MemoryService:
     def publish_native_l1_user(self, turn_id: str, message: LLMMessageIR) -> bool:
         return self.l1_store.turns.publish_native_context(
             turn_id, ContextAppend(ContextAppendKind.USER, (message,), timestamp=utc_now()))
+
+    def publish_native_interjection(self, turn_id: str, members: tuple[tuple[LLMMessageIR, str], ...], *, track_sources: bool) -> bool:
+        return self.l1_store.turns.publish_native_context(turn_id, InterjectionAppend(members, track_sources, utc_now()))
 
     def publish_native_l1_user_contexts(
         self, turn_id: str, messages: tuple[LLMMessageIR, ...], *, coverage_namespace: str = "",

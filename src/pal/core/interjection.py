@@ -13,28 +13,26 @@ from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.shared.payloads import extract_text_from_payload
 
 
+def interjection_input(envelope: Any) -> LLMMessageIR | None:
+    payload = envelope.event.payload
+    if isinstance(payload, LLMMessageIR):
+        return payload if payload.parts and payload.role == MessageRole.USER else None
+    text = extract_text_from_payload(payload).strip()
+    if not text:
+        return None
+    return LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR(text),),
+                        message_id=envelope.event.event_id, semantic_kind="user_interjection")
+
+
 def prepare_interjection_batch(context: Any, snapshot: tuple[Any, ...]) -> tuple[list[Any], LLMMessageIR | None]:
     """Project the accepted FIFO prefix without owning admission or its queue."""
     batch = []
     messages = []
     for envelope in snapshot:
-        payload = envelope.event.payload
-        if isinstance(payload, LLMMessageIR):
-            message = replace(payload, semantic_kind="user_interjection")
-        else:
-            text = extract_text_from_payload(payload).strip()
-            if not text:
-                break
-            message = LLMMessageIR(
-                role=MessageRole.USER,
-                parts=(TextPartIR(text),),
-                message_id=envelope.event.event_id,
-                semantic_kind="user_interjection",
-            )
-        # Leave unsupported entries and their successors for normal queue
-        # processing; never silently discard them or change FIFO order.
-        if not message.parts or message.role != MessageRole.USER:
+        payload = interjection_input(envelope)
+        if payload is None:
             break
+        message = replace(payload, semantic_kind="user_interjection")
         if context.port_registry.get(RESIDENT_HISTORY.name) is not None:
             message = replace(message, metadata={**dict(message.metadata),
                 "conversation_origin": "user", "conversation_timestamp": envelope.event.created_at})
@@ -182,7 +180,7 @@ async def _acknowledge_cross_scope_interjection_async(
     context: Any,
     envelope: Any,
     continuation: Any,
-) -> None:
+) -> BaseException | None:
     """Finish a consumed request whose reply authority belongs to another scope."""
 
     source_binding = envelope.opening_delivery_binding
@@ -203,10 +201,10 @@ async def _acknowledge_cross_scope_interjection_async(
         )
         if inspect.isawaitable(result):
             await result
-    except Exception:
+    except Exception as error:
         # The interjection is already durable. A secondary-channel receipt
         # failure must not duplicate it by restoring the original envelope.
-        return
+        return error
 
 
 __all__ = ["inject_pending_interjection_async"]

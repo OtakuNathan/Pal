@@ -49,6 +49,10 @@ class TurnReservation:
         self._abort = abort
         self._published = False
 
+    @property
+    def published(self) -> bool:
+        return self._published
+
     def __enter__(self) -> TurnReservation:
         return self
 
@@ -97,6 +101,13 @@ class ContextAppend:
     coverage_namespace: str = ""
     metadata: Mapping[str, Any] | None = None
     timestamp: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class InterjectionAppend:
+    members: tuple[tuple[LLMMessageIR, str], ...]
+    track_sources: bool
+    timestamp: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +198,7 @@ class TurnTable(Protocol):
     def contains_message(self, turn_id: str, identity: str) -> bool: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation: ...
-    def prepare_context(self, turn_id: str, request: ContextAppend, *, references: bool) -> NativeContextReceipt | None: ...
+    def prepare_context(self, turn_id: str, request: ContextAppend | InterjectionAppend, *, references: bool) -> NativeContextReceipt | None: ...
     def prepare_tool_contexts(self, turn_id: str, pin: NativeIRPin, groups: tuple[tuple[ToolContextMessageIR, ...], ...],
                               *, references: bool) -> NativeContextReceipt | None: ...
     def prepare_prompt_plan(self, turn_id: str, request: PromptPlanRequest, *, references: bool) -> NativePromptPlanReceipt | None: ...
@@ -422,7 +433,7 @@ class PythonTurnTable:
         position = self._positions.get(turn_id)
         return self._records[position] if position is not None else None
 
-    def prepare_context(self, turn_id: str, request: ContextAppend, *, references: bool) -> NativeContextReceipt | None:
+    def prepare_context(self, turn_id: str, request: ContextAppend | InterjectionAppend, *, references: bool) -> NativeContextReceipt | None:
         return None
 
     def prepare_tool_contexts(self, turn_id: str, pin: NativeIRPin, groups: tuple[tuple[ToolContextMessageIR, ...], ...],
