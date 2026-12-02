@@ -19,6 +19,7 @@
 #endif
 
 #include "resident_phase.hpp"
+#include "foreground.hpp"
 #define SM_DEF "turn_program_phase.inc"
 #include "jacquard/machine.hpp"
 #define SM_DEF "timer_transfer_phase.inc"
@@ -317,15 +318,23 @@ public:
     (void)join();
   }
 
-  int start() noexcept {
+  void enter_loop() {
+    active_owner_ = this;
+    run();
+    active_owner_ = nullptr;
+  }
+  int start(std::shared_ptr<ForegroundLoop> foreground) noexcept {
+    foreground_ = std::move(foreground);
+    if(foreground_) {
+      worker_started_ = foreground_->grant(flux_foundry::task_wrapper_sbo{[this]() noexcept { enter_loop(); }});
+      return worker_started_ ? 0 : EBUSY;
+    }
     pthread_t thread{};
     auto code = pthread_create(
         &thread, nullptr,
         [](void* opaque) -> void* {
-          auto* state = static_cast<State*>(opaque); // pthread entry ABI
-          active_owner_ = state;
-          state->run();
-          active_owner_ = nullptr;
+          auto* state = static_cast<State*>(opaque);
+          state->enter_loop();
           return nullptr;
         },
         this);
@@ -575,6 +584,7 @@ public:
     }
     std::lock_guard lock(join_mutex_); // one physical join capability
     request_stop();
+    if(foreground_ && worker_started_) foreground_->join();
     if(worker_) {
       if(pthread_join(*worker_, nullptr) != 0) std::terminate();
       worker_.reset();
@@ -718,6 +728,7 @@ private:
   bool service_shutdown_ = false;
   inline static thread_local State const* active_owner_ = nullptr; // identity only
   std::mutex join_mutex_;
+  std::shared_ptr<ForegroundLoop> foreground_;
   std::optional<pthread_t> worker_; // single externally consumed join capability
   std::latch startup_{1};
   std::optional<ResidentCreateFailure> startup_failure_; // published by startup latch
@@ -2215,12 +2226,16 @@ private:
 
 Resident::Resident(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {}
 Resident::Creation Resident::create(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service) noexcept {
+  return create(limits, port, observer, owner_work, service, {});
+}
+Resident::Creation Resident::create(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service,
+                                    std::shared_ptr<ForegroundLoop> foreground) noexcept {
   if(!State::valid_limits(limits)) return ResidentCreateFailure{ResidentCreateCode::invalid_limits};
   auto state = std::unique_ptr<State>(new(std::nothrow) State(limits, port, observer, owner_work, service));
   if(!state) return ResidentCreateFailure{ResidentCreateCode::allocation};
   auto resident = std::unique_ptr<Resident>(new(std::nothrow) Resident(std::move(state)));
   if(!resident) return ResidentCreateFailure{ResidentCreateCode::allocation};
-  auto code = resident->state_->start();
+  auto code = resident->state_->start(std::move(foreground));
   if(code) return ResidentCreateFailure{ResidentCreateCode::worker_start, code};
   if(auto refused = resident->state_->startup_failure()) return *refused;
   return resident;

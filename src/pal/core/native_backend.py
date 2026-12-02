@@ -46,15 +46,16 @@ def load_native_features() -> NativeFeatures:
     return NativeFeatures(http == 1, websocket == 1)
 
 
-def select_native_core(requested: bool | None) -> bool:
+def select_native_module(requested: bool | None) -> ModuleType | None:
     """Native wheel defaults to native; portable wheels retain Python.
 
     An installed but invalid extension is an error, not silent rollback.
     Explicit Python mode does not attempt to load the native module.
     """
-    if requested is False:
-        return False
-    if requested is None and find_spec(NATIVE_MODULE) is None:
-        return False
-    load_native_extension()
-    return True
+    if requested is False or (requested is None and find_spec(NATIVE_MODULE) is None):
+        return None
+    return load_native_extension()
+
+
+def select_native_core(requested: bool | None) -> bool:
+    return select_native_module(requested) is not None

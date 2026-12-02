@@ -301,12 +301,14 @@ struct ResidentCreateFailure {
   ResidentCreateCode code;
   int system = 0;
 };
+class ForegroundLoop;
 class Resident final {
 public:
   using Creation = std::variant<std::unique_ptr<Resident>, ResidentCreateFailure>;
   // Ports are stable, already-restored owners; they outlive stop_and_join.
   // No failure publishes an admission-capable resident.
   [[nodiscard]] static Creation create(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr, LoopService* = nullptr) noexcept;
+  [[nodiscard]] static Creation create(Limits, EffectPort&, Observer&, OwnerWorkPort*, LoopService*, std::shared_ptr<ForegroundLoop>) noexcept;
   // Only the legacy exception-enabled C++ compatibility build exposes this
   // adapter. The live core and exception-disabled drivers use create().
   Resident(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr, LoopService* = nullptr);

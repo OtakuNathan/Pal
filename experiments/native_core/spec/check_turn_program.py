@@ -30,9 +30,9 @@ def main() -> int:
     if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
         parser.error("TLC jar does not match the approved project pin")
 
-    def emit(source: Path, executable: Path):
+    def emit(source: Path, executable: Path, definition: str = "turn_program_phase.inc"):
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{source}",
-            '-DSM_DEF="turn_program_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", executable)
+            f'-DSM_DEF="{definition}"', jacquard / "tools/emit_tla.cpp", "-o", executable)
 
     def check(module: Path, name: str, support: Path | None = None, invariant: str | None = None):
         command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
@@ -51,6 +51,18 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="pal-turn-program-") as temp:
         work = Path(temp)
         emitter = work / "emitter"
+        foreground_emitter = work / "foreground-emitter"
+        emit(DSL.parent, foreground_emitter, "foreground_phase.inc")
+        run(sys.executable, tool, "generate", "--emitter", foreground_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Returned", "Withdrawn"}')
+        foreground = SPEC / "ForegroundPhase.tla"
+        handoff = SPEC / "ForegroundHandoff.tla"
+        check(foreground, "foreground-phase")
+        check(handoff, "foreground-handoff", foreground)
+        premature = work / handoff.name
+        premature.write_text(replace_one(handoff.read_text(), 'state = "Returned"', 'state = "Driving"'))
+        (work / "ForegroundHandoff.cfg").write_text((SPEC / "ForegroundHandoff.cfg").read_text())
+        check(premature, "early-foreground-join", foreground, "JoinAfterReturn")
         emit(DSL.parent, emitter)
         terminals = '{"Released"}'
         run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,

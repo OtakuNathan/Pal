@@ -132,7 +132,10 @@ class NativeResidentBridge:
         self._typed_owner = False
         if transport is None:
             module = load_native_extension()
-            transport = module.LiveSession(queued_users, queued_events, event_owner is not None, not transient)
+            from pal.core.native_foreground import current_foreground
+            foreground = current_foreground.get() if event_owner is not None and not transient else None
+            transport = (foreground.open(module, queued_users, queued_events) if foreground is not None
+                         else module.LiveSession(queued_users, queued_events, event_owner is not None, not transient))
             # Select the declared ABI before any work is transferred.
             declarations = module.__dict__
             self._registered_user_input = declarations.get("REGISTERED_USER_INPUT_ENABLED", 0) == 1

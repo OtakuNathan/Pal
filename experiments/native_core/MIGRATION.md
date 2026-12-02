@@ -888,10 +888,11 @@ their existing text access.
 
 ## Foreground native loop and channel admission
 
-The current native CLI starts asyncio on the process main thread. The resident
-runs its FF/libuv executor on a dedicated thread. Python channels and business
-effects are attached to the asyncio loop. Transferring the resident loop to
-the foreground is still pending.
+A native CLI image declaring foreground support runs the resident FF/libuv
+executor on the process main thread. Python channel and business effects run
+on one dedicated asyncio thread. Embedded and temporary sessions retain their
+own worker. The foreground grant is single-use. A startup failure before
+the grant withdraws it, and the session joins only after the loop returns.
 
 The target is one bounded ingress mailbox per resident. Every channel submits
 the same owned envelope through its adapter. Producers receive an explicit
@@ -903,6 +904,9 @@ Python-compatible interjection takes the eligible FIFO prefix at the existing
 tool-loop boundary. A cross-scope input retains its source and the active turn
 keeps its opening delivery authority. Acknowledgement consumes the prefix
 after durable acceptance, including recovery of an already-applied message.
-A rejected head and its successors stay in order. Foreground activation also
-needs signal delivery, startup-failure reporting and a shutdown drain while
-Python channel and tool callbacks can still settle their outstanding work.
+A rejected head and its successors stay in order. The CLI installs its signal
+wakeup descriptor before starting the effect owner. Stop and diagnostic
+signals reach that owner even during restore, and callbacks can still settle
+while the foreground resident drains. The next ingress change is direct
+channel submission to the shared mailbox. Existing channel sources still
+use readiness notifications and bounded pulls.

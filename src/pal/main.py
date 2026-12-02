@@ -126,6 +126,25 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+async def _run_resident(args: argparse.Namespace, native_core: bool) -> int:
+    from pal.runtime_app import DEFAULT_DB_FILENAME
+    if not (args.runtime_root / DEFAULT_DB_FILENAME).is_file():
+        print(f"No configured Pal runtime found at {args.runtime_root}. "
+              f"{RUNTIME_ROOT_HINT} Run pal setup for a new installation.", file=sys.stderr)
+        return 2
+    configure_process_logging(component="pal")
+    from pal.packages.process import runtime_lease
+    from pal.llm.schema import LLMEndpointSchemaError
+    with runtime_lease(args.runtime_root):
+        try:
+            app = build_runtime_app(args.runtime_root, native_core=native_core)
+        except LLMEndpointSchemaError as exc:
+            print(f"Pal cannot start: {exc}", file=sys.stderr)
+            return 2
+        await app.run()
+    return 0
+
+
 async def _run_async(args: argparse.Namespace) -> int:
     if args.command == "memory":
         from pal.memory.cli import run_memory_cli_async
@@ -142,29 +161,6 @@ async def _run_async(args: argparse.Namespace) -> int:
     if args.command == "bunshin" and args.bunshin_command in {"catalog", "profile", "family"}:
         from pal.bunshin.config_cli import run_bunshin_config_cli_async
         return await run_bunshin_config_cli_async(args)
-    if args.command == "run":
-        from pal.core.native_backend import select_native_core
-        try:
-            native_core = select_native_core(args.native_core)
-        except (ImportError, RuntimeError, OSError) as exc:
-            print(f"Pal native resident extension is unavailable: {exc}. Use --python-core for rollback.", file=sys.stderr)
-            return 2
-        from pal.runtime_app import DEFAULT_DB_FILENAME
-        if not (args.runtime_root / DEFAULT_DB_FILENAME).is_file():
-            print(f"No configured Pal runtime found at {args.runtime_root}. "
-                  f"{RUNTIME_ROOT_HINT} Run pal setup for a new installation.", file=sys.stderr)
-            return 2
-        configure_process_logging(component="pal")
-        from pal.packages.process import runtime_lease
-        from pal.llm.schema import LLMEndpointSchemaError
-        with runtime_lease(args.runtime_root):
-            try:
-                app = build_runtime_app(args.runtime_root, native_core=native_core)
-            except LLMEndpointSchemaError as exc:
-                print(f"Pal cannot start: {exc}", file=sys.stderr)
-                return 2
-            await app.run()
-        return 0
     if args.command in {"client", "tty"}:
         socket = default_socket_path(args.runtime_root)
         if not socket.is_socket():
@@ -273,6 +269,17 @@ def main() -> int:
         from pal.bunshin.efficiency_cli import run_efficiency_command
 
         return run_efficiency_command(args, stdout=sys.stdout, stderr=sys.stderr)
+    if args.command == "run":
+        from pal.core.native_backend import select_native_module
+        try:
+            native = select_native_module(args.native_core)
+        except (ImportError, RuntimeError, OSError) as exc:
+            print(f"Pal native resident extension is unavailable: {exc}. Use --python-core for rollback.", file=sys.stderr)
+            return 2
+        if native is not None and "make_foreground" in native.__dict__:
+            from pal.core.native_foreground import run_foreground
+            return run_foreground(native, lambda: _run_resident(args, True))
+        return asyncio.run(_run_resident(args, native is not None))
     return asyncio.run(_run_async(args))
 
 

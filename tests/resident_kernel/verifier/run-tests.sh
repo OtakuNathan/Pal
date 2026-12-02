@@ -69,7 +69,7 @@ cache_key() {
         "$cxx" --version 2>/dev/null | head -1
         cat "$include/pal_native/resident.hpp" "$include/pal_native/effects.hpp" "$include/pal_native/owner_work.hpp" "$include/pal_native/control_work.hpp" "$include/pal_native/receipt_sink.hpp" \
             "$kernel" "$corpus" "$(dirname "$kernel")/resident_phase.inc" \
-            "$(dirname "$kernel")/turn_program_phase.inc" "$(dirname "$kernel")/timer_transfer_phase.inc" "$(dirname "$kernel")/resident_phase.hpp" "$jj/jacquard/machine.hpp"
+            "$(dirname "$kernel")/turn_program_phase.inc" "$(dirname "$kernel")/foreground.hpp" "$(dirname "$kernel")/foreground_phase.inc" "$(dirname "$kernel")/timer_transfer_phase.inc" "$(dirname "$kernel")/resident_phase.hpp" "$jj/jacquard/machine.hpp"
         # The executor headers are inputs too: a changed pin must miss the cache.
         for header in flux_foundry/executor/uv_executor.h executor/uv_executor.h \
             flux_foundry/utility/close_gate.h utility/close_gate.h; do

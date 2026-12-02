@@ -391,7 +391,7 @@ struct TransportServices final : LoopService {
 
 class LiveSession::State final : public EffectPort, public Observer, public OwnerWorkPort {
 public:
-  State(unsigned users, unsigned events, bool owner_work, bool persistence_required)
+  State(unsigned users, unsigned events, bool owner_work, bool persistence_required, std::shared_ptr<ForegroundLoop> foreground)
       : background_capacity_(static_cast<std::size_t>(events) * 2), timer_capacity_(events), persistence_required_(persistence_required) {
     if(!users || !events || std::size_t(events) > (std::numeric_limits<std::size_t>::max() - 12) / 6)
       throw std::invalid_argument("invalid live resident limits");
@@ -400,16 +400,17 @@ public:
     queue_.reserve(background_capacity_ + 4 * timer_capacity_ + 12);
 #ifdef PAL_NATIVE_HTTP
     transport_ = std::make_unique<TransportServices>();
-    auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, transport_.get());
+    auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, transport_.get(), std::move(foreground));
 #else
-    auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr);
+    auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, nullptr, std::move(foreground));
 #endif
     if(auto* failure = std::get_if<ResidentCreateFailure>(&created))
       throw std::runtime_error("resident initialization refused: " + std::to_string(static_cast<unsigned>(failure->code)) + "/" +
                                std::to_string(failure->system));
     resident_ = std::move(std::get<std::unique_ptr<Resident>>(created));
   }
-  ~State() override {
+  ~State() override { abandon_owner(); }
+  void abandon_owner() {
     // Explicit shutdown is the normal path. If an owner disappears, never
     // wait indefinitely for Python or pretend that issued work was absent.
     std::optional<Pending> abandoned;
@@ -850,8 +851,11 @@ private:
 LiveSession::LiveSession(unsigned users, unsigned events) : LiveSession(users, events, false) {}
 LiveSession::LiveSession(unsigned users, unsigned events, bool owner_work) : LiveSession(users, events, owner_work, true) {}
 LiveSession::LiveSession(unsigned users, unsigned events, bool owner_work, bool persistence_required)
-    : state_(std::make_unique<State>(users, events, owner_work, persistence_required)) {}
+    : LiveSession(users, events, owner_work, persistence_required, {}) {}
+LiveSession::LiveSession(unsigned users, unsigned events, bool owner_work, bool persistence_required, std::shared_ptr<ForegroundLoop> foreground)
+    : state_(std::make_unique<State>(users, events, owner_work, persistence_required, std::move(foreground))) {}
 LiveSession::~LiveSession() = default;
+void LiveSession::abandon_owner() { state_->abandon_owner(); }
 int LiveSession::wake_fd() const { return state_->fd(); }
 std::string LiveSession::post_user(std::string const& id, std::string const& text, std::string const& binding) {
   if(binding.empty()) return "invalid";

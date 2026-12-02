@@ -1,7 +1,7 @@
 // Portal exports the owner-loop transport. Every call is synchronous and
 // bounded; none waits for a Python owner effect or calls Python on FF.
 BEGIN_CLASS(pal_live, LiveSession)
-    DECL_CONSTRUCTOR(unsigned, unsigned, bool, bool)
+    DECL_CONSTRUCTOR(unsigned, unsigned, bool, ::portal::pal_live::SessionPlacement)
     BEGIN_MEMBER_CALLABLE_GROUP(wake_fd)
         DECL_MEMBER_FUNCTION(int)
     END_MEMBER_CALLABLE_GROUP
@@ -136,6 +136,9 @@ BEGIN_CLASS(pal_live, LiveSession)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(ws_close)
         DECL_MEMBER_FUNCTION(bool, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abandon_owner)
+        DECL_MEMBER_FUNCTION(void)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(request_stop)
         DECL_MEMBER_FUNCTION(void)

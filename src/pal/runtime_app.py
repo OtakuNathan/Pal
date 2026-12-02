@@ -143,16 +143,21 @@ class PalRuntimeApp:
                     name="pal.shutdown_checkpoint",
                 )
 
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            try:
-                loop.add_signal_handler(sig, request_stop)
-            except NotImplementedError:
-                pass
-        if debug_signal is not None:
-            try:
-                loop.add_signal_handler(debug_signal, self._schedule_debug_dump)
-            except (NotImplementedError, RuntimeError, ValueError):
-                debug_signal = None
+        from pal.core.native_foreground import current_foreground
+        foreground = current_foreground.get()
+        if foreground is not None:
+            loop.add_reader(foreground.incoming.fileno(), foreground.receive_signals, request_stop, self._schedule_debug_dump)
+        else:
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                try:
+                    loop.add_signal_handler(sig, request_stop)
+                except NotImplementedError:
+                    pass
+            if debug_signal is not None:
+                try:
+                    loop.add_signal_handler(debug_signal, self._schedule_debug_dump)
+                except (NotImplementedError, RuntimeError, ValueError):
+                    debug_signal = None
         try:
             await self._restore_checkpoint_async()
             if stop_event.is_set():
@@ -191,14 +196,17 @@ class PalRuntimeApp:
                     if not processed:
                         await self._wait_for_runtime_wakeup(stop_event)
         finally:
-            for sig in (signal.SIGINT, signal.SIGTERM):
-                with contextlib.suppress(RuntimeError, ValueError):
-                    loop.remove_signal_handler(sig)
-            if debug_signal is not None:
-                try:
-                    loop.remove_signal_handler(debug_signal)
-                except (RuntimeError, ValueError):
-                    pass
+            if foreground is not None:
+                loop.remove_reader(foreground.incoming.fileno())
+            else:
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    with contextlib.suppress(RuntimeError, ValueError):
+                        loop.remove_signal_handler(sig)
+                if debug_signal is not None:
+                    try:
+                        loop.remove_signal_handler(debug_signal)
+                    except (RuntimeError, ValueError):
+                        pass
             if self._shutdown_task is None:
                 self._shutdown_task = asyncio.create_task(
                     self._checkpoint_for_shutdown_async(),

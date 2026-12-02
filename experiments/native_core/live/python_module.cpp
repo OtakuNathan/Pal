@@ -1,4 +1,5 @@
 #include "live_session.hpp"
+#include "../kernel/foreground.hpp"
 #include "turn_guard_binding.hpp"
 #include "../kernel/channel_preview.hpp"
 #include "history_cut_binding.hpp"
@@ -63,9 +64,16 @@ struct WithoutGil {
   WithoutGil() = default;
   WithoutGil(WithoutGil const&) = delete;
 };
+using Foreground = ::pal::native_v1::ForegroundLoop;
+using ForegroundRef = std::shared_ptr<Foreground>;
+constexpr char foreground_capsule[] = "pal.resident.foreground.v1";
+struct SessionPlacement {
+  bool persistence;
+  ForegroundRef foreground;
+};
 class LiveSession {
 public:
-  LiveSession(unsigned users, unsigned events, bool owner_work, bool persistence_required) : session_(users, events, owner_work, persistence_required) {}
+  LiveSession(unsigned users, unsigned events, bool owner_work, SessionPlacement placement) : session_(open(users, events, owner_work, std::move(placement))) {}
   int wake_fd() const { return session_.wake_fd(); }
   std::string post_user(std::string const& id, std::string const& text, std::string const& binding) { return session_.post_user(id, text, binding); }
   std::string post_user_reference(std::string const& id, std::string const& reference) { return session_.post_user_reference(id, reference); }
@@ -148,10 +156,21 @@ public:
     WithoutGil unlock;
     return session_.ws_close(id);
   }
+  void abandon_owner() {
+    WithoutGil unlock;
+    session_.abandon_owner();
+  }
   void request_stop() { session_.request_stop(); }
-  std::string join_json() { return session_.join_json(); }
+  std::string join_json() {
+    WithoutGil unlock;
+    return session_.join_json();
+  }
 
 private:
+  static ::pal::native_v1::live::LiveSession open(unsigned users, unsigned events, bool owner_work, SessionPlacement placement) {
+    WithoutGil unlock;
+    return ::pal::native_v1::live::LiveSession(users, events, owner_work, placement.persistence, std::move(placement.foreground));
+  }
   ::pal::native_v1::live::LiveSession session_;
 };
 }
@@ -159,6 +178,16 @@ private:
 #define PORTAL_EXPORT_DEF "live_export.def"
 #include "portal/portal.h"
 #include "portal/backends/python.h"
+namespace portal {
+template <> struct py_backend::converter<pal_live::SessionPlacement> {
+  static optional<pal_live::SessionPlacement> from(context_t&, PyObject* value) {
+    if(PyBool_Check(value)) return pal_live::SessionPlacement{value == Py_True, {}};
+    if(!PyCapsule_IsValid(value, pal_live::foreground_capsule)) return {};
+    auto handle = static_cast<pal_live::ForegroundRef*>(PyCapsule_GetPointer(value, pal_live::foreground_capsule));
+    return pal_live::SessionPlacement{true, *handle};
+  }
+};
+}
 #include "history_cut_converters.hpp"
 #include "transport_value_converters.hpp"
 #include "execution_dispatch_converters.hpp"
@@ -398,7 +427,40 @@ template <bool Typed> PyObject* read_response_tool_call(PyObject*, PyObject* arg
 #endif
   return Py_BuildValue("(iss)", 1, "invalid native response tool locator", "");
 }
-PyMethodDef module_methods[] = {{"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
+PyObject* make_foreground(PyObject*, PyObject*) {
+  using namespace portal::pal_live;
+  try {
+    auto handle = std::make_unique<ForegroundRef>(std::make_shared<Foreground>());
+    auto* result = PyCapsule_New(handle.get(), foreground_capsule,
+                                 [](PyObject* obj) { delete static_cast<ForegroundRef*>(PyCapsule_GetPointer(obj, foreground_capsule)); });
+    if(result) handle.release();
+    return result;
+  } catch(std::bad_alloc const&) { return PyErr_NoMemory(); } catch(std::system_error const& error) {
+    PyErr_SetString(PyExc_OSError, error.what());
+    return nullptr;
+  }
+}
+template <bool Drive> PyObject* foreground_action(PyObject*, PyObject* capsule) {
+  using namespace portal::pal_live;
+  auto* handle = static_cast<ForegroundRef*>(PyCapsule_GetPointer(capsule, foreground_capsule));
+  if(!handle) return nullptr;
+  if constexpr(Drive) {
+    bool ok;
+    {
+      WithoutGil unlocked;
+      ok = (*handle)->drive();
+    }
+    if(!ok) {
+      PyErr_SetString(PyExc_RuntimeError, "invalid foreground resident driver");
+      return nullptr;
+    }
+  } else (*handle)->withdraw();
+  Py_RETURN_NONE;
+}
+PyMethodDef module_methods[] = {{"make_foreground", make_foreground, METH_NOARGS, nullptr},
+                                {"drive_foreground", foreground_action<true>, METH_O, nullptr},
+                                {"withdraw_foreground", foreground_action<false>, METH_O, nullptr},
+                                {"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
                                 {"read_preview_parts", read_preview_parts, METH_O, nullptr},
                                 {"response_replay_contains", response_replay_contains, METH_VARARGS, nullptr},
                                 {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},

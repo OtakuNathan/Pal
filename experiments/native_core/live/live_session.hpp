@@ -7,6 +7,9 @@
 #include <memory>
 #include <string>
 
+namespace pal::native_v1 {
+class ForegroundLoop;
+}
 namespace pal::native_v1::live {
 
 // Owner-loop transport, not a second scheduler. All methods are called by the
@@ -20,10 +23,12 @@ public:
   LiveSession(unsigned queued_users, unsigned queued_events);
   LiveSession(unsigned queued_users, unsigned queued_events, bool owner_work);
   LiveSession(unsigned queued_users, unsigned queued_events, bool owner_work, bool persistence_required);
+  LiveSession(unsigned, unsigned, bool, bool, std::shared_ptr<ForegroundLoop>);
   ~LiveSession();
   LiveSession(LiveSession const&) = delete;
   LiveSession& operator=(LiveSession const&) = delete;
 
+  void abandon_owner();
   int wake_fd() const;
   std::string post_user(std::string const& message_id, std::string const& text, std::string const& binding);
   std::string post_user_reference(std::string const& message_id, std::string const& reference);
