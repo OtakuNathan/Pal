@@ -1149,7 +1149,36 @@ and, for an intra-turn cut, its one boundary record. A failure in post-commit
 membership preserves the prior cache, the published generation, and the
 diagnostic. Other post-commit cleanup still runs.
 
-The higher-level compaction operation still enumerates result call IDs around
-retirement. The turn executor also enumerates surviving artifacts to refresh
-their leases. Both currently request complete history through the compatibility
-view. These remain distinct from timestamp pruning.
+## Compact resource references
+
+The native table returns ordered, distinct tool result IDs before and after
+compact publication. Retained references from the summary follow the results
+of their own turn in history order. This reads physical history, including
+tool results excluded from prompt projection. Settled records index result
+and artifact part positions when prepared. Active records include the current
+round. Artifact IDs are trimmed using the same Unicode whitespace as Python;
+unavailable handles take no lease. Core still asks the artifact service to
+refresh each surviving handle. A failed refresh records the error and leaves
+the committed compact in place.
+
+Older retained-result fields sometimes used Python iteration and string
+conversion on frozen JSON. Only those fields cross with their insertion
+offset. History facades without the native reader use the existing record
+view.
+
+## Initial snapshot ownership
+
+On first attachment the native history owner captures the file references for
+a fresh snapshot scope. Settled turns without reference fields contribute
+nothing. The active turn contributes its visible prefix and current draft.
+The capture retains physical record order and the native table epoch. The
+snapshot store validates the capture, checks that the epoch is still current,
+and then subscribes and takes ownership of the same references. An invalid or
+stale capture leaves the history available for another bind.
+
+The native snapshot ledger consumes canonical pins through its batch
+validation and transfer operations. Legacy metadata that needs Python
+coercion identifies only the affected records. A Python snapshot ledger
+attached to native history consumes explicit reference values and subscribes
+to the same replacement notifications. Older extensions keep their existing
+history view.

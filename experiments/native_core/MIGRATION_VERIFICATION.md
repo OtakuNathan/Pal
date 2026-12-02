@@ -2655,3 +2655,101 @@ A separate 12-turn loopback SSE run produced identical ordered histories.
 Python/native resident PSS settled at 195,749/168,926 KiB with resident CPU
 of 0.68/0.31 seconds. Median client latency was 56.06/64.22 ms and p95 was
 71.40/68.79 ms. These single-run metrics exclude sidecars.
+
+## Compact reference queries and snapshot attachment
+
+Development commit `625a3ea5` added native result and artifact ID queries.
+Commit `dcc16be3` added the initial snapshot ownership transfer. A separate
+Python 3.13 Linux installation loaded the Python facade and extension from
+a wheel built from the latter commit.
+
+The execution-level B06 paging test ran with the native history owner. The
+previous image requested two full history views and decoded seven records
+(6,171 serialized characters) while calculating the result set before and
+after compact. The new image issued two result queries, returned three IDs
+in total, and retired only the left-side page. In the R08 attachment test the
+previous queries requested two full history views and decoded five records
+(3,398 characters). The new result lookup returned no IDs and the artifact
+lookup returned one. Its file remained available after the cleanup tick and
+reopening the artifact database. Neither case requested a full history view
+for either ID query.
+
+A separate test attached a native snapshot ledger to an existing native
+history of 256 settled turns containing 4 KiB of user text each. One message
+referenced a real snapshot file. Prior attachment decoded every turn twice
+(512 records, 2,221,706 serialized characters). In the new image initial
+validation and transfer required no full record decodes. Rebinding the same
+history issued no further reads. Finishing delivery preserved the file and
+unbinding removed it. Dedicated tests also covered replacing an assistant
+draft carrying snapshot metadata, normalization of a single legacy record,
+and rejection and retry when the table epoch changed during validation.
+
+A seeded comparison generated 240 histories with mixed tracking fields,
+snapshot metadata, Unicode whitespace and embedded NULs. The Python and native
+owners agreed on every ordered result tuple, artifact set, normalized snapshot
+reference and expected error. Of the 240 result lookups, 57 raised TypeError.
+Of the snapshot lookups, 56 raised KeyError and 89 raised TypeError. The
+exception messages also matched.
+
+All 41 native CTest cases passed. Sixteen TLC models covering compact runs,
+turn publication and execution, snapshot ownership and capture passed. The
+35 mutants produced the expected counterexamples. Contract type checking,
+generated-relation inventory, compact format and the minimal extension
+capability check passed. All 13 external demo scenarios matched the Python
+oracle. Private resident restarts in both backend orders recovered the same
+three settled turns. Old/new facade and extension combinations passed the
+real HTTP restore, paging and artifact tests.
+
+Both standalone drivers freed every block under Memcheck. Four installed
+tests passed their behavioral assertions under unsuppressed Memcheck.
+The integrated process exited 99 with 2,664 definitely lost bytes, zero
+indirectly lost bytes and 1,264 possibly lost bytes. Definite-loss stacks
+accounted for 2,360 bytes in cryptography, 240 in pydantic-core and 64 in
+the dynamic loader. There were no invalid reads or writes. The installed
+extension's ELF text grew by 33,024 bytes to 3,088,568 across the two
+changes. Hardware I-cache effects were not measured.
+
+On the final installed image, opening a compact run over 256 frozen turns
+still read all 256 records (1,155,766 serialized characters) into Python to
+construct the left snapshot, before model source selection. This is a
+separate operation from the reference queries and first snapshot attachment.
+
+Callgrind separately simulated a 32 KiB, eight-way L1 instruction cache with
+64-byte lines. After a warmup query, collection covered three pairs of result
+and artifact lookups on 256 settled turns with references in every eighth
+turn. The three routes produced the same 33 result and 32 artifact IDs.
+
+| Single-threaded query route | Executed instructions | Simulated L1 instruction misses |
+| --- | ---: | ---: |
+| Native history via full Python views | 955,840,940 | 7,139,612 |
+| Python history and Python queries | 15,258,230 | 11,519 |
+| Native history with native reference queries | 445,553 | 2,761 |
+
+The counts cover the selected query region, including the Python callers.
+They exclude history construction, model transport and the rest of the turn.
+
+The final four pytest batches completed with 9,348 passes and 109 skips.
+The installed focused suite passed 194 tests. In a timing run after the
+batches finished, each history contained 256 settled turns with 4 KiB of
+user text per turn. Each pair of queries read the result IDs and the sorted
+artifact IDs. In the sparse case every eighth turn included an artifact
+and a tool result with another 1 KiB of output. The full-view comparison
+used the same native image with the portable reader over its history. The
+table gives medians of 20 samples after warmup.
+
+| Workload | Native via full views (µs) | Python history (µs) | Native query (µs) |
+| --- | ---: | ---: | ---: |
+| No references | 16,388.9 | 203.8 | 2.7 |
+| Sparse references | 19,386.5 | 238.1 | 11.4 |
+
+The first-attachment benchmark measured 15 fresh histories and scopes per
+configuration. Each native snapshot ledger acquired one file held by one
+of the 256 turns. With native history the median dropped from 13.180 ms
+in the previous installed image to 0.152 ms. With Python history the
+previous/current medians were 0.619/0.626 ms. File creation, verification
+and unbinding were outside the measured interval.
+
+Twelve private loopback SSE turns again produced identical ordered history.
+The Python/native resident used 195,819/171,348 KiB settled PSS and
+0.66/0.31 seconds of CPU. Client median latency was 55.86/64.04 ms and
+p95 was 75.36/72.19 ms. These single-run metrics exclude the sidecars.
