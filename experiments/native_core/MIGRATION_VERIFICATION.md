@@ -1316,3 +1316,46 @@ attempt as one uncertain schema fault and never invokes a tool.
   is not claimed. The prior unisolated loader allocation remains noted.
 - Exact release extension `size -A`: `.text` 2,720,696 → 2,721,656 B,
   `.rodata` 66,600 → 66,696 B. No whole-runtime or I-cache speedup inferred.
+
+## Accepted-batch authored tool context — `da53bf55`
+
+The native history owner constructs user-context records from the exact
+accepted response pin and grouped authored body/metadata/artifact values.
+The C++ differential driver compares complete record bytes against the
+existing context-append route after two committed results, tests stale
+response/group-count/duplicate-artifact/empty-body refusals and proves
+idempotent retry and conflicting retry refusal. The real native tool round
+rejects an extra group, publishes exactly once, preserves the revision on
+identical retry, overwrites forged source fields and exposes the new user
+context only after its committed tool result. During publication the test
+forbids Python history reads, replacement and reference materialization.
+
+- Release no-exception driver and 41/41 CTest passed; the existing
+  history-round, history-cut and turn-program relations passed 4, 4 and 10
+  actual TLC checks respectively (including expected mutant counterexamples).
+  No new lifecycle machine is introduced. Architecture and mypy checks
+  passed on the exact staged source (21 tests, 102 source files).
+- Full private matrix: core-a 2,971/2 skipped; core-b 2,779/11 skipped;
+  bunshin-a 1,833/44 skipped; bunshin-b 1,624/52 skipped. Total 9,207
+  passed, 109 skipped. Both cross-backend checkpoint restart sequences
+  passed on the exact installed wheel, three settled turns each.
+- Exact archived-wheel native model/runtime/effect/snapshot suite: 200
+  passed, 1 skipped. An independent installed artifact/Bunshin suite:
+  66 passed. An additionally mixed-order run had 260 passed, 1 skipped
+  and six Bunshin tests failing with an ArtifactRef identity/metadata
+  lookup problem. The same six failures reproduce on the preceding exact
+  `b39fb314` source when a native runtime test precedes the artifact and
+  Bunshin tests (61 passed, six failed); they do not reproduce when that
+  pair runs independently (66 passed), and the official four-batch
+  matrix is green. No sidecar implementation was changed to hide this
+  preexisting mixed-order issue.
+- Valgrind native table driver: 324,036 allocations and 324,036 frees,
+  zero remaining bytes, zero errors. The exact installed real authored
+  context/tool-round test passed under Memcheck: 2,664 B definite, zero
+  indirect, 1,264 B possible, 23 error contexts, exit 99. Definite loss
+  stacks: Pydantic Core 240 B, cryptography Rust extension 2,360 B,
+  glibc loader scope 64 B (still not independently isolated). No invalid
+  memory access or Pal-native-owned lost allocation was observed in this
+  workload. No new suppression; whole-process leak freedom not claimed.
+- Exact release extension `.text` 2,721,656 → 2,747,768 B; `.rodata`
+  66,696 → 67,304 B. No I-cache claim.
