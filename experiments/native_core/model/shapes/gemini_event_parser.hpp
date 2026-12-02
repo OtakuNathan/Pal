@@ -1,0 +1,86 @@
+#pragma once
+#include "wire_dfa.hpp"
+#include "selective_event.hpp"
+
+namespace pal::native_v1::model::shapes::gemini_wire {
+using wire_dfa::Name;
+using wire_dfa::NameDfa;
+namespace sw = selective_wire;
+enum class Root : std::uint8_t { type, index, interaction, step, delta, count };
+enum class Delta : std::uint8_t { type, text, content, signature, arguments, count };
+struct Traits {
+  using Root = gemini_wire::Root;
+  using Delta = gemini_wire::Delta;
+  static constexpr auto root_count = static_cast<std::size_t>(Root::count);
+  static constexpr auto delta_count = static_cast<std::size_t>(Delta::count);
+  static constexpr Root delta_field = Root::delta;
+  using RootDfa = NameDfa<Root, Name<"event_type", Root::type>, Name<"index", Root::index>, Name<"interaction", Root::interaction>, Name<"step", Root::step>,
+                          Name<"delta", Root::delta>>;
+  using DeltaDfa = NameDfa<Delta, Name<"type", Delta::type>, Name<"text", Delta::text>, Name<"content", Delta::content>, Name<"signature", Delta::signature>,
+                           Name<"arguments", Delta::arguments>>;
+  static constexpr bool retain_root(Root field) noexcept { return field == Root::interaction || field == Root::step; }
+  static constexpr bool retain_delta(Delta field) noexcept { return field == Delta::content; }
+};
+enum class Kind : std::uint8_t { bare, error, created, progress, completed, step_start, step_delta, step_stop };
+enum class DeltaKind : std::uint8_t { text, summary, signature, arguments };
+using KindDfa = NameDfa<Kind, Name<"error", Kind::error>, Name<"interaction.created", Kind::created>, Name<"interaction.status_update", Kind::progress>,
+                        Name<"interaction.completed", Kind::completed>, Name<"step.start", Kind::step_start>, Name<"step.delta", Kind::step_delta>,
+                        Name<"step.stop", Kind::step_stop>>;
+using DeltaKindDfa = NameDfa<DeltaKind, Name<"text", DeltaKind::text>, Name<"thought_summary", DeltaKind::summary>,
+                             Name<"thought_signature", DeltaKind::signature>, Name<"arguments_delta", DeltaKind::arguments>>;
+struct Event {
+  Kind kind = Kind::bare;
+  std::string name;
+  std::int64_t index = 0;
+  ir::Json payload;
+  std::optional<DeltaKind> delta_kind;
+  std::string text;
+};
+inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
+  auto projected = sw::parse<Traits>(input, mode);
+  if(auto* e = std::get_if<ir::Error>(&projected)) return *e;
+  auto& envelope = std::get<sw::Envelope<Traits>>(projected);
+  auto& root = envelope.root;
+  auto& delta = envelope.delta;
+  auto& name = root.get(Root::type);
+  if(!name.present()) return Event{};
+  if(name.type != sw::Type::string) return sw::schema("missing or invalid provider text field");
+  auto kind = KindDfa::match(name.text);
+  if(!kind) return sw::schema("unsupported interaction event");
+  Event event{};
+  event.kind = *kind;
+  event.name = std::move(name.text);
+  if(*kind == Kind::created || *kind == Kind::progress || *kind == Kind::completed) {
+    if(root.get(Root::interaction).type != sw::Type::object) return sw::schema("missing or invalid interaction payload");
+    event.payload = std::move(root.get(Root::interaction).retained);
+  } else if(*kind == Kind::step_start || *kind == Kind::step_delta || *kind == Kind::step_stop) {
+    auto index = root.get(Root::index).counter;
+    if(!index) return sw::schema("missing or invalid provider counter");
+    event.index = *index;
+    if(*kind == Kind::step_start) {
+      if(root.get(Root::step).type != sw::Type::object) return sw::schema("invalid interaction step start");
+      event.payload = std::move(root.get(Root::step).retained);
+    } else if(*kind == Kind::step_delta) {
+      if(root.get(Root::delta).type != sw::Type::object) return sw::schema("missing interaction delta");
+      auto& subtype = delta.get(Delta::type);
+      if(subtype.type != sw::Type::string) return sw::schema("missing or invalid provider text field");
+      event.delta_kind = DeltaKindDfa::match(subtype.text);
+      if(!event.delta_kind) return sw::schema("unsupported interaction delta");
+      auto field = *event.delta_kind == DeltaKind::text        ? Delta::text
+                   : *event.delta_kind == DeltaKind::summary   ? Delta::content
+                   : *event.delta_kind == DeltaKind::signature ? Delta::signature
+                                                               : Delta::arguments;
+      auto allowed = sw::mask<Delta, Delta::type> | (sw::Mask{1} << static_cast<unsigned>(field));
+      if(!delta.allowed(allowed)) return sw::schema("unsupported provider response feature");
+      if(field == Delta::content) {
+        if(delta.get(field).type != sw::Type::object) return sw::schema("missing interaction thought summary");
+        event.payload = std::move(delta.get(field).retained);
+      } else {
+        if(delta.get(field).type != sw::Type::string) return sw::schema("missing or invalid provider text field");
+        event.text = std::move(delta.get(field).text);
+      }
+    }
+  }
+  return event;
+}
+}

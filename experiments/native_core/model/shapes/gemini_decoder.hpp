@@ -1,5 +1,6 @@
 #pragma once
 #include "codec_values.hpp"
+#include "gemini_event_parser.hpp"
 #define SM_DEF "interaction_step_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -140,8 +141,7 @@ class GeminiDecoder final {
     GEMINI_STATUS(usage.cached_result(v, "total_cached_tokens"));
     return usage.reasoning_result(v, "total_thought_tokens");
   }
-  ir::Status index_check(ir::Json const& value) const {
-    GEMINI_TRY(index, required_counter(value, "index"));
+  ir::Status index_check(std::int64_t index) const {
     GEMINI_REQUIRE(phase.state() == Phase::State::StepOpen && active && std::uint64_t(index) == steps.size(), "interaction event outside active step");
     return {};
   }
@@ -183,88 +183,77 @@ class GeminiDecoder final {
   }
   ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& frame) {
     GEMINI_REQUIRE(frame.data != "[DONE]", "interaction stream lacks semantic terminal");
-    GEMINI_TRY(value, ir::parse_json(frame.data));
-    GEMINI_REQUIRE(value.is_object(), "invalid interaction event");
-    if(!present(value, "event_type")) {
+    using enum gemini_wire::Kind;
+    GEMINI_TRY(wire, gemini_wire::parse(frame.data));
+    if(wire.kind == bare) {
+      GEMINI_TRY(value, ir::parse_json(frame.data));
       if(present(value, "error") || interaction_evidence(value, "errors")) return ObservationBatchCore(provider_failure(std::move(value)));
       GEMINI_TRY(result, settle(config, value));
       return ObservationBatchCore(std::move(result));
     }
-    GEMINI_TRY(type, required_text(value, "event_type"));
-    GEMINI_STATUS(event_identity_result(frame, type));
-    if(type == "error") return ObservationBatchCore(provider_failure(std::move(value)));
-    if(type == "interaction.created" || type == "interaction.status_update") {
-      GEMINI_REQUIRE(value.contains("interaction") && (type != "interaction.created" || phase.state() == Phase::State::Waiting) &&
-                         phase.state() != Phase::State::Settled,
-                     "invalid interaction start");
-      auto const& interaction = value.at("interaction");
+    GEMINI_STATUS(event_identity_result(frame, wire.name));
+    if(wire.kind == error) {
+      GEMINI_TRY(value, ir::parse_json(frame.data));
+      return ObservationBatchCore(provider_failure(std::move(value)));
+    }
+    if(wire.kind == created || wire.kind == progress) {
+      GEMINI_REQUIRE((wire.kind != created || phase.state() == Phase::State::Waiting) && phase.state() != Phase::State::Settled, "invalid interaction start");
+      auto const& interaction = wire.payload;
       GEMINI_STATUS(observe(interaction));
       GEMINI_REQUIRE(!interaction_evidence(interaction, "steps"), "unexpected interaction start steps");
-      if(type == "interaction.created") transition<Phase::Event::Start>();
+      if(wire.kind == created) transition<Phase::Event::Start>();
       else transition<Phase::Event::Progress>();
       return ObservationBatchCore(Activity{});
     }
-    if(type == "interaction.completed") {
-      GEMINI_REQUIRE(value.contains("interaction"), "missing interaction terminal");
-      GEMINI_TRY(result, settle(config, value.at("interaction")));
+    if(wire.kind == completed) {
+      GEMINI_TRY(result, settle(config, wire.payload));
       return ObservationBatchCore(std::move(result));
     }
     GEMINI_REQUIRE(phase.state() != Phase::State::Waiting && phase.state() != Phase::State::Settled, "interaction step event outside active stream");
-    if(type == "step.start") {
-      GEMINI_TRY(index, required_counter(value, "index"));
-      GEMINI_REQUIRE(phase.state() == Phase::State::BetweenSteps && !active && std::uint64_t(index) == steps.size() && value.contains("step"),
-                     "invalid interaction step start");
-      auto const& step = value.at("step");
+    if(wire.kind == step_start) {
+      GEMINI_REQUIRE(phase.state() == Phase::State::BetweenSteps && !active && std::uint64_t(wire.index) == steps.size(), "invalid interaction step start");
+      auto const& step = wire.payload;
       GEMINI_TRY(observed, read_gemini_step(draft, step, steps.size(), false, true));
       active = step;
       raw_arguments.clear();
       transition<Phase::Event::Open>();
       return observed;
     }
-    if(type == "step.delta") {
-      GEMINI_STATUS(index_check(value));
-      GEMINI_REQUIRE(value.contains("delta"), "missing interaction delta");
-      auto const& delta = value.at("delta");
-      GEMINI_TRY(kind, required_text(delta, "type"));
+    if(wire.kind == step_delta) {
+      GEMINI_STATUS(index_check(wire.index));
       auto step_kind = active->at("type").get<std::string>();
       Observation observed = Activity{};
-      if(kind == "text" && step_kind == "model_output") {
-        GEMINI_STATUS(require_fields_result(delta, {"type", "text"}));
-        GEMINI_TRY(text, required_text(delta, "text"));
+      if(wire.delta_kind == gemini_wire::DeltaKind::text && step_kind == "model_output") {
+        auto text = std::move(wire.text);
         auto& parts = (*active)["content"];
         if(parts.is_null()) parts = ir::Json::array();
         if(parts.empty()) parts.push_back({{"type", "text"}, {"text", ""}});
         parts.back().at("text").get_ref<std::string&>() += text;
         GEMINI_TRY(result, draft.append_result(std::move(text)));
         observed = std::move(result);
-      } else if(kind == "thought_summary" && step_kind == "thought") {
-        GEMINI_STATUS(require_fields_result(delta, {"type", "content"}));
-        GEMINI_REQUIRE(delta.contains("content"), "missing interaction thought summary");
-        auto const& block = delta.at("content");
+      } else if(wire.delta_kind == gemini_wire::DeltaKind::summary && step_kind == "thought") {
+        auto const& block = wire.payload;
         GEMINI_TRY(text, gemini_block_text(block));
         auto& summary = (*active)["summary"];
         if(summary.is_null()) summary = ir::Json::array();
         summary.push_back(block);
         GEMINI_TRY(result, draft.reason_result(std::move(text)));
         observed = std::move(result);
-      } else if(kind == "thought_signature" && step_kind == "thought") {
-        GEMINI_STATUS(require_fields_result(delta, {"type", "signature"}));
-        GEMINI_TRY(signature, required_text(delta, "signature"));
+      } else if(wire.delta_kind == gemini_wire::DeltaKind::signature && step_kind == "thought") {
+        auto signature = std::move(wire.text);
         GEMINI_REQUIRE(!blank(signature) && (!present(*active, "signature") || active->at("signature").get_ref<std::string const&>().empty() ||
                                              active->at("signature") == signature),
                        "interaction signature changed");
         (*active)["signature"] = std::move(signature);
-      } else if(kind == "arguments_delta" && step_kind == "function_call") {
-        GEMINI_STATUS(require_fields_result(delta, {"type", "arguments"}));
+      } else if(wire.delta_kind == gemini_wire::DeltaKind::arguments && step_kind == "function_call") {
         GEMINI_REQUIRE(!present(*active, "arguments") || active->at("arguments").empty(), "mixed interaction argument representations");
-        GEMINI_TRY(fragment, required_text(delta, "arguments"));
-        raw_arguments += fragment;
+        raw_arguments += wire.text;
       } else return semantic_error("unsupported interaction delta");
       transition<Phase::Event::Delta>();
       return ObservationBatchCore(std::move(observed));
     }
-    if(type == "step.stop") {
-      GEMINI_STATUS(index_check(value));
+    if(wire.kind == step_stop) {
+      GEMINI_STATUS(index_check(wire.index));
       ObservationBatchCore observations;
       auto kind = active->at("type").get<std::string>();
       GEMINI_TRY(item_id, item_identity_result(draft, *active, steps.size()));

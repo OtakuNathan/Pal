@@ -201,6 +201,7 @@ def build():
 @pytest.mark.parametrize("shape,case", [
     (shape, case) for shape in WireShape
     for case in ("success", "nonstream", "json", "cancel_queued", "arguments_malformed", "identity_malformed", "refused")
+] + [(shape, "success_extensions") for shape in WireShape if shape != WireShape.OPENAI_RESPONSE
 ] + [(WireShape.OPENAI_COMPLETION, "length"), (WireShape.ANTHROPIC_MESSAGES, "signature_malformed"),
      (WireShape.ANTHROPIC_MESSAGES, "truncated_malformed"), (WireShape.OPENAI_RESPONSE, "final_item_malformed"),
      (WireShape.GEMINI_INTERACTIONS, "final_item_malformed"), (WireShape.ANTHROPIC_MESSAGES, "redacted"),
@@ -244,7 +245,25 @@ def test_native_tool_round(build, shape, case):
                 self.wfile.write(data); return
             assert body.get("stream") and self.headers["Accept"] == "text/event-stream"
             frames = item_frames(shape) if item_shape else event_frames(anthropic)
-            if case == "arguments_malformed":
+            if case == "success_extensions":
+                # Empty unknown delta features remain harmless, while replay
+                # retains Completion's admitted extras (including null).
+                if completion:
+                    frames[0]["choices"][0]["delta"].update(
+                        {"extension_array": [], "extension_null": None,
+                         "extension_object": {}})
+                    frames[1]["choices"][0]["delta"]["extension_array"] = []
+                else:
+                    for event in frames:
+                        if isinstance(event.get("delta"), dict):
+                            event["delta"].update(
+                                {"extension_array": [], "extension_null": None,
+                                 "extension_object": {}})
+                for event in frames:
+                    event["uninterpreted_envelope"] = {"nested": [None, True, {"value": "🌱"}]}
+                # The field-name matcher must not rely on insertion order.
+                frames = [dict(reversed(tuple(event.items()))) for event in frames]
+            elif case == "arguments_malformed":
                 if gemini:
                     deltas = [f for f in frames if f.get("delta", {}).get("type") == "arguments_delta"]
                     deltas[0]["delta"]["arguments"], deltas[1]["delta"]["arguments"] = '{"x": 1, "x":', '2}'
@@ -306,7 +325,8 @@ def test_native_tool_round(build, shape, case):
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     try:
         result = subprocess.run([str(build / "native_model_tool_driver"), str(build / f"pal_model_{shape.value}.so"),
-                                 shape.value, f"http://127.0.0.1:{server.server_port}/v1", case],
+                                 shape.value, f"http://127.0.0.1:{server.server_port}/v1",
+                                 "success" if case == "success_extensions" else case],
                                 input=json.dumps(request_to_payload(req)), text=True, capture_output=True, timeout=15)
         assert result.returncode == 0, (result.stdout, result.stderr)
         output = json.loads(result.stdout)

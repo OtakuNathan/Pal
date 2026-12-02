@@ -13,6 +13,7 @@
 #include <random>
 #include <bit>
 #include <ctime>
+#include <source_location>
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
 #include <unistd.h>
@@ -21,8 +22,11 @@ namespace m = pal::native_v1::model;
 namespace s = m::shapes;
 namespace ir = pal::native_v1::ir;
 namespace http = pal::native_v1::http;
-void check(bool ok) {
-  if(!ok) std::abort();
+void check(bool ok, std::source_location location = std::source_location::current()) {
+  if(!ok) {
+    std::fprintf(stderr, "shape validation check failed at line %u\n", location.line());
+    std::abort();
+  }
 }
 struct Io final : m::HttpIo {
   std::optional<http::ReceiverPin> pending;
@@ -103,9 +107,184 @@ void responses_parser_contract() {
   auto* item = std::get_if<rw::Event>(&complex);
   check(item && item->kind == rw::Kind::item_added && item->payload.at("arguments").at("q").at(1) == 2);
 }
+namespace aw = s::anthropic_wire;
+namespace gw = s::gemini_wire;
+namespace cw = s::completion_wire;
+void three_parser_contract() {
+  auto anthropic = aw::parse(
+      R"({"delta":{"text":"hi \uD83C\uDF31","type":"text_delta","empty":[],"null":null},"index":7,"extension":{"k":[1,{"x":2}]},"t\u0079pe":"content_block_delta"})");
+  auto* a = std::get_if<aw::Event>(&anthropic);
+  check(a && a->kind == aw::Kind::block_delta && a->delta_kind == aw::DeltaKind::text && a->index == 7 && a->text == "hi 🌱");
+  auto metadata = aw::parse(R"({"type":"message_delta","delta":{"stop_reason":null,"stop_sequence":[],"future":{}},"usage":{"output_tokens":3}})");
+  auto* am = std::get_if<aw::Event>(&metadata);
+  check(am && !am->stop_reason && am->usage.at("output_tokens") == 3);
+  auto block = aw::parse(R"({"content_block":{"type":"tool_use","id":"x","name":"f","input":{"a":[1,2]}},"index":0,"type":"content_block_start"})");
+  auto* ab = std::get_if<aw::Event>(&block);
+  check(ab && ab->payload.at("input").at("a").at(1) == 2);
+  for(auto bad : {R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta"}})",
+                  R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":null}})",
+                  R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x","future":false}})",
+                  R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x","future":""}})",
+                  R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x","future":[null]}})",
+                  R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x","t\u0065xt":"duplicate"}})",
+                  R"({"type":"content_block_delta","index":-1,"delta":{"type":"text_delta","text":"x"}})",
+                  R"({"type":"content_block_delta","index":9223372036854775808,"delta":{"type":"text_delta","text":"x"}})",
+                  R"({"type":"message_delta","delta":{"stop_reason":7}})", R"({"type":"message_start","message":{"content":[],"duplicate":1,"duplicate":2}})",
+                  R"({"type":"ping","extra":{"x":1,"x":2}})", R"({"type":"content_block_delta.extra"})", R"([])"})
+    check(std::holds_alternative<ir::Error>(aw::parse(bad)));
+
+  auto gemini = gw::parse(R"({"delta":{"text":"hi \uD83C\uDF31","type":"text","empty":{}},"index":3,"event\u005ftype":"step.delta"})");
+  auto* g = std::get_if<gw::Event>(&gemini);
+  check(g && g->kind == gw::Kind::step_delta && g->delta_kind == gw::DeltaKind::text && g->index == 3 && g->text == "hi 🌱");
+  auto summary =
+      gw::parse(R"({"event_type":"step.delta","delta":{"content":{"type":"text","text":"thought","extra":null},"type":"thought_summary"},"index":1})");
+  auto* gs = std::get_if<gw::Event>(&summary);
+  check(gs && gs->delta_kind == gw::DeltaKind::summary && gs->payload.dump() == R"({"type":"text","text":"thought","extra":null})");
+  auto bare = gw::parse(R"({"event_type":null,"status":"completed","steps":[]})");
+  check(std::get<gw::Event>(bare).kind == gw::Kind::bare);
+  for(auto bad : {R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":0}})",
+                  R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"x","unused":0}})",
+                  R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"x","unused":""}})",
+                  R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"x","unused":{"empty":null}}})",
+                  R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"x","unused":[],"unused":[]}})",
+                  R"({"event_type":"step.delta","index":0.0,"delta":{"type":"text","text":"x"}})",
+                  R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":[]}})",
+                  R"({"event_type":"interaction.created","interaction":{"id":"one","id":"two"}})",
+                  R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"\uD800"}})", R"({"event_type":false})"})
+    check(std::holds_alternative<ir::Error>(gw::parse(bad)));
+
+  auto completion = cw::parse(
+      R"({"choices":[{"delta":{"future":[],"content":"hello","unused":null,"reasoning_content":null,"role":"assistant","object":{}},"index":0,"finish_reason":"stop"}],"id":"g","model":"m","usage":{"prompt_tokens":5},"extra":{"a":[1,2]}})");
+  auto* c = std::get_if<cw::Event>(&completion);
+  check(c && c->choice_present && c->identity.generation == "g" && c->identity.model == "m" && c->finish == cw::FinishKind::stop && c->delta &&
+        c->delta->assistant_role && c->delta->content.kind == cw::TextKind::text && c->delta->content.value == "hello" &&
+        c->delta->reasoning.kind == cw::TextKind::null && c->delta->extras.dump() == R"({"future":[],"unused":null,"object":{}})" &&
+        c->usage.at("prompt_tokens") == 5);
+  auto calls = cw::parse(R"({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"arguments":"{\"x\":1}"}}]}}]})");
+  auto* cc = std::get_if<cw::Event>(&calls);
+  check(cc && cc->delta && cc->delta->tool_calls_present && cc->delta->tool_calls.at(0).at("function").at("arguments") == R"({"x":1})");
+  auto e = cw::parse(R"({"choices":[null,{}],"id":false,"error":{"message":"provider error"}})");
+  check(std::get<cw::Event>(e).provider_error); // provider error retains precedence
+  auto usage = cw::parse(R"({"choices":[],"usage":{"prompt_tokens":7}})");
+  check(!std::get<cw::Event>(usage).choice_present);
+  for(auto bad : {R"({})",
+                  R"({"choices":null})",
+                  R"({"choices":[null]})",
+                  R"({"choices":[{},{}]})",
+                  R"({"choices":[{"index":null}]})",
+                  R"({"choices":[{"index":1}]})",
+                  R"({"choices":[{"message":null}]})",
+                  R"({"choices":[{"delta":[]} ]})",
+                  R"({"choices":[{"delta":{"role":false}}]})",
+                  R"({"choices":[{"delta":{"content":"ok","content":"duplicate"}}]})",
+                  R"({"choices":[{"delta":{"reasoning_content":false}}]})",
+                  R"({"choices":[{"delta":{"content":"ok","future":false}}]})",
+                  R"({"choices":[{"delta":{"content":"ok","future":""}}]})",
+                  R"({"choices":[{"delta":{"content":"ok","future":[null]}}]})",
+                  R"({"choices":[{"delta":{"content":"ok","future":{},"future":{}}}]})",
+                  R"({"choices":[{"delta":{"tool_calls":[{"id":"c","id":"dup"}]}}]})",
+                  R"({"choices":[{"finish_reason":"future"}]})",
+                  R"({"choices":[],"provider":42})",
+                  R"({"choices":[],"extra":{"x":1,"x":2}})",
+                  R"({"error":{},"choices":[{},{"x":1,"x":2}]})",
+                  R"({"choices":[],"ch\u006fices":[]})"})
+    check(std::holds_alternative<ir::Error>(cw::parse(bad)));
+}
+void legacy_extension_contract() {
+  // Compare the new field admission directly with the former DOM predicate.
+  // In nlohmann, an empty string is still a primitive and does not satisfy
+  // Json::empty(); retain the previous contract rather than guessing from
+  // the spelling of an empty value.
+  for(auto raw : {"null", "false", "true", "0", "1.5", "\"\"", "\"x\"", "[]", "{}", "[null]", "{\"x\":null}"}) {
+    auto value = ir::parse_json(raw);
+    check(std::holds_alternative<ir::Json>(value));
+    ir::Json delta = {{"text", "x"}, {"type", "text_delta"}, {"future", std::get<ir::Json>(value)}};
+    const auto permitted = !s::require_fields_result(delta, {"text", "type"});
+    ir::Json a = {{"type", "content_block_delta"}, {"index", 0}, {"delta", delta}};
+    check(std::holds_alternative<aw::Event>(aw::parse(a.dump())) == permitted);
+    delta["type"] = "text";
+    ir::Json g = {{"event_type", "step.delta"}, {"index", 0}, {"delta", delta}};
+    check(std::holds_alternative<gw::Event>(gw::parse(g.dump())) == permitted);
+    ir::Json cdelta = {{"content", "x"}, {"future", std::get<ir::Json>(std::move(value))}};
+    ir::Json c = {{"choices", ir::Json::array({{{"delta", cdelta}}})}};
+    check(std::holds_alternative<cw::Event>(cw::parse(c.dump())) == permitted);
+  }
+}
 using ScanMode = ir::JsonScanMode;
 constexpr std::array scanner_modes{ScanMode::reference, ScanMode::scalar, ScanMode::scalar_batch, ScanMode::avx2, ScanMode::avx512, ScanMode::automatic};
 constexpr std::array scanner_names{"reference", "scalar", "scalar_batch", "avx2", "avx512", "automatic"};
+bool equal_wire(aw::Event const& a, aw::Event const& b) {
+  return a.kind == b.kind && a.name == b.name && a.index == b.index && a.payload.dump() == b.payload.dump() && a.usage.dump() == b.usage.dump() &&
+         a.delta_kind == b.delta_kind && a.text == b.text && a.stop_reason == b.stop_reason;
+}
+bool equal_wire(gw::Event const& a, gw::Event const& b) {
+  return a.kind == b.kind && a.name == b.name && a.index == b.index && a.payload.dump() == b.payload.dump() && a.delta_kind == b.delta_kind && a.text == b.text;
+}
+bool equal_wire(cw::Event const& a, cw::Event const& b) {
+  if(a.provider_error != b.provider_error || a.choice_present != b.choice_present || a.identity.generation != b.identity.generation ||
+     a.identity.model != b.identity.model || a.identity.tier != b.identity.tier || a.identity.provider != b.identity.provider ||
+     a.usage.dump() != b.usage.dump() || a.finish != b.finish || bool(a.delta) != bool(b.delta))
+    return false;
+  if(!a.delta) return true;
+  auto const& x = *a.delta;
+  auto const& y = *b.delta;
+  return x.assistant_role == y.assistant_role && x.reasoning.kind == y.reasoning.kind && x.reasoning.value == y.reasoning.value &&
+         x.content.kind == y.content.kind && x.content.value == y.content.value && x.tool_calls_present == y.tool_calls_present &&
+         x.tool_calls.dump() == y.tool_calls.dump() && x.extras.dump() == y.extras.dump();
+}
+template <class Event, class Parse> void compare_shape_modes(std::string_view wire, Parse parse) {
+  auto reference = parse(wire, ScanMode::reference);
+  for(auto mode : scanner_modes) {
+    if(!ir::json_scan_available(mode) || mode == ScanMode::reference) continue;
+    auto actual = parse(wire, mode);
+    auto* a = std::get_if<Event>(&reference);
+    auto* b = std::get_if<Event>(&actual);
+    if((a == nullptr) != (b == nullptr) || (a && !equal_wire(*a, *b))) {
+      std::fprintf(stderr, "shape scanner parity mismatch mode=%d bytes=%zu\n", int(mode), wire.size());
+      std::abort();
+    }
+  }
+}
+void three_scanner_contract() {
+  std::mt19937 rng(9031);
+  auto compare = [&](std::string_view wire) {
+    compare_shape_modes<aw::Event>(wire, aw::parse);
+    compare_shape_modes<gw::Event>(wire, gw::parse);
+    compare_shape_modes<cw::Event>(wire, cw::parse);
+  };
+  constexpr std::array samples{
+      std::string_view(R"({"type":"content_block_delta","index":0,"delta":{"text":"hello \uD83C\uDF31","type":"text_delta"},"other":[1,{"x":null}]})"),
+      std::string_view(R"({"event_type":"step.delta","index":1,"delta":{"type":"thought_summary","content":{"type":"text","text":"thinking"}}})"),
+      std::string_view(
+          R"({"id":"g","choices":[{"delta":{"content":"hello","reasoning_content":null,"extra":[]},"finish_reason":"stop"}],"usage":{"prompt_tokens":3}})"),
+      std::string_view(R"({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"x\":1}"}}]}}]})"),
+  };
+  for(auto sample : samples) {
+    compare(sample);
+    for(unsigned i = 0; i < 150; ++i) {
+      auto malformed = std::string(sample);
+      auto offset = rng() % malformed.size();
+      malformed[offset] = static_cast<char>(rng() & 255);
+      compare(malformed);
+      compare(sample.substr(0, rng() % sample.size()));
+    }
+  }
+  // Semantic shape failures do not bypass lexical bounds even in ignored
+  // provider extensions or additional choice values.
+  std::string deep = R"({"choices":[{},)";
+  deep.append(128, '[');
+  deep += "null";
+  deep.append(128, ']');
+  deep += "]}";
+  auto result = cw::parse(deep);
+  check(std::holds_alternative<ir::Error>(result) && std::get<ir::Error>(result).kind == ir::ErrorKind::limit);
+  compare(deep);
+  std::string raw = R"({"type":"ping"})";
+  raw.push_back('\0');
+  compare(raw);
+  check(std::holds_alternative<ir::Error>(aw::parse(raw)));
+}
+
 bool equal_events(ir::Result<rw::Event> const& a, ir::Result<rw::Event> const& b) {
   auto* x = std::get_if<rw::Event>(&a);
   auto* y = std::get_if<rw::Event>(&b);
@@ -361,12 +540,95 @@ int responses_parser_benchmark() {
   }
   return 0;
 }
+template <class Event, class Parse, class Project, class Dom>
+void measure_shape_parser(char const* name, std::array<std::string_view, 3> samples, Parse parse, Project project, Dom dom) {
+  constexpr std::size_t iterations = 150'000;
+  auto measure = [&](bool typed) {
+    std::size_t checksum = 0;
+    auto start = std::chrono::steady_clock::now();
+    for(std::size_t i = 0; i < iterations; ++i) {
+      auto index = i % samples.size();
+      if(typed) {
+        auto value = parse(samples[index], ScanMode::automatic);
+        auto* event = std::get_if<Event>(&value);
+        check(event);
+        checksum += project(*event, index);
+      } else {
+        auto value = ir::parse_json(samples[index], ScanMode::automatic);
+        auto* event = std::get_if<ir::Json>(&value);
+        check(event);
+        checksum += dom(*event, index);
+      }
+    }
+    return std::pair{std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), checksum};
+  };
+  for(unsigned round = 0; round < 5; ++round) {
+    auto first = measure(round % 2 != 0), second = measure(round % 2 == 0);
+    check(first.second == second.second);
+    std::printf("shape=%s round=%u dom_ms=%.3f typed_ms=%.3f checksum=%zu\n", name, round, round % 2 ? second.first : first.first,
+                round % 2 ? first.first : second.first, first.second);
+  }
+}
+int three_shape_parser_benchmark() {
+  measure_shape_parser<aw::Event>(
+      "anthropic",
+      {R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}})",
+       R"({"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"think more"}})",
+       R"({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"hello\"}"}})"},
+      aw::parse, [](aw::Event const& event, std::size_t) { return event.name.size() + event.index + event.text.size(); },
+      [](ir::Json const& root, std::size_t index) {
+        constexpr std::array keys{"text", "thinking", "partial_json"};
+        auto tag = root.at("type").get<std::string>();
+        auto text = root.at("delta").at(keys[index]).get<std::string>();
+        return tag.size() + std::get<0>(s::required_counter(root, "index")) + text.size();
+      });
+  measure_shape_parser<gw::Event>(
+      "gemini",
+      {R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"hello"}})",
+       R"({"event_type":"step.delta","index":1,"delta":{"type":"thought_signature","signature":"sig-more"}})",
+       R"({"event_type":"step.delta","index":2,"delta":{"type":"arguments_delta","arguments":"{\"query\":\"hello\"}"}})"},
+      gw::parse, [](gw::Event const& event, std::size_t) { return event.name.size() + event.index + event.text.size(); },
+      [](ir::Json const& root, std::size_t index) {
+        constexpr std::array keys{"text", "signature", "arguments"};
+        auto tag = root.at("event_type").get<std::string>();
+        auto text = root.at("delta").at(keys[index]).get<std::string>();
+        return tag.size() + std::get<0>(s::required_counter(root, "index")) + text.size();
+      });
+  measure_shape_parser<cw::Event>(
+      "completion",
+      {R"({"id":"chatcmpl_0123456","model":"test","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]})",
+       R"({"id":"chatcmpl_0123456","model":"test","choices":[{"index":0,"delta":{"reasoning_content":"think more","content":null},"finish_reason":null}]})",
+       R"({"id":"chatcmpl_0123456","model":"test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"x\":1}"}}]},"finish_reason":null}]})"},
+      cw::parse,
+      [](cw::Event const& event, std::size_t index) {
+        check(event.delta.has_value());
+        auto const& delta = *event.delta;
+        return event.identity.generation.size() + event.identity.model.size() +
+               (index == 0   ? delta.content.value.size()
+                : index == 1 ? delta.reasoning.value.size()
+                             : delta.tool_calls.at(0).at("function").at("arguments").get_ref<std::string const&>().size());
+      },
+      [](ir::Json const& root, std::size_t index) {
+        auto generation = root.at("id").get<std::string>();
+        auto model = root.at("model").get<std::string>();
+        auto const& delta = root.at("choices").at(0).at("delta");
+        auto text = index == 0   ? delta.at("content").get<std::string>()
+                    : index == 1 ? delta.at("reasoning_content").get<std::string>()
+                                 : delta.at("tool_calls").at(0).at("function").at("arguments").get<std::string>();
+        return generation.size() + model.size() + text.size();
+      });
+  return 0;
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--benchmark-three-shape-parsers") return three_shape_parser_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-responses-parser") return responses_parser_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-json-scanners") return scanner_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-dom-scanners") return dom_scanner_benchmark();
   response_scanner_contract();
   responses_parser_contract();
+  three_parser_contract();
+  legacy_extension_contract();
+  three_scanner_contract();
   m::EndpointConfig config{"endpoint", "model", "http://example.invalid", {"openai_completion"}, {}, ir::Json::object()};
   static_assert(!std::is_copy_constructible_v<s::SemanticDraftCore> && !std::is_move_constructible_v<s::SemanticDraftCore>);
   {
@@ -438,6 +700,32 @@ int main(int argc, char** argv) {
     auto end = decoder.feed(config, frame("[DONE]"));
     auto* done = std::get_if<m::Completed>(&end.first);
     check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hello" && done->response->usage.input_tokens == 12);
+  }
+  {
+    s::CompletionDecoder decoder("assistant");
+    auto first = decoder.feed(
+        config,
+        frame(
+            R"({"id":"g","choices":[{"delta":{"extra_array":[],"role":"assistant","content":null,"extra_null":null,"reasoning_content":null,"extra_object":{}}}]})"));
+    check(std::holds_alternative<m::Activity>(first.first));
+    auto next = decoder.feed(config, frame(R"({"choices":[{"delta":{"content":"hello","extra_array":[],"extra_null":null},"finish_reason":"stop"}]})"));
+    check(std::get<m::TextDelta>(next.first).text == "hello");
+    auto terminal = decoder.feed(config, frame("[DONE]"));
+    auto* done = std::get_if<m::Completed>(&terminal.first);
+    check(done && done->response->message.replay);
+    auto const& message = done->response->message.replay->payload.at("message");
+    check(message.at("extra_array").is_array() && message.at("extra_array").empty() && message.at("extra_null").is_null() &&
+          message.at("extra_object").is_object() && message.at("reasoning_content").is_null() && message.at("content") == "hello");
+    // Preserve admitted wire order among the otherwise-opaque extra keys.
+    auto spelling = message.dump();
+    check(spelling.find("extra_array") < spelling.find("extra_null") && spelling.find("extra_null") < spelling.find("extra_object"));
+  }
+  {
+    s::CompletionDecoder decoder("assistant");
+    auto wire = R"({"choices":[null,{}],"id":false,"error":{"message":"provider error"}})";
+    auto outcome = decoder.feed(config, frame(wire));
+    auto* failure = std::get_if<m::Failure>(&outcome.first);
+    check(failure && failure->kind == m::FailureKind::provider && failure->provider_detail.dump() == wire);
   }
   {
     auto result = s::CompletionDecoder::decode(

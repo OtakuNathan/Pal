@@ -1,5 +1,6 @@
 #pragma once
 #include "shape_validation.hpp"
+#include "wire_identity.hpp"
 #include <algorithm>
 #define SM_DEF "semantic_draft_phase.inc"
 #include "jacquard/machine.hpp"
@@ -100,16 +101,6 @@ class SemanticDraftCore {
   void write() noexcept {
     if(!phase_.dispatch<SemanticDraftMachine::Event::Write>()) broken();
   }
-  static ir::Result<std::string> identity_value(ir::Json const& object, char const* key, std::string current) {
-    if(!object.is_object()) return semantic_error("invalid provider identity object");
-    auto found = object.find(key);
-    if(found == object.end() || found->is_null()) return current;
-    if(!found->is_string()) return semantic_error("invalid provider identity");
-    auto const& value = found->get_ref<std::string const&>();
-    if(value.empty()) return current;
-    if(!current.empty() && current != value) return semantic_error("provider identity changed inside stream");
-    return value;
-  }
   ir::Result<ir::ResponseRef> publish(ir::Response candidate) && {
     auto result = ir::NativeValues::seal_response(std::move(candidate));
     if(auto* failed = std::get_if<ir::Error>(&result)) return terminal_refusal(*failed);
@@ -183,23 +174,37 @@ public:
     if(!phase_.dispatch<SemanticDraftMachine::Event::Commit>()) broken();
     return ItemCommitted{std::move(id), kind, std::move(call_id)};
   }
+  ir::Status identity_fields_result(ProviderIdentity identity) {
+    if(phase_.state() != SemanticDraftMachine::State::Open && phase_.state() != SemanticDraftMachine::State::Finished)
+      return semantic_error("identity after semantic settlement");
+    auto compatible = [](std::string const& prior, std::string const& next) { return next.empty() || prior.empty() || prior == next; };
+    if(!compatible(response.provider_generation_id, identity.generation) || !compatible(response.returned_model, identity.model) ||
+       !compatible(response.service_tier, identity.tier) || !compatible(response.actual_provider, identity.provider))
+      return semantic_error("provider identity changed inside stream");
+    if(!identity.generation.empty()) response.provider_generation_id = std::move(identity.generation);
+    if(!identity.model.empty()) response.returned_model = std::move(identity.model);
+    if(!identity.tier.empty()) response.service_tier = std::move(identity.tier);
+    if(!identity.provider.empty()) response.actual_provider = std::move(identity.provider);
+    if(!phase_.dispatch<SemanticDraftMachine::Event::Identity>()) broken();
+    return {};
+  }
   ir::Status identity_result(ir::Json const& object) {
     if(phase_.state() != SemanticDraftMachine::State::Open && phase_.state() != SemanticDraftMachine::State::Finished)
       return semantic_error("identity after semantic settlement");
-    auto id = identity_value(object, "id", response.provider_generation_id);
-    if(auto* e = std::get_if<ir::Error>(&id)) return *e;
-    auto model = identity_value(object, "model", response.returned_model);
-    if(auto* e = std::get_if<ir::Error>(&model)) return *e;
-    auto tier = identity_value(object, "service_tier", response.service_tier);
-    if(auto* e = std::get_if<ir::Error>(&tier)) return *e;
-    auto provider = identity_value(object, "provider", response.actual_provider);
-    if(auto* e = std::get_if<ir::Error>(&provider)) return *e;
-    response.provider_generation_id = std::move(std::get<std::string>(id));
-    response.returned_model = std::move(std::get<std::string>(model));
-    response.service_tier = std::move(std::get<std::string>(tier));
-    response.actual_provider = std::move(std::get<std::string>(provider));
-    if(!phase_.dispatch<SemanticDraftMachine::Event::Identity>()) broken();
-    return {};
+    if(!object.is_object()) return semantic_error("invalid provider identity object");
+    ProviderIdentity identity;
+    auto read = [&](char const* name, std::string& target) -> ir::Status {
+      auto found = object.find(name);
+      if(found == object.end() || found->is_null()) return {};
+      if(!found->is_string()) return semantic_error("invalid provider identity");
+      target = found->get<std::string>();
+      return {};
+    };
+    if(auto error = read("id", identity.generation)) return error;
+    if(auto error = read("model", identity.model)) return error;
+    if(auto error = read("service_tier", identity.tier)) return error;
+    if(auto error = read("provider", identity.provider)) return error;
+    return identity_fields_result(std::move(identity));
   }
   ir::Status mark_result(ir::Finish value) {
     if(finish_ && *finish_ != value) return semantic_error("provider finish changed");

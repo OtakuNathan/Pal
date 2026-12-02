@@ -660,6 +660,8 @@ safety with negative mutants, in addition to actual record tests.
 Remaining native migration includes the rest of TurnExecutor business
 effects and state ownership, resident lifecycle/bootstrap, compact
 construction and installation, model policy surfaces, and segmented
-active storage. The existing Responses shape-specific DFA is the initial
-specialized parsing route; the other shape decoders still need their
-own equivalent compiled field/event recognition where measured useful.
+active storage. All four shape images now have specialized compiled
+stream-envelope field/tag recognition using the common JSON token
+scanner. The generic ordered JSON parser remains for the explicitly
+retained open replay subtrees, non-stream responses and cold terminal/
+provider-error evidence; it is not a fallback for failed typed parsing.

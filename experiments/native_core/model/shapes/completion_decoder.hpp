@@ -1,5 +1,6 @@
 #pragma once
 #include "codec_values.hpp"
+#include "completion_event_parser.hpp"
 #include <map>
 
 // All inputs are untrusted wire values. Propagate typed failures before
@@ -68,11 +69,16 @@ inline ir::Status read_completion_message(SemanticDraftCore& draft, ir::Json con
   }
   return {};
 }
+inline ir::Finish completion_finish(completion_wire::FinishKind value, bool has_tools) noexcept {
+  using enum completion_wire::FinishKind;
+  if(value == length) return ir::Finish::length;
+  if(value == filtered) return ir::Finish::content_filter;
+  return value == tools || has_tools ? ir::Finish::tool_calls : ir::Finish::stop;
+}
 inline ir::Result<ir::Finish> completion_finish(std::string const& value, bool has_tools) {
-  if(value == "length") return ir::Finish::length;
-  if(value == "content_filter") return ir::Finish::content_filter;
-  if(value == "tool_calls" || value == "stop") return value == "tool_calls" || has_tools ? ir::Finish::tool_calls : ir::Finish::stop;
-  return semantic_error("unsupported completion finish");
+  auto kind = completion_wire::FinishDfa::match(value);
+  if(!kind) return semantic_error("unsupported completion finish");
+  return completion_finish(*kind, has_tools);
 }
 class CompletionDecoder final {
   SemanticDraftCore draft;
@@ -160,59 +166,43 @@ class CompletionDecoder final {
   }
   ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& event) {
     if(event.data == "[DONE]") return ObservationBatchCore(std::move(*this).finish(config));
-    COMPLETION_TRY(v, ir::parse_json(event.data));
-    if(present(v, "error")) return ObservationBatchCore(provider_failure(std::move(v)));
-    COMPLETION_STATUS(draft.identity_result(v));
-    if(auto it = v.find("usage"); it != v.end()) COMPLETION_STATUS(counters(*it));
-    COMPLETION_REQUIRE(v.contains("choices"), "missing completion choices");
-    auto const& choices = v.at("choices");
-    COMPLETION_REQUIRE(choices.is_array() && choices.size() <= 1, "one completion choice required");
-    if(choices.empty()) return ObservationBatchCore(Activity{});
-    auto const& choice = choices[0];
-    COMPLETION_REQUIRE(choice.is_object(), "invalid completion choice");
-    if(choice.contains("index")) {
-      COMPLETION_TRY(index, required_counter(choice, "index"));
-      COMPLETION_REQUIRE(index == 0, "invalid completion choice index");
+    COMPLETION_TRY(wire, completion_wire::parse(event.data));
+    if(wire.provider_error) {
+      COMPLETION_TRY(value, ir::parse_json(event.data));
+      return ObservationBatchCore(provider_failure(std::move(value)));
     }
+    COMPLETION_STATUS(draft.identity_fields_result(std::move(wire.identity)));
+    COMPLETION_STATUS(counters(wire.usage));
+    if(!wire.choice_present) return ObservationBatchCore(Activity{});
     ObservationBatchCore observations;
-    if(present(choice, "delta")) {
-      auto const& delta = choice.at("delta");
-      COMPLETION_STATUS(require_fields_result(delta, {"role", "content", "reasoning_content", "tool_calls"}));
-      if(present(delta, "role")) {
-        COMPLETION_REQUIRE(delta.at("role") == "assistant", "invalid completion role");
-        message["role"] = "assistant";
-      }
-      auto append = [&](char const* key, bool reasoning) -> ir::Status {
-        if(!delta.contains(key)) return {};
-        auto const& value = delta.at(key);
-        if(value.is_null()) {
+    if(wire.delta) {
+      auto& delta = *wire.delta;
+      if(delta.assistant_role) message["role"] = "assistant";
+      auto append = [&](char const* key, completion_wire::TextValue value, bool reasoning) -> ir::Status {
+        if(value.kind == completion_wire::TextKind::absent) return {};
+        if(value.kind == completion_wire::TextKind::null) {
           if(!message.contains(key)) message[key] = nullptr;
           return {};
         }
-        COMPLETION_REQUIRE(value.is_string(), "invalid completion text delta");
-        auto text = value.get<std::string>();
         auto& cumulative = message[key];
         if(cumulative.is_null()) cumulative = "";
         COMPLETION_REQUIRE(cumulative.is_string(), "invalid accumulated completion text");
-        COMPLETION_TRY(observed, reasoning ? draft.reason_result(std::move(text)) : draft.append_result(std::move(text)));
-        if(auto* delta = std::get_if<TextDelta>(&observed)) cumulative.get_ref<std::string&>() += delta->text;
-        if(auto* delta = std::get_if<ReasoningDelta>(&observed)) cumulative.get_ref<std::string&>() += delta->text;
+        COMPLETION_TRY(observed, reasoning ? draft.reason_result(std::move(value.value)) : draft.append_result(std::move(value.value)));
+        if(auto* text = std::get_if<TextDelta>(&observed)) cumulative.get_ref<std::string&>() += text->text;
+        if(auto* thought = std::get_if<ReasoningDelta>(&observed)) cumulative.get_ref<std::string&>() += thought->text;
         return observations.add_result(std::move(observed));
       };
-      COMPLETION_STATUS(append("reasoning_content", true));
-      COMPLETION_STATUS(append("content", false));
-      if(delta.contains("tool_calls")) {
-        if(present(delta, "tool_calls")) COMPLETION_STATUS(tool_deltas(delta.at("tool_calls")));
+      COMPLETION_STATUS(append("reasoning_content", std::move(delta.reasoning), true));
+      COMPLETION_STATUS(append("content", std::move(delta.content), false));
+      if(delta.tool_calls_present) {
+        if(!delta.tool_calls.is_null()) COMPLETION_STATUS(tool_deltas(delta.tool_calls));
         if(tools.empty() && !message.contains("tool_calls")) message["tool_calls"] = ir::Json::array();
       }
-      for(auto it = delta.begin(); it != delta.end(); ++it)
-        if(it.key() != "role" && it.key() != "content" && it.key() != "reasoning_content" && it.key() != "tool_calls" &&
-           (!it->is_null() || !message.contains(it.key())))
-          message[it.key()] = *it;
-    } else COMPLETION_REQUIRE(!choice.contains("message"), "unexpected complete message in delta stream");
-    if(present(choice, "finish_reason")) {
-      COMPLETION_TRY(raw, required_text(choice, "finish_reason"));
-      COMPLETION_TRY(reason, completion_finish(raw, !tools.empty()));
+      for(auto it = delta.extras.begin(); it != delta.extras.end(); ++it)
+        if(!it->is_null() || !message.contains(it.key())) message[it.key()] = std::move(*it);
+    }
+    if(wire.finish) {
+      auto reason = completion_finish(*wire.finish, !tools.empty());
       if(!draft.finish_reason() && reason == ir::Finish::tool_calls) {
         for(auto const& [index, tool] : tools) {
           (void)index;

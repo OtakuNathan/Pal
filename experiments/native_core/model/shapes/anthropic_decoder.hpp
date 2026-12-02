@@ -1,5 +1,6 @@
 #pragma once
 #include "codec_values.hpp"
+#include "anthropic_event_parser.hpp"
 #define SM_DEF "anthropic_block_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -114,14 +115,17 @@ class AnthropicDecoder final {
     return usage.write_result(v, "cache_creation_input_tokens");
   }
   ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& event) {
-    ANTHROPIC_TRY(v, ir::parse_json(event.data));
-    ANTHROPIC_TRY(type, required_text(v, "type"));
-    ANTHROPIC_STATUS(event_identity_result(event, type));
-    if(type == "error") return ObservationBatchCore(provider_failure(std::move(v)));
-    if(type == "ping") return ObservationBatchCore(Activity{});
-    if(type == "message_start") {
-      ANTHROPIC_REQUIRE(phase.state() == Phase::State::WaitingStart && v.contains("message"), "invalid message start");
-      auto const& msg = v.at("message");
+    using enum anthropic_wire::Kind;
+    ANTHROPIC_TRY(wire, anthropic_wire::parse(event.data));
+    ANTHROPIC_STATUS(event_identity_result(event, wire.name));
+    if(wire.kind == error) {
+      ANTHROPIC_TRY(value, ir::parse_json(event.data));
+      return ObservationBatchCore(provider_failure(std::move(value)));
+    }
+    if(wire.kind == ping) return ObservationBatchCore(Activity{});
+    if(wire.kind == message_start) {
+      ANTHROPIC_REQUIRE(phase.state() == Phase::State::WaitingStart, "invalid message start");
+      auto const& msg = wire.payload;
       ANTHROPIC_REQUIRE(msg.is_object() && msg.contains("role") && msg.at("role") == "assistant" && msg.contains("content") && msg.at("content").is_array() &&
                             msg.at("content").empty(),
                         "unsupported message start");
@@ -131,12 +135,10 @@ class AnthropicDecoder final {
       return ObservationBatchCore(Activity{});
     }
     ANTHROPIC_REQUIRE(phase.state() == Phase::State::BetweenBlocks || phase.state() == Phase::State::BlockOpen, "message event outside active stream");
-    if(type == "content_block_start") {
-      ANTHROPIC_TRY(index, required_counter(v, "index"));
-      ANTHROPIC_REQUIRE(phase.state() == Phase::State::BetweenBlocks && !draft.finish_reason() && std::uint64_t(index) == blocks.size() &&
-                            v.contains("content_block"),
+    if(wire.kind == block_start) {
+      ANTHROPIC_REQUIRE(phase.state() == Phase::State::BetweenBlocks && !draft.finish_reason() && std::uint64_t(wire.index) == blocks.size(),
                         "invalid block start");
-      auto const& block = v.at("content_block");
+      auto const& block = wire.payload;
       ANTHROPIC_TRY(kind, required_text(block, "type"));
       ObservationBatchCore observations;
       if(kind == "text") {
@@ -159,40 +161,29 @@ class AnthropicDecoder final {
       transition<Phase::Event::Open>();
       return observations;
     }
-    if(type == "content_block_delta" || type == "content_block_stop") {
-      ANTHROPIC_TRY(index, required_counter(v, "index"));
-      ANTHROPIC_REQUIRE(phase.state() == Phase::State::BlockOpen && !blocks.empty() && std::uint64_t(index) == blocks.size() - 1, "invalid block index");
+    if(wire.kind == block_delta || wire.kind == block_stop) {
+      ANTHROPIC_REQUIRE(phase.state() == Phase::State::BlockOpen && !blocks.empty() && std::uint64_t(wire.index) == blocks.size() - 1, "invalid block index");
       // The block is the final, private, open array item; it has been validated
       // by Open and never leaves this synchronous owner operation.
       auto& block = blocks.back();
       auto kind = block.at("type").get<std::string>();
-      if(type == "content_block_delta") {
-        ANTHROPIC_REQUIRE(v.contains("delta"), "missing block delta");
-        auto const& delta = v.at("delta");
-        ANTHROPIC_TRY(delta_type, required_text(delta, "type"));
+      if(wire.kind == block_delta) {
+        auto text = std::move(wire.text);
         Observation observed = Activity{};
-        if(kind == "text" && delta_type == "text_delta") {
-          ANTHROPIC_STATUS(require_fields_result(delta, {"type", "text"}));
-          ANTHROPIC_TRY(text, required_text(delta, "text"));
+        if(kind == "text" && wire.delta_kind == anthropic_wire::DeltaKind::text) {
           block.at("text").get_ref<std::string&>() += text;
           ANTHROPIC_TRY(value, draft.append_result(std::move(text)));
           observed = std::move(value);
-        } else if(kind == "thinking" && delta_type == "thinking_delta") {
-          ANTHROPIC_STATUS(require_fields_result(delta, {"type", "thinking"}));
-          ANTHROPIC_TRY(text, required_text(delta, "thinking"));
+        } else if(kind == "thinking" && wire.delta_kind == anthropic_wire::DeltaKind::thinking) {
           block.at("thinking").get_ref<std::string&>() += text;
           ANTHROPIC_TRY(value, draft.reason_result(std::move(text)));
           observed = std::move(value);
-        } else if(kind == "thinking" && delta_type == "signature_delta") {
-          ANTHROPIC_STATUS(require_fields_result(delta, {"type", "signature"}));
-          ANTHROPIC_TRY(text, required_text(delta, "signature"));
+        } else if(kind == "thinking" && wire.delta_kind == anthropic_wire::DeltaKind::signature) {
           auto& signature = block["signature"];
           if(signature.is_null()) signature = "";
           signature.get_ref<std::string&>() += text;
-        } else if(kind == "tool_use" && delta_type == "input_json_delta") {
-          ANTHROPIC_STATUS(require_fields_result(delta, {"type", "partial_json"}));
+        } else if(kind == "tool_use" && wire.delta_kind == anthropic_wire::DeltaKind::input_json) {
           ANTHROPIC_REQUIRE(block.at("input").empty(), "mixed messages tool input representations");
-          ANTHROPIC_TRY(text, required_text(delta, "partial_json"));
           tool_input += text;
         } else return semantic_error("delta does not match message block");
         transition<Phase::Event::Delta>();
@@ -223,20 +214,17 @@ class AnthropicDecoder final {
       transition<Phase::Event::Close>();
       return observations;
     }
-    if(type == "message_delta") {
-      ANTHROPIC_REQUIRE(phase.state() == Phase::State::BetweenBlocks && v.contains("delta"), "message delta before block stop");
-      auto const& delta = v.at("delta");
-      ANTHROPIC_STATUS(require_fields_result(delta, {"stop_reason", "stop_sequence"}));
-      if(present(delta, "stop_reason")) {
-        ANTHROPIC_TRY(raw, required_text(delta, "stop_reason"));
-        ANTHROPIC_TRY(reason, anthropic_finish(raw, draft.has_tools()));
+    if(wire.kind == message_delta) {
+      ANTHROPIC_REQUIRE(phase.state() == Phase::State::BetweenBlocks, "message delta before block stop");
+      if(wire.stop_reason) {
+        ANTHROPIC_TRY(reason, anthropic_finish(*wire.stop_reason, draft.has_tools()));
         ANTHROPIC_STATUS(draft.mark_result(reason));
       }
-      if(auto it = v.find("usage"); it != v.end()) ANTHROPIC_STATUS(counters(*it));
+      ANTHROPIC_STATUS(counters(wire.usage));
       transition<Phase::Event::Metadata>();
       return ObservationBatchCore(Activity{});
     }
-    if(type == "message_stop") {
+    if(wire.kind == message_stop) {
       ANTHROPIC_REQUIRE(phase.state() == Phase::State::BetweenBlocks, "message stop before block stop");
       transition<Phase::Event::Stop>();
       return ObservationBatchCore(std::move(*this).finish(config));

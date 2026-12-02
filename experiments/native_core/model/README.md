@@ -575,3 +575,40 @@ another JSON encode/decode. The FD boundary permits only these specifically
 verified detached IR capsule kinds, not generic capsules or borrowable
 stream state. Old explicit portable observations and authored
 transformations keep their compatibility paths.
+
+### Compiled streaming envelopes for the remaining three shapes
+
+The other three native images now have their own envelope header:
+`completion_event_parser.hpp`, `anthropic_event_parser.hpp`, and
+`gemini_event_parser.hpp`. Like Responses, they compile their finite
+key/tag languages at build time using the common `wire_dfa.hpp`. The
+shared SIMD/scalar JSON grammar emits tokens into shape-specialized
+typed slots; neither the stream envelope nor ordinary delta objects
+are materialized as general JSON objects. Completion also recognizes
+its single-choice array and preserves absent/null/text distinctly.
+An explicitly admitted open subtree (usage, replay material, tool call
+arguments) still uses ordered JSON where the semantic contract needs its
+exact provider representation. Unknown envelope fields are checked for
+syntax, duplicate keys and limits even when ignored. The legacy delta
+allowlists retain their actual admitted value domain, including the
+difference between empty containers and string primitives. Completion
+retains admitted null/empty-container extras in wire order.
+
+Provider failure evidence (and the Interactions bare terminal) has an
+explicit cold whole-object decode. A refusal in the typed parser does
+not invoke the old generic path as a fallback. The shared scanner
+is unchanged; the native images continue to own their provider codec,
+strategy and lifecycle, and the HTTP layer remains provider-neutral.
+Anthropic block and Interactions step transitions continue to use
+their generated Jacquard relations; no business-state transition is
+implemented by the lexical DFA.
+
+The exception-disabled shape validation driver exercises all four
+envelopes, cross-scanner equivalence, the old DOM extension predicates,
+and accepted replay. The following isolated benchmark compares the
+three new typed sinks to DOM extraction under the same automatic
+scanner, with matching checksums:
+
+```sh
+build/native-http-live-noexcept/native_shape_validation_noexcept_driver --benchmark-three-shape-parsers
+```
