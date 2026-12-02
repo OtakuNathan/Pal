@@ -185,7 +185,11 @@ class NativeToolStagnationGuard:
     """Native owns only the bounded digest window; plugin payload identity stays authored at the Facade."""
     def __init__(self, module: object, config: RuntimeConfig) -> None:
         native = cast(NativeGuardModule, module)
-        if getattr(native, "TURN_STAGNATION_ENABLED", 0) != 1:
+        try:
+            enabled = native.TURN_STAGNATION_ENABLED
+        except AttributeError as exc:
+            raise RuntimeError("native turn stagnation contract unavailable") from exc
+        if enabled != 1:
             raise RuntimeError("native turn stagnation contract unavailable")
         repeat = config.stagnation_repeat_threshold
         oscillation = config.stagnation_oscillation_window
