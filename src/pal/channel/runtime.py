@@ -8,6 +8,7 @@ import asyncio
 import inspect
 import logging
 import time
+from threading import get_ident
 from copy import deepcopy
 from collections import deque
 from collections.abc import Callable
@@ -295,6 +296,8 @@ class ChannelRuntime(ChannelRuntimePort):
         init=False,
         repr=False,
     )
+    _ingress_offer: Callable[[EventEnvelope], bool] | None = field(default=None, init=False, repr=False)
+    _ingress_thread: int | None = field(default=None, init=False, repr=False)
     _loop: asyncio.AbstractEventLoop | None = field(default=None, init=False, repr=False)
     _started: bool = field(default=False, init=False, repr=False)
     _removal_tasks: dict[str, asyncio.Task] = field(default_factory=dict, init=False, repr=False)
@@ -304,6 +307,28 @@ class ChannelRuntime(ChannelRuntimePort):
 
     def __post_init__(self) -> None:
         self.mailbox.on_put = self._notify_ready
+
+    def bind_ingress(self, offer: Callable[[EventEnvelope], bool] | None) -> None:
+        self._ingress_offer = offer
+        self._ingress_thread = get_ident() if offer is not None else None
+        for endpoint in self.list_endpoints():
+            self._bind_endpoint_ingress(endpoint)
+
+    def _bind_endpoint_ingress(self, endpoint: ChannelEndpointBase) -> None:
+        # A provider overriding poll owns its transformation at drain time.
+        endpoint.offer_ingress = (self._accept_endpoint_ingress if self._ingress_offer is not None
+                                  and type(endpoint).poll is ChannelEndpointBase.poll else None)
+
+    def _accept_endpoint_ingress(self, endpoint: ChannelEndpointBase, envelope: ChannelEnvelope) -> bool:
+        if get_ident() != self._ingress_thread:
+            return False
+        endpoint_id = endpoint.endpoint.endpoint_id
+        hub = self.endpoint_hubs.get(endpoint_id)
+        if (hub is None or hub.state != EndpointHubState.ATTACHED or hub.buffer or hub.transport_backlog
+                or self.get_endpoint(endpoint_id) is not endpoint):
+            return False
+        self.emit(envelope)
+        return True
 
     def remember_user_route(self, route: ControlRoute) -> None:
         from pal.channel.user_route import save_user_route
@@ -355,6 +380,7 @@ class ChannelRuntime(ChannelRuntimePort):
     def _bind_endpoint_ready(self, endpoint: ChannelEndpointBase) -> None:
         endpoint_id = endpoint.endpoint.endpoint_id
         endpoint.on_ready = lambda: self._notify_endpoint_ready(endpoint_id)
+        self._bind_endpoint_ingress(endpoint)
         self._project_runtime_state(endpoint)
 
     def publish_core_event(self, topic: str, event: dict[str, object]) -> None:
@@ -1194,7 +1220,7 @@ class ChannelRuntime(ChannelRuntimePort):
             endpoint_id = endpoint.endpoint.endpoint_id
             hub = self._require_hub(endpoint_id)
             for envelope in endpoint.poll():
-                self.emit(envelope)
+                self.mailbox.put(self._compile_event(envelope))
             if hub.state == EndpointHubState.TRANSITIONING:
                 self._absorb_endpoint_outboxes(hub, endpoint)
                 continue
@@ -1211,17 +1237,22 @@ class ChannelRuntime(ChannelRuntimePort):
                 self.mailbox.put(event)
 
     def emit(self, envelope: ChannelEnvelope) -> None:
-        # Channel owns normalization. Everything PalCore sees after this point
-        # is already canonical internal ingress.
+        event = self._compile_event(envelope)
+        if (self._ingress_offer is not None and get_ident() == self._ingress_thread
+                and not self.mailbox.has_pending() and self._ingress_offer(event)):
+            return
+        # Full native admission retains the compiled event at its source. Later
+        # arrivals join the same FIFO until the bounded source scan takes it.
+        self.mailbox.put(event)
+
+    def _compile_event(self, envelope: ChannelEnvelope) -> EventEnvelope:
         if self.ingress_compiler is not None:
             envelope = self.ingress_compiler.compile(envelope)
-        self.mailbox.put(
-            EventEnvelope(
-                event_kind=envelope.event.event_kind,
-                source_kind=SourceKind.CHANNEL,
-                payload=envelope,
-                correlation_id=envelope.event.correlation_id or envelope.event.event_id,
-            )
+        return EventEnvelope(
+            event_kind=envelope.event.event_kind,
+            source_kind=SourceKind.CHANNEL,
+            payload=envelope,
+            correlation_id=envelope.event.correlation_id or envelope.event.event_id,
         )
 
     @property

@@ -324,3 +324,76 @@ def test_failed_skill_projection_refresh_restores_callable_channel(monkeypatch) 
     finally:
         core.close()
         runtime.shutdown()
+
+
+def test_direct_ingress_retains_compiled_fifo_under_backpressure() -> None:
+    from pal.channel.ingress import ChannelIngressCompiler
+    from pal.shared import EventKind
+
+    runtime = ChannelRuntime(ingress_compiler=ChannelIngressCompiler())
+    endpoint = _endpoint("origin")
+    runtime.register_endpoint(endpoint)
+    receipts = []
+
+    def offer(event):
+        receipts.append(event)
+        return len(receipts) != 2
+
+    runtime.bind_ingress(offer)
+    for text in ("first", "full", "after full"):
+        endpoint.accept_raw({"text": text}, event_kind=EventKind.USER_MESSAGE)
+    assert not endpoint.has_pending()
+    queued = runtime.mailbox.drain()
+    assert queued[0] is receipts[1]
+    assert [event.payload.event.payload.text for event in [receipts[0], *queued]] == ["first", "full", "after full"]
+    assert len(receipts) == 2
+    assert all(event.payload.opening_delivery_binding.endpoint.endpoint_id == "origin" for event in queued)
+
+
+def test_endpoint_ingress_preserves_worker_and_replacement_order() -> None:
+    from pal.shared import EventKind
+
+    async def run():
+        runtime = ChannelRuntime()
+        old = _endpoint("origin")
+        runtime.register_endpoint(old)
+        received = []
+
+        def offer(event):
+            received.append(event.payload.event.payload["text"])
+            return True
+
+        runtime.bind_ingress(offer)
+        await asyncio.to_thread(old.accept_raw, {"text": "from worker"}, event_kind=EventKind.USER_MESSAGE)
+        replacement = _endpoint("origin")
+        await runtime.replace_endpoint_async(replacement)
+        replacement.accept_raw({"text": "after replacement"}, event_kind=EventKind.USER_MESSAGE)
+        assert not received
+        runtime.sync_endpoints()
+        assert [e.payload.event.payload["text"] for e in runtime.mailbox.drain()] == ["from worker", "after replacement"]
+        replacement.accept_raw({"text": "direct"}, event_kind=EventKind.USER_MESSAGE)
+        old.accept_raw({"text": "retired"}, event_kind=EventKind.USER_MESSAGE)
+        assert received == ["direct"]
+        assert old.has_pending()
+        runtime.bind_ingress(None)
+        replacement.accept_raw({"text": "unbound"}, event_kind=EventKind.USER_MESSAGE)
+        assert replacement.has_pending()
+
+    asyncio.run(run())
+
+
+def test_custom_endpoint_poll_keeps_its_ingress_transformation() -> None:
+    from pal.shared import EventKind
+
+    class ReversePoll(_Endpoint):
+        def poll(self):
+            return super().poll()[::-1]
+
+    runtime = ChannelRuntime()
+    endpoint = ReversePoll(endpoint=_endpoint("origin").endpoint)
+    runtime.register_endpoint(endpoint)
+    runtime.bind_ingress(lambda _: pytest.fail("bypassed provider poll"))
+    for text in ("first", "second"):
+        endpoint.accept_raw({"text": text}, event_kind=EventKind.USER_MESSAGE)
+    runtime.sync_endpoints()
+    assert [event.payload.event.payload["text"] for event in runtime.inbox] == ["second", "first"]

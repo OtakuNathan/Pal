@@ -156,7 +156,17 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         if self.bridge.set_serving(True) != "queued":
             raise RuntimeError("native resident could not activate service ownership")
         self._started = True
+        if channel is not None:
+            channel.bind_ingress(self._offer_channel_event)
         self.notify_ready()
+
+    def _offer_channel_event(self, envelope: EventEnvelope) -> bool:
+        result = self.bridge.post_event(envelope)
+        if result == "queued":
+            return True
+        if result == "full":
+            return False
+        raise RuntimeError(f"native channel ingress rejected the envelope: {result}")
 
     def receive_event(self, envelope: EventEnvelope) -> None:
         self._direct_ingress.mailbox.put(envelope)
@@ -359,6 +369,10 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         return await asyncio.shield(self._close_task)
 
     def begin_shutdown(self) -> None:
+        if self._started:
+            channel = self._channel()
+            if channel is not None:
+                channel.bind_ingress(None)
         self._started = False
         if self._btw_session is not None:
             self._btw_session.request_stop()

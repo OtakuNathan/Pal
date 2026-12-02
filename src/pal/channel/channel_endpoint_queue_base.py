@@ -56,6 +56,7 @@ class ChannelEndpointQueueBase(ABC):
     stream_update_outbox: deque[QueuedStreamUpdate] = field(default_factory=deque)
     last_delivery_error: str = ""
     on_ready: Callable[[], None] | None = None
+    offer_ingress: Callable[[ChannelEndpointQueueBase, ChannelEnvelope], bool] | None = field(default=None, init=False, repr=False)
     _stream_sessions: dict[int, dict[str, Any]] = field(default_factory=dict)
     _interactive_messages: dict[str, dict[str, Any]] = field(default_factory=dict)
     _interactive_default_ttl_seconds: float = 60.0
@@ -504,6 +505,9 @@ class ChannelEndpointQueueBase(ABC):
             endpoint=self.endpoint,
             response_handle=response_handle or self.build_response_handle(),
         )
+        offer = self.offer_ingress
+        if offer is not None and not self.mailbox.has_pending() and offer(self, normalized):
+            return normalized
         self.mailbox.put(normalized)
         self._notify_ready()
         return normalized

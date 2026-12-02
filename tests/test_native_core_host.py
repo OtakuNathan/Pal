@@ -102,17 +102,17 @@ def test_native_core_host_real_channel_and_package_source_control_port(native_mo
             status = ChannelEnvelope(EventEnvelope(event_kind=EventKind.SLASH_COMMAND,source_kind=SourceKind.CHANNEL,
                 event_id='status',payload={'text':'/status'}), EndpointConfig('endpoint','fixture','route'),
                 ResponseHandle('endpoint',{'message_id':'status'}))
+            def queued_texts():
+                deliveries = [*channel.outbox, *(delivery.item for hub in channel.endpoint_hubs.values() for delivery in hub.buffer)]
+                return [getattr(item, 'text', '') for item in deliveries]
+
             channel.emit(status)
-            await until(core.bridge,lambda s:not s['owner_work_active'] and not s['source_scan_pending'] and not channel.mailbox.has_pending())
-            messages=[*channel.outbox,*(delivery.item for hub in channel.endpoint_hubs.values() for delivery in hub.buffer)]
-            assert any('Pal status' in getattr(item,'text','') for item in messages)
+            await until(core.bridge, lambda _: any('Pal status' in text for text in queued_texts()))
             token=await control.try_enter_memory_maintenance_async()
             assert token is not None
             control.begin_memory_sleep(token,component='dreaming')
             channel.emit(envelope('sleeping','This must not become a turn'))
-            await until(core.bridge,lambda s:not s['pending_users'] and not s['owner_work_active'] and not s['source_scan_pending'] and not channel.mailbox.has_pending())
-            queued=[*channel.outbox,*(delivery.item for hub in channel.endpoint_hubs.values() for delivery in hub.buffer)]
-            assert any(getattr(item,'text','')==SLEEP_REPLY for item in queued)
+            await until(core.bridge, lambda s: SLEEP_REPLY in queued_texts() and not s['owner_work_active'])
             assert await control.leave_memory_maintenance_async(token)
             assert not any(turn=='sleeping' for _,turn,_ in observed)
             route=ControlRoute('endpoint','fixture',{'message_id':'reset'},'reset-scope')

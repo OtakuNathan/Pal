@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from pal.channel.ingress import ChannelIngressCompiler
 from pal.channel.runtime import ChannelRuntime
 from pal.channel.source import ChannelEventSource
@@ -21,7 +23,8 @@ def event(kind, identity):
     return EventEnvelope(event_id=identity, event_kind=kind, source_kind="fixture", payload=identity)
 
 
-def test_real_channel_source_native_retry_control_and_user_priority(native_module):
+@pytest.mark.parametrize("direct", [False, True])
+def test_real_channel_source_native_retry_control_and_user_priority(native_module, direct):
     async def run():
         context = build_context()
         channel = ChannelRuntime()
@@ -45,11 +48,18 @@ def test_real_channel_source_native_retry_control_and_user_priority(native_modul
         owner = NativeEventOwner(context, prepare_user=prepare, submit_user=submit)
         bridge = NativeResidentBridge(business, queued_users=1, queued_events=4, event_owner=owner)
         channel.mailbox.on_put = bridge.notify_sources
+        if direct:
+            def offer(envelope):
+                status = bridge.post_event(envelope)
+                assert status in {"queued", "full"}
+                return status == "queued"
+            channel.bind_ingress(offer)
         try:
-            channel.mailbox.put(input_event("opening"))
+            channel.emit(input_event("opening").payload)
+            assert channel.mailbox.has_pending() != direct
             await asyncio.wait_for(business.generating.wait(), 5)
-            channel.mailbox.put(input_event("waiting-1"))
-            channel.mailbox.put(input_event("waiting-2"))
+            channel.emit(input_event("waiting-1").payload)
+            channel.emit(input_event("waiting-2").payload)
             channel.mailbox.put(event(EventKind.CONTROL_ACTION, "control"))
             await asyncio.wait_for(controlled.wait(), 5)
             assert ("waiting-2", "full") in attempts

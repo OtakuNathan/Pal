@@ -907,6 +907,15 @@ after durable acceptance, including recovery of an already-applied message.
 A rejected head and its successors stay in order. The CLI installs its signal
 wakeup descriptor before starting the effect owner. Stop and diagnostic
 signals reach that owner even during restore, and callbacks can still settle
-while the foreground resident drains. The next ingress change is direct
-channel submission to the shared mailbox. Existing channel sources still
-use readiness notifications and bounded pulls.
+while the foreground resident drains.
+
+Attached channel endpoints using the standard queue contract offer normalized
+ingress from the effect thread directly to the resident FF mailbox. The event
+owner holds the payload behind the admission reference. Full capacity retains
+the compiled event in the existing channel FIFO. Later inputs join its tail.
+Foreign-thread callbacks, endpoint replacements with a backlog and providers
+with custom polling preserve their producer queues and bounded source scans.
+Delivery receipts and other extension sources still use source discovery.
+An observed model submission interrupted before draft publication records
+cancellation after its stream has joined. Shutdown preserves an uncertain
+extent if the owner lacks that evidence.
