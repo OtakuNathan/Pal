@@ -183,7 +183,9 @@ Upgrade refusals preserve HTTP status and headers. libcurl may not deliver the
 rejection body; incomplete bodies are explicitly marked (no invented quota
 or authentication detail, no second request to recover a missing body).
 Provider-specific upgrade error fidelity is therefore still an activation
-gate. Both pilots remain off by default.
+gate for exact provider refusal bodies. The native composition profile selects
+its declared generic HTTP/WebSocket capabilities by default; explicit pilot
+variables select the differential matrix instead.
 
 
 ## Generated WebSocket connection phase
@@ -245,3 +247,25 @@ through concurrent registry close; a lower operation must physically
 deliver before erase. The wake callback retains the bridge's anchor until
 libuv confirms close. Actual loopback tests join a pending Receive during a
 concurrent close and verify that its capacity can be reused.
+
+### Native HTTP compatibility ownership
+
+The actual lower HTTP and compatibility bridge translation units also compile
+with exceptions disabled. The bridge shares the generated
+`TransportBridgePhase` wake lifecycle with WebSocket and retains its own
+wake anchor through libuv's physical close. Its Exchange is held independently
+by the registry, waiting caller, and outstanding lower ReceiverPin; the
+Exchange only keeps a weak bridge lifetime, so it cannot cycle its owner.
+Cross-thread state is accessed solely under the bridge mutex; a lifetime pin
+is not a Lease read/write permission.
+
+The generated Exchange phase distinguishes local staging from actual lower
+submission and settlement. The Pull phase tracks caller and lower observation
+credit independently, including cancel drains without a reader and a reader
+joining such a drain. Cancel requests discard only nonterminal stored results;
+a submitted lower terminal wins. The pool retirement phase admits no further
+requests but preserves existing staged handles until submitted or cancelled.
+`check_http_bridge.py` checks all four generated relations and their composed
+single-exchange safety model, with twelve topology and guard mutations.
+Loopback tests exercise concurrent close/next, shutdown with both borrowed
+and staged work, cancellation without a waiting reader, and capacity reuse.

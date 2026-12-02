@@ -1,0 +1,13 @@
+BEGIN_MACHINE(HttpBridgeCancel)
+  STATE(None)
+  STATE(Requested)
+  STATE(Sent)
+  EVENT(Request)
+  EVENT(Send)
+  INIT(None)
+  TERMINAL(Sent)
+  ON(None, Request, Requested)
+  ON(Requested, Request, Requested)
+  ON(Sent, Request, Sent)
+  ON(Requested, Send, Sent)
+END_MACHINE

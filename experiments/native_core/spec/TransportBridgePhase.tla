@@ -1,6 +1,6 @@
-\* GENERATED from websocket_bridge_phase.inc -- DO NOT EDIT
-\* Extend WebSocketBridgePhase in a separate module for business properties.
----- MODULE WebSocketBridgePhase ----
+\* GENERATED from transport_bridge_phase.inc -- DO NOT EDIT
+\* Extend TransportBridgePhase in a separate module for business properties.
+---- MODULE TransportBridgePhase ----
 
 VARIABLES state, event
 

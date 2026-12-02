@@ -1,5 +1,5 @@
 // The bridge's one physical wake handle and permanent admission gate.
-BEGIN_MACHINE(WebSocketBridgePhase)
+BEGIN_MACHINE(TransportBridgePhase)
   STATE(Fresh)
   STATE(Open)
   STATE(Closing)

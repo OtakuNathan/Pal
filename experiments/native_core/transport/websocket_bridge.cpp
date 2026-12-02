@@ -6,8 +6,9 @@
 #include "jacquard/machine.hpp"
 #define SM_DEF "websocket_bridge_entry.inc"
 #include "jacquard/machine.hpp"
-#define SM_DEF "websocket_bridge_phase.inc"
+#define SM_DEF "transport_bridge_phase.inc"
 #include "jacquard/machine.hpp"
+#include "bridge_machine.hpp"
 #include <uv.h>
 #include <chrono>
 #include <condition_variable>
@@ -20,21 +21,10 @@ namespace pal::native_v1::ws {
 namespace {
 Failure unavailable(http::FailureKind kind = http::FailureKind::closed) noexcept { return {kind, Extent::not_connected}; }
 }
-template <class Derived, class Definition> struct BridgeMachine : Definition::template Machine<Derived> {
-  using Base = typename Definition::template Machine<Derived>;
-  using State = typename Base::State;
-  using Event = typename Base::Event;
-  struct Rulebook {
-    template <State F, Event E, State T> constexpr bool operator()(typename Base::template trans_t<F, E, T>, Derived&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rulebook, jacquard::allow_all, jacquard::ignore_illegal>;
-  template <Event E> void advance() noexcept {
-    if(!static_cast<Derived&>(*this).template dispatch<E>()) std::terminate();
-  }
-};
+using transport_detail::BridgeMachine;
 struct BridgeOperation final : BridgeMachine<BridgeOperation, jacquard::WebSocketBridgeOperation> {};
 struct BridgeEntry final : BridgeMachine<BridgeEntry, jacquard::WebSocketBridgeEntry> {};
-struct BridgePhase final : BridgeMachine<BridgePhase, jacquard::WebSocketBridgePhase> {};
+struct BridgePhase final : BridgeMachine<BridgePhase, jacquard::TransportBridgePhase> {};
 static_assert(BridgeOperation::validate_rulebook());
 static_assert(BridgeEntry::validate_rulebook());
 static_assert(BridgePhase::validate_rulebook());
@@ -215,9 +205,10 @@ Result Bridge::perform(ConnectionId id, Action action) noexcept {
   auto& s = *owner;
   std::unique_lock lock(s.mutex);
   auto it = s.entries.find(id.value);
-  if(it == s.entries.end() || s.thread == std::this_thread::get_id() || it->second->operation.state() != State::OpState::Idle) return unavailable();
+  if(it == s.entries.end() || it->second->operation.state() != State::OpState::Idle) return unavailable();
   auto e = it->second;
   if(e->lifecycle.state() != State::EntryState::Open || s.phase.state() != State::Phase::Open) return Cancelled{};
+  if(s.thread == std::this_thread::get_id()) return unavailable();
   e->action.emplace(std::move(action));
   e->operation.advance<State::OpEvent::Queue>();
   s.signal();
@@ -244,8 +235,9 @@ bool Bridge::close(ConnectionId id) noexcept {
   std::unique_lock lock(s.mutex);
   auto it = s.entries.find(id.value);
   if(it == s.entries.end()) return true;
-  if(s.thread == std::this_thread::get_id()) return false;
   auto e = it->second;
+  if(s.thread == std::this_thread::get_id() && (e->lifecycle.state() != State::EntryState::Detached || e->operation.state() == State::OpState::Lower))
+    return false;
   e->cancelled();
   s.signal();
   s.cv.wait(lock, [&] { return e->lifecycle.state() == State::EntryState::Detached && e->operation.state() != State::OpState::Lower; });

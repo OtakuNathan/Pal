@@ -32,9 +32,47 @@ int main(int argc, char** argv) {
   auto id = std::get<h::RequestId>(a);
   check(bridge.retire(*pool));
   check(std::holds_alternative<h::Failure>(bridge.submit(*pool, request())));
-  if(std::string_view(argv[2]) == "pre_cancel") {
+  auto mode = std::string_view(argv[2]);
+  if(mode == "shutdown") {
+    // A live lower receipt and a second never-submitted stage must both
+    // settle when the owner stops. No new admission after wake closure.
+    auto second_pool = bridge.open_pool(h::ProxyPolicy::direct);
+    check(second_pool.has_value());
+    auto staged = bridge.submit(*second_pool, request());
+    check(std::holds_alternative<h::RequestId>(staged));
+    std::optional<h::Observation> observed;
+    std::thread waiter([&] { observed.emplace(bridge.next(id)); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    check(resident.stop_and_join().clean);
+    waiter.join();
+    check(observed && std::holds_alternative<h::Cancelled>(*observed));
+    check(std::holds_alternative<h::Cancelled>(bridge.next(std::get<h::RequestId>(staged))));
+    check(!bridge.open_pool());
+  } else if(mode == "close_waiter") {
+    std::optional<h::Observation> observed;
+    std::thread waiter([&] { observed.emplace(bridge.next(id)); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
     check(bridge.close_request(id));
-  } else if(std::string_view(argv[2]) == "cancel") {
+    waiter.join();
+    check(observed && std::holds_alternative<h::Cancelled>(*observed));
+    auto fresh = bridge.open_pool(h::ProxyPolicy::direct);
+    check(fresh.has_value());
+    auto second = bridge.submit(*fresh, request());
+    check(std::holds_alternative<h::RequestId>(second));
+    auto third = bridge.submit(*fresh, request());
+    check(std::holds_alternative<h::RequestId>(third));
+    check(std::holds_alternative<h::Failure>(bridge.submit(*fresh, request())));
+    check(bridge.close_request(std::get<h::RequestId>(second)));
+    check(bridge.close_request(std::get<h::RequestId>(third)));
+  } else if(mode == "cancel_unread") {
+    // After the caller takes a Head the bridge owns an active exchange
+    // without a lower continuation. Cancel drains without any caller.
+    check(std::holds_alternative<h::Head>(bridge.next(id)));
+    check(bridge.cancel(id));
+    check(std::holds_alternative<h::Cancelled>(bridge.next(id)));
+  } else if(mode == "pre_cancel") {
+    check(bridge.close_request(id));
+  } else if(mode == "cancel") {
     std::thread cancel([&] {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
       check(bridge.cancel(id));

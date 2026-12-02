@@ -63,7 +63,11 @@ def handler():
                 self.send_header("X-Repeated", "two")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                if self.path == "/sse":
+                if self.path == "/cancel_unread":
+                    self.wfile.flush()
+                    release.wait(3)
+                    self.wfile.write(data)
+                elif self.path == "/sse":
                     # Split even BOM and CR/LF boundaries. Each flushed piece
                     # can arrive independently; the parser must retain state.
                     for start in range(0, len(data), 3):
@@ -128,7 +132,7 @@ def test_resident_loop_service(handler, mode, path):
         pytest.skip("set PAL_NATIVE_HTTP_RESIDENT_DRIVER to the resident integration test")
     run(Path(value), handler, mode, path=path)
 
-@pytest.mark.parametrize("mode,path", [("normal", "echo"), ("cancel", "cancel"), ("pre_cancel", "echo")])
+@pytest.mark.parametrize("mode,path", [("normal", "echo"), ("cancel", "cancel"), ("pre_cancel", "echo"), ("shutdown", "cancel"), ("close_waiter", "cancel"), ("cancel_unread", "cancel_unread")])
 def test_bridge_worker(driver, handler, mode, path):
     value = os.environ.get("PAL_NATIVE_HTTP_BRIDGE_DRIVER")
     if not value:

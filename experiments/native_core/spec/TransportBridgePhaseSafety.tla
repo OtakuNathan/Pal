@@ -1,5 +1,5 @@
----- MODULE WebSocketBridgePhaseSafety ----
-EXTENDS WebSocketBridgePhase, Naturals
+---- MODULE TransportBridgePhaseSafety ----
+EXTENDS TransportBridgePhase, Naturals
 VARIABLES wake, anchor, accepting, closed
 vars == <<state,event,wake,anchor,accepting,closed>>
 SafetyInit == Init /\ wake = FALSE /\ anchor = FALSE /\ accepting = FALSE /\ closed = 0

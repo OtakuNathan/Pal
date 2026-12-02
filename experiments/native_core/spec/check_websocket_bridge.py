@@ -68,7 +68,7 @@ def main() -> int:
             ("detach_keeps_transport", "/\\ transport' = FALSE /\\ config' = FALSE /\\ detached' = TRUE",
              "/\\ transport' = TRUE /\\ config' = FALSE /\\ detached' = TRUE", "DetachedNoTransport"),
         ]),
-        ("phase", "WebSocketBridgePhase", "Joined", [
+        ("phase", "TransportBridgePhase", "Joined", [
             ("attach_not_open", "ON(Fresh, Attach, Open)", "ON(Fresh, Attach, Closing)", "AdmissionCoherence"),
             ("stop_fakes_handle_join", "ON(Open, Stop, Closing)", "ON(Open, Stop, Joined)", "WakeCoherence"),
             ("close_reopens_admission", "ON(Closing, Closed, Joined)", "ON(Closing, Closed, Open)", "AdmissionCoherence"),
@@ -77,7 +77,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="pal-websocket-bridge-") as temp:
         work = Path(temp)
         for kind, name, terminal, topology_mutants, guard_mutants in specs:
-            definition = f"websocket_bridge_{kind}.inc"
+            definition = "transport_bridge_phase.inc" if kind == "phase" else f"websocket_bridge_{kind}.inc"
             emitter = work / name
             emit(DSL, definition, emitter)
             terminals = "{}" if terminal is None else "{" + json.dumps(terminal) + "}"

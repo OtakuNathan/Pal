@@ -1,3 +1,6 @@
+#if defined(PAL_NATIVE_REQUIRE_HTTP_NOEXCEPT) && defined(__cpp_exceptions)
+#error "HTTP transport must compile with exceptions disabled"
+#endif
 #include "pal_native/http.hpp"
 #include "sse.hpp"
 #include "upload_cursor.hpp"

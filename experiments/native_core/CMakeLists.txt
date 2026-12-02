@@ -29,6 +29,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(kernel/resident.cpp PROPERTIES
         COMPILE_OPTIONS "-fno-exceptions"
         COMPILE_DEFINITIONS PAL_NATIVE_REQUIRE_RESIDENT_NOEXCEPT=1)
+    set_source_files_properties(transport/http.cpp transport/http_bridge.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-exceptions"
+        COMPILE_DEFINITIONS PAL_NATIVE_REQUIRE_HTTP_NOEXCEPT=1)
     set_source_files_properties(transport/websocket.cpp transport/websocket_bridge.cpp PROPERTIES
         COMPILE_OPTIONS "-fno-exceptions"
         COMPILE_DEFINITIONS PAL_NATIVE_REQUIRE_WEBSOCKET_NOEXCEPT=1)
