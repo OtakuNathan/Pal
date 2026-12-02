@@ -320,9 +320,30 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     from pal.llm.shapes.openai_completion import OpenAICompletionCodec
     from pal.llm.ir import NativeProjectedMessages
     from pal.memory.native_selection import NativeSelectedTurn
-    selected_requests, selected_reads = [], []
+    from pal.memory.native_turn_storage import NativeTurnTable
+    from pal.memory.turn_ir import L1TurnState
+    from pal.core.turn_executor import TurnExecutor
+    selected_requests, selected_reads, settled_reads = [], [], []
     old_measure = NativeModelHost.measure_budget
     old_read = NativeSelectedTurn.materialize
+    old_build = TurnExecutor.build_turn_prompt
+    old_get = NativeTurnTable.get
+    assembling = 0
+
+    def build(executor, *args, **kwargs):
+        nonlocal assembling
+        assembling += 1
+        try:
+            return old_build(executor, *args, **kwargs)
+        finally:
+            assembling -= 1
+
+    def get(table, turn_id):
+        value = old_get(table, turn_id)
+        if assembling and value is not None and value.state != L1TurnState.ACTIVE:
+            import traceback
+            settled_reads.append((turn_id, "".join(traceback.format_stack(limit=20))))
+        return value
 
     def measure(host, endpoint, scope, boundary, request, **kwargs):
         if isinstance(request.messages, NativeProjectedMessages) and request.native_history_projection.batches:
@@ -336,6 +357,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     monkeypatch.setattr(NativeModelHost, "measure_budget", measure)
     monkeypatch.setattr(NativeSelectedTurn, "materialize", materialize)
+    monkeypatch.setattr(TurnExecutor, "build_turn_prompt", build)
+    monkeypatch.setattr(NativeTurnTable, "get", get)
     native_calls, python_encodes = [], []
     original_generate = NativeModelHost.generate
     original_encode = OpenAICompletionCodec.encode
@@ -367,6 +390,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         if getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
             assert selected_requests, "ordinary second turn must consume native selected history"
             assert not selected_reads and all(not messages.materialized for messages in selected_requests), "\n".join(trace for _, trace in selected_reads)
+            assert not settled_reads, "\n".join(trace for _, trace in settled_reads)
 
     else:
         assert not native_calls and python_encodes  # selected extension policy before native preparation
