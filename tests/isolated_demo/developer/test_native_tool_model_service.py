@@ -368,3 +368,97 @@ def test_native_tool_round(build, shape, case):
                 assert [o["commit"]["call_id"] for o in output["observations"] if o.get("commit", {}).get("kind") == "tool_call"] == ["call-a", "call-b"]
     finally:
         release.set(); server.shutdown(); server.server_close(); thread.join(2)
+
+
+from tests.test_native_live_bridge import native_module  # noqa: E402,F401
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
+    from pal.llm.ir import NativePreviewParts, TextPartIR
+    from pal.llm.native_model_service import (
+        NativeActivity, NativeComplete, NativeEndpointConfig, NativeItem,
+        NativeModelHost, NativeReasoning, NativeText, NativeTool, read_native_preview,
+    )
+
+    if not getattr(native_module, "MODEL_RESPONSE_PIN_ENABLED", False):
+        pytest.skip("typed native model response/preview required")
+    completion = shape == WireShape.OPENAI_COMPLETION
+    anthropic = shape == WireShape.ANTHROPIC_MESSAGES
+    frames = event_frames(anthropic) if completion or anthropic else item_frames(shape)
+    wire = b"".join(f"data: {json.dumps(frame, ensure_ascii=False)}\n\n".encode() for frame in frames)
+    if completion:
+        wire += b"data: [DONE]\n\n"
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            assert json.loads(self.rfile.read(int(self.headers["Content-Length"])))["stream"]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(wire)))
+            self.end_headers()
+            self.wfile.write(wire)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    expected, snapshots, calls, commitments = [], [], [], []
+    try:
+        config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                      shape.value, "preview", direct=True)
+        host.mount(config)
+        receipt = host.generate("endpoint", tool_request(), "tool-message", stream=True, timeout_ms=3000)
+        for _ in range(200):
+            observation = host.next(receipt.stream_id)
+            if isinstance(observation, NativeActivity):
+                continue
+            if isinstance(observation, NativeComplete):
+                terminal = observation.response
+                assert terminal.message.native_response_pin is not None
+                host.close_stream(receipt.stream_id)
+                break
+            if isinstance(observation, NativeText):
+                if expected and isinstance(expected[-1], TextPartIR):
+                    expected[-1] = TextPartIR(expected[-1].text + observation.text)
+                else:
+                    expected.append(TextPartIR(observation.text))
+            elif isinstance(observation, NativeReasoning):
+                if expected and isinstance(expected[-1], ReasoningPartIR) and expected[-1].redacted == observation.redacted:
+                    expected[-1] = ReasoningPartIR(expected[-1].text + observation.text, observation.redacted)
+                else:
+                    expected.append(ReasoningPartIR(observation.text, observation.redacted))
+            elif isinstance(observation, NativeTool):
+                calls.append(observation.call)
+                expected.append(observation.call)
+            elif isinstance(observation, NativeItem):
+                commitments.append(observation.item_id)
+                if observation.tool_call_id is not None:
+                    assert observation.tool_call_id in {call.call_id for call in calls}
+            else:
+                raise AssertionError(f"unexpected observation: {observation}")
+            assert observation.pin is not None and observation.preview is not None
+            preview = NativePreviewParts(observation.preview, read_native_preview)
+            assert preview.receipt.sequence == len(snapshots) + 1
+            assert len(preview) == len(expected) and not preview.materialized
+            snapshots.append((preview, tuple(expected)))
+        else:
+            raise AssertionError("native tool stream did not complete")
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+    assert len(snapshots) >= 5
+    assert [call.call_id for call in calls] == ["call-a", "call-b"]
+    assert tuple(terminal.message.parts) == tuple(expected)
+    if not completion:
+        assert commitments
+    for preview, parts in snapshots:
+        assert not preview.materialized
+        assert tuple(preview) == parts
+    assert replace(terminal.message, message_id="authored").native_response_pin is None
