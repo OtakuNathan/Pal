@@ -1011,3 +1011,62 @@ Typed stream recognition adds instructions and read-only tables to the
 shape images while the common IR footprint is unchanged. No hardware
 I-cache, allocation-count or whole-turn RSS improvement is claimed by
 these measurements.
+
+## Native TurnExecutor stagnation ownership
+
+Business commit `824d8a06` replaces the native resident's unbounded Python
+record history with an owner-local native ring of the largest required
+recent window. The native main and transient side-turn owners are
+independent. The typed verdict includes the immediately repeated-result
+advisory, avoiding a second Python/native call for discovery advice.
+Canonical fingerprint construction from authored Facade values remains
+at that boundary. Explicit portable/sidecar paths retain their reference
+implementation.
+
+Verification:
+
+- The actual resident links the business reducer compiled with
+  `-fno-exceptions`; all 41 CTest tests passed. The native driver
+  differentially checks 90,000 generated observation batches over 30
+  policies against the unbounded reference and passed ASan/UBSan.
+- Python/native parity includes nine policies (defaults, narrow and
+  wider windows, repeated observations, independent Unicode turn IDs,
+  empty batches, retirement and the legacy undersized-window failure).
+  Real native resident and transient-side-turn tests cover owner
+  selection, independent windows and retirement. Focused regression:
+  43 passed, 6 skipped.
+- Actual TurnProgram TLC generation/conformance and all 10 baseline
+  and expected-mutant checks passed; the ring itself is a data reducer,
+  not an alternative turn machine. Formal inventory and domain mypy
+  (102 files) passed.
+- The initial core-a batch rejected unreviewed dynamic capability
+  access. `46a5515b` replaced the probe with an explicit typed
+  attribute contract and explicit incompatible-module error, without
+  extending the allowlist. The entire failed batch was rerun successfully.
+  Final matrix: core-a 2,971/2, core-b 2,774/11, bunshin-a 1,833/44,
+  bunshin-b 1,621/52 (passed/skipped), total 9,199 passed, 109 skipped.
+- The exact final `46a5515b` archive wheel was privately built and
+  installed. 74 installed loopback/runtime/compatibility cases passed
+  (6 skipped). Native/Python/native mapped and Python/native/Python
+  legacy three-turn restart sequences passed again. No active user
+  instance or runtime configuration was changed.
+
+The included `live/benchmark_turn_guard.py` exercises 150,000 freshly
+authored digest records in one deliberately long synthetic turn;
+both modes import the same exact installed `824d8a06` native module.
+Five alternating CPU-affined process samples on Ryzen 5 7640HS gave:
+
+| Mode | Median elapsed (ms) | Median additional process high-water (KiB) |
+|---|---:|---:|
+| Portable unbounded history | 439.894 | 55,680 |
+| Native bounded window | 295.383 | 256 |
+
+Both modes produce checksum 75,000. This is 32.9% less elapsed time
+for the isolated observation-and-record-construction path; the
+synthetic long turn exposes the structural retention difference,
+not a measured 54 MiB reduction of an ordinary Pal process.
+Canonical hashing/tool work and whole-turn behavior are not benchmarked.
+
+Exact installed resident image sections in bytes (previous `c1f94b1f`
+versus `824d8a06`): .text 2,686,968 -> 2,713,144; .rodata 66,376 ->
+66,440. No hardware I-cache improvement is claimed.
