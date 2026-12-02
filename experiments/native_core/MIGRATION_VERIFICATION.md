@@ -2157,3 +2157,67 @@ Python/native settled PSS was 195,614/170,947 KiB and resident CPU time was
 0.67/0.35 s. Median client latency was 54.55/67.70 ms and p95 was
 81.11/72.20 ms. These process metrics cover the resident in one sequential
 run and exclude its sidecars.
+
+## Bounded FF admission and direct channel envelopes
+
+Logic revision `e1a40eff` fixes a reproducible false-full result. With two
+user slots and a barrier holding the first input at the FF-to-ready
+handoff, the preceding revision rejected a distinct second input. The
+exception-disabled driver now accepts the second, rejects a third as full,
+and recognizes a duplicate. The channel regression checks accepted inputs
+create no outer source envelope and a refused input retains identity and
+FIFO order through the source queue.
+
+The installed real decorated-tool/interjection case checked the original
+three channel envelopes, both provider bodies, opening reply authority and
+the two ordered interjection sources in reopened history. New Python with
+the previous extension and previous Python with the new extension each
+passed the interjection scenario. Both private three-process restart
+orders restored three settled turns. All 13 external observable cases
+matched the Python reference. Strict internal traces differed in all 13.
+
+Release and minimal builds succeeded. All 41 CTest cases passed. The
+resident developer and verifier suites passed, including sanitizers and
+negative compile probes. TSan reported its instrumentation limitation on
+atomic fences. Domain mypy passed for 102 files. The installed focused
+regression set passed 307 tests. ResidentPhase, both foreground models
+and both turn-program models passed TLC. The turn-program/foreground
+mutations produced nine expected counterexamples. All eight scheduling
+cases, including their five expected counterexamples, passed. The bounded
+handoff itself was exercised by the deterministic C++ driver.
+
+With default suppressions disabled, standalone Memcheck freed all 382
+allocations and reported zero errors. The installed real turn passed under
+the same setting. Process Memcheck exited with 23 definite loss records
+totalling 2,664 bytes. Allocation stacks accounted for 2,360 bytes in
+cryptography, 240 in pydantic_core and 64 in the loader. An isolated
+interpreter importing those dependencies reproduced the same 2,600
+cryptography/pydantic_core bytes across 22 blocks. The full process had
+zero indirect losses, 1,264 possible bytes and no memory-access errors.
+The process-wide leak gate remains open.
+
+A producer-side allocation counter around 1,000 accepted UUID-length IDs
+observed 4,000 allocations in the previous revision and 3,000 in the new
+one. The probe counted only the submitting thread. With a normalized
+envelope and an immediately accepting callback, three installed-wheel
+runs of ChannelRuntime.emit gave median sample times of 3.40–3.46 µs
+before and 0.41–0.42 µs after. Each run used eleven measured samples of
+5,000 calls following warm-up. This isolates the Python channel handoff.
+The resident extension ELF text grew from 2,969,528 to 2,970,616 bytes.
+
+The four full regression batches passed 9,297 tests with 109 skips
+(core 3,125 and 2,715, Bunshin 1,833 and 1,624). No live service was
+restarted during acceptance.
+
+At exact capacity the old allocation timing probe intermittently received
+the same false-full result as the handoff regression. Repeating with 16
+spare user slots produced 12 alternating measured samples after warm-up.
+Median producer submission time per user was 421 ns before and 361 ns
+after, with the same 4,000 and 3,000 allocation counts.
+
+An installed-wheel run of 12 loopback SSE requests after the regression
+batches reproduced equal ordered L1 history. Python/native settled
+resident PSS was 195,447/171,056 KiB and resident CPU was 0.68/0.35 s.
+Median client latency was 57.37/68.28 ms and p95 was 73.90/71.97 ms.
+The sample covers one sequential run of each backend and excludes sidecar
+memory. Hardware instruction-cache counters were unavailable.

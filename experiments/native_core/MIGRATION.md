@@ -1001,3 +1001,23 @@ The active and settled history projections omit the local
 its ordered sources for conversation persistence and delivery. A tool
 follow-up containing a merged user interjection can use the same native
 R projection and frozen definitions as its opening request.
+
+## Bounded channel admission on the FF owner
+
+An admitted user occupies one pending slot from producer submission through
+the FF queue and the ready FIFO. Opening a turn or acknowledging an
+interjection prefix returns that capacity. The active chat retains its
+identity for duplicate detection. Producers serialize the identity claim
+through actual FF transfer so a failed offer can be retried. Only the owner
+accesses the ready FIFO. Registered submissions carry an owned message ID
+and a numeric route reference in the FF task. The owner restores the route
+reference used by existing effects.
+
+Channel ingress can offer a normalized user envelope directly on its owning
+thread. On a full offer, the source mailbox retains that same envelope and
+queues later arrivals behind it. Provider polling, non-user events and
+alternate ingress callbacks retain their source contracts. A native owner
+scan or dispatch returns a typed receipt to the Portal adapter. Python
+still holds the channel body, reply authority and effect callbacks. During
+interjection the effect owner still resolves the native prefix against
+those held inputs before publishing the merged L1 message.
