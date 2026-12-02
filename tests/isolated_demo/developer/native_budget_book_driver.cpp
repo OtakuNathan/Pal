@@ -97,6 +97,37 @@ int main() {
   check(!book.measure(std::move(invalid)));
   measured = book.measure(input(empty, {stable, promoted}));
   check(measured && measured.matched && measured.prepared_stable == 0);
+  // The budget consumes an independent native active segment, not the
+  // JSON suffix. Exact repeated pins and replacement use the same facts
+  // and prefix/usage semantics as the portable contiguous request.
+  b::Book active_book;
+  auto pinned_input = [&](ir::MessageBatch pin, ir::Request const& suffix) {
+    auto value = input(suffix);
+    value.right_batch = std::move(pin);
+    return value;
+  };
+  auto active_pin = batch({user});
+  auto header = request({}, first.tools);
+  header.request_instructions = first.request_instructions;
+  auto active_measure = active_book.measure(pinned_input(active_pin, header));
+  check(active_measure && active_measure.estimate == expected(full));
+  auto active_warm = active_book.measure(pinned_input(active_pin, header));
+  check(active_warm && active_warm.estimate == active_measure.estimate);
+  check(bool(active_book.remember({pinned_input(active_pin, header), encode(reply), 12345})));
+  auto extended_pin = batch({user, reply});
+  auto suffix = second;
+  suffix.request_instructions = header.request_instructions;
+  auto extended = active_book.measure(pinned_input(extended_pin, suffix));
+  check(extended && extended.matched && extended.baseline == 12345 && extended.growth == expected(request({next})));
+  auto changed_user = user;
+  changed_user.parts = {ir::Text{"different native value with same identity"}};
+  auto replacement = active_book.measure(pinned_input(batch({changed_user, reply}), suffix));
+  check(replacement && !replacement.matched && replacement.baseline == 0);
+  check(active_book.measure(pinned_input(extended_pin, suffix)).matched);
+  auto artifact = user;
+  artifact.parts = {ir::ArtifactRef{"artifact", "", "", "", "", {}}};
+  check(active_book.measure(pinned_input(batch({artifact}), header)).code == b::Code::schema);
+  check(active_book.measure(pinned_input(extended_pin, suffix)).matched);
   // Replay facts are sealed with the exact budget batch pin, including
   // both route and accepted semantic call authority.
   ir::Message reason = text(ir::Role::assistant, "opaque", "answer");
