@@ -1501,3 +1501,30 @@ def test_opening_native_refusal_abort_and_reference_hook_retry(native_module, ta
     assert store.publish_native_opening("t", request)
     assert store.publish_native_opening("t", request)
     assert observed == [("t", 0)]
+
+
+def test_opening_tracking_follows_publication_on_observer_failure(native_module, table_factory):
+    from pal.memory.contracts import OpeningInput, OpeningPublishedError
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    if not getattr(native_module, "HISTORY_OPENING_ENABLED", False):
+        pytest.skip("native opening required")
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    request = OpeningInput("source", None, {"conversation_tracking": True}, "stamp", None)
+    def reject(*_):
+        raise ValueError("observer refused")
+    def accept(*_):
+        pass
+    store.add_change_listener(accept, validate_references=reject, changed_references=accept)
+    with pytest.raises(ValueError, match="observer refused"):
+        memory.admit_l1_turn("t", request)
+    assert "t" not in memory._conversation_turns and store.get("t") is None
+    store.remove_change_listener(accept)
+    store.add_change_listener(accept, validate_references=accept, changed_references=reject)
+    with pytest.raises(OpeningPublishedError) as published:
+        memory.admit_l1_turn("t", request)
+    assert isinstance(published.value.__cause__, ValueError)
+    assert "t" in memory._conversation_turns and store.get("t").revision == 0
+    memory.admit_l1_turn("t", request)
+    assert len(store.get("t").messages) == 1

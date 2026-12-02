@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pal.memory.contracts import OpeningInput
+from pal.memory.contracts import OpeningInput, OpeningPublishedError
 
 import asyncio
 from types import MappingProxyType
@@ -583,7 +583,12 @@ class L1TurnStore:
         if receipt is None:
             return False
         if receipt.mutation is not None:
-            self._publish_native_mutation(key, receipt.mutation, hooks)
+            try:
+                self._publish_native_mutation(key, receipt.mutation, hooks)
+            except (Exception, asyncio.CancelledError) as error:
+                if receipt.mutation.reservation.published:
+                    raise OpeningPublishedError("opening observer failed after publication") from error
+                raise
         return True
 
     def publish_native_context(self, turn_id: str, request: ContextAppend | InterjectionAppend) -> bool:

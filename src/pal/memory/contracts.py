@@ -45,6 +45,10 @@ class OpeningInput:
     effort_update: dict[str, Any] | None
 
 
+class OpeningPublishedError(RuntimeError):
+    """The opening reached L1 before its reference observer failed."""
+
+
 class InterjectionRejectedError(RuntimeError):
     """The native owner refused to prepare the prefix before any L1 publication."""
 

@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 from pal.foundation import HeatPolicy, HeatStateMachine, utc_now
 from pal.memory.contracts import (
-    OpeningInput,
+    OpeningInput, OpeningPublishedError,
     DEFAULT_GHOST_TTL,
     DEFAULT_HOT_TTL,
     L1Store,
@@ -784,9 +784,16 @@ class MemoryService:
         self.l2_store.top_of_mind_refs.clear()
 
     def admit_l1_turn(self, turn_id: str, opening: OpeningInput) -> None:
-        if opening.metadata.get("conversation_tracking"):
-            self._conversation_turns.add(turn_id)
-        if self.l1_store.turns.publish_native_opening(turn_id, opening):
+        tracking = opening.metadata.get("conversation_tracking")
+        try:
+            admitted = self.l1_store.turns.publish_native_opening(turn_id, opening)
+        except OpeningPublishedError:
+            if tracking:
+                self._conversation_turns.add(turn_id)
+            raise
+        if admitted:
+            if tracking:
+                self._conversation_turns.add(turn_id)
             return
         message, text = opening.user_message, opening.user_text
         if opening.conversation_timestamp is not None or opening.effort_update is not None:
