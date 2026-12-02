@@ -1524,3 +1524,23 @@ observer contract remains available for full old/new record listeners.
   was 9.824 ms on the full replacement path and 0.416 ms with native
   publication. For 64 KiB it was 55.778 ms and 0.419 ms respectively.
   The timed interval covers commit and excludes history setup.
+
+## Closed-prefix selection for a smaller compact request — `cdcb26e2`
+
+The native history owner selects the portable upper median of eligible
+closed response positions, bounded by the published floor and the
+frozen capture. The admitted non-summary floor can be returned directly.
+Exact stale proofs, invalid coordinates and exhausted searches have
+distinct outcomes. The new tests cover empty and seeded floors, a
+previously admitted floor, tool groups, exhaustion, even candidate
+counts, out-of-range cuts and a proof retained across reset.
+
+- Release and minimal builds, 41/41 CTest and the full regression matrix
+  passed. The four batches reported 2,997/2 skipped, 2,795/11 skipped,
+  1,833/44 skipped and 1,624/52 skipped (9,249 passed, 109 skipped).
+- Exact packaged code passed 71 focused tests and both three-turn
+  cross-backend restarts. Actual compact run, history cut, history round
+  and turn publication TLC checks passed, including mutant checks.
+- Five native restriction tests and a real tool round passed together
+  under Memcheck. Process totals were 2,664 B definite, zero indirect
+  and 1,264 B possible with 23 error contexts, exit 99.
