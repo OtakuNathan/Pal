@@ -14,6 +14,7 @@ from pal.control.service import ControlPlane
 from pal.core.capabilities import register_native_with_core
 from pal.core.memory_maintenance import SLEEP_REPLY
 from pal.core.native_host import NativeCoreHost
+from pal.core.tool_stagnation import NativeToolStagnationGuard, ToolExecutionRecord
 from pal.foundation import EventEnvelope
 from pal.packages.notifications import PackageCompletionSource
 from pal.shared import ChannelEnvelope, EndpointConfig, EventKind, ResponseHandle, SourceKind
@@ -46,6 +47,7 @@ def test_native_core_host_real_channel_and_package_source_control_port(native_mo
 
     async def run():
         core=NativeCoreHost(context,owner.runtime_config)
+        assert isinstance(core.agent_turn_runtime.guard_host.guard, NativeToolStagnationGuard)
         # The fixture's standalone round host already placed its prompt
         # provider. Replace that fixture registration with the actual core module.
         context.prompt_fragment_registry.unregister_module('core')
@@ -69,7 +71,14 @@ def test_native_core_host_real_channel_and_package_source_control_port(native_mo
                     notify=source.notifier(turn)
                     assert notify is not None
                     notify({'job_id':'native-host-job','status':'ready'})
+            if operation=='close_turn' and core.active_turn_context(turn) is not None:
+                guard=core.agent_turn_runtime.guard_host.guard
+                guard.observe_batch(turn, [ToolExecutionRecord(turn, 1, 'fixture', 'repeat'),
+                                           ToolExecutionRecord(turn, 2, 'fixture', 'repeat')])
+                assert guard.last_result_repeated(turn)
             result=await original(operation,args)
+            if operation=='close_turn' and result.get('memory')=='closed':
+                assert not core.agent_turn_runtime.guard_host.guard.last_result_repeated(turn)
             observed.append((operation,turn,result))
             if operation=='close_turn' and turn.startswith('package:'):
                 ended.set()

@@ -16,7 +16,7 @@ from pal.channel.runtime import ChannelRuntime
 from pal.control.contracts import ControlAction, ControlRoute
 from pal.control.runtime_contracts import BackgroundObservation, BackgroundObservationRun, ControlBusyError, ControlRuntimeSnapshot
 from pal.control.service import ControlPlane
-from pal.core.agent_turn_runtime import AgentTurnRuntime
+from pal.core.agent_turn_runtime import AgentTurnGuardHost, AgentTurnRuntime
 from pal.core.contracts import ControlScopeState, CoreSnapshot
 from pal.core.control_requests import ControlRequests
 from pal.core.control_runtime import ResidentControlRuntimeBusiness
@@ -25,6 +25,7 @@ from pal.core.main_context import MainContext
 from pal.core.memory_maintenance import SLEEP_REPLY
 from pal.core.module_lifecycle import ModuleLifecycle
 from pal.core.module_registry import ModuleHandle
+from pal.core.native_backend import load_native_extension
 from pal.core.native_bridge import NativeLease, NativeResidentBridge
 from pal.core.native_btw import NativeBtwSession
 from pal.core.native_control_admission import NativeControlLease
@@ -37,6 +38,7 @@ from pal.core.resident_control_delivery import ResidentControlDelivery
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.scheduling import ResidentTurnKind
 from pal.core.tool_surface import ToolSurface
+from pal.core.tool_stagnation import NativeToolStagnationGuard
 from pal.core.turns import ExternalTurnContext, TurnContinuation, TurnOutcome
 from pal.failure.contracts import FAILURE_RECOVERY
 from pal.foundation import EventEnvelope
@@ -93,6 +95,7 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         self.failure_recovery = context.port_registry.observe(FAILURE_RECOVERY)
         self.agent_turn_runtime = AgentTurnRuntime.build(
             context=context, config=config, state=self.state,
+            guard_host=AgentTurnGuardHost(NativeToolStagnationGuard(load_native_extension(), config)),
             debug_log_prompt=self._debug_log_prompt, debug_log_outcome=self._debug_log_outcome,
             debug_log_reply=self._debug_log_reply, build_llm_tool_contracts=self._build_llm_tool_contracts,
             frozen_llm_tool_definitions=self._frozen_llm_tool_definitions,

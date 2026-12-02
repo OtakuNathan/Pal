@@ -19,6 +19,9 @@ Owns:
   termination threshold. Finalization retains tool schemas and tool choice;
   its directive appends chronologically while execution authority remains
   revoked and returned tool calls are replaced by a text fallback
+  Native resident and transient native turns own their bounded result-digest
+  stagnation windows in C++; the Facade submits canonical authored facts
+  and receives repeat advice in the same typed verdict.
 - module runtime-state orchestration: deterministic snapshot/restore order,
   reverse-order whole-runtime reset, exact incarnation checks, and encrypted
   composite envelopes

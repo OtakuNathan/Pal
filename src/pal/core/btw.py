@@ -10,7 +10,7 @@ from uuid import uuid4
 from pal.control.contracts import ControlAction
 from pal.core.main_context import MainContext
 from pal.foundation import EventEnvelope
-from pal.core.agent_turn_runtime import AgentTurnRuntime
+from pal.core.agent_turn_runtime import AgentTurnGuardHost, AgentTurnRuntime
 from pal.core.core_events import TURN_END, TURN_START
 from pal.core.turn_executor import TurnExecutor
 from pal.core.turns import (
@@ -114,7 +114,8 @@ class BtwServices:
     runtime: AgentTurnRuntime
 
 
-def prepare_btw_services(core: Any, action: ControlAction) -> BtwServices:
+def prepare_btw_services(core: Any, action: ControlAction, *,
+                         guard_host: AgentTurnGuardHost | None = None) -> BtwServices:
     """Borrow the same read-only business context for either scheduler."""
     turn_id = "btw:" + str(action.args.get("input_id") or uuid4().hex)
     envelope = core._route_to_channel_envelope(action.route)
@@ -154,7 +155,7 @@ def prepare_btw_services(core: Any, action: ControlAction) -> BtwServices:
         # try to mutate frozen tool definitions.
         tools = core.turn_executor._build_llm_tool_contracts()
         runtime = AgentTurnRuntime.build(
-            context=context, config=core.config,
+            context=context, config=core.config, guard_host=guard_host,
             debug_log_prompt=lambda *_: None, debug_log_outcome=lambda *_: None,
             debug_log_reply=lambda *_: None, build_llm_tool_contracts=lambda: tools,
             handle_failure_async=None, render_failure_feedback_text=lambda value: str(value),

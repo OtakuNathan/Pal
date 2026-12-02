@@ -522,12 +522,19 @@ class NativeRoundEffects:
             point = "unconfirmed"
             diagnostic = {"kind": "transport", "diagnostic": exception_report(error)}
         finally:
+            # The digest window is independent of snapshot/visibility
+            # cleanup. Its ownership ends even if those effects refuse.
+            try:
+                self.agent.guard_host.guard.clear(turn)
+            except Exception as error:
+                self.agent.state.diagnostics.append({"kind": "native.turn.guard_cleanup_failed", "error": exception_report(error)})
+                if diagnostic is None:
+                    diagnostic = {"kind": "transport", "diagnostic": exception_report(error)}
             try:
                 execution = self.agent.context.execution_runtime
                 if execution.result_snapshots is not None:
                     execution.result_snapshots.finish_turn(turn)
                 execution.execution_sessions.clear_visible_results(turn)
-                self.agent.guard_host.guard.clear(turn)
             except Exception as error:
                 self.agent.state.diagnostics.append({"kind": "native.turn.cleanup_failed", "error": exception_report(error)})
                 if diagnostic is None:

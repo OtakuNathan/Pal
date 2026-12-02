@@ -665,3 +665,27 @@ stream-envelope field/tag recognition using the common JSON token
 scanner. The generic ordered JSON parser remains for the explicitly
 retained open replay subtrees, non-stream responses and cold terminal/
 provider-error evidence; it is not a fallback for failed typed parsing.
+
+## Follow-up: bounded native TurnExecutor stagnation ownership
+
+The native resident and its transient native side-turn each construct
+an independent native stagnation owner before admission. Authored tool
+results still cross the Facade with their existing canonical signature
+and result fingerprint. A typed Portal observation carries those facts
+once and returns the verdict, matched signature window and immediate
+consecutive-repeat fact together. The resident no longer owns a Python
+list of historical tool execution records, or queries the guard a second
+time just to decide the discovery hint.
+
+The native owner retains only the largest needed recent window (including
+the two-record advisory), grows storage lazily and replaces old ring
+slots. Repeat/oscillation precedence, exact wider-window predicates and
+legacy invalid-configuration refusal remain differential with the Python
+reference. The existing generated turn-lifecycle relation still owns
+admission/close; the ring is a bounded data reducer, not another lifecycle
+state machine. Guard cleanup is independent of snapshot/visibility
+cleanup at native close, and the transient owner cannot observe the
+main turn's window. The portable process remains available in explicit
+Python/sidecar paths. The authored plugin payload and its canonical
+fingerprint creation are still Facade work; this is not a claim that
+the entire TurnExecutor or those Facades have been migrated.

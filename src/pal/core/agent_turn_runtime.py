@@ -6,7 +6,7 @@ from typing import Any, Awaitable, Callable
 from pal.core.prompt_compiler import PromptCompiler
 from pal.llm.compaction_engine import CompactionEngine, CompactionPolicy
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.tool_stagnation import ToolStagnationGuardProcess
+from pal.core.tool_stagnation import ToolStagnationGuard, ToolStagnationGuardProcess
 from pal.core.turn_executor import TurnExecutor
 from pal.core.turn_state import AgentTurnRuntimeState
 from pal.llm.ir import LLMRequestIR
@@ -18,7 +18,7 @@ from pal.shared.tool_protocol import ToolDefinitionIR
 class AgentTurnGuardHost:
     """Minimal guard owner for hosts that do not need Pal's TurnManager."""
 
-    guard: ToolStagnationGuardProcess
+    guard: ToolStagnationGuard
 
 
 @dataclass

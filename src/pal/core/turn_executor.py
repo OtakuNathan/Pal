@@ -876,7 +876,7 @@ class TurnExecutor:
                         continuation.turn_id, execution_call.name, verdict.status, record.sequence)
             continuation.finalization_only = True
         if (execution_call.name == "search_tools"
-                and self.turn_manager.guard.last_result_repeated(continuation.turn_id)):
+                and verdict.last_repeated):
             # The guard fingerprints the owner's observation before this hint.
             # Advice must not turn a third unchanged search into fresh evidence.
             tool_result = replace(tool_result, llm_text=(

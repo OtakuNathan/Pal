@@ -18,6 +18,19 @@ from tests.test_runtime_stability import _MemoryEndpoint
 
 def test_production_native_runtime_app_bootstrap_and_join(native_module,tmp_path,monkeypatch):
     from pal.core.native_profile import _PILOTS
+    from pal.core import native_host
+    from pal.core.tool_stagnation import NativeToolStagnationGuard
+    native_side = native_host.NativeBtwSession
+    side_guards = []
+    def observed_side(core, *args):
+        session = native_side(core, *args)
+        guard = session.services.runtime.guard_host.guard
+        assert isinstance(guard, NativeToolStagnationGuard)
+        assert guard is not core.agent_turn_runtime.guard_host.guard
+        side_guards.append(guard)
+        return session
+    monkeypatch.setattr(native_host, "NativeBtwSession", observed_side)
+
     from pal.memory.persistence.journal import open_resident_journal
     for variable in _PILOTS.values():
         monkeypatch.delenv(variable, raising=False)
@@ -64,6 +77,7 @@ def test_production_native_runtime_app_bootstrap_and_join(native_module,tmp_path
                     if task.done(): task.result()
                     await asyncio.sleep(0.01)
             assert 'stub response' in endpoint.sent_replies[-1], endpoint.sent_replies
+            assert len(side_guards) == 1
             assert len(handle.memory_service.history.turns)==before
             assert handle.core.state.compaction_user_turn_count==1
             assert not hasattr(handle.core,'main_loop') and not hasattr(handle.core,'turn_manager')

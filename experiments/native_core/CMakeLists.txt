@@ -29,6 +29,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(live/effect_values.cpp PROPERTIES
         COMPILE_OPTIONS "-fno-exceptions"
         COMPILE_DEFINITIONS PAL_NATIVE_REQUIRE_EFFECT_NOEXCEPT=1)
+    set_source_files_properties(kernel/stagnation.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-exceptions"
+        COMPILE_DEFINITIONS PAL_NATIVE_REQUIRE_STAGNATION_NOEXCEPT=1)
     set_source_files_properties(kernel/resident.cpp PROPERTIES
         COMPILE_OPTIONS "-fno-exceptions"
         COMPILE_DEFINITIONS PAL_NATIVE_REQUIRE_RESIDENT_NOEXCEPT=1)
@@ -156,7 +159,7 @@ if(PAL_NATIVE_BUILD_LIVE)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
-        live/python_module.cpp live/live_session.cpp live/effect_values.cpp kernel/resident.cpp)
+        live/python_module.cpp live/live_session.cpp live/effect_values.cpp kernel/resident.cpp kernel/stagnation.cpp)
     target_include_directories(_pal_native_resident PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
@@ -167,6 +170,15 @@ endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
     enable_testing()
+    add_executable(native_turn_guard_driver kernel/stagnation.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/turn_guard_driver.cpp)
+    target_include_directories(native_turn_guard_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(native_turn_guard_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_turn_guard_driver PRIVATE PAL_NATIVE_REQUIRE_STAGNATION_NOEXCEPT=1)
+    endif()
+    add_test(NAME native_turn_guard_test COMMAND native_turn_guard_driver)
+
     add_executable(native_execution_dispatch_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_dispatch_driver.cpp)
     target_include_directories(native_execution_dispatch_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)

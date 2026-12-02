@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Callable, Protocol, cast
 
 from pal.shared import GuardAction, GuardStatus
 
@@ -75,6 +75,7 @@ class ToolStagnationVerdict:
     reason: str = ""
     matched_window: tuple[str, ...] = ()
     recommended_action: str = GuardAction.CONTINUE
+    last_repeated: bool = False
 
 
 @dataclass
@@ -104,16 +105,17 @@ class ToolStagnationGuardProcess:
         # The guard is intentionally standalone so stagnation policy can evolve
         # without rewriting turn orchestration.
         if not records:
-            return ToolStagnationVerdict(status=GuardStatus.OK)
+            return ToolStagnationVerdict(status=GuardStatus.OK, last_repeated=self.last_result_repeated(turn_id))
         history = self.history_by_turn.setdefault(turn_id, [])
         history.extend(records)
+        last_repeated = self.last_result_repeated(turn_id)
         repeat_verdict = self._repeat_stagnation(history)
         if repeat_verdict is not None:
-            return repeat_verdict
+            return replace(repeat_verdict, last_repeated=last_repeated)
         oscillation_verdict = self._oscillation_stagnation(history)
         if oscillation_verdict is not None:
-            return oscillation_verdict
-        return ToolStagnationVerdict(status=GuardStatus.OK)
+            return replace(oscillation_verdict, last_repeated=last_repeated)
+        return ToolStagnationVerdict(status=GuardStatus.OK, last_repeated=last_repeated)
 
     def last_result_repeated(self, turn_id: str) -> bool:
         """Observe an unchanged consecutive result without changing stop policy."""
@@ -159,3 +161,60 @@ class ToolStagnationGuardProcess:
                 recommended_action=GuardAction.TERMINATE_TOOL_LOOP,
             )
         return None
+
+
+class NativeGuardBinding(Protocol):
+    def valid(self) -> bool: ...
+    def observe(self, observation: tuple[str, tuple[tuple[str, str], ...]]) -> tuple[int, bool, tuple[str, ...]]: ...
+    def repeated(self, turn: str) -> bool: ...
+    def clear(self, turn: str) -> None: ...
+
+
+class NativeGuardModule(Protocol):
+    TURN_STAGNATION_ENABLED: int
+    TurnStagnation: Callable[[int, int], NativeGuardBinding]
+
+
+class ToolStagnationGuard(Protocol):
+    def observe_batch(self, turn_id: str, records: list[ToolExecutionRecord]) -> ToolStagnationVerdict: ...
+    def last_result_repeated(self, turn_id: str) -> bool: ...
+    def clear(self, turn_id: str) -> None: ...
+
+
+class NativeToolStagnationGuard:
+    """Native owns only the bounded digest window; plugin payload identity stays authored at the Facade."""
+    def __init__(self, module: object, config: RuntimeConfig) -> None:
+        native = cast(NativeGuardModule, module)
+        if getattr(native, "TURN_STAGNATION_ENABLED", 0) != 1:
+            raise RuntimeError("native turn stagnation contract unavailable")
+        repeat = config.stagnation_repeat_threshold
+        oscillation = config.stagnation_oscillation_window
+        self._native = native.TurnStagnation(repeat if repeat > 0 else 3, oscillation if oscillation > 0 else 4)
+        if not self._native.valid():
+            raise ValueError("native stagnation policy requires repeat >= 1 and oscillation >= 1")
+
+    def observe_batch(self, turn_id: str, records: list[ToolExecutionRecord]) -> ToolStagnationVerdict:
+        kind, repeated, matched = self._native.observe((turn_id, tuple(
+            (record.tool_signature_hash, record.result_fingerprint) for record in records)))
+        if kind == 0:
+            return ToolStagnationVerdict(status=GuardStatus.OK, last_repeated=repeated)
+        if kind == 1:
+            return ToolStagnationVerdict(
+                status="repeat_stagnation", reason="identical tool signature and result repeated",
+                matched_window=matched, recommended_action=GuardAction.TERMINATE_TOOL_LOOP, last_repeated=repeated)
+        if kind == 2:
+            return ToolStagnationVerdict(
+                status="oscillation_stagnation", reason="tool loop oscillates between conflicting signatures",
+                matched_window=matched, recommended_action=GuardAction.TERMINATE_TOOL_LOOP, last_repeated=repeated)
+        if kind == 3:
+            # The reference indexes the first four positions on a candidate
+            # match even with a shorter configured window. Preserve the
+            # boundary failure without native out-of-range access.
+            raise IndexError("list index out of range")
+        raise RuntimeError(f"native stagnation observation refused: {kind}")
+
+    def last_result_repeated(self, turn_id: str) -> bool:
+        return self._native.repeated(turn_id)
+
+    def clear(self, turn_id: str) -> None:
+        self._native.clear(turn_id)

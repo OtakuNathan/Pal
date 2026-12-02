@@ -341,6 +341,23 @@ BEGIN_CLASS(pal_live, FrozenToolSurface)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Owner-local bounded turn stagnation window.
+BEGIN_CLASS(pal_live, TurnStagnation)
+    DECL_CONSTRUCTOR(unsigned, unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(valid)
+        DECL_MEMBER_FUNCTION(bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::turn_guard::Verdict, ::pal::native_v1::turn_guard::Observation)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(repeated)
+        DECL_MEMBER_FUNCTION(bool, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(clear)
+        DECL_MEMBER_FUNCTION(void, std::string)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Stateless prompt fragment placement and ordering.
 BEGIN_CLASS(pal_live, PromptLayout)
     DECL_CONSTRUCTOR(unsigned)

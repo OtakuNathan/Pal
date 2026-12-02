@@ -6,6 +6,9 @@ from typing import Any, Mapping, TYPE_CHECKING
 
 from pal.control.contracts import ControlAction
 from pal.core.btw import BtwServices, prepare_btw_services
+from pal.core.agent_turn_runtime import AgentTurnGuardHost
+from pal.core.native_backend import load_native_extension
+from pal.core.tool_stagnation import NativeToolStagnationGuard
 from pal.core.core_events import TURN_END, TURN_START
 from pal.core.native_bridge import NativeLease, NativeResidentBridge
 from pal.core.native_control_admission import NativeControlLease
@@ -55,7 +58,8 @@ class NativeBtwSession:
         self.core = core
         self.action = action
         self.lease = lease
-        self.services = prepare_btw_services(core, action)
+        self.services = prepare_btw_services(core, action,
+            guard_host=AgentTurnGuardHost(NativeToolStagnationGuard(load_native_extension(), core.config)))
         self.turn_id = self.services.turn_id
         self.terminal = asyncio.Event()
         self.stop_requested = asyncio.Event()
