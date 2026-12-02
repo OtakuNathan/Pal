@@ -119,9 +119,13 @@ int run_incarnation(std::span<std::string const> arguments) {
     DriveOutcome outcome;
     Drain drain{};
     {
-      Resident resident{kLimits, *edge, forwarder};
-      outcome = drive(resident, *edge, forwarder, steps, options);
-      drain = resident.stop_and_join();
+      auto created = Resident::create(kLimits, *edge, forwarder);
+      if(auto* failure = std::get_if<ResidentCreateFailure>(&created))
+        return fail("resident startup refused with code " + std::to_string(static_cast<unsigned>(failure->code)) + ", system " +
+                    std::to_string(failure->system));
+      auto resident = std::get<std::unique_ptr<Resident>>(std::move(created));
+      outcome = drive(*resident, *edge, forwarder, steps, options);
+      drain = resident->stop_and_join();
     }
     EdgeClose const close = edge->close_and_join();
 
