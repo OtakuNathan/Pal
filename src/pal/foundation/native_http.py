@@ -14,13 +14,16 @@ from typing import Any, Protocol
 
 from pal.foundation.fd_lease import FdCloseOutcome, FdLease
 from pal.foundation.http_contracts import (
-    CancellationPort, FailureExtent, HttpActivity, HttpChunk, HttpHead,
+    CancellationPort, FailureExtent, Framing, HttpActivity, HttpChunk, HttpHead,
     HttpObservation, HttpRequest, HttpTransportError, ReceivedFraming, SseEvent,
 )
 
 
 class NativeHttpSessionPort(Protocol):
     def http_enabled(self) -> bool: ...
+    def transport_values_enabled(self) -> bool: ...
+    def http_submit_value(self, pool: str, request: tuple[str, str, tuple[tuple[str, bytes], ...], bytes | None, int, int, int, int]) -> str: ...
+    def http_next_value(self, request: str) -> tuple[int, Any]: ...
     def http_open_pool(self, direct: bool, ca: str) -> str: ...
     def http_submit(self, pool: str, request: str) -> str: ...
     def http_next(self, request: str) -> str: ...
@@ -37,15 +40,45 @@ def _failure(value: dict[str, Any]) -> HttpTransportError:
     return HttpTransportError(_EXTENTS[int(value["extent"])], _REASONS[int(value["code"])])
 
 
-class _Exchange:
-    def __init__(self, port: NativeHttpSessionPort, identity: str):
-        self.port, self.identity = port, identity
-
-    def next(self) -> dict[str, Any]:
-        value = json.loads(self.port.http_next(self.identity))
-        if not isinstance(value, dict):
+def _value_observation(value: tuple[int, Any]) -> HttpObservation | None:
+    # The tags are the closed C++ Observation variant order.
+    tag, payload = value
+    match tag:
+        case 0:
+            status, headers, framing = payload
+            return HttpHead(status, headers, (ReceivedFraming.BYTES, ReceivedFraming.SSE)[framing])
+        case 1:
+            return HttpChunk(payload)
+        case 2:
+            event, identity, raw, retry = payload
+            return SseEvent(event, identity, raw.decode("utf-8"), retry)
+        case 3:
+            return HttpActivity()
+        case 4:
+            return None
+        case 5:
+            raise HttpTransportError(FailureExtent.UNKNOWN, "cancelled")
+        case 6:
+            kind, extent, _code = payload
+            raise HttpTransportError(_EXTENTS[extent], _REASONS[kind])
+        case _:
             raise HttpTransportError(FailureExtent.UNKNOWN, "invalid native observation")
-        return value
+
+
+class _Exchange:
+    def __init__(self, port: NativeHttpSessionPort, identity: str, *, typed: bool):
+        self.port, self.identity, self.typed = port, identity, typed
+
+    def next(self) -> dict[str, Any] | tuple[int, Any]:
+        if self.typed:
+            value = self.port.http_next_value(self.identity)
+            if not isinstance(value, tuple) or len(value) != 2:
+                raise HttpTransportError(FailureExtent.UNKNOWN, "invalid native observation")
+            return value
+        legacy = json.loads(self.port.http_next(self.identity))
+        if not isinstance(legacy, dict):
+            raise HttpTransportError(FailureExtent.UNKNOWN, "invalid native observation")
+        return legacy
 
     def cancel(self) -> None:
         self.port.http_cancel(self.identity)
@@ -61,6 +94,12 @@ class NativeHttpTransport:
         if not session.http_enabled():
             raise RuntimeError("native HTTP service is not built")
         self._session, self._direct, self._ca = session, direct, ca_bundle
+        try:
+            declaration = session.transport_values_enabled
+        except AttributeError:
+            self._typed = False  # original ABI-v2 transport
+        else:
+            self._typed = declaration()
         self._pools: set[NativeHttpPool] = set()
         self._lock = RLock()
         self._closed = False
@@ -109,23 +148,35 @@ class NativeHttpPool:
     def exchange(self, request: HttpRequest, *, cancellation: CancellationPort | None = None) -> Generator[HttpObservation, None, None]:
         if cancellation is not None:
             cancellation.raise_if_cancelled()
-        wire = json.dumps({
-            "method": request.method, "url": request.url,
-            "headers": [(name, value.hex()) for name, value in request.headers],
-            "body": None if request.body is None else request.body.hex(),
-            "framing": request.framing.value, "timeout_ms": request.timeout_ms,
-            "max_response_bytes": request.max_response_bytes, "max_event_bytes": min(request.max_response_bytes, 8 * 1024 * 1024),
-        }, separators=(",", ":"))
+        typed = self._parent._typed
         port = self._parent._session
+        max_event = min(request.max_response_bytes, 8 * 1024 * 1024)
         with self._lock:
             if self._closed:
                 raise HttpTransportError(FailureExtent.NOT_CONNECTED, "pool closed")
-            admitted = json.loads(port.http_submit(self._identity, wire))
+            if typed:
+                # Only the tiny admission identity is JSON. The owning
+                # request and every response observation are typed values.
+                receipt = port.http_submit_value(self._identity, (
+                    request.method, request.url, request.headers, request.body,
+                    {Framing.BYTES: 0, Framing.AUTO_SSE: 1}[request.framing],
+                    request.timeout_ms, request.max_response_bytes, max_event,
+                ))
+            else:
+                wire = json.dumps({
+                    "method": request.method, "url": request.url,
+                    "headers": [(name, value.hex()) for name, value in request.headers],
+                    "body": None if request.body is None else request.body.hex(),
+                    "framing": request.framing.value, "timeout_ms": request.timeout_ms,
+                    "max_response_bytes": request.max_response_bytes, "max_event_bytes": max_event,
+                }, separators=(",", ":"))
+                receipt = port.http_submit(self._identity, wire)
+            admitted = json.loads(receipt)
         if admitted["kind"] != "admitted":
             raise _failure(admitted)
         identity = admitted["request"]
         try:
-            resource = _Exchange(port, identity)
+            resource = _Exchange(port, identity, typed=typed)
             owner = FdLease(resource_kind="http.native", _resource=resource,
                             closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())
             capability = owner.acquire(operation_id="http.exchange", interrupt=lambda x, reason: x.cancel())
@@ -143,6 +194,12 @@ class NativeHttpPool:
                 value = capability.call_sync(lambda x: x.next())
                 if cancellation is not None:
                     cancellation.raise_if_cancelled()
+                if isinstance(value, tuple):
+                    observation = _value_observation(value)
+                    if observation is None:
+                        return
+                    yield observation
+                    continue
                 match value["kind"]:
                     case "head":
                         yield HttpHead(value["status"], tuple((n, bytes.fromhex(v)) for n, v in value["headers"]),

@@ -47,6 +47,23 @@ public:
   std::string drain_json() { return session_.drain_json(); }
   bool complete(std::string const& attempt, std::string const& result) { return session_.complete(attempt, result); }
   bool http_enabled() const { return session_.http_enabled(); }
+  bool transport_values_enabled() const noexcept { return session_.transport_values_enabled(); }
+  std::string http_submit_value(std::string const& pool, ::pal::native_v1::http::Request value) {
+    WithoutGil unlock;
+    return session_.http_submit_value(pool, std::move(value));
+  }
+  ::pal::native_v1::http::Observation http_next_value(std::string const& id) {
+    WithoutGil unlock;
+    return session_.http_next_value(id);
+  }
+  std::string ws_stage_value(::pal::native_v1::ws::Connect value) {
+    WithoutGil unlock;
+    return session_.ws_stage_value(std::move(value));
+  }
+  ::pal::native_v1::ws::Result ws_perform_value(std::string const& id, ::pal::native_v1::ws::Action value) {
+    WithoutGil unlock;
+    return session_.ws_perform_value(id, std::move(value));
+  }
   std::string http_open_pool(bool direct, std::string const& ca) {
     WithoutGil unlock;
     return session_.http_open_pool(direct, ca);
@@ -90,6 +107,7 @@ private:
 #include "portal/portal.h"
 #include "portal/backends/python.h"
 #include "history_cut_converters.hpp"
+#include "transport_value_converters.hpp"
 #include "execution_dispatch_converters.hpp"
 #include "execution_catalog_converters.hpp"
 #include "execution_rank_converters.hpp"

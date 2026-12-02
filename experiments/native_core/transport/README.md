@@ -269,3 +269,19 @@ requests but preserves existing staged handles until submitted or cancelled.
 single-exchange safety model, with twelve topology and guard mutations.
 Loopback tests exercise concurrent close/next, shutdown with both borrowed
 and staged work, cancellation without a waiting reader, and capacity reuse.
+
+### Typed Python facade values
+
+The optional ABI-v2 `transport_values_enabled` declaration selects direct
+Portal values for compatibility workers: `http_submit_value` owns the typed
+Request, `http_next_value` returns the closed Observation variant, and
+`ws_stage_value` / `ws_perform_value` own the Connect/Action and typed Result.
+Header values, upload bytes, chunks, SSE data, and binary WebSocket messages
+cross as bytes, not hex strings or JSON DOMs. The Python converter uses
+checked tuple construction, and malformed input is refused before any
+admission. The small HTTP admission identity is still marshaled within the
+owner that can withdraw a never-submitted stage if publishing its receipt
+fails. Existing request/connection identities retain their close capability
+through observation conversion errors. The original JSON methods remain the
+explicit compatibility ABI for older wheels; current facade calls the
+declared value path without a speculative fallback.

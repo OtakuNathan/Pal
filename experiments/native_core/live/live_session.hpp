@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pal_native/http.hpp"
+#include "pal_native/websocket.hpp"
 #include <memory>
 #include <string>
 
@@ -46,6 +48,11 @@ public:
   // Transitional provider-neutral HTTP observations for compatibility
   // workers. next/close may wait; callers must not hold the interpreter lock.
   bool http_enabled() const noexcept;
+  bool transport_values_enabled() const noexcept;
+  std::string http_submit_value(std::string const& pool, http::Request request);
+  http::Observation http_next_value(std::string const& request);
+  std::string ws_stage_value(ws::Connect config);
+  ws::Result ws_perform_value(std::string const& id, ws::Action action);
   std::string http_open_pool(bool direct, std::string const& ca);
   std::string http_submit(std::string const& pool, std::string const& request);
   std::string http_next(std::string const& request);

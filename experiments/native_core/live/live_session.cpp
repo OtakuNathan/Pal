@@ -904,6 +904,7 @@ bool LiveSession::complete(std::string const& attempt, std::string const& termin
 void LiveSession::request_stop() { state_->resident().request_stop(); }
 std::string LiveSession::join_json() { return state_->joined(); }
 
+bool LiveSession::transport_values_enabled() const noexcept { return http_enabled(); }
 bool LiveSession::http_enabled() const noexcept {
 #ifdef PAL_NATIVE_HTTP
   return true;
@@ -996,6 +997,9 @@ std::string LiveSession::http_submit(std::string const& pool, std::string const&
   r.timeout_ms = static_cast<std::uint32_t>(bounded_unsigned("timeout_ms", std::numeric_limits<std::uint32_t>::max()));
   r.max_response_bytes = static_cast<std::size_t>(bounded_unsigned("max_response_bytes", std::numeric_limits<std::size_t>::max()));
   r.max_event_bytes = static_cast<std::size_t>(bounded_unsigned("max_event_bytes", r.max_response_bytes));
+  return http_submit_value(pool, std::move(r));
+}
+std::string LiveSession::http_submit_value(std::string const& pool, http::Request r) {
   auto& bridge = state_->http_bridge();
   auto a = bridge.submit(http::PoolId{wire::decimal_id(pool)}, std::move(r));
   if(auto* id = std::get_if<http::RequestId>(&a)) {
@@ -1010,7 +1014,8 @@ std::string LiveSession::http_submit(std::string const& pool, std::string const&
   }
   return http_failure(std::get<http::Failure>(a)).dump();
 }
-std::string LiveSession::http_next(std::string const& id) { return http_observation(state_->http_bridge().next({wire::decimal_id(id)})).dump(); }
+http::Observation LiveSession::http_next_value(std::string const& id) { return state_->http_bridge().next({wire::decimal_id(id)}); }
+std::string LiveSession::http_next(std::string const& id) { return http_observation(http_next_value(id)).dump(); }
 bool LiveSession::http_cancel(std::string const& id) { return state_->http_bridge().cancel({wire::decimal_id(id)}); }
 bool LiveSession::http_close(std::string const& id) { return state_->http_bridge().close_request({wire::decimal_id(id)}); }
 bool LiveSession::http_retire(std::string const& id) { return state_->http_bridge().retire({wire::decimal_id(id)}); }
@@ -1059,6 +1064,9 @@ std::string LiveSession::ws_stage(std::string const& config) {
   if(!j.at("ca").is_null()) c.ca_bundle = j.at("ca").get<std::string>();
   c.timeout_ms = static_cast<std::uint32_t>(ws_bound(j, "timeout_ms", std::numeric_limits<std::uint32_t>::max()));
   c.max_message_bytes = static_cast<std::size_t>(ws_bound(j, "max_message_bytes", std::numeric_limits<std::size_t>::max()));
+  return ws_stage_value(std::move(c));
+}
+std::string LiveSession::ws_stage_value(ws::Connect c) {
   auto& bridge = state_->ws_bridge();
   if(!bridge.await_ready()) throw std::runtime_error("WebSocket service unavailable");
   auto id = bridge.stage(std::move(c));
@@ -1083,12 +1091,21 @@ std::string LiveSession::ws_perform(std::string const& identity, std::string con
     action = ws::Send{{j.at("text").get<bool>() ? ws::MessageKind::text : ws::MessageKind::binary, unhex(j.at("bytes").get<std::string>())},
                       static_cast<std::uint32_t>(ws_bound(j, "timeout_ms", std::numeric_limits<std::uint32_t>::max()))};
   else throw std::invalid_argument("invalid WebSocket operation");
-  return ws_result(state_->ws_bridge().perform({wire::decimal_id(identity)}, std::move(action))).dump();
+  return ws_result(ws_perform_value(identity, std::move(action))).dump();
+}
+ws::Result LiveSession::ws_perform_value(std::string const& identity, ws::Action action) {
+  return state_->ws_bridge().perform({wire::decimal_id(identity)}, std::move(action));
 }
 bool LiveSession::ws_cancel(std::string const& id) { return state_->ws_bridge().cancel({wire::decimal_id(id)}); }
 bool LiveSession::ws_close(std::string const& id) { return state_->ws_bridge().close({wire::decimal_id(id)}); }
 
 #else
+std::string LiveSession::http_submit_value(std::string const&, http::Request) { throw std::runtime_error("native HTTP disabled"); }
+http::Observation LiveSession::http_next_value(std::string const&) {
+  return http::Failure{http::FailureKind::unavailable, http::SubmissionExtent::not_connected};
+}
+std::string LiveSession::ws_stage_value(ws::Connect) { throw std::runtime_error("native WebSocket disabled"); }
+ws::Result LiveSession::ws_perform_value(std::string const&, ws::Action) { return ws::Failure{http::FailureKind::unavailable, ws::Extent::not_connected}; }
 std::string LiveSession::http_open_pool(bool, std::string const&) { throw std::runtime_error("native HTTP disabled"); }
 std::string LiveSession::http_submit(std::string const&, std::string const&) { throw std::runtime_error("native HTTP disabled"); }
 std::string LiveSession::http_next(std::string const&) { throw std::runtime_error("native HTTP disabled"); }

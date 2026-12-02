@@ -386,3 +386,31 @@ def test_websocket_bridge_refuses_invalid_capacity_without_wake():
     result = subprocess.run([driver, "ws://127.0.0.1:1/test", "bad_bridge"],
                             capture_output=True, text=True, timeout=8)
     assert result.returncode == 0 and result.stdout.strip() == "passed", result.stderr
+
+
+def test_typed_portal_websocket_values_preserve_binary_and_keep_connection(live_session):
+    if not hasattr(live_session, "transport_values_enabled") or not live_session.transport_values_enabled():
+        pytest.skip("typed WebSocket value ABI required")
+
+    def echo(socket):
+        for data in socket:
+            socket.send(data)
+
+    with serve(echo, "127.0.0.1", 0) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        identity = live_session.ws_stage_value((
+            f"ws://127.0.0.1:{server.socket.getsockname()[1]}/offline", (), True, None, 3000, 4096,
+        ))
+        try:
+            assert live_session.ws_perform_value(identity, (0, None))[0] == 0
+            assert live_session.ws_perform_value(identity, (3, None)) == (3, True)
+            with pytest.raises((TypeError, RuntimeError)):
+                live_session.ws_perform_value(identity, (1, (False, "not bytes", 3000)))
+            for text, value in [(False, b"\0\xff\x80"), (True, "继续".encode())]:
+                assert live_session.ws_perform_value(identity, (1, (text, value, 3000))) == (1, None)
+                assert live_session.ws_perform_value(identity, (2, 3000)) == (2, (text, value))
+        finally:
+            assert live_session.ws_close(identity)
+            server.shutdown()
+            thread.join(2)

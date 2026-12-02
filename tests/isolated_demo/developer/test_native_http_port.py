@@ -310,3 +310,41 @@ def test_invalid_request_releases_admission_and_pool_stays_usable(live_session, 
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def test_typed_portal_http_values_preserve_binary_and_refuse_invalid_envelope(live_session, handler):
+    import json
+    if not hasattr(live_session, "transport_values_enabled") or not live_session.transport_values_enabled():
+        pytest.skip("typed HTTP value ABI required")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    pool = live_session.http_open_pool(True, "")
+    identity = None
+    try:
+        wire = ("POST", f"http://127.0.0.1:{server.server_port}/echo",
+                (("X-Arbitrary", b"one"), ("X-Arbitrary", b"two")), b"\0\xff\x80", 0, 3000, 1024, 1024)
+        with pytest.raises((TypeError, RuntimeError)):
+            live_session.http_submit_value(pool, (*wire[:3], "not bytes", *wire[4:]))
+        assert not handler.seen
+        receipt = json.loads(live_session.http_submit_value(pool, wire))
+        assert receipt["kind"] == "admitted"
+        identity = receipt["request"]
+        first = live_session.http_next_value(identity)
+        assert first[0] == 0 and first[1][0] == 200 and first[1][2] == 0
+        assert ("x-repeated", b"one") in tuple((name.lower(), value) for name, value in first[1][1])
+        chunks = []
+        while True:
+            tag, payload = live_session.http_next_value(identity)
+            if tag == 4:
+                break
+            assert tag == 1 and isinstance(payload, bytes)
+            chunks.append(payload)
+        assert b"".join(chunks) == wire[3]
+    finally:
+        if identity is not None:
+            assert live_session.http_close(identity)
+        live_session.http_retire(pool)
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
