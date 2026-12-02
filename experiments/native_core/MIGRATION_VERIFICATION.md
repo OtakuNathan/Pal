@@ -1862,3 +1862,67 @@ contract. Forced finalization uses the sealed answer classification.
 - The two real follow-up cases and four shape cases also passed under
   unsuppressed Memcheck. The integrated process reported 2,664 bytes
   definite, zero indirect and 1,264 possible (exit 99).
+- The four full regression batches for this revision subsequently passed
+  9,264 tests with 109 skipped.
+
+## Foreground resident and direct channel ingress
+
+The native wheel built from `11ea3521` runs the resident libuv loop on the
+foreground thread. Independent private roots exercised both three-process
+restart orders. Each restored three settled turns. Tracing `uv_run` in the
+three native launches recorded a call on the process main TID in every launch.
+Auxiliary services also use libuv on other threads. Six loopback SSE turns
+produced equal ordered L1 content in the native and portable processes.
+
+The native owner accepted standard endpoint ingress directly. Tests exercised
+full admission retaining the exact compiled payload, a worker callback carried
+across endpoint replacement, custom provider polling and a real control event
+with the user queue full. Two cross-channel messages arriving during the first
+tool call formed one user message in order. The final reply kept the original
+channel binding. The integration tests wait for both the status reply and
+owner quiescence before claiming maintenance. A quiet snapshot can precede
+an accepted event reaching the consumer.
+
+`live/check_foreground_shutdown.py` uses a private HTTP server and recovery
+socket. After the client received a partial delta, SIGTERM saved an interrupted
+turn containing just the user message in each backend. Native joined while the
+server still held the connection. The portable SDK needed the peer to close
+after Pal withdrew its listening socket. Holding the HTTP headers instead
+produced an uncertain native submission extent, an interrupted user turn and
+exit status 1. No off-owner destruction appeared in either native shutdown.
+
+Release and minimal builds passed, along with 41 CTest cases and the resident
+verifier's standalone, ASan, UBSan, TSan and rejected-construction checks.
+GCC warns that TSan does not instrument `atomic_thread_fence`. The generated
+foreground phase and handoff models passed TLC. The early-join mutant produced
+its expected counterexample. The turn program suite produced all 13 expected
+model reports. The combined channel, foreground, owner and architecture tests
+passed 246 cases, and mypy checked 102 files. The installed wheel passed
+253 integration/endpoint tests with the source-controlled formal fixture
+available in the harness working directory.
+
+Unsuppressed Memcheck freed all 355 allocations in the standalone resident
+and reported zero errors. The installed two-turn loopback SSE process reported
+240 bytes definitely lost in three pydantic_core stacks, zero indirect and
+1,216 possible bytes (exit 99).
+Both real decorated tool round cases passed under Memcheck. The integrated
+test process reported 2,664 bytes definite (64 in the loader, 240 in
+pydantic_core, 2,360 in cryptography), zero indirect and 1,264 possible
+bytes, with exit 99. The observable corpus matched on all 13 scenario/wire
+pairs, including interruption, transport loss, restart and long history.
+
+A separate loopback series ran four private processes in Python, native,
+native, Python order with 15 measured requests per process after warmup.
+All four wrote equal 16-turn histories. The pooled median reply latency was
+75.3 ms for Python and 74.4 ms for native. Per-run p95 was 97.2/99.3 ms for
+Python and 83.3/77.9 ms for native. The two Python runs used 1.02/1.01 s
+of resident CPU across the measured interval, and the two native runs used
+0.64/0.61 s. Mean warmed idle PSS was 181.8/158.8 MiB (Python/native).
+The measurements include checkpointing, loopback HTTP and local channel
+delivery. They exclude client and sidecar memory.
+
+The four final regression batches passed 3,107/1 skipped, 2,711/12,
+1,833/44 and 1,624/52 respectively (9,275 passed, 109 skipped). The
+original core-a run caught the premature maintenance assertion. The
+corrected host/owner suite passed 20 consecutive runs before the whole
+core-a batch was rerun.
