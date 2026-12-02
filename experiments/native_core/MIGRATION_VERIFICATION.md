@@ -574,3 +574,73 @@ separately rerun on the exact business build and installed focused
 wheel. The user runtime, sidecar contracts and decorated tool Facade
 were not changed or activated. This is one verified frontier of the
 larger resident-native goal, not completion of that goal.
+
+## Typed assistant delta, preview and accepted-response writes
+
+Business revision `26d09ea0` (including the portable acceptance-hook
+regression fix) seals the response and incremental observations in the
+native model owner. The shape module ABI and generated lifecycle relations
+are unchanged. The default two-turn real SSE runtime test verifies both
+accepted assistant messages enter the native round through the exact
+response pin; the usage boundary receives the same pin and neither
+assistant is reserialized by the Python compatibility writer. Four
+ordinary preview updates carry native parts without materializing them on
+the hot path. After shutdown their immutable snapshots remain readable;
+replaying their typed deltas into a separate native L1 table matches the
+portable store at every step, including revisions and timestamps. A
+transformed Python message loses the original write proof. The four
+shape-specific real SSE regressions also compare coalesced text, reasoning,
+tool calls, item commitments and detached preview lifetime.
+
+The C++ no-exception driver checks sequential and stale delta guards,
+duplicate call/item rejection, UTF-8 and finite structured values, foreign
+owner refusal, terminal replacement, historical snapshot immutability and
+65,536 leaves in a single balanced preview segment. The existing Jacquard
+round and turn-publication transitions retain their exact guards; the host
+pull completion still joins the same generated stream phase.
+
+Local isolated append benchmark, median of three release runs (in
+milliseconds; one repeated sealed 64-byte delta, preconstructed legacy
+JSON snapshots; both final visible records are identical):
+
+| Updates / final text | Typed native owner append | Cumulative native JSON |
+|---|---:|---:|
+| 256 / 16 KiB | 0.0161 | 0.9004 |
+| 1,024 / 64 KiB | 0.0439 | 9.0516 |
+
+A separate installed-wheel measurement includes the Python
+`L1TurnStore` and Portal adapters (median of five, preconstructed
+observations/snapshots, equivalent final text):
+
+| Updates | Typed native path | Cumulative native JSON path | Portable prebuilt snapshots |
+|---|---:|---:|---:|
+| 256 | 0.1699 | 7.9032 | 0.1423 |
+| 1,024 | 0.6746 | 83.2197 | 0.4914 |
+
+The typed Portal path is about 47x/123x faster than the former native JSON
+compatibility path for those particular samples, but it still has
+boundary cost relative to portable prebuilt snapshots. Neither benchmark
+includes provider transport, preview-tree construction, scheduling,
+channel effects, nor complete-turn or RSS performance. The default
+deferred runtime does not publish each preview into L1 in either design.
+The installed extension's `.text` is 2,422,840 bytes (previously
+2,390,648); model host `.text` is 459,688 (previously 449,448).
+No I-cache improvement is inferred.
+
+Release CTest 39/39, ASan/UBSan exception-disabled L1/preview driver,
+33 actual TLC safety checks and 90 required mutant counterexamples
+(123/123), generated relation checks, formal inventory and 102 mypy
+contract files passed. The installed exact business wheel passed 77
+focused tests (36 deselected), including the four shape SSE tests and
+portable acceptance regression; legacy-root and mapped-root cross-backend
+restart sequences each retained three settled turns. All runtime roots,
+HTTP endpoints and installations were private, and the user's live
+runtime and Sidecars were not activated or modified.
+
+All four regression batches completed with **9,153 passed, 109 skipped**
+(core-a 2,988/1, core-b 2,718/12, bunshin-a 1,833/44,
+bunshin-b 1,614/52), plus the four new real-shape preview tests run
+separately. The first core-a run found a portable acceptance-hook
+argument regression; the restored call contract passed its full
+core-a rerun and exact-wheel regression. The remaining batches passed
+their original runs. No failures remain in the recorded checks.
