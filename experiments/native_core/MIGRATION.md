@@ -1021,3 +1021,28 @@ scan or dispatch returns a typed receipt to the Portal adapter. Python
 still holds the channel body, reply authority and effect callbacks. During
 interjection the effect owner still resolves the native prefix against
 those held inputs before publishing the merged L1 message.
+
+## Native ownership of queued interjection bodies
+
+During an active chat, a normalized, nonempty channel user message crosses
+Portal at admission. The immutable native record contains the event ID,
+source timestamp and the authored message. Its compact text form keeps
+the IR ID, text and metadata. Multipart input uses the lossless IR codec.
+The FF task carries a reference to this record and the numeric channel
+route. The Python owner retains the reply binding, the event header and a
+handle for a cold read. A refused enqueue releases the tentative route.
+
+FF decides the ordered prefix. A typed effect can carry one detached
+snapshot and the routes for its members. At L1 preparation the native
+table checks the opening turn and consumes the requested leading count.
+Inline compatibility members fill their original positions in a mixed
+prefix. Preparation, durable publication, prefix acknowledgement and
+cross-scope notifications retain their existing order. An authored schema
+error is reported when the offending input reaches publication.
+
+A pending input can open the next turn. Its Python opening context then
+reads the native body once with the captured route. A history observer
+requiring portable publication can also request a cold read. Raw
+provider values, empty inputs and older native images use the existing
+envelope contract. Ordinary idle opening still uses the Python business
+context to select effort, bind history and supply the prompt compiler.

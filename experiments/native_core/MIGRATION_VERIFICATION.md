@@ -2221,3 +2221,83 @@ resident PSS was 195,447/171,056 KiB and resident CPU was 0.68/0.35 s.
 Median client latency was 57.37/68.28 ms and p95 was 73.90/71.97 ms.
 The sample covers one sequential run of each backend and excludes sidecar
 memory. Hardware instruction-cache counters were unavailable.
+
+## Registered interjection bodies, routes and history publication
+
+Revision `12231e0a` moved the normalized body of an input posted during
+an active chat into native ownership. A weak reference to the original
+Python message expired while the FF FIFO still held its input. Releasing
+the barrier opened the next chat through the real resident. Both text
+and artifact-bearing cases restored the original event and IR IDs, embedded
+NUL, metadata, correlation, timestamp and opening binding. A duplicate
+failed to acquire a second route. A stale opening left the input available.
+
+The real decorated-tool loopback cases exercised two registered inputs, a
+registered/legacy mixture, a multipart input with Unicode metadata, and a
+history observer requiring portable publication. The hot cases forbade a
+Python read of a registered body. Every follow-up provider request matched
+the Python codec and the checkpoint retained the ordered sources. The
+detached snapshot survived teardown, prepared a one-member prefix on a
+matching turn and refused a different turn or an oversized count. Separate
+malformed input probes observed a schema failure with the L1 token intact.
+
+The exception-disabled release and minimal builds succeeded. All 41 CTest
+cases passed. The resident developer and sanitizer/verifier suites passed.
+TSan reported its existing atomic-fence instrumentation limitation. Domain
+mypy passed for 102 files. The Jacquard checks compared generated
+relations and TLC passed seven models covering foreground, turn program,
+publication, CAS and rollback. Their 15 mutants produced the expected
+counterexamples. All 13 external scenarios matched Python, with differences
+in the 13 strict internal traces. Both three-process restart orders restored
+three settled turns. Mixed Python/extension pairs from this and the
+preceding wheel passed the real interjection round in both directions.
+The installed focused suite passed 154 tests.
+
+Standalone unsuppressed Memcheck reported zero errors and zero bytes at
+exit for the resident driver, the history table driver and a 1,000-input
+registered-body handoff using the standard allocator. An independent
+producer allocation counter observed 2,000 allocations for 1,000
+already-authored pins. Its custom new/delete replacements conflict with
+Memcheck interposition, so the standard-allocator execution repeated the
+same workload for the memory-access check. The installed multipart
+tool/interjection test passed under Memcheck. The full process exited 99
+with 2,584 bytes definitely lost (2,280 in cryptography, 240 in
+pydantic_core, 64 in the loader), zero indirect loss, 1,344 possible
+bytes and no memory-access errors. The process-wide leak gate is open.
+The release resident extension ELF text grew from 2,970,616 to 2,988,920
+bytes. Hardware instruction-cache counters were unavailable.
+
+An additional installed multipart run used distinct reply sessions for
+both interjections. Each secondary session received its own admission
+notice in FIFO order, and only the opening session received the model's
+answer. A separate one-slot probe refused 20 retries of a second message,
+kept one route and released the refused Python body when its caller did.
+
+The exact revision passed 9,302 tests with 109 skips across the four full
+batches (core 3,128 and 2,717, Bunshin 1,833 and 1,624). An isolated
+interpreter importing cryptography and pydantic_core without starting Pal
+also reported definite losses in both dependency stacks.
+
+A private FF barrier held 128 distinct, approximately 128 KiB user texts
+in a busy chat. Three fresh resident processes per case measured PSS growth
+from immediately before submission to after the queued inputs settled.
+For ASCII payloads the median was 16,687 KiB with the preceding wheel and
+16,691 KiB with this wheel. With one supplementary Unicode character at
+the end of each otherwise ASCII text, the median was 65,967 versus
+17,471 KiB. Median times to author and submit all 128 messages were
+6.54/7.54 ms for ASCII and 23.47/17.15 ms for mixed text, old/new.
+This measures a held queue on CPython 3.13. It excludes sidecars and does
+not predict savings for ordinary short messages.
+
+A separate installed-wheel probe captured a real two-member prefix and
+compared newly authored inline L1 publication with publication from the
+captured native values. Across 120 alternating pairs, median publication
+was 14.69/13.58 µs for text and 36.17/17.89 µs for multipart. Creating
+the two ingress pins separately took 2.30 and 18.58 µs respectively. Both
+publication paths produced the same L1 record. The measured cost moved
+to admission for multipart input.
+
+After the batches, 12 private loopback SSE requests yielded equal ordered
+L1 history. Python/native settled resident PSS was 195,596/170,876 KiB
+and resident CPU was 0.68/0.35 s. Client median latency was 55.50/67.92 ms
+and p95 was 77.11/76.56 ms in this sequential run.
