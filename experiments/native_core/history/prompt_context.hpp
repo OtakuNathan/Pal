@@ -1,6 +1,7 @@
 #pragma once
 #include "visibility.hpp"
 #include "submission.hpp"
+#include "pal_native/utf8_whitespace.hpp"
 #include <openssl/sha.h>
 #include <array>
 #include <limits>
@@ -91,26 +92,7 @@ inline std::string escape(std::string_view title) {
   }
   return out;
 }
-// Python str.strip() recognizes Unicode whitespace, not just ASCII.
-inline std::pair<std::size_t, std::size_t> trim_extent(std::string_view value) {
-  auto whitespace = [](std::uint32_t cp) {
-    return (cp >= 9 && cp <= 13) || (cp >= 0x1c && cp <= 0x20) || cp == 0x85 || cp == 0xa0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 ||
-           cp == 0x2029 || cp == 0x202f || cp == 0x205f || cp == 0x3000;
-  };
-  std::size_t first = value.size(), last = 0;
-  for(std::size_t i = 0; i < value.size();) {
-    auto start = i;
-    auto cp = static_cast<std::uint32_t>(static_cast<unsigned char>(value[i++]));
-    unsigned continuation = cp < 0x80 ? 0 : cp < 0xe0 ? 1 : cp < 0xf0 ? 2 : 3;
-    if(continuation) cp &= (1u << (6 - continuation)) - 1;
-    for(unsigned n = 0; n < continuation && i < value.size(); ++n) cp = (cp << 6) | (static_cast<unsigned char>(value[i++]) & 0x3f);
-    if(!whitespace(cp)) {
-      first = std::min(first, start);
-      last = i;
-    }
-  }
-  return last ? std::pair{first, last - first} : std::pair<std::size_t, std::size_t>{0, 0};
-}
+using ::pal::native_v1::utf8::trim_extent;
 inline std::string strip(std::string_view value) {
   auto [start, length] = trim_extent(value);
   return std::string(value.substr(start, length));

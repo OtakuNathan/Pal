@@ -47,7 +47,7 @@ _LOCAL_REQUEST = frozenset({
     "prompt_cache_scope_id", "prompt_ir", "prompt_log_enabled", "reminder_sections",
     "runtime_reminder_text", "system_sections", "task_id", "think_levels",
     "turn_id", "user_context_blocks", "timeout_seconds", "stream_wall_timeout_seconds",
-    "preferred_endpoint_id", "purpose", "compaction_policy", "compact_includes_right_tail",
+    "preferred_endpoint_id", "preferred_model_id", "purpose", "compaction_policy", "compact_includes_right_tail",
     "model_hooks_already_applied", "single_compaction_attempt", "preferred_endpoint_source",
     "endpoint_fallback_policy", "projection_scope_id", "transient_history",
     "max_output_recovery_enabled", "max_output_recovery_stage", "max_output_recovery_attempt",

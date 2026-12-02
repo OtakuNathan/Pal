@@ -566,6 +566,13 @@ class LLMMessageIR:
         return self.text
 
     @property
+    def has_nonblank_answer(self) -> bool:
+        answer = self.answer_source
+        if isinstance(answer, str):
+            return bool(answer.strip())
+        return answer.pin.has_nonblank_answer(answer.answer_bytes)
+
+    @property
     def text(self) -> str:
         if type(self.parts) is NativeTerminalParts:
             return self.parts.receipt.text

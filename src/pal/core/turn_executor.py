@@ -1883,7 +1883,7 @@ class TurnExecutor:
                 return response_mode
             if outcome.response.message.has_tool_calls:
                 return LLMResponseMode.OPERATIONAL
-            if outcome.text.strip():
+            if not used_tools or outcome.response.message.has_nonblank_answer:
                 return LLMResponseMode.CHAT
         return LLMResponseMode.OPERATIONAL if used_tools else LLMResponseMode.CHAT
 

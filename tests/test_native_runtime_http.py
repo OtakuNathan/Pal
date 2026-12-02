@@ -862,7 +862,8 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         def no_early_read(*_):
             raise AssertionError("accepted text read before its scheduled presentation")
         monkeypatch.setattr(NativeIRPin, "read_accepted_output", present)
-        monkeypatch.setattr(NativeIRPin, "read_response_text", no_early_read)
+        if hasattr(native_module, "response_has_nonblank_answer"):
+            monkeypatch.setattr(NativeIRPin, "read_response_text", no_early_read)
     receipts = []
     original_receipt = native_bridge.effect_receipt
     old_ids = LLMMessageIR.tool_call_ids.fget
@@ -908,14 +909,16 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     assert len(observed) == 1 and observed[0][0] is not None
     assert reads == ["native-call"]
     if pinned_output:
-        assert receipts == [ReceiptKind.NATIVE_ACCEPTED, ReceiptKind.ANSWER]
-        assert all(not terminal and result == (mid_text, "tool_calls") for terminal, result in presentations)
+        assert receipts == [ReceiptKind.NATIVE_ACCEPTED, ReceiptKind.NATIVE_ACCEPTED]
+        assert presentations[-1] == (True, ("native curl response", "stop"))
+        assert all(item == (False, (mid_text, "tool_calls")) for item in presentations[:-1])
         if mid_text:
-            assert len(presentations) == 1
+            assert len(presentations) == 2
     else:
         assert receipts == [ReceiptKind.NATIVE_BATCH if native_batch_pins else ReceiptKind.BATCH, ReceiptKind.ANSWER]
     result = observed[0][1]
     assert result.call_id == "native-call" and result.ok and result.snapshot_refs
+    assert wire[1]["model"] == "local" and "preferred_model_id" not in wire[1]
     results = [message for message in wire[1]["messages"] if message.get("role") == "tool"]
     assert len(results) == 1 and results[0]["tool_call_id"] == "native-call"
     assert any("native tool body" in part.get("text", "") for part in results[0]["content"])

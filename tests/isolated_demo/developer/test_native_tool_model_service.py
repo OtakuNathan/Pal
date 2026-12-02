@@ -506,6 +506,11 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
     assert text_reads == []
     answer = "".join(p.text for p in expected if isinstance(p, TextPartIR))
     reasoning = "".join(p.text for p in expected if isinstance(p, ReasoningPartIR))
+    if hasattr(native_module, "response_has_nonblank_answer"):
+        assert terminal.message.has_nonblank_answer == bool(answer.strip())
+        assert text_reads == []
+        with pytest.raises(ValueError, match="response pin"):
+            native_module.response_has_nonblank_answer(None)
     assert terminal.message.text == answer
     assert terminal.message.text == answer
     if hasattr(native_module, "read_response_text"):

@@ -1,4 +1,5 @@
 #include "live_session.hpp"
+#include "pal_native/utf8_whitespace.hpp"
 #include "turn_guard_binding.hpp"
 #include "../kernel/channel_preview.hpp"
 #include "history_cut_binding.hpp"
@@ -327,6 +328,20 @@ PyObject* read_response_parts(PyObject*, PyObject* value) {
   return Py_BuildValue("(iss)", 1, "native response parts unavailable", "");
 #endif
 }
+PyObject* response_has_nonblank_answer(PyObject*, PyObject* value) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  auto pin = response_pin(value);
+  if(pin) {
+    for(auto const& part : pin->message.parts) {
+      auto const* text = std::get_if<::pal::native_v1::ir::Text>(&part);
+      if(text && ::pal::native_v1::utf8::first_nonspace(text->text) != text->text.size()) Py_RETURN_TRUE;
+    }
+    Py_RETURN_FALSE;
+  }
+#endif
+  PyErr_SetString(PyExc_ValueError, "invalid terminal response pin for answer classification");
+  return nullptr;
+}
 PyObject* read_accepted_output(PyObject*, PyObject* args) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
   namespace ir = ::pal::native_v1::ir;
@@ -392,6 +407,7 @@ PyMethodDef module_methods[] = {{"verify_ir_pin", verify_ir_pin, METH_VARARGS, n
                                 {"read_preview_parts", read_preview_parts, METH_O, nullptr},
                                 {"response_replay_contains", response_replay_contains, METH_VARARGS, nullptr},
                                 {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},
+                                {"response_has_nonblank_answer", response_has_nonblank_answer, METH_O, nullptr},
                                 {"read_accepted_output", read_accepted_output, METH_VARARGS, nullptr},
                                 {"read_response_text", read_response_text, METH_VARARGS, nullptr},
                                 {"read_response_parts", read_response_parts, METH_O, nullptr},
