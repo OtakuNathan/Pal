@@ -1046,3 +1046,26 @@ requiring portable publication can also request a cold read. Raw
 provider values, empty inputs and older native images use the existing
 envelope contract. Ordinary idle opening still uses the Python business
 context to select effort, bind history and supply the prompt compiler.
+
+## Opening a turn from registered channel input
+
+An image declaring `HISTORY_REGISTERED_OPENING_ENABLED` accepts a registered
+body at L1 opening. Idle arrivals and inputs queued behind another chat share
+the same admission contract. Plain input carries its authored semantic kind
+alongside the message ID, text and metadata. The immutable record also owns
+the event ID and source timestamp. FF retains FIFO and reply-route ownership
+rules when an input becomes an interjection or opens its own turn.
+
+L1 checks the event ID before accepting the handle, including on replay.
+The table reads the original body and applies conversation tracking and the
+selected effort update to its own message. A failed preparation leaves the
+record available for retry. Preflight and compaction check the current L1
+owner for an already-open external turn before reading any input.
+
+Python context and delivery callbacks still receive an ordinary frozen
+`EventEnvelope`. Its event header is immediately available. A callback
+that asks for the payload resolves the authored IR once on successful read.
+Legacy memory owners, compact summary seeds and whole-record observers
+retain their portable input. ABI-v2 images without the opening capability
+use their existing admission contract. Model effort selection, dynamic prompt
+contributors and channel delivery callbacks remain facade-owned.

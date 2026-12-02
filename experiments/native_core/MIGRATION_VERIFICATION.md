@@ -2301,3 +2301,73 @@ After the batches, 12 private loopback SSE requests yielded equal ordered
 L1 history. Python/native settled resident PSS was 195,596/170,876 KiB
 and resident CPU was 0.68/0.35 s. Client median latency was 55.50/67.92 ms
 and p95 was 77.11/76.56 ms in this sequential run.
+
+## Registered opening bodies and preflight
+
+Revision `d320e5b7` admits a pending channel body at the native L1 table by
+its event ID. The actual FF fixture exercised both idle and queued admission.
+The original Python IR was collectible while the input was held. Explicit
+opening-event reads preserved the authored semantic kind, embedded NUL,
+Unicode, artifact part, message ID, timestamp, correlation and reply binding.
+A failed deferred read could be retried. Copy, dataclass replacement and
+pickle preserved the resolved envelope.
+
+Native and portable L1 matched for plain and multipart input with tracking
+on and off and an effort update attached. A foreign handle produced a stale
+receipt before first publication and on active replay. The existing token
+and value survived refusal. A real private loopback tool round forbade
+Python materialization at opening, preflight and interjection. That check
+initially caught a redundant preflight opening. The final implementation
+consults the current history owner before requesting the original body.
+
+The exception-disabled release and minimal builds succeeded. All 41 CTest
+cases passed. The resident developer and verifier suites passed, including
+the generated phase checks. TSan emitted its atomic-fence instrumentation
+warning. Mypy passed for 102 domain files. Generated-relation checks and
+TLC passed for the seven existing foreground, turn and publication models.
+Their 15 mutants produced the expected counterexamples. The state diagrams
+were unchanged. All 13 external scenario projections matched, with distinct
+internal traces. The archived wheel passed 124 installed integration tests.
+Mixed previous/current Python and extension versions both completed the
+multipart tool round. Each private restart sequence recovered three settled
+turns in order across Python and native processes.
+
+Unsuppressed Memcheck on the standalone resident and L1 drivers reported
+zero errors and zero bytes at exit. The installed multipart tool/SSE run
+passed its behavior test. Memcheck returned 99 for 2,664 definitely lost bytes
+in 23 blocks, zero indirectly lost bytes and no invalid memory accesses.
+The stacks identify 2,600 bytes in the cryptography and pydantic-core imports,
+also observed with the same interpreter importing just those packages. The
+remaining 64 bytes originated in glibc loader scope resizing. The release
+extension ELF text measured 2,992,376 bytes, up 3,456 bytes. Hardware I-cache
+counters were unavailable on this host.
+
+A separate read-count probe located remaining effort-policy overhead. With
+the matching pin on the newest of 256 settled native turns, each containing
+4 KiB of user text, the current Python lookup decoded all 256 records
+(1,111,469 serialized characters) to return the pin. This path is exercised
+when resolving model effort. An owner-local metadata lookup could preserve
+route-alias and compact-epoch policy without reconstructing message bodies.
+
+The exact revision passed all four regression batches with 9,309 passes
+and 109 skips. After the batches, 120 alternating pairs compared opening
+from an already registered body with restoring that body through Python
+and submitting it to the same native table. Both produced equal records.
+
+| Opening body | Restore and publish (µs) | Publish from handle (µs) | Prior intake and pin (µs) |
+| --- | ---: | ---: | ---: |
+| 128 B text | 25.39 | 12.66 | 8.92 |
+| 16 KiB text | 34.43 | 20.92 | 9.67 |
+| 128 B text plus artifact and suffix | 48.45 | 19.12 | 20.39 |
+| 16 KiB text plus artifact and suffix | 89.70 | 23.66 | 48.62 |
+
+Times are medians. The intake column measures authoring and registration
+separately. The publication measurements start with a registered body,
+as in the queued-input case. Previously an idle input could enter L1
+directly from its original Python object.
+
+Twelve private sequential loopback SSE requests on each backend produced
+equal ordered L1 history. Python/native settled resident PSS was
+195,700/168,958 KiB and CPU was 0.67/0.34 seconds. Client median latency
+was 56.58/67.55 ms and p95 was 71.56/73.20 ms. This single run measures
+the resident process and excludes sidecar memory.
