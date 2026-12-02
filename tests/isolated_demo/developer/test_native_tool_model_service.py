@@ -487,6 +487,8 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
     from pal.foundation.fd_lease import _require_detached_value
     _require_detached_value(terminal.message)
     assert not terminal.message.replay.payload.materialized
+    assert "NativeReplayPayload" in repr(terminal.message.replay.payload)
+    assert not terminal.message.replay.payload.materialized
     with pytest.raises(ValueError, match="native replay receipt identity changed"):
         replace(terminal.message.replay, endpoint_id="other")
     assert native_module.read_response_replay(terminal.message.native_response_pin.handle, True)[0] != 0
@@ -496,6 +498,9 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
         [_JSONFrame(i, frame) for i, frame in enumerate(frames)], context))[-1].response)
     assert replay == reference["message"]["replay"]
     assert terminal.message.replay.payload.materialized
+    from pal.llm.context_budget import message_fingerprint
+    portable_message = response_from_payload(response_to_payload(terminal)).message
+    assert message_fingerprint(terminal.message) == message_fingerprint(portable_message)
     altered = replace(terminal.message, message_id="authored")
     assert altered.native_response_pin is None and not altered.has_certified_native_replay
 

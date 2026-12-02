@@ -228,6 +228,10 @@ class NativeReplayPayload(Mapping[str, Any]):
             object.__setattr__(self, "_payload", freeze_json_mapping(payload))
         return self._payload
 
+    def materialize(self) -> Mapping[str, Any]:
+        """Explicit compatibility value read (never a native authority)."""
+        return self._materialize()
+
     def __getitem__(self, key: str) -> Any:
         return self._materialize()[key]
 
