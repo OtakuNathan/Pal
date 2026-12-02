@@ -714,3 +714,67 @@ The four-batch regression completed **9,162 passed, 109 skipped, no
 failures** (core-a 2,990/1, core-b 2,721/12, bunshin-a 1,833/44,
 bunshin-b 1,618/52), with the new real-tool HTTP round separately passed
 on both the development build and the installed business wheel.
+
+## Native user/context publication and exact active record facts
+
+Business revision `70331cdf`. New user messages, closed-batch tool context
+and Prompt Context changes enter the native history owner as typed
+operations; only newly authored messages cross the compatibility boundary.
+The native owner checks identity, expected revision, role, pending calls
+and context coverage, then uses the existing Jacquard publication
+contract. Identical replays do not increment the revision or fire
+publication hooks. Reference-pin transfer now resolves the turn identity
+on its native owner instead of reading a Python turn payload.
+
+An exact active-record view publishes metadata, message identities,
+role and visibility facts, targeted evidence positions and the immutable
+raw selection pin. Ordinary native prompt assembly uses these facts and
+the existing native active projection; whole Python L1 materialization is
+an explicit compatibility read, including the cold legacy preamble
+migration. The actual two-turn default SSE regression instruments
+these boundaries. The unchanged Python Prompt Context planner remains
+the reference for digest, source/event ordering, checklist rendering
+and policy; it consumes targeted native evidence rather than rebuilding
+all active messages. This is not yet a native implementation of that
+planner. Publication also still copies the active vector locally; it
+does not yet use segmented persistent prefix storage.
+
+Differential tests cover user and context revisions, duplicate identity
+and no-op handling, expected-revision conflict, pending-call refusal,
+coverage, old immutable selection pins, targeted checklist evidence,
+context replacement/withdrawal and reference ownership. Portable and
+native retained records and model-visible outputs agree.
+
+Installed-wheel component benchmark, median of seven, milliseconds
+(each prefix message contains 1 KiB; full active payload and active
+facts are cold reads):
+
+| Active prefix | Full active payload | Exact active facts | Native context append | Whole-turn compatibility append | Previous context plan update | Current context plan update |
+|---|---:|---:|---:|---:|---:|---:|
+| 32 | 0.3406 | 0.0217 | 0.0512 | 0.8048 | 0.9517 | 0.2970 |
+| 256 | 2.6391 | 0.1153 | 0.1637 | 6.1278 | 6.0609 | 0.5476 |
+| 1,024 | 11.7361 | 0.3972 | 0.6024 | 25.8574 | 25.7746 | 1.4540 |
+
+The previous planner measurements use the preceding installed business
+wheel. These samples isolate history publication and a context-planning
+update, not model transport, entire turn latency or RSS. The installed
+extension's `.text` is 2,483,704 bytes (previously 2,457,912); model host
+`.text` remains 459,688. No I-cache improvement is inferred.
+
+Release CTest 39/39, ASan/UBSan exception-disabled L1 driver, 24 actual
+TLC outcomes (8 safety and 16 required mutant counterexamples across
+history-round, turn-publication and snapshot-ledger models), formal
+inventory, generated-relation checks and 102 mypy contract files passed.
+The installed exact business wheel passed 100 focused tests (23
+deselected), including the real two-turn native SSE assembly audit
+and tool-result spill round. Independent, private portable/native/portable
+and native/portable/native restart sequences each retained three settled
+turns. No live Pal process, Sidecar or user runtime configuration was
+modified or activated.
+
+The four-batch regression completed **9,167 passed, 109 skipped, no
+remaining failures** (core-a 2,993/1, core-b 2,723/12, bunshin-a 1,833/44,
+bunshin-b 1,618/52). The first core-a run found an unreviewed dynamic
+module-capability access; the typed compatibility capability check
+passed the complete core-a rerun and exact installed-wheel architecture
+regression. The remaining three batches passed their original runs.
