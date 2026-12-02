@@ -123,6 +123,12 @@ def test_frozen_source_retains_cut_and_header_without_owner(native_module, nativ
     assert root._snapshot_unchanged(snapshot)
     root.reset()
     del root
+    # The portable receipt can be read by an archive consumer after its owning
+    # session exits. The worker reads the frozen pin for the first time here.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as archive:
+        assert archive.submit(snapshot.message_ids).result() == ("u", "a")
+        assert archive.submit(lambda: snapshot.turns).result() == (source_turn(),)
     assert snapshot.turns == (source_turn(),) == narrowed.turns
     assert snapshot.turns is snapshot.turns
 

@@ -430,10 +430,10 @@ using EncodedTurn = std::variant<ir::Json, TableOutcome>;
   return value;
 }
 inline TableRead read_frozen_turn(FrozenSpanPin pin, TableNumber position) {
-  if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign compact source owner"}, {}};
+  // Detached source reads use only immutable pin-owned data. Table operations still check the owner.
   if(!pin.value || position.value >= pin.value->turns.size()) return {{TableCode::invalid, "compact source record out of range"}, {}};
   auto const& turn = pin.value->turns[position.value];
-  if(!turn.metadata.is_object()) return {{TableCode::invalid, "compact source header unavailable"}, {}};
+  if(!turn.header) return {{TableCode::invalid, "compact source header unavailable"}, {}};
   auto messages = ir::Json::array();
   messages.get_ref<ir::Json::array_t&>().reserve(turn.messages.size());
   for(std::size_t n = 0; n < turn.messages.size(); ++n) {
@@ -441,10 +441,9 @@ inline TableRead read_frozen_turn(FrozenSpanPin pin, TableNumber position) {
     if(auto* e = std::get_if<ir::Error>(&encoded)) return {table_error(*e), {}};
     messages.push_back(std::move(std::get<ir::Json>(encoded)));
   }
-  return {{}, encode_turn_fields(turn.turn_id, turn.state, turn.metadata, turn.revision, std::move(messages)).dump()};
+  return {{}, encode_turn_fields(turn.turn_id, turn.header->state, turn.header->metadata, turn.header->revision, std::move(messages)).dump()};
 }
 inline TableIdRange read_frozen_ids(FrozenSpanPin pin) {
-  if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign compact source owner"}};
   if(!pin.value) return {{TableCode::invalid, "compact source missing"}};
   TableIdRange result{};
   for(auto const& turn : pin.value->turns) {
@@ -1672,8 +1671,9 @@ private:
       if(i >= cut.whole && cut.intra > extent) return TableOutcome{TableCode::invalid, "frozen span cut outside record"};
       auto end = i < cut.whole ? extent : static_cast<std::size_t>(cut.intra);
       if(end > extent || !closed_at(*it, end)) return TableOutcome{TableCode::schema, "frozen span contains open protocol"};
-      proof.turns.push_back(
-          {it->turn.id, pin_span(*it, 0, end), it->turn.state, it->draft ? it->draft->revision : it->turn.revision, borrowed ? it->turn.metadata : ir::Json{}});
+      FrozenTurnSpan frozen{it->turn.id, pin_span(*it, 0, end), {}};
+      if(borrowed) frozen.header.emplace(it->turn.state, it->draft ? it->draft->revision : it->turn.revision, it->turn.metadata);
+      proof.turns.push_back(std::move(frozen));
     }
     return proof;
   }
