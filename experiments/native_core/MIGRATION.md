@@ -541,3 +541,30 @@ The Python terminal compatibility view, accepted-replay transform for
 extension policies, tool-call Facade arguments, channel presentation, tool
 result/message mutation, and remaining turn-executor business ownership are
 still explicit boundaries. No new state machine or shape ABI was introduced.
+
+## Follow-up: native tool-result publication and exact rollback
+
+Tool Facade output enters as one canonical authored result part, not an
+already native-owned turn snapshot. The history table checks pending call
+identity, constructs the result message and conversation timestamp, and
+prepares the replacement under the existing generated TurnPublication
+contract. Its publication retires the open round, preserves the prior
+visible messages, increments the revision, and updates the successful-tool
+index. A dependent tool delivery retains a native immutable predecessor
+pin only when rollback is possible; the exact successor token, table and
+call bind rollback. Any subsequent same-record publication makes that
+proof stale. No Python L1 read, whole-turn serialization or rollback
+snapshot is needed on the direct route.
+
+The snapshot owner consumes an opaque canonical native reference pin:
+the Portal converter prepares typed reference validation and transfer
+commands directly for the FF-owned ledger. The preflight rejects invalid
+paths or substituted symlinks before history publication; exact reference
+transfer follows publication under the existing conservative-on-failure
+contract. Portable snapshot owners can explicitly read only reference
+facts, and noncanonical legacy metadata selects that cold reader. A
+legacy whole-turn listener selects compatibility before native admission.
+The mutable active record is still one immutable batch plus a round draft;
+tool append reserves one new vector and copies the native visible prefix.
+This tranche eliminates the cross-language reconstruction, not all
+native active-segment copying.

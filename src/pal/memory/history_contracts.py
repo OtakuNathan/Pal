@@ -9,6 +9,7 @@ from uuid import uuid4
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
 from pal.memory.native_submission import NativeSubmissionMessages
 from pal.shared.tool_protocol import ToolResultIR
+from pal.shared.result_snapshot import NativeHistoryReferenceFacts
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
@@ -211,6 +212,8 @@ class HistoryReadPort(Protocol):
     def add_change_listener(
         self, listener: Callable[[tuple[L1TurnIR, ...], tuple[L1TurnIR, ...]], None], *,
         validate: Callable[[tuple[L1TurnIR, ...]], None] | None = None,
+        validate_references: Callable[[str, NativeHistoryReferenceFacts], None] | None = None,
+        changed_references: Callable[[str, NativeHistoryReferenceFacts], None] | None = None,
     ) -> None:
         """Core ownership hooks only: validation may reject before publish;
         listener must handle ordinary failures without raising. Extension

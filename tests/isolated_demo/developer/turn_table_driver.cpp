@@ -152,12 +152,83 @@ void delta_benchmark() {
               << std::chrono::duration<double, std::milli>(end - middle).count() << " ms\n";
   }
 }
+void tool_result_publication() {
+  TurnTable table, other;
+  auto payload = ir::Json::parse(turn("t", "active", 0, "prefix"), nullptr, false);
+  payload["metadata"]["conversation_tracking"] = true;
+  for(auto* owner : {&table, &other}) {
+    auto begin = owner->prepare(TableChange::append, {{payload.dump()}});
+    check(bool(begin.outcome) && bool(owner->publish(begin.ticket)));
+  }
+  ir::Message assistant;
+  assistant.role = ir::Role::assistant;
+  assistant.message_id = "accepted";
+  assistant.parts.emplace_back(ir::ToolCall{"c", "call_tool", {{"name", "inspect"}}});
+  assistant.parts.emplace_back(ir::ToolCall{"d", "other", ir::Json::object()});
+  auto accepted = std::get<ir::Json>(ir::encode_message(assistant)).dump();
+  auto draft = table.stream_assistant("t", accepted);
+  check(bool(draft.outcome) && table.open_round("t").token.value != 0);
+  auto original = table.read("t", draft.token).payload;
+  auto original_pin = std::get<ir::MessageBatch>(table.read_messages("t", draft.token));
+  ir::Message tool;
+  tool.role = ir::Role::tool;
+  tool.message_id = "result";
+  tool.semantic_kind = "tool_result";
+  tool.metadata["conversation_timestamp"] = "time";
+  ir::ToolResult result;
+  result.call_id = "c";
+  result.name = "call_tool";
+  result.content = "result";
+  result.snapshot_refs.push_back({"ref", "path", "digest", 3, "c", "all"});
+  tool.parts.emplace_back(result);
+  auto tool_json = std::get<ir::Json>(ir::encode_message(tool));
+  auto part = tool_json["parts"][0];
+  auto unknown = part;
+  unknown["call_id"] = "unknown";
+  check(table.prepare_tool_result("t", "unknown", unknown.dump(), "time", true, true).outcome.code == TableCode::schema);
+  check(table.prepare_tool_result("t", "accepted", part.dump(), "time", false, false).outcome.code == TableCode::schema);
+  auto prepared = table.prepare_tool_result("t", "result", part.dump(), "time", true, true);
+  check(bool(prepared.outcome) && prepared.rollback.value && !table.has_successful_tool("inspect").seen);
+  check(table.lookup("t").token.value == draft.token.value);
+  check(ir::Json::parse(read_tool_reference_facts(prepared.references).payload, nullptr, false) == part["snapshot_refs"]);
+  check(bool(table.publish(prepared.ticket)));
+  check(table.has_successful_tool("inspect").seen && !table.open_round("t").token.value);
+  auto visible = ir::Json::parse(original, nullptr, false);
+  visible["revision"] = 2;
+  visible["messages"].push_back(tool_json);
+  check(ir::Json::parse(table.read("t", prepared.token).payload, nullptr, false) == visible);
+  check(original_pin->size() == 2);
+  check(table.prepare_tool_result("t", "duplicate", part.dump(), "time", false, false).outcome.code == TableCode::schema);
+  check(other.prepare_tool_rollback("t", "c", prepared.rollback, true).outcome.code == TableCode::stale);
+  check(table.prepare_tool_rollback("t", "d", prepared.rollback, true).outcome.code == TableCode::stale);
+  auto undo = table.prepare_tool_rollback("t", "c", prepared.rollback, true);
+  check(bool(undo.outcome) && read_tool_reference_facts(undo.references).payload == "[]" && !undo.rollback.value);
+  check(table.has_successful_tool("inspect").seen);
+  check(bool(table.publish(undo.ticket)) && !table.has_successful_tool("inspect").seen);
+  check(table.read("t", undo.token).payload == original && undo.token.value != draft.token.value);
+  check(table.prepare_tool_rollback("t", "c", prepared.rollback, false).outcome.code == TableCode::stale);
+  auto again = table.prepare_tool_result("t", "result", part.dump(), "time", true, false);
+  auto wait = table.prepare_tool_result("t", "result", part.dump(), "time", false, false);
+  check(bool(again.outcome) && bool(wait.outcome) && !wait.rollback.value && !wait.references.value);
+  check(bool(table.publish(again.ticket)) && table.publish(wait.ticket).code == TableCode::stale);
+  check(bool(table.abort(wait.ticket)));
+  auto d = part;
+  d["call_id"] = "d";
+  d["name"] = "other";
+  auto later = table.prepare_tool_result("t", "second", d.dump(), "later", false, false);
+  check(bool(later.outcome) && bool(table.publish(later.ticket)));
+  check(table.prepare_tool_rollback("t", "c", again.rollback, false).outcome.code == TableCode::stale);
+  check(table.has_successful_tool("other").seen);
+  std::thread foreign([&] { check(table.prepare_tool_result("t", "late", part.dump(), "now", false, false).outcome.code == TableCode::wrong_owner); });
+  foreign.join();
+}
 int main(int argc, char** argv) {
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-deltas") {
     delta_benchmark();
     return 0;
   }
   delta_round_parity();
+  tool_result_publication();
 
   TurnTable table;
   auto a = table.prepare(TableChange::append, {{turn("L", "settled", 0, "original")}});

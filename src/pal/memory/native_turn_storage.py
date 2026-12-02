@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import json
+from uuid import uuid4
 from enum import IntEnum
 from functools import partial
 from typing import Callable, Protocol, cast
 from weakref import WeakValueDictionary
 
 from pal.llm.ir import LLMMessageIR, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
-from pal.llm.serde import message_from_payload, message_to_payload
+from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
-from pal.memory.turn_storage import L1TurnProtocolError, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
+from pal.memory.turn_storage import L1TurnProtocolError, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
-from pal.shared.result_snapshot import ResultSnapshotRef
+from pal.shared.result_snapshot import NativeHistoryReferenceFacts, ResultSnapshotRef
+from pal.shared.tool_protocol import ToolResultIR
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveSelection, NativeSelectedTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
@@ -67,6 +69,9 @@ class NativeTableBinding(Protocol):
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
     def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
+    def prepare_tool_result(self, turn_id: str, message_id: str, payload: str, timestamp: str, rollback: bool,
+                            references: bool) -> tuple[int, str, int, int, object | None, object | None, bool, int]: ...
+    def prepare_tool_rollback(self, turn_id: str, call_id: str, pin: object, references: bool) -> tuple[int, str, int, int, object | None, object | None, bool, int]: ...
     def stream_delta(self, turn_id: str, message_id: str, sequence: int, pin: object, timestamp: str) -> tuple[int, str, int]: ...
     def stream_response(self, turn_id: str, pin: object, provisional: bool, timestamp: str) -> tuple[int, str, int]: ...
     def stream_assistant(self, turn_id: str, payload: str) -> tuple[int, str, int]: ...
@@ -86,6 +91,8 @@ class NativeTableModule(Protocol):
     HISTORY_SUBMISSION_ENABLED: int
     read_submission: Callable[[object], tuple[int, str, str]]
     HISTORY_RESPONSE_PIN_ENABLED: int
+    HISTORY_TOOL_MUTATION_ENABLED: int
+    read_tool_references: Callable[[object], tuple[int, str, str]]
     HISTORY_DELTA_PIN_ENABLED: int
     HISTORY_ACTIVE_PROJECTION_ENABLED: int
     HISTORY_SELECTION_ENABLED: int
@@ -150,7 +157,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -161,6 +168,7 @@ class NativeTurnTable:
         self._active_projection = active_projection
         self._response_pin = response_pin
         self._delta_pin = delta_pin
+        self._tool_reference_reader = tool_reference_reader
         self._selected_cache: tuple[str, int, NativeSettledHistory] | None = None
         self._cached_preamble: tuple[str, int, PreamblePin] | None = None
         self._views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
@@ -393,6 +401,58 @@ class NativeTurnTable:
             self._message_views[token] = message
         return message
 
+    def _tool_mutation_receipt(self, operation: str, value: tuple[int, str, int, int, object | None, object | None, bool, int],
+                               *, rollback: bool, references: bool) -> NativeToolMutation:
+        code, diagnostic, ticket, token, pin, reference_pin, canonical, count = value
+        _check(operation, code, diagnostic)
+        if ticket <= 0:
+            raise L1TurnProtocolError("invalid native tool mutation ticket")
+
+        def abort() -> None:
+            _check("abort", *self._native.abort(ticket))
+
+        try:
+            if token <= 0 or (pin is not None) != rollback:
+                raise L1TurnProtocolError("invalid native tool mutation receipt")
+            if (reference_pin is not None) != references or type(canonical) is not bool or type(count) is not int or count < 0:
+                raise L1TurnProtocolError("invalid native tool reference facts")
+            if reference_pin is None and (canonical or count):
+                raise L1TurnProtocolError("unexpected native tool reference facts")
+            refs = NativeHistoryReferenceFacts(reference_pin, canonical, count, self._read_tool_reference_facts) if reference_pin is not None else None
+        except BaseException:
+            abort()
+            raise
+
+        def publish() -> None:
+            _check(operation, *self._native.publish(ticket))
+
+        return NativeToolMutation(TurnReservation(publish, abort), refs, pin)
+
+    def _read_tool_reference_facts(self, pin: object) -> tuple[ResultSnapshotRef, ...]:
+        reader = self._tool_reference_reader
+        if reader is None:
+            raise L1TurnProtocolError("native tool reference reader unavailable")
+        code, diagnostic, payload = reader(pin)
+        _check("read_tool_references", code, diagnostic)
+        return tuple({ref.snapshot_id: ref for ref in (
+            ResultSnapshotRef.from_dict(item) for item in json.loads(payload))}.values())
+
+    def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
+                            *, rollback: bool, references: bool) -> NativeToolMutation | None:
+        if self._tool_reference_reader is None:
+            return None
+        payload = json.dumps(part_to_payload(result), separators=(",", ":"), allow_nan=False)
+        if part_from_payload(json.loads(payload)) != result:
+            raise L1TurnProtocolError("tool result is not a lossless canonical IR value")
+        value = self._native.prepare_tool_result(turn_id, str(uuid4()), payload, timestamp, rollback, references)
+        return self._tool_mutation_receipt("prepare_tool_result", value, rollback=rollback, references=references)
+
+    def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation:
+        if self._tool_reference_reader is None or publication.rollback is None:
+            raise L1TurnProtocolError("native tool rollback proof missing")
+        value = self._native.prepare_tool_rollback(publication.turn_id, publication.call_id, publication.rollback, references)
+        return self._tool_mutation_receipt("prepare_tool_rollback", value, rollback=False, references=references)
+
     def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
         if not self._delta_pin:
             return False
@@ -523,5 +583,9 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         delta_pin = binding.HISTORY_DELTA_PIN_ENABLED == 1
     except AttributeError:
         delta_pin = False
+    try:
+        tool_mutation = binding.HISTORY_TOOL_MUTATION_ENABLED == 1
+    except AttributeError:
+        tool_mutation = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None)

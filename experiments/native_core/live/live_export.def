@@ -164,6 +164,9 @@ END_CLASS
 BEGIN_CALLABLE_GROUP(read_submission)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::SubmissionPin)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_tool_references)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::ToolReferencePin)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_selected_turn)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin)
 END_CALLABLE_GROUP
@@ -234,6 +237,12 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(stream_response)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&, ::pal::native_v1::ir::ResponseRef, bool, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_tool_result)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableToolPrepared, const std::string&, std::string, const std::string&, std::string, bool, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_tool_rollback)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableToolPrepared, const std::string&, const std::string&, ::pal::native_v1::history::ToolRollbackPin, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(stream_assistant)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&, const std::string&)

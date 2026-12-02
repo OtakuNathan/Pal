@@ -569,3 +569,16 @@ had medians of 0.051 vs 0.086 ms. Native publication additionally syncs
 the containing directory and the streamed owner handoff has FF/Portal
 costs. Do not infer every I/O operation is faster or claim whole-process
 memory savings from these results.
+
+### Direct history tool-result reference handoff
+
+The native history table issues an immutable reference-value pin as part
+of a detached tool-result append or rollback receipt. A native snapshot
+ledger consumes this pin with typed validation/transfer operations on its
+FF owner (the Python effect facade transports only the opaque handle,
+not the references or L1 messages). Path/symlink preflight happens before
+history publication; the existing conservative transfer disposition and
+retirement behavior still apply after commit. Portable ledgers and
+noncanonical legacy reference metadata retain an explicit small reference
+reader. A rejected delivery restores the exact history predecessor and
+its reference ownership before releasing pending delivery references.

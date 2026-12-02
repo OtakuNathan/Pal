@@ -2,6 +2,9 @@
 #include "turn_table.hpp"
 #include "../execution/owner_cell.hpp"
 namespace portal::pal_live {
+inline ::pal::native_v1::history::TableRead read_tool_references(::pal::native_v1::history::ToolReferencePin pin) {
+  return ::pal::native_v1::history::read_tool_reference_facts(std::move(pin));
+}
 inline ::pal::native_v1::history::TableRead read_selected_turn(::pal::native_v1::history::TableSelectionPin pin) {
   if(pin.owner != std::this_thread::get_id()) return {{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}, {}};
   if(!pin.value) return {{::pal::native_v1::history::TableCode::invalid, "empty selected turn pin"}, {}};
@@ -140,6 +143,16 @@ public:
   }
   auto stream_assistant(std::string const& id, std::string const& payload) {
     return write_owner([&id, &payload](Table& table) { return table.stream_assistant(id, payload); });
+  }
+  auto prepare_tool_result(std::string const& id, std::string message_id, std::string const& payload, std::string timestamp, bool rollback, bool references) {
+    return write_owner([&id, message_id = std::move(message_id), &payload, timestamp = std::move(timestamp), rollback, references](Table& table) mutable {
+      return table.prepare_tool_result(id, std::move(message_id), payload, std::move(timestamp), rollback, references);
+    });
+  }
+  auto prepare_tool_rollback(std::string const& id, std::string const& call_id, ::pal::native_v1::history::ToolRollbackPin pin, bool references) {
+    return write_owner([&id, &call_id, pin = std::move(pin), references](Table& table) mutable {
+      return table.prepare_tool_rollback(id, call_id, std::move(pin), references);
+    });
   }
   auto prepare(int kind, TurnInputs inputs) {
     return write_owner([kind, inputs = std::move(inputs)](Table& table) mutable {

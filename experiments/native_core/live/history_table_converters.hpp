@@ -250,6 +250,33 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSelecti
     return out;
   }
 };
+namespace table_py_detail {
+inline constexpr char tool_rollback_capsule[] = "pal.native.tool_rollback.v1";
+using ToolRollbackPin = ::pal::native_v1::history::ToolRollbackPin;
+inline void destroy_tool_rollback(PyObject* capsule) noexcept {
+  auto* pin = static_cast<ToolRollbackPin*>(PyCapsule_GetPointer(capsule, tool_rollback_capsule));
+  if(pin) delete pin;
+  else PyErr_Clear();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::ToolRollbackPin> {
+  static optional<::pal::native_v1::history::ToolRollbackPin> from(context_t&, PyObject* value) {
+    using namespace table_py_detail;
+    if(!PyCapsule_IsValid(value, tool_rollback_capsule)) return {};
+    auto* pin = static_cast<ToolRollbackPin*>(PyCapsule_GetPointer(value, tool_rollback_capsule));
+    if(!pin || !pin->value) return {};
+    return *pin;
+  }
+  static PyObject* to(context_t&, ::pal::native_v1::history::ToolRollbackPin value) {
+    using namespace table_py_detail;
+    if(!value.value) return Py_NewRef(Py_None);
+    auto pin = std::unique_ptr<ToolRollbackPin>(new(std::nothrow) ToolRollbackPin(std::move(value)));
+    if(!pin) return PyErr_NoMemory();
+    auto* out = PyCapsule_New(pin.get(), tool_rollback_capsule, destroy_tool_rollback);
+    if(out) (void)pin.release();
+    return out;
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableActiveProjection> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableActiveProjection const& value) {
     return history_py_detail::checked(Py_BuildValue("(NN)", table_py_detail::projection(ctx, value.batch, true),
@@ -324,6 +351,22 @@ template <> struct py_backend::converter<::pal::native_v1::history::TablePrepare
     PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
     PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(r.ticket.value));
     PyTuple_SET_ITEM(out.get(), 3, table_py_detail::tokens(r.tokens));
+    return out.release();
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableToolPrepared> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableToolPrepared const& r) {
+    using namespace table_py_detail;
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(8)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, number(r.ticket.value));
+    PyTuple_SET_ITEM(out.get(), 3, number(r.token.value));
+    PyTuple_SET_ITEM(out.get(), 4, history_py_detail::checked(converter<::pal::native_v1::history::ToolRollbackPin>::to(ctx, r.rollback)));
+    auto const& refs = r.references.value;
+    PyTuple_SET_ITEM(out.get(), 5, history_py_detail::checked(converter<ToolReferencePin>::to(ctx, r.references)));
+    PyTuple_SET_ITEM(out.get(), 6, Py_NewRef(refs && !refs->legacy ? Py_True : Py_False));
+    PyTuple_SET_ITEM(out.get(), 7, number(refs ? (refs->legacy ? refs->legacy->size() : refs->refs.size()) : 0));
     return out.release();
   }
 };

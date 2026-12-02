@@ -1,7 +1,8 @@
 """Explicit references to immutable tool-output copies, never file-read authority."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Iterator
 from typing import Mapping
 
 
@@ -23,6 +24,32 @@ class ResultSnapshotRef:
                    digest=str(value["digest"]), size_bytes=int(value["size_bytes"]),
                    origin_call_id=str(value.get("origin_call_id", "")),
                    coverage=str(value.get("coverage", "unknown")))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeHistoryReferenceFacts:
+    """Detached native references; explicit portable readers may materialize."""
+
+    pin: object = field(repr=False)
+    canonical: bool
+    count: int
+    _read: Callable[[object], tuple[ResultSnapshotRef, ...]] = field(repr=False)
+    _refs: tuple[ResultSnapshotRef, ...] | None = field(default=None, init=False, repr=False)
+
+    def materialize(self) -> tuple[ResultSnapshotRef, ...]:
+        if self._refs is None:
+            refs = self._read(self.pin)
+            if self.canonical and len(refs) != self.count:
+                raise RuntimeError("native history reference count changed")
+            object.__setattr__(self, "_refs", refs)
+            return refs
+        return self._refs
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __iter__(self) -> Iterator[ResultSnapshotRef]:
+        return iter(self.materialize())
 
 
 def message_snapshot_refs(message) -> tuple[ResultSnapshotRef, ...]:

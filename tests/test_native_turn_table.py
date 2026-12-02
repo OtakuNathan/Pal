@@ -663,3 +663,105 @@ def test_native_active_projection_retains_exact_raw_pin_and_typed_request(native
     store.replace(changed)
     assert store.native_active_projection(changed) is None
     assert selected.projected_right() == reference[:-1]
+
+
+def test_native_tool_result_publication_and_rollback_match_portable(native_module, table_factory, monkeypatch):
+    from uuid import UUID
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.shared.tool_protocol import EffectOutcome, ToolCallIR, ToolResultIR
+    from pal.shared.result_snapshot import ResultSnapshotRef
+
+    if not getattr(native_module, "HISTORY_TOOL_MUTATION_ENABLED", False):
+        pytest.skip("native tool result mutation required")
+    direct = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    portable = MemoryService()
+    base = L1TurnIR.begin("t", user_text="fixed", metadata={"conversation_tracking": True})
+    for service in (direct, portable):
+        service.history.append(base)
+        service.history.stream_assistant("t", LLMMessageIR(MessageRole.ASSISTANT, (
+            ToolCallIR("a", "call_tool", {"name": "inspect"}), ToolCallIR("b", "read", {}),
+        ), message_id="response"))
+    prev = portable.active_l1_turn("t")
+    assert direct.active_l1_turn("t") == prev
+    monkeypatch.setattr("pal.memory.service.utc_now", lambda: "stamp")
+    identity = UUID("10000000-0000-4000-8000-000000000000")
+    monkeypatch.setattr("pal.llm.ir.uuid4", lambda: identity)
+    monkeypatch.setattr("pal.memory.native_turn_storage.uuid4", lambda: identity)
+    ref = ResultSnapshotRef("ref", "/opaque/path", "digest", 42, "a", "full")
+    result = ToolResultIR("a", "call_tool", "body", structured={"current": [1, True]}, snapshot_refs=(ref,),
+                          context_delivery={"kind": "example"}, replay_result_ref="replay", effect=EffectOutcome.APPLIED)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native tool write read or encoded the full L1 record")
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeTurnTable, "get", forbidden)
+        patch.setattr(NativeTurnTable, "prepare", forbidden)
+        publication = direct.publish_native_l1_tool_result("t", result, rollback=True)
+        assert publication is not None and publication.rollback is not None
+        assert direct.has_successful_tool("inspect")
+        with pytest.raises(NativeTurnTableError) as duplicate:
+            direct.publish_native_l1_tool_result("t", result, rollback=False)
+        assert duplicate.value.code is TableCode.SCHEMA
+    expected = portable.append_l1_tool_result("t", result)
+    assert direct.active_l1_turn("t") == expected
+    assert not direct.history.has_open_round("t")
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeTurnTable, "get", forbidden)
+        patch.setattr(NativeTurnTable, "prepare", forbidden)
+        direct.rollback_native_l1_tool_result(publication)
+        assert not direct.has_successful_tool("inspect")
+        with pytest.raises(NativeTurnTableError) as stale:
+            direct.rollback_native_l1_tool_result(publication)
+        assert stale.value.code is TableCode.STALE
+    portable.rollback_l1_tool_result("t", previous=prev, call_id="a")
+    assert direct.active_l1_turn("t") == portable.active_l1_turn("t") == prev
+    assert not direct.history.has_open_round("t")
+    repeated = direct.publish_native_l1_tool_result("t", result, rollback=True)
+    assert repeated is not None
+    monkeypatch.setattr("pal.memory.native_turn_storage.uuid4", lambda: UUID("20000000-0000-4000-8000-000000000000"))
+    assert direct.publish_native_l1_tool_result("t", ToolResultIR("b", "read", "next"), rollback=False) is not None
+    with pytest.raises(NativeTurnTableError) as stale:
+        direct.rollback_native_l1_tool_result(repeated)
+    assert stale.value.code is TableCode.STALE
+    assert not direct.active_l1_turn("t").pending_call_ids
+
+
+def test_native_tool_reference_validation_is_detached_and_legacy_observers_are_explicit(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+
+    if not getattr(native_module, "HISTORY_TOOL_MUTATION_ENABLED", False):
+        pytest.skip("native tool result mutation required")
+    store = L1TurnStore(table_factory=table_factory)
+    store.begin("t", user_text="fixed")
+    message = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("c", "probe"),), message_id="a")
+    store.stream_assistant("t", message)
+    before = store.get("t")
+    result = ToolResultIR("c", "probe", "done")
+    observed = []
+    def legacy(old, new):
+        observed.append((old, new))
+    store.add_change_listener(legacy)
+    assert store.publish_native_tool_result("t", result, "", rollback=True) is None
+    assert not observed and store.get("t") is before
+    store.remove_change_listener(legacy)
+
+    def reject(turn_id, refs):
+        assert turn_id == "t" and not refs
+        raise ValueError("reference policy rejected")
+    store.add_change_listener(legacy, validate_references=reject, changed_references=lambda *_: observed.append("effect"))
+    with pytest.raises(ValueError, match="reference policy"):
+        store.publish_native_tool_result("t", result, "", rollback=True)
+    assert store.get("t") is before and not observed
+    store.remove_change_listener(legacy)
+
+    def mutate(turn_id, _refs):
+        store.stream_assistant(turn_id, replace(message, metadata={"newer": True}))
+    store.add_change_listener(legacy, validate_references=mutate, changed_references=lambda *_: observed.append("effect"))
+    with pytest.raises(NativeTurnTableError) as exc:
+        store.publish_native_tool_result("t", result, "", rollback=True)
+    assert exc.value.code is TableCode.STALE
+    assert store.get("t").messages[-1].metadata == {"newer": True}
+    assert not observed and not store.has_successful_tool("probe")
+    store.remove_change_listener(legacy)
+    assert store.publish_native_tool_result("t", result, "", rollback=False) is not None

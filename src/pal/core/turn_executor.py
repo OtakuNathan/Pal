@@ -2010,9 +2010,8 @@ class TurnExecutor:
                     for hint in record.next_tool_signatures
                 ])
         turn_id = str(continuation.turn_id)
-        previous = memory_service.active_l1_turn(
-            turn_id
-        )
+        delivery = result.context_delivery
+        previous = None
         tool_result = ToolResultIR(
                 call_id=call.call_id,
                 name=call.name,
@@ -2030,14 +2029,17 @@ class TurnExecutor:
                 effect=result.invocation_result.effect if result.invocation_result is not None else None,
         )
         try:
-            memory_service.append_l1_tool_result(turn_id, tool_result)
+            publication = memory_service.publish_native_l1_tool_result(turn_id, tool_result, rollback=delivery is not None)
+            if publication is None:
+                if delivery is not None:
+                    previous = memory_service.active_l1_turn(turn_id)
+                memory_service.append_l1_tool_result(turn_id, tool_result)
         except Exception:
             self._discard_uncommitted_tool_delivery(
                 turn_id,
                 call.call_id,
             )
             raise
-        delivery = result.context_delivery
         if delivery is not None:
             try:
                 execution.commit_tool_delivery(
@@ -2046,15 +2048,18 @@ class TurnExecutor:
                     result_id=call.call_id,
                 )
             except Exception:
-                if previous is None:
-                    raise RuntimeError(
-                        "tool delivery commit failed and L1 cannot be rolled back"
+                if publication is not None:
+                    memory_service.rollback_native_l1_tool_result(publication)
+                else:
+                    if previous is None:
+                        raise RuntimeError(
+                            "tool delivery commit failed and L1 cannot be rolled back"
+                        )
+                    memory_service.rollback_l1_tool_result(
+                        turn_id,
+                        previous=previous,
+                        call_id=call.call_id,
                     )
-                memory_service.rollback_l1_tool_result(
-                    turn_id,
-                    previous=previous,
-                    call_id=call.call_id,
-                )
                 self._discard_uncommitted_tool_delivery(
                     turn_id,
                     call.call_id,

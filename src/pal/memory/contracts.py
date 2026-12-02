@@ -16,6 +16,7 @@ if False:  # pragma: no cover - typing-only names without runtime import cycles
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
     from pal.memory.history_contracts import LeftSnapshot
     from pal.memory.turn_ir import L1TurnIR
+    from pal.memory.turn_storage import NativeToolPublication
     from pal.memory.context_view import L1ContextView
     from pal.memory.visibility_values import RoundSafetyEvidence
 
@@ -426,6 +427,13 @@ class MemoryServicePort(Protocol):
         ...
 
     def discard_l1_assistant(self, turn_id: str, message_id: str) -> "L1TurnIR":
+        ...
+
+    def publish_native_l1_tool_result(self, turn_id: str, result: "ToolResultIR",
+                                      *, rollback: bool) -> "NativeToolPublication | None":
+        ...
+
+    def rollback_native_l1_tool_result(self, publication: "NativeToolPublication") -> None:
         ...
 
     def append_l1_tool_result(self, turn_id: str, result: "ToolResultIR") -> "L1TurnIR":

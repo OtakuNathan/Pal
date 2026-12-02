@@ -274,7 +274,7 @@ class ResultSnapshotStore(SnapshotFileEffects):
             if key in self._histories:
                 return
             self._histories[key] = history
-            def changed(old, new):
+            def apply_change(old_ids, read_records):
                 # Acquire all successor owners before dropping predecessors.
                 with self._lock:
                     try:
@@ -282,19 +282,19 @@ class ResultSnapshotStore(SnapshotFileEffects):
                         # must not replace even a same-turn predecessor owner.
                         owners = self._owners.copy()
                         references = self._refs.copy()
-                        for turn in new:
-                            refs = turn_snapshot_refs(turn)
+                        records = read_records()
+                        for turn_id, refs in records:
                             for ref in refs:
                                 self._validate_path(ref)
                                 references[ref.snapshot_id] = ref
                             if refs:
-                                owners[(key, turn.turn_id)] = {ref.snapshot_id for ref in refs}
+                                owners[(key, turn_id)] = {ref.snapshot_id for ref in refs}
                             else:
-                                owners.pop((key, turn.turn_id), None)
-                        new_ids = {turn.turn_id for turn in new}
-                        for turn in old:
-                            if turn.turn_id not in new_ids:
-                                owners.pop((key, turn.turn_id), None)
+                                owners.pop((key, turn_id), None)
+                        new_ids = {turn_id for turn_id, _ in records}
+                        for turn_id in old_ids:
+                            if turn_id not in new_ids:
+                                owners.pop((key, turn_id), None)
                     except Exception:
                         self._reclamation_disabled = True
                         # Configured logging handlers are outside the core
@@ -310,12 +310,28 @@ class ResultSnapshotStore(SnapshotFileEffects):
                         # must not abort the history/root publication either.
                         with suppress(Exception):
                             LOG.exception("History snapshot cleanup failed after ownership transfer")
+            def validate_values(refs):
+                for ref in refs:
+                    self._validate_path(ref)
+
+            def validate_references(_turn_id, facts):
+                validate_values(facts.materialize())
+
+            def changed_references(turn_id, facts):
+                apply_change((turn_id,), lambda: ((turn_id, facts.materialize()),))
+
+            def changed(old, new):
+                apply_change(tuple(turn.turn_id for turn in old),
+                             lambda: tuple((turn.turn_id, turn_snapshot_refs(turn)) for turn in new))
+
             def validate(turns):
                 for turn in turns:
-                    for ref in turn_snapshot_refs(turn):
-                        self._validate_path(ref)
+                    validate_values(turn_snapshot_refs(turn))
+
             validate(history.turns)
-            history.add_change_listener(changed, validate=validate)
+            history.add_change_listener(changed, validate=validate,
+                                        validate_references=validate_references,
+                                        changed_references=changed_references)
             self._listeners[key] = changed
             changed((), history.turns)
 

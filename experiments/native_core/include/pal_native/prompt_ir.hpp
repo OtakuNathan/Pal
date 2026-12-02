@@ -240,6 +240,8 @@ public:
 // journal importer). Move open values out of the temporary JSON DOM. Reject
 // duplicate keys and integers outside JSON's exact 64-bit native range.
 [[nodiscard]] Result<Json> parse_json(std::string_view);
+[[nodiscard]] Result<ToolResult> decode_tool_result(Json);
+[[nodiscard]] Result<SnapshotRef> decode_snapshot_reference(Json);
 [[nodiscard]] Result<Message> decode_message(Json);
 [[nodiscard]] Result<Json> encode_message(Message const&);
 [[nodiscard]] Result<MessageBatch> decode_messages(Json, std::size_t reserve_hint = 0);

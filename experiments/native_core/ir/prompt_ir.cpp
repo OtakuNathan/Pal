@@ -462,6 +462,19 @@ Result<Json> parse_json(std::string_view input, JsonScanMode mode) {
   return std::move(builder.root);
 }
 Result<Json> parse_json(std::string_view input) { return parse_json(input, JsonScanMode::automatic); }
+Result<SnapshotRef> decode_snapshot_reference(Json v) {
+  if(!v.is_object()) return Error{ErrorKind::schema, "snapshot reference object required"};
+  if(!v.contains("origin_call_id")) v["origin_call_id"] = "";
+  if(!v.contains("coverage")) v["coverage"] = "unknown";
+  return snapshot(std::move(v));
+}
+Result<ToolResult> decode_tool_result(Json v) {
+  auto result = decode_part(std::move(v));
+  if(auto* error = std::get_if<Error>(&result)) return *error;
+  auto* tool = std::get_if<ToolResult>(&std::get<Part>(result));
+  if(!tool) return Error{ErrorKind::schema, "tool result part required"};
+  return std::move(*tool);
+}
 Result<Message> decode_message(Json v) {
   IR_STATUS(fields(v, {"role", "parts", "message_id", "state", "semantic_kind", "prompt_region", "replay", "metadata"}, {"instruction_scope"}));
   Message m;

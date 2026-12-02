@@ -350,3 +350,24 @@ or changing response identity requires sequence one; subsequent deltas
 must match the current draft and consecutive sequence, and cannot follow a
 terminal replacement. Native refusal is not retried via a JSON write.
 Deferred preview remains non-publishing until the accepted terminal arrives.
+
+### Native tool-result publication and rollback
+
+`prepare_tool_result` accepts a single canonical authored tool result
+and new message identity. It validates exact pending call membership on
+the native visible record, derives the tool message/timestamp, and uses
+the existing detached candidate, generated TurnPublication phase and
+epoch fence. Publishing closes the prior open round and installs the
+prepared record and success index. The optional immutable rollback proof
+contains the exact predecessor batch and metadata, table identity,
+successor token and call identity. Rollback prepares that old visible
+record under a fresh token; repeated, foreign or stale proofs refuse.
+
+Reference-bearing consumers may register paired reference hooks instead
+of demanding full compatibility snapshots. The history owner issues
+canonical typed reference pins; the native snapshot ledger consumes them
+directly through Portal. Portable and explicitly legacy reference readers
+materialize only those facts. Unknown whole-turn listeners select the
+compatibility route before preparation. Validation can reenter but cannot
+publish a stale candidate; no external callback is made during native
+publication.

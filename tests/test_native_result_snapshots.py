@@ -273,3 +273,162 @@ def test_parallel_native_capture_preview_and_retirement_are_joined(stores):
     assert not store.references()
     assert not tuple(store.root.glob("*.txt"))
     assert not tuple(store.root.glob("*.pending"))
+
+
+def test_native_history_tool_publication_transfers_only_reference_facts(stores, native_module, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.memory.native_turn_storage import NativeTurnTable, native_turn_table_factory
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnStore
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+    from pal.shared.result_snapshot import NativeHistoryReferenceFacts
+    from pal.execution.native_result_snapshots import NativeResultSnapshotStore
+
+    if not getattr(native_module, "HISTORY_TOOL_MUTATION_ENABLED", False):
+        pytest.skip("native tool-result mutation required")
+    for snapshots in stores:
+        memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))))
+        old = snapshots.capture("old content", call_id="old", lifetime="s")
+        new = snapshots.capture("new content", call_id="c", lifetime="s")
+        memory.begin_l1_turn("t", user_message=LLMMessageIR(MessageRole.USER,
+            metadata={"result_snapshots": [old.to_dict()]}))
+        snapshots.bind_history(memory.history)
+        try:
+            snapshots.finish_delivery(lifetime="s", call_id="old")
+            call = ToolCallIR("c", "inspect")
+            memory.history.stream_assistant("t", LLMMessageIR(MessageRole.ASSISTANT, (call,), message_id="assistant"))
+            before = memory.active_l1_turn("t")
+            invalid = replace(new, path=str(snapshots.root / "wrong.txt"))
+            def forbidden(*args, **kwargs):
+                raise AssertionError("snapshot ownership read full history")
+            with monkeypatch.context() as patch:
+                patch.setattr(NativeTurnTable, "get", forbidden)
+                patch.setattr(NativeTurnTable, "prepare", forbidden)
+                if isinstance(snapshots, NativeResultSnapshotStore):
+                    patch.setattr(NativeHistoryReferenceFacts, "materialize", forbidden)
+                    patch.setattr(snapshots, "validate_reference", forbidden)
+                with pytest.raises(ValueError, match="invalid result snapshot path"):
+                    memory.publish_native_l1_tool_result("t", ToolResultIR("c", "inspect", "bad", snapshot_refs=(invalid,)), rollback=True)
+                path = Path(new.path)
+                original = path.with_suffix(".saved")
+                path.rename(original)
+                try:
+                    path.symlink_to(old.path)
+                    with pytest.raises(ValueError, match="invalid result snapshot path"):
+                        memory.publish_native_l1_tool_result("t", ToolResultIR("c", "inspect", "symlink", snapshot_refs=(new,)), rollback=True)
+                finally:
+                    path.unlink(missing_ok=True)
+                    original.rename(path)
+                publication = memory.publish_native_l1_tool_result("t", ToolResultIR("c", "inspect", "good",
+                    snapshot_refs=(old, new)), rollback=True)
+                assert publication is not None and publication.rollback is not None
+                assert memory.has_successful_tool("inspect")
+                # Finish pending to prove history takes ownership, not a coincidental pending pin.
+                snapshots.finish_delivery(lifetime="s", call_id="c")
+                assert {r.snapshot_id for r in snapshots.references()} == {old.snapshot_id, new.snapshot_id}
+                assert Path(old.path).exists() and Path(new.path).exists()
+                memory.rollback_native_l1_tool_result(publication)
+                assert not memory.has_successful_tool("inspect")
+            assert memory.active_l1_turn("t") == before
+            assert snapshots.references() == (old,)
+            assert Path(old.path).exists() and not Path(new.path).exists()
+        finally:
+            snapshots.unbind_history(memory.history)
+
+
+def test_core_tool_delivery_failure_rolls_back_native_history_without_python_ir(stores, native_module, monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from pal.execution.backend import build_execution_runtime
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.memory.capabilities import register_with_core as register_memory
+    from pal.memory.native_turn_storage import NativeTurnTable, native_turn_table_factory
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnStore
+    from pal.shared.result_snapshot import NativeHistoryReferenceFacts
+    from pal.shared.tool_protocol import ToolCallIR, ToolExecutionResult
+    from tests.core_factory import build_core, build_context
+
+    if not getattr(native_module, "HISTORY_TOOL_MUTATION_ENABLED", False):
+        pytest.skip("native tool-result mutation required")
+    _, snapshots = stores
+    runtime = build_execution_runtime(result_snapshots=snapshots)
+    core = build_core(context=build_context(execution_runtime=runtime))
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))))
+    register_memory(core.context, memory)
+    try:
+        context = runtime.begin_tool_result_turn(turn_id="t", scope_key="scope", input_id="input")
+        memory.begin_l1_turn("t", user_text="fixed")
+        call = ToolCallIR("c", "inspect")
+        memory.history.stream_assistant("t", LLMMessageIR(MessageRole.ASSISTANT, (call,), message_id="assistant"))
+        before = memory.active_l1_turn("t")
+        runtime.bind_result_history(memory)
+        ref = snapshots.capture("owned output", call_id="c", lifetime=context.execution_lifetime_id)
+        result = ToolExecutionResult("inspect", True, "preview", call_id="c",
+                                     context_delivery={"mock_delivery": True}, snapshot_refs=(ref,))
+        def forbidden(*args, **kwargs):
+            raise AssertionError("native tool effect used compatibility history or materialized native refs")
+        def fail_commit(**_kwargs):
+            # The new result has been published and the native snapshot owner
+            # protects its file before the dependent delivery transaction.
+            assert memory.has_successful_tool("inspect") and Path(ref.path).exists()
+            raise RuntimeError("dependent delivery refused")
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden)
+            patch.setattr(NativeTurnTable, "prepare", forbidden)
+            patch.setattr(NativeHistoryReferenceFacts, "materialize", forbidden)
+            patch.setattr(memory, "append_l1_tool_result", forbidden)
+            patch.setattr(memory, "rollback_l1_tool_result", forbidden)
+            patch.setattr(runtime, "commit_tool_delivery", fail_commit)
+            with pytest.raises(RuntimeError, match="dependent delivery refused"):
+                asyncio.run(core.turn_executor._append_l1_tool_result_async(SimpleNamespace(turn_id="t"), call, result))
+        assert memory.active_l1_turn("t") == before
+        assert not memory.has_successful_tool("inspect")
+        assert not snapshots.references() and not Path(ref.path).exists()
+
+        ref = snapshots.capture("next output", call_id="c", lifetime=context.execution_lifetime_id)
+        result = ToolExecutionResult("inspect", True, "committed", call_id="c", snapshot_refs=(ref,))
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden)
+            patch.setattr(NativeTurnTable, "prepare", forbidden)
+            patch.setattr(NativeHistoryReferenceFacts, "materialize", forbidden)
+            patch.setattr(memory, "append_l1_tool_result", forbidden)
+            asyncio.run(core.turn_executor._append_l1_tool_result_async(SimpleNamespace(turn_id="t"), call, result))
+        assert not memory.active_l1_turn("t").pending_call_ids
+        assert snapshots.references() == (ref,) and Path(ref.path).exists()
+    finally:
+        core.close()
+
+
+def test_native_reference_pin_legacy_metadata_uses_explicit_cold_reader(stores, native_module, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnStore
+    from pal.shared.result_snapshot import NativeHistoryReferenceFacts
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+
+    if not getattr(native_module, "HISTORY_TOOL_MUTATION_ENABLED", False):
+        pytest.skip("native tool-result mutation required")
+    _, snapshots = stores
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))))
+    ref = snapshots.capture("legacy", call_id="old", lifetime="s")
+    legacy = {**ref.to_dict(), "size_bytes": str(ref.size_bytes), "old_extra_field": 1}
+    memory.begin_l1_turn("t", user_message=LLMMessageIR(MessageRole.USER, metadata={"result_snapshots": [legacy]}))
+    snapshots.bind_history(memory.history)
+    try:
+        snapshots.finish_delivery(lifetime="s", call_id="old")
+        memory.history.stream_assistant("t", LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("c", "probe"),), message_id="a"))
+        observed = []
+        original = NativeHistoryReferenceFacts.materialize
+        def read(facts):
+            observed.append(facts.canonical)
+            return original(facts)
+        monkeypatch.setattr(NativeHistoryReferenceFacts, "materialize", read)
+        publication = memory.publish_native_l1_tool_result("t", ToolResultIR("c", "probe", "done"), rollback=True)
+        assert publication is not None and snapshots.references() == (ref,)
+        memory.rollback_native_l1_tool_result(publication)
+        assert observed and not any(observed)
+        assert snapshots.references() == (ref,) and Path(ref.path).exists()
+    finally:
+        snapshots.unbind_history(memory.history)

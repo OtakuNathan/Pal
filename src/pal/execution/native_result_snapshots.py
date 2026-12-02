@@ -17,7 +17,7 @@ from pal.execution.result_snapshots import (
 )
 from pal.execution.output_rules import OMISSION_MARKER
 from pal.foundation.native_lifecycle_gate import NativeLifecycleGate
-from pal.shared.result_snapshot import ResultSnapshotRef, turn_snapshot_refs
+from pal.shared.result_snapshot import NativeHistoryReferenceFacts, ResultSnapshotRef, turn_snapshot_refs
 
 if TYPE_CHECKING:
     from pal.memory.history_contracts import HistoryReadPort
@@ -60,6 +60,8 @@ class SnapshotOp(IntEnum):
     IS_CONSERVATIVE = 21
     RECOVER_OWNER = 23
     EXTEND_OWNER = 24
+    VALIDATE_HISTORY_PIN = 25
+    TRANSFER_HISTORY_PIN = 26
 
 
 class CaptureCode(IntEnum):
@@ -403,25 +405,31 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
                 return
             scope = uuid4().hex
 
+            def validate_values(refs: tuple[ResultSnapshotRef, ...]) -> None:
+                for ref in refs:
+                    self.validate_reference(ref)
+
+            def validate_references(_turn_id: str, facts: NativeHistoryReferenceFacts) -> None:
+                if not facts.canonical:
+                    validate_values(facts.materialize())
+                    return
+                try:
+                    self._write(SnapshotOp.VALIDATE_HISTORY_PIN, facts.pin)
+                except NativeSnapshotError as exc:
+                    if exc.code == SnapshotCode.INVALID:
+                        raise ValueError("invalid result snapshot path") from exc
+                    raise
+
             def validate(turns: tuple[L1TurnIR, ...]) -> None:
                 for turn in turns:
-                    for ref in turn_snapshot_refs(turn):
-                        self.validate_reference(ref)
+                    validate_values(turn_snapshot_refs(turn))
 
-            def changed(old: tuple[L1TurnIR, ...], new: tuple[L1TurnIR, ...]) -> None:
+            def apply_transfer(op: SnapshotOp, read_payload: Callable[[], object]) -> None:
                 with self._history_lock:
                     if key not in self._histories or self._histories[key][1] != scope:
                         return
                     try:
-                        successors = tuple(
-                            ((int(SnapshotOwnerKind.HISTORY), scope, turn.turn_id),
-                             tuple(_ref(ref) for ref in turn_snapshot_refs(turn)))
-                            for turn in new
-                        )
-                        kept = {turn.turn_id for turn in new}
-                        retire = tuple((int(SnapshotOwnerKind.HISTORY), scope, turn.turn_id)
-                                       for turn in old if turn.turn_id not in kept)
-                        self._write(SnapshotOp.TRANSFER, (successors, retire))
+                        self._write(op, read_payload())
                     except Exception:
                         # Post-publish notification cannot roll the history
                         # back. No further claims after a missed transfer.
@@ -443,8 +451,35 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
                         with suppress(Exception):
                             LOG.exception("History snapshot cleanup failed after ownership transfer")
 
+            def apply_change(old_ids: tuple[str, ...],
+                             read_records: Callable[[], tuple[tuple[str, tuple[ResultSnapshotRef, ...]], ...]]) -> None:
+                def payload() -> object:
+                    records = read_records()
+                    successors = tuple(
+                        ((int(SnapshotOwnerKind.HISTORY), scope, turn_id),
+                         tuple(_ref(ref) for ref in refs))
+                        for turn_id, refs in records
+                    )
+                    kept = {turn_id for turn_id, _ in records}
+                    retire = tuple((int(SnapshotOwnerKind.HISTORY), scope, turn_id)
+                                   for turn_id in old_ids if turn_id not in kept)
+                    return successors, retire
+                apply_transfer(SnapshotOp.TRANSFER, payload)
+
+            def changed_references(turn_id: str, facts: NativeHistoryReferenceFacts) -> None:
+                if facts.canonical:
+                    apply_transfer(SnapshotOp.TRANSFER_HISTORY_PIN, lambda: (scope, turn_id, facts.pin))
+                else:
+                    apply_change((turn_id,), lambda: ((turn_id, facts.materialize()),))
+
+            def changed(old: tuple[L1TurnIR, ...], new: tuple[L1TurnIR, ...]) -> None:
+                apply_change(tuple(turn.turn_id for turn in old),
+                             lambda: tuple((turn.turn_id, turn_snapshot_refs(turn)) for turn in new))
+
             validate(history.turns)
-            history.add_change_listener(changed, validate=validate)
+            history.add_change_listener(changed, validate=validate,
+                                        validate_references=validate_references,
+                                        changed_references=changed_references)
             self._histories[key] = (history, scope, changed)
             changed((), history.turns)
 

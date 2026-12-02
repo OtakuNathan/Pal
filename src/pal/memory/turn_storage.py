@@ -1,7 +1,7 @@
 """Selected physical base/round owner; prepared table writes are detached."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import TYPE_CHECKING, Callable, Protocol, Mapping
 
@@ -13,6 +13,7 @@ from pal.memory.native_selection import NativeActiveSelection, NativeSettledHist
 from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR, invoked_tool_alias
+from pal.shared.result_snapshot import NativeHistoryReferenceFacts
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
@@ -48,6 +49,22 @@ class TurnReservation:
             self._abort()
 
 
+@dataclass(frozen=True, slots=True)
+class NativeToolPublication:
+    """The exact native publication, with optional owner-issued rollback proof."""
+
+    turn_id: str
+    call_id: str
+    rollback: object | None = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeToolMutation:
+    reservation: TurnReservation
+    references: NativeHistoryReferenceFacts | None
+    rollback: object | None = field(repr=False, compare=False)
+
+
 class TurnTable(Protocol):
     def native_active_projection(self, turn: L1TurnIR) -> NativeActiveSelection | None: ...
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
@@ -64,6 +81,9 @@ class TurnTable(Protocol):
     def ids(self) -> tuple[str, ...]: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation: ...
+    def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
+                            *, rollback: bool, references: bool) -> NativeToolMutation | None: ...
+    def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation: ...
     def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool: ...
     def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool: ...
     def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None: ...
@@ -254,6 +274,13 @@ class PythonTurnTable:
             return current.snapshot()
         position = self._positions.get(turn_id)
         return self._records[position] if position is not None else None
+
+    def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
+                            *, rollback: bool, references: bool) -> NativeToolMutation | None:
+        return None
+
+    def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation:
+        raise L1TurnProtocolError("native tool rollback requires its original owner")
 
     def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
         return False

@@ -7,7 +7,8 @@ from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import IndexedMessages, PreamblePin, RoundSafetyEvidence
-from pal.memory.turn_storage import L1TurnProtocolError, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.memory.turn_storage import L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.shared.result_snapshot import NativeHistoryReferenceFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
 
@@ -320,6 +321,10 @@ class L1TurnIR:
             )
 
 
+ReferenceCallback = Callable[[str, NativeHistoryReferenceFacts], None]
+ReferenceHooks = tuple[ReferenceCallback, ReferenceCallback]
+
+
 class L1TurnStore:
     """L1 owns streaming rounds; immutable history is indexed only for a request."""
 
@@ -328,6 +333,7 @@ class L1TurnStore:
         self._records = self._table_factory()
         self._change_listeners = []
         self._change_validators = []
+        self._reference_hooks: list[ReferenceHooks | None] = []
         self._view_sources = None
         self._view = None
         self.continuity: Continuity | None = None
@@ -375,7 +381,9 @@ class L1TurnStore:
     def new_like(self, turns: Iterable[L1TurnIR] = ()) -> L1TurnStore:
         return L1TurnStore(turns, table_factory=self._table_factory)
 
-    def add_change_listener(self, listener, *, validate=None) -> None:
+    def add_change_listener(self, listener, *, validate=None,
+                            validate_references: ReferenceCallback | None = None,
+                            changed_references: ReferenceCallback | None = None) -> None:
         """Register a core ownership hook, not an extension notification.
 
         Validation may reject before publication. The ownership hook runs
@@ -383,13 +391,19 @@ class L1TurnStore:
         without raising. Extension notifications belong after root commit
         (MemoryService's after_commit or Core's event bus).
         """
+        if (validate_references is None) != (changed_references is None):
+            raise ValueError("native history reference hooks must be registered as a pair")
         if listener not in self._change_listeners:
             self._change_listeners.append(listener)
             self._change_validators.append(validate)
+            self._reference_hooks.append((validate_references, changed_references)
+                                         if validate_references is not None and changed_references is not None else None)
 
     def remove_change_listener(self, listener) -> None:
         if listener in self._change_listeners:
-            self._change_validators.pop(self._change_listeners.index(listener))
+            position = self._change_listeners.index(listener)
+            self._change_validators.pop(position)
+            self._reference_hooks.pop(position)
             self._change_listeners.remove(listener)
 
     def _validate_change(self, turns) -> None:
@@ -480,6 +494,49 @@ class L1TurnStore:
             raise L1TurnProtocolError(f"unknown L1 turn: {turn_id}")
         turn._require_active()
         return turn
+
+    def _native_tool_hooks(self) -> tuple[ReferenceHooks, ...] | None:
+        # A legacy observer explicitly requires a whole L1 snapshot. Select
+        # the compatibility path before admitting a native mutation.
+        if any(hook is None for hook in self._reference_hooks):
+            return None
+        return tuple(hook for hook in self._reference_hooks if hook is not None)
+
+    def _publish_native_tool_mutation(self, turn_id: str, prepared: NativeToolMutation,
+                                      hooks: tuple[ReferenceHooks, ...]) -> None:
+        facts = prepared.references
+        with prepared.reservation:
+            if hooks:
+                if facts is None:
+                    raise L1TurnProtocolError("native history reference facts missing")
+                for validate, _ in hooks:
+                    validate(turn_id, facts)
+            if self._native_tool_hooks() != hooks:
+                raise L1TurnProtocolError("history reference ownership changed during L1 preparation")
+            prepared.reservation.publish()
+        self._invalidate_view()
+        if facts is not None:
+            for _, changed in hooks:
+                changed(turn_id, facts)
+
+    def publish_native_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
+                                   *, rollback: bool) -> NativeToolPublication | None:
+        key = str(turn_id or "").strip()
+        hooks = self._native_tool_hooks()
+        if hooks is None:
+            return None
+        prepared = self._records.prepare_tool_result(key, result, timestamp, rollback=rollback, references=bool(hooks))
+        if prepared is None:
+            return None
+        self._publish_native_tool_mutation(key, prepared, hooks)
+        return NativeToolPublication(key, result.call_id, prepared.rollback)
+
+    def rollback_native_tool_result(self, publication: NativeToolPublication) -> None:
+        hooks = self._native_tool_hooks()
+        if hooks is None:
+            raise L1TurnProtocolError("history reference ownership changed before native rollback")
+        prepared = self._records.prepare_tool_rollback(publication, references=bool(hooks))
+        self._publish_native_tool_mutation(publication.turn_id, prepared, hooks)
 
     def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
         key = str(turn_id or "").strip()

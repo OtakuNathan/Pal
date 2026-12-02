@@ -1,4 +1,6 @@
 #pragma once
+#include <cerrno>
+#include <sys/stat.h>
 #include "owner_cell.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -183,6 +185,18 @@ class Ledger {
 public:
   explicit Ledger(std::string root, std::string identity) : root_(std::move(root)), identity_(std::move(identity)) {}
   [[nodiscard]] std::string location() const { return root_; }
+  // The authored Facade's path preflight, on the snapshot owner. It does
+  // not grant file-read authority or change ledger ownership.
+  [[nodiscard]] Status validate_history_references(std::vector<Ref> const& refs) const noexcept {
+    for(auto const& ref : refs) {
+      if(!valid(ref)) return {Code::invalid};
+      struct stat info{};
+      if(::lstat(ref.path.c_str(), &info) == 0) {
+        if(S_ISLNK(info.st_mode)) return {Code::invalid};
+      } else if(errno != ENOENT && errno != ENOTDIR && errno != ELOOP) return {Code::invalid};
+    }
+    return {Code::ok, true};
+  }
   [[nodiscard]] bool conservative() const noexcept {
     return lifecycle_.state() == LedgerMachine::State::Conservative || lifecycle_.state() == LedgerMachine::State::SweepingConservative;
   }
@@ -512,9 +526,12 @@ struct RecoverOwner {
 struct ExtendOwner {
   OwnerUpdate value;
 };
+struct ValidateHistoryReferences {
+  std::vector<Ref> refs;
+};
 using Command = std::variant<Own, TransferOwners, Retain, Release, FinishDelivery, FinishRefs, PinHistory, LoanRequest, FinishTurn, DropHistory,
                              DetachHistories, ResetTransient, DiscardPending, Restore, FinishRestore, Disable, Lookup, References, ClaimReap, Settle,
-                             IsConservative, PublishCapture, RecoverOwner, ExtendOwner>;
+                             IsConservative, PublishCapture, RecoverOwner, ExtendOwner, ValidateHistoryReferences>;
 using ResponseValue = std::variant<std::monostate, bool, std::optional<Ref>, std::vector<Ref>, OwnerKey, std::vector<Claim>>;
 struct Response {
   Code code;
@@ -527,6 +544,7 @@ template <class T> Response box(Receipt<T> receipt) {
 inline Response execute_read(Ledger const& ledger, Lookup q) { return box(ledger.lookup(q.path)); }
 inline Response execute_read(Ledger const& ledger, References) { return box(ledger.references()); }
 inline Response execute_read(Ledger const& ledger, IsConservative) { return box(ledger.reclamation_disabled()); }
+inline Response execute_read(Ledger const& ledger, ValidateHistoryReferences q) { return box(ledger.validate_history_references(q.refs)); }
 inline Response execute_write(Ledger& ledger, Own q) {
   if(q.value.owner.kind != OwnerKind::named) return {Code::invalid};
   return box(ledger.own(std::move(q.value)));
@@ -617,7 +635,8 @@ public:
     return std::visit(
         [&](auto value) -> Response {
           using T = std::remove_cvref_t<decltype(value)>;
-          if constexpr(std::is_same_v<T, Lookup> || std::is_same_v<T, References> || std::is_same_v<T, IsConservative>)
+          if constexpr(std::is_same_v<T, Lookup> || std::is_same_v<T, References> || std::is_same_v<T, IsConservative> ||
+                       std::is_same_v<T, ValidateHistoryReferences>)
             return found->second->read([value = std::move(value)](Ledger const& ledger) mutable { return execute_read(ledger, std::move(value)); });
           else
             return found->second->write([value = std::move(value)](Ledger& ledger) mutable -> Response {

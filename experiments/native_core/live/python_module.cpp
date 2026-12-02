@@ -137,6 +137,9 @@ private:
 #include "prompt_layout_converters.hpp"
 #include "execution_rank_converters.hpp"
 #include "execution_logical_converters.hpp"
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+#include "history_reference_converters.hpp"
+#endif
 #include "execution_snapshot_converters.hpp"
 #include "execution_gate_converters.hpp"
 #include "execution_result_converters.hpp"
@@ -249,6 +252,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
     portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
+    portal::export_read_tool_references(*state->context, module, portal::pal_live::read_tool_references);
     portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
     portal::export_read_selected_message(*state->context, module, portal::pal_live::read_selected_message);
     constexpr int payload_enabled = 1;
@@ -281,6 +285,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_RESPONSE_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RESPONSE_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_DELTA_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_TOOL_MUTATION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CHECKPOINT_DELTA_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 ||
