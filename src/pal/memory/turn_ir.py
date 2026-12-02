@@ -7,7 +7,7 @@ from types import MappingProxyType
 
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResultIR
 from pal.shared.json_values import freeze_json_mapping, thaw_json
-from pal.memory.history_contracts import CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
+from pal.memory.history_contracts import SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, PreamblePin, RoundSafetyEvidence
@@ -334,12 +334,14 @@ ReplacementReferenceCallback = Callable[[NativeHistoryReplacementFacts], None]
 ReplacementReferenceHooks = tuple[ReplacementReferenceCallback, ReplacementReferenceCallback]
 
 
-class L1TurnStore(CompactReferenceSource, EffortHistorySource, LegacyPreambleSource):
+class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, LegacyPreambleSource):
     """L1 owns streaming rounds; immutable history is indexed only for a request."""
 
     def __init__(self, turns: Iterable[L1TurnIR] = (), *, table_factory: TurnTableFactory | None = None) -> None:
         self._table_factory = table_factory or PythonTurnTable
         self._records = self._table_factory()
+        if isinstance(self._records, SnapshotReferenceSource):
+            self.capture_snapshot_references = self._records.capture_snapshot_references
         if isinstance(self._records, CompactReferenceSource):
             self.compact_references = self._records.compact_references
         if isinstance(self._records, LegacyPreambleSource):

@@ -17,6 +17,7 @@ from pal.execution.result_snapshots import (
 )
 from pal.execution.output_rules import OMISSION_MARKER
 from pal.foundation.native_lifecycle_gate import NativeLifecycleGate
+from pal.memory.history_contracts import SnapshotReferenceSource
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts, ResultSnapshotRef, turn_snapshot_refs
 
 if TYPE_CHECKING:
@@ -505,7 +506,14 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
                 apply_change(tuple(turn.turn_id for turn in old),
                              lambda: tuple((turn.turn_id, turn_snapshot_refs(turn)) for turn in new))
 
-            validate(history.turns)
+            capture = (history.capture_snapshot_references
+                       if self._reference_batch and isinstance(history, SnapshotReferenceSource) else None)
+            initial = capture() if capture is not None else None
+            if initial is None:
+                validate(history.turns)
+            else:
+                validate_replacement(initial.facts)
+                initial.check_current()
             if self._reference_batch:
                 history.add_change_listener(changed, validate=validate,
                     validate_references=validate_references, changed_references=changed_references,
@@ -515,7 +523,10 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
                                             validate_references=validate_references,
                                             changed_references=changed_references)
             self._histories[key] = (history, scope, changed)
-            changed((), history.turns)
+            if initial is None:
+                changed((), history.turns)
+            else:
+                changed_replacement(initial.facts)
 
     def pin_history_request(self, history: HistoryReadPort, turn_id: str) -> None:
         with self._history_lock:

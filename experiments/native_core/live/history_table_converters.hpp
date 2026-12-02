@@ -862,30 +862,50 @@ template <> struct py_backend::converter<::pal::native_v1::history::TablePrepare
     return out.release();
   }
 };
+namespace table_py_detail {
+inline PyObject* reference_row(py_backend::context_t& ctx, ToolReferencePin const& pin) {
+  auto const& refs = pin.value;
+  if(!refs) {
+    PyErr_SetString(PyExc_RuntimeError, "history reference pin missing");
+    return nullptr;
+  }
+  py_backend::object_ref row(history_py_detail::checked(PyTuple_New(4)), py_backend::ref_policy::owned);
+  PyTuple_SET_ITEM(row.get(), 0, history_py_detail::checked(py_backend::converter<std::string>::to(ctx, refs->turn_id)));
+  PyTuple_SET_ITEM(row.get(), 1, history_py_detail::checked(py_backend::converter<ToolReferencePin>::to(ctx, pin)));
+  PyTuple_SET_ITEM(row.get(), 2, Py_NewRef(refs->legacy ? Py_False : Py_True));
+  PyTuple_SET_ITEM(row.get(), 3, number(refs->legacy ? refs->legacy->size() : refs->refs.size()));
+  return row.release();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::InitialSnapshotReferences> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::InitialSnapshotReferences const& r) {
+    using namespace table_py_detail;
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(4)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, number(static_cast<unsigned>(r.outcome.code)));
+    PyTuple_SET_ITEM(out.get(), 1, diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, number(r.epoch.value));
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(r.rows.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < r.rows.size(); ++i) {
+      auto const& row = r.rows[i];
+      auto* legacy = std::get_if<std::string>(&row);
+      PyTuple_SET_ITEM(rows.get(), i,
+                       history_py_detail::checked(legacy ? converter<std::string>::to(ctx, *legacy) : reference_row(ctx, std::get<ToolReferencePin>(row))));
+    }
+    PyTuple_SET_ITEM(out.get(), 3, rows.release());
+    return out.release();
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableCompactPrepared> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCompactPrepared const& r) {
     using namespace table_py_detail;
-    py_backend::object_ref successors(history_py_detail::checked(PyTuple_New(r.successors.size())), py_backend::ref_policy::owned);
-    for(std::size_t i = 0; i < r.successors.size(); ++i) {
-      auto const& pin = r.successors[i];
-      auto const& refs = pin.value;
-      if(!refs) {
-        PyErr_SetString(PyExc_RuntimeError, "compact successor reference pin missing");
-        return nullptr;
-      }
-      py_backend::object_ref row(history_py_detail::checked(PyTuple_New(4)), py_backend::ref_policy::owned);
-      PyTuple_SET_ITEM(row.get(), 0, history_py_detail::checked(converter<std::string>::to(ctx, refs->turn_id)));
-      PyTuple_SET_ITEM(row.get(), 1, history_py_detail::checked(converter<ToolReferencePin>::to(ctx, pin)));
-      PyTuple_SET_ITEM(row.get(), 2, Py_NewRef(refs->legacy ? Py_False : Py_True));
-      PyTuple_SET_ITEM(row.get(), 3, number(refs->legacy ? refs->legacy->size() : refs->refs.size()));
-      PyTuple_SET_ITEM(successors.get(), i, row.release());
-    }
     py_backend::object_ref out(history_py_detail::checked(PyTuple_New(6)), py_backend::ref_policy::owned);
     PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
     PyTuple_SET_ITEM(out.get(), 1, diagnostic(ctx, r.outcome));
     PyTuple_SET_ITEM(out.get(), 2, number(r.ticket.value));
     PyTuple_SET_ITEM(out.get(), 3, number(r.seed_token.value));
-    PyTuple_SET_ITEM(out.get(), 4, successors.release());
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(r.successors.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < r.successors.size(); ++i) PyTuple_SET_ITEM(rows.get(), i, history_py_detail::checked(reference_row(ctx, r.successors[i])));
+    PyTuple_SET_ITEM(out.get(), 4, rows.release());
     PyTuple_SET_ITEM(out.get(), 5, history_py_detail::checked(catalog_py_detail::strings_to(ctx, r.retired)));
     return out.release();
   }

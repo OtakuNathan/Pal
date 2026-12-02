@@ -238,6 +238,16 @@ class EffortHistorySource:
     effort_reader: EffortHistoryReader | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class InitialSnapshotReferences:
+    facts: NativeHistoryReplacementFacts
+    check_current: Callable[[], None]
+
+
+class SnapshotReferenceSource:
+    capture_snapshot_references: Callable[[], InitialSnapshotReferences] | None = None
+
+
 class CompactReferenceReader(Protocol):
     def result_ids(self) -> tuple[str, ...]: ...
     def artifact_ids(self) -> tuple[str, ...]: ...

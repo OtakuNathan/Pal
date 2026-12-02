@@ -467,3 +467,80 @@ def test_native_user_context_reference_pin_handoff_and_idempotence(stores, nativ
     finally:
         snapshots.unbind_history(memory.history)
     assert not snapshots.references() and not Path(ref.path).exists()
+
+
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_initial_ref_batch_keeps_only_live_refs_and_reads_only_legacy(stores, native_module, monkeypatch, backend):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore
+
+    if not getattr(native_module, "HISTORY_INITIAL_SNAPSHOT_REFERENCES_ENABLED", False):
+        pytest.skip("native initial reference batch required")
+    snapshots = stores[backend == "native"]
+    store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    first, legacy, hidden, live = (snapshots.capture(name, call_id=name, lifetime="s")
+                                   for name in ("first", "legacy", "hidden", "live"))
+
+    def message(role, ident, data):
+        return LLMMessageIR(role, (TextPartIR(ident),), message_id=ident, metadata={"result_snapshots": data})
+
+    store.append(L1TurnIR("empty", ()))
+    store.append(L1TurnIR("first", (message(MessageRole.USER, "u", [first.to_dict()]),), L1TurnState.SETTLED))
+    store.append(L1TurnIR("legacy", (message(MessageRole.USER, "u", [{**legacy.to_dict(),
+        "size_bytes": str(legacy.size_bytes)}]),), L1TurnState.SETTLED))
+    store.append(L1TurnIR("active", (message(MessageRole.ASSISTANT, "a", [hidden.to_dict()]),)))
+    store.stream_assistant("active", message(MessageRole.ASSISTANT, "a", [live.to_dict()]))
+    reads = []
+    read = store._records.get
+
+    def read_legacy(identity):
+        reads.append(identity)
+        assert identity == "legacy"
+        return read(identity)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store._records, "get", read_legacy)
+        snapshots.bind_history(store)
+        snapshots.bind_history(store)
+    assert reads == ["legacy"]
+    for ref in (first, legacy, hidden, live):
+        snapshots.finish_delivery(lifetime="s", call_id=ref.origin_call_id)
+    assert not Path(hidden.path).exists()
+    assert all(Path(ref.path).exists() for ref in (first, legacy, live))
+    snapshots.unbind_history(store)
+    assert not any(Path(ref.path).exists() for ref in (first, legacy, live))
+
+
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_initial_ref_batch_fences_reentrant_validation_and_can_retry(stores, native_module, monkeypatch, backend):
+    from dataclasses import replace
+    from pal.memory.native_turn_storage import NativeTurnTableError, TableCode, native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnIR, L1TurnStore
+    from tests.test_result_snapshots import result_turn
+
+    if not getattr(native_module, "HISTORY_INITIAL_SNAPSHOT_REFERENCES_ENABLED", False):
+        pytest.skip("native initial reference batch required")
+    snapshots = stores[backend == "native"]
+    store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    ref = snapshots.capture("content", call_id="c", lifetime="s")
+    store.append(result_turn(ref))
+    capture = store.capture_snapshot_references
+
+    def interleave():
+        receipt = capture()
+        def changed():
+            store.replace_all([L1TurnIR("new", ())])
+            receipt.check_current()
+        return replace(receipt, check_current=changed)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "capture_snapshot_references", interleave)
+        with pytest.raises(NativeTurnTableError) as failure:
+            snapshots.bind_history(store)
+        assert failure.value.code is TableCode.STALE
+    assert id(store) not in snapshots._histories and not store._change_listeners
+    snapshots.bind_history(store)
+    snapshots.finish_delivery(lifetime="s", call_id="c")
+    assert not Path(ref.path).exists()
+    snapshots.unbind_history(store)

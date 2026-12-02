@@ -12,6 +12,7 @@
 #include <atomic>
 #include <limits>
 #include <list>
+#include <ranges>
 #include <map>
 #include <set>
 #include <thread>
@@ -224,6 +225,11 @@ struct TableToolPrepared {
   TableNumber ticket{}, token{};
   ToolRollbackPin rollback{};
   ToolReferencePin references{};
+};
+struct InitialSnapshotReferences {
+  TableOutcome outcome{};
+  TableNumber epoch{};
+  std::vector<std::variant<ToolReferencePin, std::string>> rows{};
 };
 struct TableCompactPrepared {
   TableOutcome outcome{};
@@ -451,9 +457,9 @@ using EncodedTurn = std::variant<ir::Json, TableOutcome>;
   return {{"snapshot_id", ref.snapshot_id},       {"path", ref.path},        {"digest", ref.digest}, {"size_bytes", ref.size_bytes},
           {"origin_call_id", ref.origin_call_id}, {"coverage", ref.coverage}};
 }
-[[nodiscard]] inline std::variant<ir::Json, TableOutcome> legacy_tool_reference_facts(Turn const& turn) {
+template <class Messages> [[nodiscard]] inline std::variant<ir::Json, TableOutcome> legacy_tool_reference_facts(Messages const& messages) {
   auto refs = ir::Json::array();
-  for(auto const& message : *turn.messages) {
+  for(auto const& message : messages) {
     for(auto const& part : message.parts)
       if(auto* result = std::get_if<ir::ToolResult>(&part))
         for(auto const& ref : result->snapshot_refs) refs.push_back(snapshot_payload(ref));
@@ -465,15 +471,16 @@ using EncodedTurn = std::variant<ir::Json, TableOutcome>;
   }
   return refs;
 }
-[[nodiscard]] inline std::variant<ToolReferencePin, TableOutcome> tool_reference_facts(Turn const& turn) {
-  ToolReferenceValue value{turn.id};
+template <class Messages>
+[[nodiscard]] inline std::variant<ToolReferencePin, TableOutcome> tool_reference_facts(std::string const& id, Messages const& messages) {
+  ToolReferenceValue value{id};
   std::map<std::string, std::size_t, std::less<>> positions;
   auto add = [&](ir::SnapshotRef ref) {
     auto [found, inserted] = positions.try_emplace(ref.snapshot_id, value.refs.size());
     if(inserted) value.refs.push_back(std::move(ref));
     else value.refs[found->second] = std::move(ref);
   };
-  for(auto const& message : *turn.messages) {
+  for(auto const& message : messages) {
     for(auto const& part : message.parts)
       if(auto* result = std::get_if<ir::ToolResult>(&part))
         for(auto const& ref : result->snapshot_refs) add(ref);
@@ -485,14 +492,17 @@ using EncodedTurn = std::variant<ir::Json, TableOutcome>;
       if(std::holds_alternative<ir::Error>(decoded)) {
         // Old authored metadata allowed coercions ignored by the strict
         // typed reference schema. Only its explicit cold reader may normalize.
-        auto legacy = legacy_tool_reference_facts(turn);
+        auto legacy = legacy_tool_reference_facts(messages);
         if(auto* error = std::get_if<TableOutcome>(&legacy)) return *error;
-        return ToolReferencePin{std::make_shared<ToolReferenceValue const>(ToolReferenceValue{turn.id, {}, std::get<ir::Json>(std::move(legacy))})};
+        return ToolReferencePin{std::make_shared<ToolReferenceValue const>(ToolReferenceValue{id, {}, std::get<ir::Json>(std::move(legacy))})};
       }
       add(std::get<ir::SnapshotRef>(std::move(decoded)));
     }
   }
   return ToolReferencePin{std::make_shared<ToolReferenceValue const>(std::move(value))};
+}
+[[nodiscard]] inline std::variant<ToolReferencePin, TableOutcome> tool_reference_facts(Turn const& turn) {
+  return tool_reference_facts(turn.id, *turn.messages);
 }
 [[nodiscard]] inline TableRead read_tool_reference_facts(ToolReferencePin pin) {
   if(!pin.value) return {{TableCode::schema, "missing tool reference pin"}, {}};
@@ -532,7 +542,7 @@ class TurnTable final {
       std::size_t message, part;
     };
     std::vector<PartPosition> settled_references{};
-    bool has_retained_results = false;
+    bool has_retained_results = false, has_snapshot_references = false;
     bool legacy_candidate = false, legacy_canonical = false;
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
@@ -768,12 +778,14 @@ class TurnTable final {
     record.has_retained_results = turn.metadata.contains("compact_retained_result_refs");
     for(std::size_t m = 0; m < turn.messages->size(); ++m) {
       auto const& message = (*turn.messages)[m];
+      record.has_snapshot_references |= message.metadata.contains("result_snapshots");
       if(turn.state != TurnState::active) {
         record.has_effort_window |= message.replay && message.replay->payload.contains("_pal_compaction");
         record.has_effort_update |= message.metadata.contains("pal_effort_update");
       }
       for(std::size_t p = 0; p < message.parts.size(); ++p) {
         auto const& part = message.parts[p];
+        if(auto* result = std::get_if<ir::ToolResult>(&part); result && !result->snapshot_refs.empty()) record.has_snapshot_references = true;
         if(turn.state != TurnState::active && (std::holds_alternative<ir::ToolResult>(part) || std::holds_alternative<ir::ArtifactRef>(part)))
           record.settled_references.push_back({m, p});
         if(auto* call = std::get_if<ir::ToolCall>(&part)) {
@@ -1127,6 +1139,34 @@ public:
     for(auto n = visible_extent(record); n > 0; --n)
       if(visible_at(record, n - 1).message_id == identity) return {{}, true};
     return {{}, false};
+  }
+  [[nodiscard]] InitialSnapshotReferences initial_snapshot_references() const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    InitialSnapshotReferences batch{{}, {epoch_}};
+    for(auto const& record : current_.records) {
+      if(!record.has_snapshot_references && record.turn.state != TurnState::active) continue;
+      auto messages = std::views::iota(std::size_t{0}, visible_extent(record)) |
+                      std::views::transform([&record](std::size_t i) -> ir::Message const& { return visible_at(record, i); });
+      // Legacy admission used Python iteration over this field, including non-array shapes.
+      if(std::ranges::any_of(messages, [](auto const& message) {
+           auto field = message.metadata.find("result_snapshots");
+           return field != message.metadata.end() && !field->is_array();
+         })) {
+        batch.rows.emplace_back(record.turn.id);
+        continue;
+      }
+      auto refs = tool_reference_facts(record.turn.id, messages);
+      if(auto* e = std::get_if<TableOutcome>(&refs)) return {*e};
+      auto pin = std::get<ToolReferencePin>(std::move(refs));
+      if(pin.value->legacy) batch.rows.emplace_back(record.turn.id);
+      else if(!pin.value->refs.empty()) batch.rows.emplace_back(std::move(pin));
+    }
+    return batch;
+  }
+  [[nodiscard]] TableOutcome check_snapshot_epoch(TableNumber expected) const noexcept {
+    if(!on_owner()) return {TableCode::wrong_owner, "foreign turn owner"};
+    if(epoch_ != expected.value) return {TableCode::stale, "history changed while binding snapshot references"};
+    return {};
   }
   template <class Part> [[nodiscard]] CompactReferences compact_references() const {
     static_assert(std::is_same_v<Part, ir::ToolResult> || std::is_same_v<Part, ir::ArtifactRef>);

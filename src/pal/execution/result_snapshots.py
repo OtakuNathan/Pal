@@ -15,7 +15,8 @@ from uuid import uuid4
 
 from pal.execution.file_state import resolve_path_entry
 from pal.execution.output_rules import OMISSION_MARKER, PYTHON_OUTPUT_RULES, render_preview
-from pal.shared.result_snapshot import ResultSnapshotRef, turn_snapshot_refs
+from pal.memory.history_contracts import SnapshotReferenceSource
+from pal.shared.result_snapshot import NativeHistoryReplacementFacts, ResultSnapshotRef, turn_snapshot_refs
 
 if TYPE_CHECKING:
     from pal.memory.history_contracts import HistoryReadPort
@@ -273,7 +274,6 @@ class ResultSnapshotStore(SnapshotFileEffects):
         with self._lock:
             if key in self._histories:
                 return
-            self._histories[key] = history
             def apply_change(old_ids, read_records):
                 # Acquire all successor owners before dropping predecessors.
                 with self._lock:
@@ -328,12 +328,32 @@ class ResultSnapshotStore(SnapshotFileEffects):
                 for turn in turns:
                     validate_values(turn_snapshot_refs(turn))
 
-            validate(history.turns)
-            history.add_change_listener(changed, validate=validate,
-                                        validate_references=validate_references,
-                                        changed_references=changed_references)
+            def validate_replacement(facts: NativeHistoryReplacementFacts) -> None:
+                for _, value in facts.successors:
+                    validate_values(value.materialize())
+
+            def changed_replacement(facts: NativeHistoryReplacementFacts) -> None:
+                apply_change(facts.retired, lambda: tuple((turn_id, value.materialize())
+                                                          for turn_id, value in facts.successors))
+
+            capture = history.capture_snapshot_references if isinstance(history, SnapshotReferenceSource) else None
+            initial = capture() if capture is not None else None
+            if initial is None:
+                validate(history.turns)
+                history.add_change_listener(changed, validate=validate,
+                                            validate_references=validate_references, changed_references=changed_references)
+            else:
+                validate_replacement(initial.facts)
+                initial.check_current()
+                history.add_change_listener(changed, validate=validate, validate_references=validate_references,
+                                            changed_references=changed_references, validate_replacement_references=validate_replacement,
+                                            changed_replacement_references=changed_replacement)
+            self._histories[key] = history
             self._listeners[key] = changed
-            changed((), history.turns)
+            if initial is None:
+                changed((), history.turns)
+            else:
+                changed_replacement(initial.facts)
 
     def unbind_history(self, history) -> None:
         """Release one temporary history without disturbing resident owners."""
