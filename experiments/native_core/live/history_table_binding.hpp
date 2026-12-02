@@ -88,6 +88,9 @@ public:
   ::pal::native_v1::history::TableProjectionWithFacts project_settled_with_facts(std::string const& id, TableNumber token) {
     return {project_settled(id, token)};
   }
+  auto active_record(std::string const& id, TableNumber token) {
+    return write_owner([&id, token](Table& table) { return table.active_record(id, token); });
+  }
   auto project_active(std::string const& id, TableNumber token) {
     using Result = ::pal::native_v1::history::TableActiveProjection;
     if(owner_ != std::this_thread::get_id()) return Result{{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}}};
@@ -143,6 +146,9 @@ public:
   }
   auto stream_assistant(std::string const& id, std::string const& payload) {
     return write_owner([&id, &payload](Table& table) { return table.stream_assistant(id, payload); });
+  }
+  auto prepare_context(std::string const& id, ::pal::native_v1::history::ContextAppend input, bool references) {
+    return write_owner([&id, input = std::move(input), references](Table& table) mutable { return table.prepare_context(id, std::move(input), references); });
   }
   auto prepare_tool_result(std::string const& id, std::string message_id, std::string const& payload, std::string timestamp, bool rollback, bool references) {
     return write_owner([&id, message_id = std::move(message_id), &payload, timestamp = std::move(timestamp), rollback, references](Table& table) mutable {

@@ -116,6 +116,14 @@ struct TablePrepared {
 struct TurnInputs {
   std::vector<std::string> payloads;
 };
+enum class ContextAppendKind { user = 1, user_batch = 2, prompt = 3 };
+struct ContextAppend {
+  ContextAppendKind kind;
+  TurnInputs inputs;
+  std::optional<std::uint64_t> expected_revision;
+  std::string coverage_namespace, metadata_payload, timestamp;
+};
+
 struct Turn {
   std::string id;
   TurnState state;
@@ -135,6 +143,7 @@ struct ToolRollbackPin {
   std::thread::id owner{};
 };
 struct ToolReferenceValue {
+  std::string turn_id;
   std::vector<ir::SnapshotRef> refs;
   std::optional<ir::Json> legacy;
 };
@@ -147,12 +156,29 @@ struct TableToolPrepared {
   ToolRollbackPin rollback{};
   ToolReferencePin references{};
 };
+struct TableContextPrepared {
+  TableOutcome outcome{};
+  TableNumber ticket{}, token{};
+  bool changed = false;
+  ToolReferencePin references{};
+};
 // A cold compatibility reader can outlive replacement of the table record.
 // The pin owns one immutable Turn value (message batch already pinned),
 // cached once per exact settled record. It is not a mutable table borrow.
 struct TableSelectionPin {
   std::shared_ptr<Turn const> value;
   std::thread::id owner;
+};
+struct TableActiveRecord {
+  TableOutcome outcome{};
+  TableNumber token{};
+  std::uint64_t revision = 0;
+  std::string metadata{};
+  std::optional<ir::Role> last_role{};
+  std::vector<std::string> raw_ids{}, excludable{};
+  std::vector<std::size_t> result_positions{};
+  TableContext context{};
+  TableSelectionPin raw{};
 };
 struct TableActiveProjection {
   TableProjectionBatch batch{};
@@ -329,7 +355,7 @@ using EncodedTurn = std::variant<ir::Json, TableOutcome>;
   return refs;
 }
 [[nodiscard]] inline std::variant<ToolReferencePin, TableOutcome> tool_reference_facts(Turn const& turn) {
-  ToolReferenceValue value;
+  ToolReferenceValue value{turn.id};
   std::map<std::string, std::size_t, std::less<>> positions;
   auto add = [&](ir::SnapshotRef ref) {
     auto [found, inserted] = positions.try_emplace(ref.snapshot_id, value.refs.size());
@@ -350,7 +376,7 @@ using EncodedTurn = std::variant<ir::Json, TableOutcome>;
         // typed reference schema. Only its explicit cold reader may normalize.
         auto legacy = legacy_tool_reference_facts(turn);
         if(auto* error = std::get_if<TableOutcome>(&legacy)) return *error;
-        return ToolReferencePin{std::make_shared<ToolReferenceValue const>(ToolReferenceValue{{}, std::get<ir::Json>(std::move(legacy))})};
+        return ToolReferencePin{std::make_shared<ToolReferenceValue const>(ToolReferenceValue{turn.id, {}, std::get<ir::Json>(std::move(legacy))})};
       }
       add(std::get<ir::SnapshotRef>(std::move(decoded)));
     }
@@ -384,6 +410,8 @@ class TurnTable final {
     std::set<std::string, std::less<>> successful_tools{};
     std::string preamble_epoch{};
     std::optional<visibility::Facts> settled_view{};
+    std::optional<visibility::Facts> active_view{};
+    std::uint64_t active_view_token = 0;
     TableSelectionPin selected_raw{};
     std::uint64_t selected_token = 0;
     submission_detail::ProtocolIndex protocol{};
@@ -881,6 +909,52 @@ public:
     record.projection_token = record.token;
     return {{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
   }
+  [[nodiscard]] TableOutcome pin_active_record(Record& record) {
+    if(record.selected_token == record.token && record.selected_raw.value) return {};
+    auto raw = visible_batch(record);
+    if(auto* error = std::get_if<TableOutcome>(&raw)) return *error;
+    auto revision = record.draft ? record.draft->revision : record.turn.revision;
+    record.selected_raw = {
+        std::make_shared<Turn const>(Turn{record.turn.id, record.turn.state, revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(raw))}),
+        owner_};
+    record.selected_token = record.token;
+    return {};
+  }
+  void ensure_active_view(Record& record) {
+    if(record.active_view_token != record.token || !record.active_view) {
+      record.active_view = build_view(record, false);
+      record.active_view_token = record.token;
+    }
+  }
+  [[nodiscard]] TableActiveRecord active_record(std::string const& id, TableNumber token) {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome};
+    if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}};
+    auto& record = *current_.index.find(id)->second;
+    if(record.turn.state != TurnState::active) return {{TableCode::unsupported, "closed turn is not active"}};
+    ensure_active_view(record);
+    if(record.active_view->code != visibility::Code::ok) return {{TableCode::schema, "invalid active visibility metadata"}};
+    auto raw = pin_active_record(record);
+    if(!raw) return {raw};
+    TableActiveRecord facts;
+    facts.token = token;
+    facts.revision = record.selected_raw.value->revision;
+    facts.metadata = record.turn.metadata.dump();
+    facts.raw = record.selected_raw;
+    facts.context = {{}, *record.active_view};
+    facts.raw_ids.reserve(visible_extent(record));
+    visit_visible(record, [&](ir::Message const& message, std::size_t position) {
+      facts.raw_ids.push_back(message.message_id);
+      facts.last_role = message.role;
+      auto history = message.metadata.find("history_fact");
+      if(message.semantic_kind == "pal_prompt_context" && (history == message.metadata.end() || !visibility::truthy(*history)) &&
+         message.instruction_scope != ir::Scope::next_user_message)
+        facts.excludable.push_back(message.message_id);
+      if(std::any_of(message.parts.begin(), message.parts.end(), [](ir::Part const& part) { return std::holds_alternative<ir::ToolResult>(part); }))
+        facts.result_positions.push_back(position);
+    });
+    return facts;
+  }
   [[nodiscard]] std::optional<TableActiveProjection> cached_active_projection(std::string const& id, TableNumber token) const {
     auto key = lookup(id);
     if(!key.outcome) return TableActiveProjection{{key.outcome}};
@@ -895,7 +969,8 @@ public:
     auto cached = cached_active_projection(id, token);
     if(cached) return std::move(*cached);
     auto& record = *current_.index.find(id)->second;
-    auto context = build_view(record, false);
+    ensure_active_view(record);
+    auto const& context = *record.active_view;
     if(context.code != visibility::Code::ok) return {{{TableCode::schema, "invalid active visibility metadata"}}};
     std::vector<ir::Message> visible;
     std::vector<std::string> ids;
@@ -917,13 +992,8 @@ public:
     }
     auto sealed = ir::NativeValues::seal_messages(std::move(visible));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {{table_error(*error)}};
-    auto raw = visible_batch(record);
-    if(auto* error = std::get_if<TableOutcome>(&raw)) return {{*error}};
-    auto revision = record.draft ? record.draft->revision : record.turn.revision;
-    record.selected_raw = {
-        std::make_shared<Turn const>(Turn{record.turn.id, record.turn.state, revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(raw))}),
-        owner_};
-    record.selected_token = record.token;
+    auto raw = pin_active_record(record);
+    if(!raw) return {{raw}};
     record.projection = std::move(std::get<ir::MessageBatch>(sealed));
     record.projection_ids = std::move(ids);
     record.projection_facts = std::move(facts);
@@ -1293,7 +1363,7 @@ private:
     return {{}, {ticket}, std::move(tokens)};
   }
 
-  [[nodiscard]] TableToolPrepared prepare_tool_value(Turn next, ToolRollbackPin rollback, bool include_refs) {
+  [[nodiscard]] TableToolPrepared prepare_owned_value(Turn next, ToolRollbackPin rollback, bool include_refs) {
     ToolReferencePin references;
     if(include_refs) {
       auto refs = tool_reference_facts(next);
@@ -1308,6 +1378,109 @@ private:
 public:
   [[nodiscard]] TablePrepared prepare(TableChange kind, TurnInputs inputs) {
     return prepare_values(kind, inputs.payloads.size(), [&](std::size_t i) { return decode_turn(inputs.payloads[i]); });
+  }
+  [[nodiscard]] TableContextPrepared prepare_context(std::string const& id, ContextAppend input, bool include_refs) {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome};
+    auto const& record = *current_.index.find(id)->second;
+    if(record.turn.state != TurnState::active || record.phase.open() != record.draft.has_value())
+      return {{TableCode::invalid, "context requires an active coherent turn"}};
+    auto revision = record.draft ? record.draft->revision : record.turn.revision;
+    auto kind = input.kind;
+    if(kind != ContextAppendKind::user && kind != ContextAppendKind::user_batch && kind != ContextAppendKind::prompt)
+      return {{TableCode::invalid, "unknown context append kind"}};
+    if(input.expected_revision && *input.expected_revision != revision) return {{TableCode::stale, "context source snapshot changed"}};
+    if((kind == ContextAppendKind::user && (input.inputs.payloads.size() != 1 || input.expected_revision || !input.coverage_namespace.empty())) ||
+       (kind == ContextAppendKind::prompt && (!input.expected_revision || !input.coverage_namespace.empty())) ||
+       (kind != ContextAppendKind::user && !input.timestamp.empty()))
+      return {{TableCode::invalid, "invalid context append contract"}};
+    auto payload = ir::parse_json(input.metadata_payload);
+    if(auto* error = std::get_if<ir::Error>(&payload)) return {table_error(*error)};
+    auto authored = std::get<ir::Json>(std::move(payload));
+    if((kind == ContextAppendKind::prompt && !authored.is_object()) || (kind != ContextAppendKind::prompt && !authored.is_null() && !authored.is_object()) ||
+       ((kind == ContextAppendKind::user || (kind == ContextAppendKind::user_batch && input.coverage_namespace.empty())) && !authored.is_null()))
+      return {{TableCode::schema, "invalid context metadata"}};
+    struct Found {
+      std::size_t position, count;
+    };
+    std::map<std::string, Found, std::less<>> identities;
+    std::size_t calls = 0, results = 0;
+    auto base = visible_extent(record);
+    visit_visible(record, [&](ir::Message const& message, std::size_t position) {
+      auto [found, inserted] = identities.try_emplace(message.message_id, Found{position, 1});
+      if(!inserted) {
+        found->second.position = position;
+        ++found->second.count;
+      }
+      for(auto const& part : message.parts) {
+        calls += std::holds_alternative<ir::ToolCall>(part);
+        results += std::holds_alternative<ir::ToolResult>(part);
+      }
+    });
+    if(kind == ContextAppendKind::user_batch && !input.coverage_namespace.empty() && calls != results)
+      return {{TableCode::schema, "context requires a closed tool batch"}};
+    std::vector<ir::Message> additions;
+    additions.reserve(input.inputs.payloads.size());
+    for(auto& text : input.inputs.payloads) {
+      auto parsed = ir::parse_json(text);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return {table_error(*error)};
+      auto decoded = ir::decode_message(std::get<ir::Json>(std::move(parsed)));
+      if(auto* error = std::get_if<ir::Error>(&decoded)) return {table_error(*error)};
+      auto message = std::get<ir::Message>(std::move(decoded));
+      if(kind == ContextAppendKind::prompt) {
+        if(message.semantic_kind != "pal_prompt_context" || (message.role != ir::Role::user && message.role != ir::Role::developer))
+          return {{TableCode::schema, "invalid prompt context record"}};
+      } else if(message.role != ir::Role::user) return {{TableCode::schema, "only user messages can use append_user_once"}};
+      if(kind == ContextAppendKind::user) {
+        auto tracking = record.turn.metadata.find("conversation_tracking");
+        if(tracking != record.turn.metadata.end() && visibility::truthy(*tracking)) {
+          message.metadata["conversation_origin"] = "user";
+          auto timestamp = message.metadata.find("conversation_timestamp");
+          if(timestamp == message.metadata.end() || !visibility::truthy(*timestamp)) message.metadata["conversation_timestamp"] = input.timestamp;
+        }
+      }
+      auto found = identities.find(message.message_id);
+      if(found != identities.end()) {
+        auto position = found->second.position;
+        auto const& prior = position < base ? visible_at(record, position) : additions[position - base];
+        if(kind != ContextAppendKind::prompt && found->second.count != 1) return {{TableCode::schema, "user message id is duplicated in L1"}};
+        if(!submission_detail::message_equal(prior, message)) return {{TableCode::schema, "context identity reused with different content"}};
+        continue;
+      }
+      identities.emplace(message.message_id, Found{base + additions.size(), 1});
+      additions.push_back(std::move(message));
+    }
+    auto metadata = record.turn.metadata;
+    std::uint64_t advance = additions.size();
+    if(kind == ContextAppendKind::prompt) {
+      metadata["prompt_context_state"] = std::move(authored);
+      if(additions.empty() && submission_detail::json_equal(metadata, record.turn.metadata)) return {{}, {}, key.token, false, {}};
+      if(calls != results) return {{TableCode::schema, "context requires a closed tool batch"}};
+      advance = 1;
+    } else if(!input.coverage_namespace.empty()) {
+      auto known = metadata.find("observation_coverage");
+      if(known != metadata.end() && !known->is_object()) return {{TableCode::schema, "invalid observation coverage"}};
+      auto old = known == metadata.end() ? ir::Json(nullptr) : known->value(input.coverage_namespace, ir::Json(nullptr));
+      if(!submission_detail::json_equal(old, authored)) {
+        if(known == metadata.end()) metadata["observation_coverage"] = ir::Json::object();
+        metadata["observation_coverage"][input.coverage_namespace] = std::move(authored);
+        if(advance == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}};
+        ++advance;
+      }
+    }
+    if(!advance) return {{}, {}, key.token, false, {}};
+    if(advance > std::numeric_limits<std::uint64_t>::max() - revision) return {{TableCode::exhausted, "turn revision exhausted"}};
+    if(auto admitted = fragment_admission(record); !admitted) return {admitted};
+    std::vector<ir::Message> messages;
+    messages.reserve(base + additions.size());
+    visit_visible(record, [&](ir::Message const& message, std::size_t) { messages.push_back(message); });
+    for(auto& message : additions) messages.push_back(std::move(message));
+    auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+    auto prepared =
+        prepare_owned_value({id, TurnState::active, revision + advance, std::move(metadata), std::get<ir::MessageBatch>(std::move(sealed))}, {}, include_refs);
+    if(!prepared.outcome) return {prepared.outcome};
+    return {{}, prepared.ticket, prepared.token, true, std::move(prepared.references)};
   }
   [[nodiscard]] TableToolPrepared prepare_tool_result(std::string const& id, std::string message_id, std::string_view payload, std::string timestamp,
                                                       bool capture_rollback, bool include_refs) {
@@ -1356,8 +1529,8 @@ public:
     messages.emplace_back(std::move(message));
     auto sealed = ir::NativeValues::seal_messages(std::move(messages));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-    return prepare_tool_value({id, TurnState::active, revision + 1, record.turn.metadata, std::get<ir::MessageBatch>(std::move(sealed))}, std::move(rollback),
-                              include_refs);
+    return prepare_owned_value({id, TurnState::active, revision + 1, record.turn.metadata, std::get<ir::MessageBatch>(std::move(sealed))}, std::move(rollback),
+                               include_refs);
   }
   [[nodiscard]] TableToolPrepared prepare_tool_rollback(std::string const& id, std::string const& call_id, ToolRollbackPin pin, bool include_refs) {
     auto key = lookup(id);
@@ -1370,7 +1543,7 @@ public:
     auto const& last = record.turn.messages->back();
     if(last.parts.size() != 1 || !std::holds_alternative<ir::ToolResult>(last.parts.front()) || std::get<ir::ToolResult>(last.parts.front()).call_id != call_id)
       return {{TableCode::schema, "tool rollback result identity changed"}};
-    return prepare_tool_value(pin.value->previous, {}, include_refs);
+    return prepare_owned_value(pin.value->previous, {}, include_refs);
   }
   [[nodiscard]] TableOutcome publish(TableNumber ticket) noexcept {
     if(!on_owner()) return {TableCode::wrong_owner, "foreign turn owner"};

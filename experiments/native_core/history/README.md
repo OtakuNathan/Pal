@@ -371,3 +371,22 @@ materialize only those facts. Unknown whole-turn listeners select the
 compatibility route before preparation. Validation can reenter but cannot
 publish a stale candidate; no external callback is made during native
 publication.
+
+### Owned user/context mutation and exact active facts
+
+The context append contract has three typed kinds: one tracked user
+interjection, a user context batch (with optional expected revision and
+observation coverage), and a prompt context batch (with required expected
+revision and whole prompt-context state). The native owner checks roles,
+identities, exact duplicate equality, pending calls and revision semantics
+before creating the detached replacement. An unchanged request has no
+candidate/ticket and does not change the record token. The same native
+reference hooks validate and transfer ownership for changed records; the
+turn identity is issued by the pin, not reconstructed by the Facade.
+
+Active selection issues detached facts and a raw immutable pin for the
+exact record token. It caches active visibility by token, reuses the raw
+pin for wire projection, exposes targeted evidence positions, and refuses
+stale token use. Full turn/message materialization is only an explicit
+compatibility reader. The contiguous owned batch is not yet a segmented
+append-only active storage representation.

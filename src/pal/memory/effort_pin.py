@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from pal.llm.ir import LLMMessageIR
     from pal.memory.contracts import MemoryServicePort
     from pal.memory.turn_ir import L1TurnIR
+    from pal.memory.native_selection import NativeActiveTurn
 
 
 def _epoch(memory: MemoryServicePort) -> list[Any]:
@@ -94,7 +95,7 @@ def plan_effort_pin(memory: MemoryServicePort, facts: Mapping[str, Any], desired
 
 
 def pinned_think_levels(memory: MemoryServicePort, facts: Mapping[str, Any], levels: Mapping[str, Any],
-                        *, active_turn: L1TurnIR | None = None) -> dict[str, Any]:
+                        *, active_turn: L1TurnIR | NativeActiveTurn | None = None) -> dict[str, Any]:
     result = dict(levels)
     pin = active_turn.metadata.get(EFFORT_PIN) if active_turn is not None else None
     if not _matching(pin, facts):

@@ -8,15 +8,15 @@ from functools import partial
 from typing import Callable, Protocol, cast
 from weakref import WeakValueDictionary
 
-from pal.llm.ir import LLMMessageIR, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
+from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
-from pal.memory.turn_storage import L1TurnProtocolError, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
+from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeContextReceipt, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, ResultSnapshotRef
 from pal.shared.tool_protocol import ToolResultIR
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
-from pal.memory.native_selection import NativeActiveSelection, NativeSelectedTurn, NativeSettledHistory
+from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSelectedTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, RoundSafetyKind, portable_round_safety
 from pal.shared.json_values import freeze_json_mapping
@@ -51,6 +51,10 @@ class NativeTableBinding(Protocol):
         tuple[tuple[str, int], ...], tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]]: ...
     def round_safety(self, turn_id: str) -> tuple[int, str, int, tuple[str, ...]]: ...
     def project_settled(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None]: ...
+    def active_record(self, turn_id: str, token: int) -> tuple[
+        int, str, int, int, str, int | None, tuple[str, ...], tuple[str, ...], tuple[int, ...],
+        tuple[int, str, tuple[tuple[str, int], ...], tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]],
+        tuple[tuple[str, int], ...], tuple[tuple[str, int], ...], object | None]: ...
     def project_active(self, turn_id: str, token: int) -> tuple[
         tuple[int, str, int, int, tuple[str, ...], object | None, tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]], object | None]: ...
     def project_settled_with_facts(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None,
@@ -69,6 +73,8 @@ class NativeTableBinding(Protocol):
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
     def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
+    def prepare_context(self, turn_id: str, request: tuple[int, tuple[str, ...], int | None, str, str, str],
+                        references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_tool_result(self, turn_id: str, message_id: str, payload: str, timestamp: str, rollback: bool,
                             references: bool) -> tuple[int, str, int, int, object | None, object | None, bool, int]: ...
     def prepare_tool_rollback(self, turn_id: str, call_id: str, pin: object, references: bool) -> tuple[int, str, int, int, object | None, object | None, bool, int]: ...
@@ -91,6 +97,8 @@ class NativeTableModule(Protocol):
     HISTORY_SUBMISSION_ENABLED: int
     read_submission: Callable[[object], tuple[int, str, str]]
     HISTORY_RESPONSE_PIN_ENABLED: int
+    HISTORY_ACTIVE_RECORD_ENABLED: int
+    HISTORY_CONTEXT_MUTATION_ENABLED: int
     HISTORY_TOOL_MUTATION_ENABLED: int
     read_tool_references: Callable[[object], tuple[int, str, str]]
     HISTORY_DELTA_PIN_ENABLED: int
@@ -157,7 +165,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, active_record: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -169,6 +177,9 @@ class NativeTurnTable:
         self._response_pin = response_pin
         self._delta_pin = delta_pin
         self._tool_reference_reader = tool_reference_reader
+        self._context_mutation = context_mutation
+        self._active_record_enabled = active_record
+        self._active_record_cache: NativeActiveTurn | None = None
         self._selected_cache: tuple[str, int, NativeSettledHistory] | None = None
         self._cached_preamble: tuple[str, int, PreamblePin] | None = None
         self._views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
@@ -237,7 +248,42 @@ class NativeTurnTable:
         return any(alias in successful_tools(turn) for key in self.ids()
                    if (turn := self.get(key)) is not None)
 
-    def native_active_projection(self, turn: L1TurnIR) -> NativeActiveSelection | None:
+    def active_record(self, turn_id: str) -> NativeActiveRead | None:
+        if not self._active_record_enabled:
+            return None
+        if self._selection is None:
+            raise L1TurnProtocolError("active record lacks compatibility pin reader")
+        code, diagnostic, token = self._native.lookup(turn_id)
+        if code == TableCode.MISSING:
+            if self._active_record_cache is not None and self._active_record_cache.turn_id == turn_id:
+                self._active_record_cache = None
+            return NativeActiveRead(None)
+        _check("active record lookup", code, diagnostic)
+        cached = self._active_record_cache
+        if cached is not None and cached.turn_id == turn_id and cached.token == token:
+            return NativeActiveRead(cached)
+        code, diagnostic, returned, revision, metadata, last, ids, excludable, results, context, tools, facts, pin = self._native.active_record(turn_id, token)
+        if code == TableCode.UNSUPPORTED:
+            if cached is not None and cached.turn_id == turn_id:
+                self._active_record_cache = None
+            return NativeActiveRead(None)
+        _check("active record", code, diagnostic)
+        if returned != token or pin is None or (last is None) != (not ids):
+            raise L1TurnProtocolError("native active record receipt changed")
+        status, detail, positions, tool_results, coverage = context
+        _check("active record context", status, detail)
+        roles = (MessageRole.SYSTEM, MessageRole.DEVELOPER, MessageRole.USER, MessageRole.ASSISTANT, MessageRole.TOOL)
+        if last is not None and not 0 <= last < len(roles):
+            raise L1TurnProtocolError("invalid active last role")
+        view = NativeActiveTurn(
+            turn_id, token, revision, freeze_json_mapping(json.loads(metadata)), roles[last] if last is not None else None,
+            ids, excludable, results, ContextRecordFacts(positions, tool_results, tuple(
+                (ns, key, freeze_json_mapping(json.loads(proof))) for ns, key, proof in coverage)),
+            pin, partial(_read_selected_turn, self._selection[0]), partial(_read_selected_message, self._selection[1]), tools, facts)
+        self._active_record_cache = view
+        return NativeActiveRead(view)
+
+    def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None:
         if not self._active_projection:
             return None
         if self._selection is None:
@@ -246,7 +292,10 @@ class NativeTurnTable:
         if code == TableCode.MISSING:
             return None
         _check("active projection lookup", code, diagnostic)
-        if self._views.get(token) is not turn:
+        if isinstance(turn, NativeActiveTurn):
+            if self._active_record_cache is not turn or turn.token != token:
+                return None
+        elif self._views.get(token) is not turn:
             return None
         projection, raw = self._native.project_active(turn.turn_id, token)
         code, diagnostic, table, returned, ids, handle, facts = projection
@@ -425,6 +474,7 @@ class NativeTurnTable:
 
         def publish() -> None:
             _check(operation, *self._native.publish(ticket))
+            self._active_record_cache = None
 
         return NativeToolMutation(TurnReservation(publish, abort), refs, pin)
 
@@ -436,6 +486,32 @@ class NativeTurnTable:
         _check("read_tool_references", code, diagnostic)
         return tuple({ref.snapshot_id: ref for ref in (
             ResultSnapshotRef.from_dict(item) for item in json.loads(payload))}.values())
+
+    def prepare_context(self, turn_id: str, request: ContextAppend, *, references: bool) -> NativeContextReceipt | None:
+        if not self._context_mutation:
+            return None
+        if request.expected_revision is not None and not 0 <= request.expected_revision < 2**64:
+            raise L1TurnProtocolError("context source snapshot changed")
+        payloads = []
+        for message in request.messages:
+            payload = json.dumps(message_to_payload(message), separators=(",", ":"), allow_nan=False)
+            if message_from_payload(json.loads(payload)) != message:
+                raise L1TurnProtocolError("context message is not a lossless canonical IR value")
+            payloads.append(payload)
+        metadata = json.dumps(thaw_json(request.metadata), separators=(",", ":"), allow_nan=False)
+        if request.metadata is not None and freeze_json_mapping(json.loads(metadata)) != freeze_json_mapping(request.metadata):
+            raise L1TurnProtocolError("context metadata is not a lossless canonical IR value")
+        code, diagnostic, ticket, token, changed, pin, canonical, count = self._native.prepare_context(
+            turn_id, (int(request.kind), tuple(payloads), request.expected_revision, request.coverage_namespace,
+                      metadata, request.timestamp), references)
+        _check("prepare_context", code, diagnostic)
+        if not changed:
+            if ticket or token <= 0 or pin is not None or canonical or count:
+                raise L1TurnProtocolError("invalid unchanged context receipt")
+            return NativeContextReceipt(None)
+        return NativeContextReceipt(self._tool_mutation_receipt(
+            "prepare_context", (code, diagnostic, ticket, token, None, pin, canonical, count),
+            rollback=False, references=references))
 
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool) -> NativeToolMutation | None:
@@ -458,6 +534,7 @@ class NativeTurnTable:
             return False
         code, diagnostic, token = self._native.stream_delta(turn_id, delta.source.message_id, delta.sequence, delta.pin.handle, timestamp)
         _check("stream_delta", code, diagnostic)
+        self._active_record_cache = None
         if token <= 0:
             raise L1TurnProtocolError("invalid native delta stream token")
         return True
@@ -468,6 +545,7 @@ class NativeTurnTable:
             return False
         code, diagnostic, token = self._native.stream_response(turn_id, pin.handle, provisional, timestamp)
         _check("stream_response", code, diagnostic)
+        self._active_record_cache = None
         if token <= 0:
             raise L1TurnProtocolError("invalid native response stream token")
         return True
@@ -478,6 +556,7 @@ class NativeTurnTable:
             raise L1TurnProtocolError("stream message is not a lossless canonical IR value")
         code, diagnostic, token = self._native.stream_assistant(turn_id, payload)
         _check("stream_assistant", code, diagnostic)
+        self._active_record_cache = None
         if token <= 0:
             raise L1TurnProtocolError("invalid native stream token")
         self._message_views[token] = message
@@ -530,6 +609,7 @@ class NativeTurnTable:
 
         def publish() -> None:
             _check("publish", *self._native.publish(ticket))
+            self._active_record_cache = None
             if kind is TurnChange.REPLACE_ALL:
                 self._selected_cache = None
 
@@ -587,5 +667,13 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         tool_mutation = binding.HISTORY_TOOL_MUTATION_ENABLED == 1
     except AttributeError:
         tool_mutation = False
+    try:
+        context_mutation = binding.HISTORY_CONTEXT_MUTATION_ENABLED == 1
+    except AttributeError:
+        context_mutation = False
+    try:
+        active_record = binding.HISTORY_ACTIVE_RECORD_ENABLED == 1
+    except AttributeError:
+        active_record = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, active_record=active_record)

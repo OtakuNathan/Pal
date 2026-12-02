@@ -250,7 +250,8 @@ class TurnExecutor:
             semantic_kind="runtime_context",
         ) for item in pending if item["workflow_id"] not in ids)
         if messages:
-            memory.append_l1_user_contexts(str(continuation.turn_id), messages)
+            if not memory.publish_native_l1_user_contexts(str(continuation.turn_id), messages):
+                memory.append_l1_user_contexts(str(continuation.turn_id), messages)
             ids.update(item["workflow_id"] for item in pending)
         if await history.checkpoint_async("background_handoff"):
             inbox.acknowledge(item["workflow_id"] for item in pending)
@@ -1393,7 +1394,7 @@ class TurnExecutor:
         commit_scoped_instruction: bool = False,
     ) -> LLMRequestIR:
         from pal.shared import PromptAssemblyContext
-        from pal.memory.native_selection import NativeSettledHistory
+        from pal.memory.native_selection import NativeActiveTurn, NativeSettledHistory
 
         if tools is not None and tool_definitions is not None:
             raise ValueError("provide one tool contract source")
@@ -1432,7 +1433,7 @@ class TurnExecutor:
         active_turn = None
         if memory_service is not None:
             try:
-                active_turn = memory_service.active_l1_turn(continuation.turn_id)
+                active_turn = memory_service.active_l1_record(continuation.turn_id)
             except Exception as exc:
                 active_turn = None
                 metadata["memory_context_errors"] = {
@@ -1540,7 +1541,7 @@ class TurnExecutor:
             candidates = [c for c in candidates if not str(c.get("key", "")).startswith("runtime:")]
         if active_turn is not None:
             selected_turns = metadata["memory_pack"].l1_turns if metadata.get("memory_pack") is not None else ()
-            frozen, active_turn = memory_service.prepare_l1_prompt_context(
+            frozen, active_turn = memory_service.prepare_l1_prompt_context_record(
                 continuation.turn_id, stable_messages, candidates,
                 boundary=json.dumps([(metadata["memory_pack"].metadata if metadata.get("memory_pack") is not None else {}).get("continuity_id", ""),
                                      continuation.preferred_llm_endpoint_id, continuation.preferred_llm_model_id]),
@@ -1563,7 +1564,7 @@ class TurnExecutor:
             context_view = view_builder(continuation.turn_id, selected_turns)
             self.context.execution_runtime.prepare_prompt_context(memory_service, continuation,
                 context_view=context_view, include_live=self.include_live_execution_context)
-            active_turn = memory_service.active_l1_turn(continuation.turn_id)
+            active_turn = memory_service.active_l1_record(continuation.turn_id)
             context_view = view_builder(continuation.turn_id, selected_turns)
         scoped_message = None
         scoped_message_id = ""
@@ -1571,8 +1572,12 @@ class TurnExecutor:
             # Append AFTER live tool/user context has been materialized. A
             # following user/tool_result would otherwise clear the reminder
             # before the provider ever sees it. Preflight only estimates it.
-            previous = active_turn.messages if active_turn is not None else tuple(contextual_messages)
-            legal = bool(previous and previous[-1].role in {MessageRole.USER, MessageRole.TOOL, MessageRole.DEVELOPER})
+            if isinstance(active_turn, NativeActiveTurn):
+                last_role = active_turn.last_role
+            else:
+                previous = active_turn.messages if active_turn is not None else tuple(contextual_messages)
+                last_role = previous[-1].role if previous else None
+            legal = last_role in {MessageRole.USER, MessageRole.TOOL, MessageRole.DEVELOPER}
             round_index = continuation.llm_round_index if commit_scoped_instruction else continuation.llm_round_index + 1
             scoped_message_id = f"turn-instruction:{continuation.turn_id}:{round_index}"
             scoped_message = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR(reminder_text),),
@@ -1582,10 +1587,18 @@ class TurnExecutor:
                 metadata={"pal_authored": True, "scope_turn_id": continuation.turn_id,
                           "context_key": "runtime:round-instruction"})
             if active_turn is not None and commit_scoped_instruction:
-                existing = next((m for m in active_turn.messages if m.message_id == scoped_message_id), None)
-                if existing is None:
-                    active_turn = memory_service.append_l1_prompt_contexts(continuation.turn_id, (scoped_message,),
-                        thaw_json(active_turn.metadata.get("prompt_context_state", {})), expected_revision=active_turn.revision)
+                existing = (active_turn.contains_raw(scoped_message_id) if isinstance(active_turn, NativeActiveTurn)
+                            else any(m.message_id == scoped_message_id for m in active_turn.messages))
+                if not existing:
+                    state = thaw_json(active_turn.metadata.get("prompt_context_state", {}))
+                    if memory_service.publish_native_l1_prompt_contexts(continuation.turn_id, (scoped_message,),
+                            state, expected_revision=active_turn.revision):
+                        active_turn = memory_service.active_l1_record(continuation.turn_id)
+                        if active_turn is None:
+                            raise RuntimeError("published scoped instruction lost active record")
+                    else:
+                        active_turn = memory_service.append_l1_prompt_contexts(continuation.turn_id, (scoped_message,),
+                            state, expected_revision=active_turn.revision)
                 scoped_message = None
                 if context_view is not None:
                     context_view = memory_service.l1_context_view(continuation.turn_id, selected_turns)
@@ -1624,8 +1637,12 @@ class TurnExecutor:
                            if selected_history is not None and active_turn is not None else None)
         if active_turn is not None and selected_active is None:
             from pal.memory.prompt_context import projected_context
+            # This explicitly selected compatibility codec needs the full R
+            # payload. Materialize once rather than crossing per message.
+            if isinstance(active_turn, NativeActiveTurn):
+                active_turn.materialize()
             active_messages = (list(context_view.turns[active_turn.turn_id].messages.values())
-                               if context_view is not None else projected_context(active_turn))
+                               if context_view is not None else projected_context(active_turn.materialize() if isinstance(active_turn, NativeActiveTurn) else active_turn))
             active_messages = self._project_messages_for_prompt(
                 active_messages,
                 turn_id=continuation.turn_id,
@@ -2110,7 +2127,8 @@ class TurnExecutor:
                     )
                 )
         if messages:
-            memory_service.append_l1_user_contexts(str(continuation.turn_id), tuple(messages))
+            if not memory_service.publish_native_l1_user_contexts(str(continuation.turn_id), tuple(messages)):
+                memory_service.append_l1_user_contexts(str(continuation.turn_id), tuple(messages))
             memory_service.background_handoff_ids.update(
                 str(message.metadata["background_workflow_id"]) for message in messages
                 if message.metadata.get("background_workflow_id")

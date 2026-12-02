@@ -16,6 +16,7 @@ if False:  # pragma: no cover - typing-only names without runtime import cycles
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
     from pal.memory.history_contracts import LeftSnapshot
     from pal.memory.turn_ir import L1TurnIR
+    from pal.memory.native_selection import NativeActiveTurn
     from pal.memory.turn_storage import NativeToolPublication
     from pal.memory.context_view import L1ContextView
     from pal.memory.visibility_values import RoundSafetyEvidence
@@ -338,6 +339,11 @@ class MemoryServicePort(Protocol):
 
     def interrupt_compaction_for_turn(self, turn_id: str | None) -> str: ...
 
+    def prepare_l1_prompt_context_record(self, turn_id: str, stable: list[LLMMessageIR],
+        candidates: list[dict[str, Any]], *, boundary: str,
+        checklist: dict[str, Any] | None = None,
+        settled_turns: Sequence[L1TurnIR] = (), freeze_preamble: bool = False) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR | NativeActiveTurn]: ...
+
     def prepare_l1_prompt_context(self, turn_id: str, stable: list[LLMMessageIR],
         candidates: list[dict[str, Any]], *, boundary: str,
         checklist: dict[str, Any] | None = None,
@@ -375,8 +381,22 @@ class MemoryServicePort(Protocol):
 
     def round_safety(self, turn_id: str) -> RoundSafetyEvidence: ...
 
+    def active_l1_record(self, turn_id: str) -> "L1TurnIR | NativeActiveTurn | None": ...
+
     def active_l1_turn(self, turn_id: str) -> "L1TurnIR | None":
         ...
+
+    def publish_native_l1_user(self, turn_id: str, message: "LLMMessageIR") -> bool: ...
+
+    def publish_native_l1_user_contexts(
+        self, turn_id: str, messages: tuple["LLMMessageIR", ...], *, coverage_namespace: str = "",
+        coverage: dict[str, Any] | None = None, expected_revision: int | None = None,
+    ) -> bool: ...
+
+    def publish_native_l1_prompt_contexts(
+        self, turn_id: str, messages: tuple["LLMMessageIR", ...], state: dict[str, Any],
+        *, expected_revision: int,
+    ) -> bool: ...
 
     def append_l1_user(
         self,

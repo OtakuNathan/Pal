@@ -568,3 +568,31 @@ The mutable active record is still one immutable batch plus a round draft;
 tool append reserves one new vector and copies the native visible prefix.
 This tranche eliminates the cross-language reconstruction, not all
 native active-segment copying.
+
+## Follow-up: native user/context publication and active-record facts
+
+The native history owner now accepts one typed context-append contract for
+user interjections, tool-authored user-context batches and prompt-context
+records. It checks source revision, role/identity, exact duplicate content,
+closed tool-batch requirements and coverage state before publication.
+No-change receipts retain the existing token and revision; a changed
+receipt allocates a detached candidate under the existing generated
+TurnPublication relation. The tool Facade cannot author developer-role
+context via the user-context contract. Reference ownership uses the same
+native pin transfer as tool results, and the pin itself now supplies the
+destination turn identity to the native ledger.
+
+Ordinary prompt assembly uses an owner-issued active record fact receipt
+rather than a full Python L1 snapshot: exact revision, metadata, raw and
+visible identities, last role, context records eligible for exclusion,
+visible result/coverage facts, and a detached native raw pin. Targeted
+checklist evidence has an explicit message reader. The active wire
+projection consumes that exact token and shares the same raw pin. A
+selected compatibility codec reads the complete active payload once only
+when necessary. Old preamble discovery remains a cold upgrade path.
+
+This removes the ordinary active-record Python materialization and native
+context-write round trip, not the entire prompt-context business planner:
+candidate revision/digest/coverage selection and checklist rendering are
+still Python, and native active batches still have contiguous copy costs.
+Those remain migration obligations.

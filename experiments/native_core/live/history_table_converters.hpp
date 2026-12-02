@@ -114,6 +114,27 @@ template <> struct py_backend::converter<::pal::native_v1::history::TurnInputs> 
     return optional<::pal::native_v1::history::TurnInputs>(std::move(input));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::ContextAppend> {
+  static optional<::pal::native_v1::history::ContextAppend> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 6) return {};
+    auto kind = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto inputs = converter<TurnInputs>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    if(!kind || *kind < 1 || *kind > 3 || !inputs) return {};
+    std::optional<std::uint64_t> expected;
+    auto* prior = PyTuple_GET_ITEM(value, 2);
+    if(prior != Py_None) {
+      auto number = history_py_detail::integer(prior);
+      if(!number) return {};
+      expected = *number;
+    }
+    auto ns = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+    auto payload = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 4));
+    auto timestamp = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 5));
+    if(!ns || !payload || !timestamp) return {};
+    return ContextAppend{static_cast<ContextAppendKind>(*kind), std::move(*inputs), expected, std::move(*ns), std::move(*payload), std::move(*timestamp)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::SubmissionFence> {
   static optional<::pal::native_v1::history::SubmissionFence> from(context_t& ctx, PyObject* value) {
     if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 5) return {};
@@ -277,6 +298,36 @@ template <> struct py_backend::converter<::pal::native_v1::history::ToolRollback
     return out;
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableActiveRecord> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableActiveRecord const& r) {
+    using namespace table_py_detail;
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(13)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, number(r.token.value));
+    PyTuple_SET_ITEM(out.get(), 3, number(r.revision));
+    PyTuple_SET_ITEM(out.get(), 4, converter<std::string>::to(ctx, r.metadata));
+    PyTuple_SET_ITEM(out.get(), 5, r.last_role ? PyLong_FromLong(static_cast<int>(*r.last_role)) : Py_NewRef(Py_None));
+    PyTuple_SET_ITEM(out.get(), 6, catalog_py_detail::strings_to(ctx, r.raw_ids));
+    PyTuple_SET_ITEM(out.get(), 7, catalog_py_detail::strings_to(ctx, r.excludable));
+    py_backend::object_ref results(history_py_detail::checked(PyTuple_New(r.result_positions.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < r.result_positions.size(); ++i) PyTuple_SET_ITEM(results.get(), i, number(r.result_positions[i]));
+    PyTuple_SET_ITEM(out.get(), 8, results.release());
+    PyTuple_SET_ITEM(out.get(), 9, history_py_detail::checked(converter<TableContext>::to(ctx, r.context)));
+    auto named = [&](auto const& entries) {
+      py_backend::object_ref values(history_py_detail::checked(PyTuple_New(entries.size())), py_backend::ref_policy::owned);
+      for(std::size_t i = 0; i < entries.size(); ++i)
+        PyTuple_SET_ITEM(values.get(), i,
+                         history_py_detail::checked(
+                             Py_BuildValue("(NN)", history_py_detail::checked(converter<std::string>::to(ctx, entries[i].name)), number(entries[i].position))));
+      return values.release();
+    };
+    PyTuple_SET_ITEM(out.get(), 10, named(r.context.facts.tool_names));
+    PyTuple_SET_ITEM(out.get(), 11, named(r.context.facts.history_facts));
+    PyTuple_SET_ITEM(out.get(), 12, history_py_detail::checked(converter<TableSelectionPin>::to(ctx, r.raw)));
+    return out.release();
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableActiveProjection> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableActiveProjection const& value) {
     return history_py_detail::checked(Py_BuildValue("(NN)", table_py_detail::projection(ctx, value.batch, true),
@@ -363,6 +414,22 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableToolPre
     PyTuple_SET_ITEM(out.get(), 2, number(r.ticket.value));
     PyTuple_SET_ITEM(out.get(), 3, number(r.token.value));
     PyTuple_SET_ITEM(out.get(), 4, history_py_detail::checked(converter<::pal::native_v1::history::ToolRollbackPin>::to(ctx, r.rollback)));
+    auto const& refs = r.references.value;
+    PyTuple_SET_ITEM(out.get(), 5, history_py_detail::checked(converter<ToolReferencePin>::to(ctx, r.references)));
+    PyTuple_SET_ITEM(out.get(), 6, Py_NewRef(refs && !refs->legacy ? Py_True : Py_False));
+    PyTuple_SET_ITEM(out.get(), 7, number(refs ? (refs->legacy ? refs->legacy->size() : refs->refs.size()) : 0));
+    return out.release();
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableContextPrepared> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableContextPrepared const& r) {
+    using namespace table_py_detail;
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(8)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, number(r.ticket.value));
+    PyTuple_SET_ITEM(out.get(), 3, number(r.token.value));
+    PyTuple_SET_ITEM(out.get(), 4, Py_NewRef(r.changed ? Py_True : Py_False));
     auto const& refs = r.references.value;
     PyTuple_SET_ITEM(out.get(), 5, history_py_detail::checked(converter<ToolReferencePin>::to(ctx, r.references)));
     PyTuple_SET_ITEM(out.get(), 6, Py_NewRef(refs && !refs->legacy ? Py_True : Py_False));

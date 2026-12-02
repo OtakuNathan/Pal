@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
-from typing import TYPE_CHECKING, Callable, Protocol, Mapping
+from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping
 
 from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
-from pal.memory.native_selection import NativeActiveSelection, NativeSettledHistory
+from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR, invoked_tool_alias
@@ -65,8 +65,30 @@ class NativeToolMutation:
     rollback: object | None = field(repr=False, compare=False)
 
 
+class ContextAppendKind(IntEnum):
+    USER = 1
+    USER_BATCH = 2
+    PROMPT = 3
+
+
+@dataclass(frozen=True, slots=True)
+class ContextAppend:
+    kind: ContextAppendKind
+    messages: tuple[LLMMessageIR, ...]
+    expected_revision: int | None = None
+    coverage_namespace: str = ""
+    metadata: Mapping[str, Any] | None = None
+    timestamp: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class NativeContextReceipt:
+    mutation: NativeToolMutation | None  # None denotes an exact unchanged receipt.
+
+
 class TurnTable(Protocol):
-    def native_active_projection(self, turn: L1TurnIR) -> NativeActiveSelection | None: ...
+    def active_record(self, turn_id: str) -> NativeActiveRead | None: ...
+    def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None: ...
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
     def select_native_history(self, input_id: str) -> NativeSettledHistory | None: ...
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None: ...
@@ -81,6 +103,7 @@ class TurnTable(Protocol):
     def ids(self) -> tuple[str, ...]: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation: ...
+    def prepare_context(self, turn_id: str, request: ContextAppend, *, references: bool) -> NativeContextReceipt | None: ...
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool) -> NativeToolMutation | None: ...
     def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation: ...
@@ -243,7 +266,10 @@ class PythonTurnTable:
             else:
                 del self._success_counts[alias]
 
-    def native_active_projection(self, turn: L1TurnIR) -> NativeActiveSelection | None:
+    def active_record(self, turn_id: str) -> NativeActiveRead | None:
+        return None
+
+    def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None:
         return None
 
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
@@ -274,6 +300,9 @@ class PythonTurnTable:
             return current.snapshot()
         position = self._positions.get(turn_id)
         return self._records[position] if position is not None else None
+
+    def prepare_context(self, turn_id: str, request: ContextAppend, *, references: bool) -> NativeContextReceipt | None:
+        return None
 
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool) -> NativeToolMutation | None:

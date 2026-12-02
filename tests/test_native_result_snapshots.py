@@ -432,3 +432,38 @@ def test_native_reference_pin_legacy_metadata_uses_explicit_cold_reader(stores, 
         assert snapshots.references() == (ref,) and Path(ref.path).exists()
     finally:
         snapshots.unbind_history(memory.history)
+
+
+def test_native_user_context_reference_pin_handoff_and_idempotence(stores, native_module, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.native_turn_storage import NativeTurnTable, native_turn_table_factory
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnStore
+    from pal.shared.result_snapshot import NativeHistoryReferenceFacts
+
+    if not getattr(native_module, "HISTORY_CONTEXT_MUTATION_ENABLED", False):
+        pytest.skip("native context mutation required")
+    _, snapshots = stores
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))))
+    memory.begin_l1_turn("context", user_text="task")
+    snapshots.bind_history(memory.history)
+    ref = snapshots.capture("context evidence", call_id="ctx", lifetime="s")
+    message = LLMMessageIR(MessageRole.USER, (TextPartIR("tool supplied context"),), message_id="ctx",
+                           metadata={"result_snapshots": [ref.to_dict()]})
+    try:
+        def forbidden(*args, **kwargs):
+            raise AssertionError("native context reference handoff materialized a record or pin")
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden)
+            patch.setattr(NativeTurnTable, "prepare", forbidden)
+            patch.setattr(NativeHistoryReferenceFacts, "materialize", forbidden)
+            assert memory.publish_native_l1_user_contexts("context", (message,))
+            record = memory.active_l1_record("context")
+            assert memory.publish_native_l1_user_contexts("context", (message,))
+            assert memory.active_l1_record("context") is record
+            snapshots.finish_delivery(lifetime="s", call_id="ctx")
+            assert snapshots.references() == (ref,) and Path(ref.path).exists()
+        assert memory.active_l1_turn("context").messages[-1] == message
+    finally:
+        snapshots.unbind_history(memory.history)
+    assert not snapshots.references() and not Path(ref.path).exists()

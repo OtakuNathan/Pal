@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, overload
+from typing import Any, TYPE_CHECKING, overload
 from types import MappingProxyType
 
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch, InstructionScopeIR, PromptRegionIR, MessageRole
@@ -33,6 +33,70 @@ class NativeActiveSelection:
             PromptRegionIR.ACTIVE_INPUT if message.role == MessageRole.USER and
             (index == 0 or message.semantic_kind in {"user_request", "user_interjection"})
             else PromptRegionIR.ACTIVE_HISTORY)) for index, message in enumerate(visible))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeActiveTurn:
+    """Exact active owner facts, with explicitly targeted cold payload readers."""
+
+    turn_id: str
+    token: int
+    revision: int
+    metadata: Mapping[str, Any]
+    last_role: MessageRole | None
+    raw_ids: tuple[str, ...]
+    excludable: tuple[str, ...]
+    result_positions: tuple[int, ...]
+    facts: ContextRecordFacts
+    _pin: object = field(repr=False)
+    _read: Callable[[object], L1TurnIR] = field(repr=False)
+    _read_message: Callable[[object, int], LLMMessageIR] = field(repr=False)
+    _tools: tuple[tuple[str, int], ...] = field(repr=False)
+    _facts: tuple[tuple[str, int], ...] = field(repr=False)
+    _view: L1TurnIR | None = field(default=None, init=False, repr=False)
+
+    @property
+    def visible_ids(self) -> tuple[str, ...]:
+        return tuple(identity for identity, _ in self.facts.positions)
+
+    def contains_raw(self, message_id: str) -> bool:
+        return message_id in self.raw_ids
+
+    def materialize(self) -> L1TurnIR:
+        if self._view is None:
+            view = self._read(self._pin)
+            if (view.turn_id != self.turn_id or view.revision != self.revision or
+                    tuple(m.message_id for m in view.messages) != self.raw_ids):
+                raise RuntimeError("native active record identity changed")
+            object.__setattr__(self, "_view", view)
+            return view
+        return self._view
+
+    @property
+    def materialized(self) -> bool:
+        return self._view is not None
+
+    def message_at(self, position: int) -> LLMMessageIR:
+        value = self._view.messages[position] if self._view is not None else self._read_message(self._pin, position)
+        if value.message_id != self.raw_ids[position]:
+            raise RuntimeError("native active message position changed")
+        return value
+
+    def evidence_messages(self, tools: frozenset[str], fact_kind: str) -> tuple[LLMMessageIR, ...]:
+        positions = {position for name, position in self._tools if name in tools}
+        positions.update(position for name, position in self._facts if name == fact_kind)
+        return tuple(self.message_at(position) for position in sorted(positions))
+
+    def result_messages(self) -> tuple[LLMMessageIR, ...]:
+        return tuple(self.message_at(position) for position in self.result_positions)
+
+    def context_view(self) -> TurnView:
+        return TurnView(SelectedMessages(self), MappingProxyType(dict(self.facts.tool_results)))
+
+
+@dataclass(frozen=True, slots=True)
+class NativeActiveRead:
+    value: NativeActiveTurn | None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -79,7 +143,7 @@ class NativeSelectedTurn:
 class SelectedMessages(Mapping[str, LLMMessageIR]):
     """Identity membership and proof queries do not read message payloads."""
 
-    def __init__(self, selected: NativeSelectedTurn) -> None:
+    def __init__(self, selected: NativeSelectedTurn | NativeActiveTurn) -> None:
         self._selected = selected
         self._positions = dict(selected.facts.positions)
         if len(self._positions) != len(selected.facts.positions):

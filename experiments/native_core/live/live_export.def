@@ -199,6 +199,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(project_settled)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionBatch, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active_record)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableActiveRecord, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_active)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableActiveProjection, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
@@ -237,6 +240,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(stream_response)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&, ::pal::native_v1::ir::ResponseRef, bool, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_context)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableContextPrepared, const std::string&, ::pal::native_v1::history::ContextAppend, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_tool_result)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableToolPrepared, const std::string&, std::string, const std::string&, std::string, bool, bool)

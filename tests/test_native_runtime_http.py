@@ -336,13 +336,14 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     from pal.llm.native_model_service import NativeModelHost
     from pal.llm.shapes.openai_completion import OpenAICompletionCodec
     from pal.llm.ir import NativeProjectedMessages, NativeRightMessages, NativePreviewParts
-    from pal.memory.native_selection import NativeSelectedTurn
+    from pal.memory.native_selection import NativeActiveTurn, NativeSelectedTurn
     from pal.memory.native_turn_storage import NativeTurnTable
     from pal.memory.turn_ir import L1TurnState
     from pal.core.turn_executor import TurnExecutor
     from pal.memory.history_root import HistoryRoot
     from pal.memory.native_submission import NativeSubmissionMessages
     selected_requests, selected_reads, settled_reads = [], [], []
+    active_reads, active_materializations, active_records = [], [], []
     right_reads, right_budgets, right_sends = [], [], []
     submitted, submission_reads, accepted_proofs = [], [], []
     native_writes, legacy_writes, budget_writes, preview_reads, preview_updates = [], [], [], [], []
@@ -383,6 +384,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     old_commit = HistoryRoot.commit_submission
     old_measure = NativeModelHost.measure_budget
     old_read = NativeSelectedTurn.materialize
+    old_active_read = NativeActiveTurn.materialize
+    old_active_record = NativeTurnTable.active_record
     old_build = TurnExecutor.build_turn_prompt
     old_get = NativeTurnTable.get
     assembling = 0
@@ -423,10 +426,25 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         if submitting:
             import traceback
             submission_reads.append("".join(traceback.format_stack(limit=20)))
-        if assembling and value is not None and value.state != L1TurnState.ACTIVE:
+        if assembling and value is not None:
             import traceback
-            settled_reads.append((turn_id, "".join(traceback.format_stack(limit=20))))
+            trace = "".join(traceback.format_stack(limit=20))
+            if value.state != L1TurnState.ACTIVE:
+                settled_reads.append((turn_id, trace))
+            else:
+                active_reads.append((turn_id, trace))
         return value
+
+    def record_active(table, turn_id):
+        receipt = old_active_record(table, turn_id)
+        if assembling and receipt is not None and receipt.value is not None:
+            active_records.append(receipt.value)
+        return receipt
+
+    def materialize_active(record):
+        import traceback
+        active_materializations.append((record.turn_id, "".join(traceback.format_stack(limit=20))))
+        return old_active_read(record)
 
     def measure(host, endpoint, scope, boundary, request, **kwargs):
         if isinstance(request.messages, NativeProjectedMessages) and request.native_history_projection.batches:
@@ -462,6 +480,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     monkeypatch.setattr(NativeModelHost, "_request", staticmethod(request_value))
     monkeypatch.setattr(NativeModelHost, "measure_budget", measure)
     monkeypatch.setattr(NativeSelectedTurn, "materialize", materialize)
+    monkeypatch.setattr(NativeActiveTurn, "materialize", materialize_active)
+    monkeypatch.setattr(NativeTurnTable, "active_record", record_active)
     monkeypatch.setattr(TurnExecutor, "build_turn_prompt", build)
     monkeypatch.setattr(NativeTurnTable, "get", get)
     monkeypatch.setattr(HistoryRoot, "prepare_submission", prepare)
@@ -549,6 +569,13 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             assert selected_requests, "ordinary second turn must consume native selected history"
             assert not selected_reads and all(not messages.materialized for messages in selected_requests), "\n".join(trace for _, trace in selected_reads)
             assert not settled_reads, "\n".join(trace for _, trace in settled_reads)
+        if getattr(native_module, "HISTORY_ACTIVE_RECORD_ENABLED", False):
+            assert active_records and all(not record.materialized for record in active_records)
+            assert not active_materializations, "\n".join(trace for _, trace in active_materializations)
+            # The one old-format preamble discovery is a cold epoch path;
+            # ordinary active prompt assembly must use owner-issued facts.
+            assert all("legacy_dated_preamble" in trace for _, trace in active_reads), "\n".join(trace for _, trace in active_reads)
+
 
     else:
         assert not native_calls and python_encodes  # selected extension policy before native preparation

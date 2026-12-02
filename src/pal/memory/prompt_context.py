@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR, InstructionScopeIR
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.shared.json_values import thaw_json
+from pal.memory.native_selection import NativeActiveTurn
 
 STATE_KEY = "prompt_context_state"
 CONTEXT_KIND = "pal_prompt_context"
@@ -119,7 +120,7 @@ def _checklist_view(messages: Sequence[LLMMessageIR]) -> tuple[tuple[str, ...] |
     return remaining, active
 
 
-def _append_history_facts(turn: "L1TurnIR", state: dict[str, Any],
+def _append_history_facts(turn: "L1TurnIR | NativeActiveTurn", state: dict[str, Any],
                           messages: Sequence[LLMMessageIR], additions: list[LLMMessageIR],
                           *, checklist: Mapping[str, Any] | None) -> None:
     def fact(kind: str, text: str, **metadata: Any) -> None:
@@ -155,7 +156,7 @@ def _append_history_facts(turn: "L1TurnIR", state: dict[str, Any],
 
 
 def prepare_context(
-    turn: "L1TurnIR", stable_messages: Sequence[LLMMessageIR],
+    turn: "L1TurnIR | NativeActiveTurn", stable_messages: Sequence[LLMMessageIR],
     candidates: Sequence[Mapping[str, Any]], *, boundary: str = "",
     checklist: Mapping[str, Any] | None = None,
     settled_history: Sequence[LLMMessageIR] = (),
@@ -196,7 +197,8 @@ def prepare_context(
     elif rebuild:
         state["stable"] = [message_to_payload(m) for m in stable_messages]
     frozen = tuple(stable_messages) if preamble_epoch else tuple(message_from_payload(m) for m in state["stable"])
-    visible = {m.message_id for m in projected_context(turn)}
+    visible = (set(turn.visible_ids) if isinstance(turn, NativeActiveTurn)
+               else {m.message_id for m in projected_context(turn)})
     additions = []
     candidates = thaw_json(candidates)
     states = [item for item in candidates if item.get("kind", "state") != "event"]
@@ -276,7 +278,7 @@ def prepare_context(
             if not changed and (previous.get("prefix") or previous.get("message_id") in visible):
                 continue
         if kind == "state" and item.get("coverage_kind") == "checklist":
-            covered = _checklist_coverage(turn.messages, item)
+            covered = _checklist_coverage(turn.result_messages() if isinstance(turn, NativeActiveTurn) else turn.messages, item)
             if covered:
                 sources[key] = {"digest": digest, "revision": revision, "message_id": covered,
                                 "role": role, "withdrawn": semantic["withdrawn"], "coverage_kind": "checklist", "title": title}
@@ -320,14 +322,17 @@ def prepare_context(
         retained = {source.get("message_id") for source in sources.values()
                     if not source.get("withdrawn") and not source.get("instruction")}
         retained.update(m.message_id for m in additions if m.metadata["context_kind"] == "event")
-        state["excluded"] = sorted(set(state.get("excluded", ())) | {
-            m.message_id for m in (*turn.messages, *additions)
-            if m.semantic_kind == CONTEXT_KIND and m.message_id not in retained
-            and not m.metadata.get("history_fact")
-            and m.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE})
+        def excludable(messages: Sequence[LLMMessageIR]) -> set[str]:
+            return {m.message_id for m in messages if m.semantic_kind == CONTEXT_KIND
+                    and not m.metadata.get("history_fact")
+                    and m.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE}
+        existing = set(turn.excludable) if isinstance(turn, NativeActiveTurn) else excludable(turn.messages)
+        state["excluded"] = sorted(set(state.get("excluded", ())) | ((existing | excludable(additions)) - retained))
     if checklist is not None:
+        evidence = (turn.evidence_messages(_CHECKLIST_TOOLS, "checklist")
+                    if isinstance(turn, NativeActiveTurn) else projected_context(turn))
         _append_history_facts(turn, state, (*settled_history, *(
-            m for m in projected_context(turn) if m.message_id not in state.get("excluded", ())
+            m for m in evidence if m.message_id not in state.get("excluded", ())
         )), additions, checklist=checklist)
     if new_epoch and preamble_sources is None:
         state["preamble_sources"] = {key: thaw_json(value) for key, value in sources.items()

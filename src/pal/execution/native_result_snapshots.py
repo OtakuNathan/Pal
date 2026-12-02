@@ -219,6 +219,7 @@ class SnapshotModule(Protocol):
     EXECUTION_SNAPSHOT_REAP_ENABLED: int
     EXECUTION_SNAPSHOT_SWEEP_ENABLED: int
     EXECUTION_SNAPSHOT_PREVIEW_ENABLED: int
+    HISTORY_REFERENCE_TURN_ID_ENABLED: int
 
 
 def _status(operation: str, value: int) -> None:
@@ -244,9 +245,10 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
     not file retention. FF capture jobs and retirement effects exclusively
     own their file resources; the Python facade never receives unlink tickets.
     """
-    def __init__(self, binding: SnapshotBinding, runtime_root: Path | None = None) -> None:
+    def __init__(self, binding: SnapshotBinding, runtime_root: Path | None = None, *, reference_turn_id: bool = False) -> None:
         super().__init__(runtime_root)
         self._binding = binding
+        self._reference_turn_id = reference_turn_id
         self._histories: dict[int, tuple[HistoryReadPort, str, HistoryListener]] = {}
         self._history_lock = threading.RLock()
         self._reclamation_error = False
@@ -468,7 +470,8 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
 
             def changed_references(turn_id: str, facts: NativeHistoryReferenceFacts) -> None:
                 if facts.canonical:
-                    apply_transfer(SnapshotOp.TRANSFER_HISTORY_PIN, lambda: (scope, turn_id, facts.pin))
+                    apply_transfer(SnapshotOp.TRANSFER_HISTORY_PIN,
+                                   lambda: (scope, facts.pin) if self._reference_turn_id else (scope, turn_id, facts.pin))
                 else:
                     apply_change((turn_id,), lambda: ((turn_id, facts.materialize()),))
 
@@ -607,5 +610,9 @@ def native_snapshot_factory(module: object, gate: NativeLifecycleGate) -> Snapsh
         raise RuntimeError("native snapshot pilot requires a snapshot I/O-enabled extension") from exc
     if enabled != 1:
         raise RuntimeError("native snapshot pilot requires a snapshot I/O-enabled extension")
+    try:
+        reference_turn_id = capability.HISTORY_REFERENCE_TURN_ID_ENABLED == 1
+    except AttributeError:
+        reference_turn_id = False
     binding = cast(SnapshotBinding, gate.native_transport)
-    return lambda root: NativeResultSnapshotStore(binding, root)
+    return lambda root: NativeResultSnapshotStore(binding, root, reference_turn_id=reference_turn_id)

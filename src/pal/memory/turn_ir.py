@@ -7,7 +7,7 @@ from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import IndexedMessages, PreamblePin, RoundSafetyEvidence
-from pal.memory.turn_storage import L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -18,7 +18,7 @@ from typing import Callable, Any, Iterable, Mapping, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pal.memory.context_view import L1ContextView
-    from pal.memory.native_selection import NativeActiveSelection, NativeSettledHistory
+    from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
     from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 
 from pal.llm.ir import (
@@ -353,7 +353,7 @@ class L1TurnStore:
     def has_successful_tool(self, alias: str) -> bool:
         return self._records.has_successful_tool(alias)
 
-    def native_active_projection(self, turn: L1TurnIR) -> NativeActiveSelection | None:
+    def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None:
         return self._records.native_active_projection(turn)
 
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
@@ -488,6 +488,17 @@ class L1TurnStore:
         key = str(turn_id or "").strip()
         return self._records.get(key)
 
+    def native_active_record(self, turn_id: str) -> NativeActiveRead | None:
+        return self._records.active_record(str(turn_id or "").strip())
+
+    def active_record(self, turn_id: str) -> L1TurnIR | NativeActiveTurn | None:
+        key = str(turn_id or "").strip()
+        receipt = self.native_active_record(key)
+        if receipt is not None:
+            return receipt.value
+        turn = self.get(key)
+        return turn if turn is not None and turn.state == L1TurnState.ACTIVE else None
+
     def require_active(self, turn_id: str) -> L1TurnIR:
         turn = self.get(turn_id)
         if turn is None:
@@ -495,14 +506,14 @@ class L1TurnStore:
         turn._require_active()
         return turn
 
-    def _native_tool_hooks(self) -> tuple[ReferenceHooks, ...] | None:
+    def _native_mutation_hooks(self) -> tuple[ReferenceHooks, ...] | None:
         # A legacy observer explicitly requires a whole L1 snapshot. Select
         # the compatibility path before admitting a native mutation.
         if any(hook is None for hook in self._reference_hooks):
             return None
         return tuple(hook for hook in self._reference_hooks if hook is not None)
 
-    def _publish_native_tool_mutation(self, turn_id: str, prepared: NativeToolMutation,
+    def _publish_native_mutation(self, turn_id: str, prepared: NativeToolMutation,
                                       hooks: tuple[ReferenceHooks, ...]) -> None:
         facts = prepared.references
         with prepared.reservation:
@@ -511,7 +522,7 @@ class L1TurnStore:
                     raise L1TurnProtocolError("native history reference facts missing")
                 for validate, _ in hooks:
                     validate(turn_id, facts)
-            if self._native_tool_hooks() != hooks:
+            if self._native_mutation_hooks() != hooks:
                 raise L1TurnProtocolError("history reference ownership changed during L1 preparation")
             prepared.reservation.publish()
         self._invalidate_view()
@@ -519,24 +530,36 @@ class L1TurnStore:
             for _, changed in hooks:
                 changed(turn_id, facts)
 
+    def publish_native_context(self, turn_id: str, request: ContextAppend) -> bool:
+        key = str(turn_id or "").strip()
+        hooks = self._native_mutation_hooks()
+        if hooks is None:
+            return False
+        receipt = self._records.prepare_context(key, request, references=bool(hooks))
+        if receipt is None:
+            return False
+        if receipt.mutation is not None:
+            self._publish_native_mutation(key, receipt.mutation, hooks)
+        return True
+
     def publish_native_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                                    *, rollback: bool) -> NativeToolPublication | None:
         key = str(turn_id or "").strip()
-        hooks = self._native_tool_hooks()
+        hooks = self._native_mutation_hooks()
         if hooks is None:
             return None
         prepared = self._records.prepare_tool_result(key, result, timestamp, rollback=rollback, references=bool(hooks))
         if prepared is None:
             return None
-        self._publish_native_tool_mutation(key, prepared, hooks)
+        self._publish_native_mutation(key, prepared, hooks)
         return NativeToolPublication(key, result.call_id, prepared.rollback)
 
     def rollback_native_tool_result(self, publication: NativeToolPublication) -> None:
-        hooks = self._native_tool_hooks()
+        hooks = self._native_mutation_hooks()
         if hooks is None:
             raise L1TurnProtocolError("history reference ownership changed before native rollback")
         prepared = self._records.prepare_tool_rollback(publication, references=bool(hooks))
-        self._publish_native_tool_mutation(publication.turn_id, prepared, hooks)
+        self._publish_native_mutation(publication.turn_id, prepared, hooks)
 
     def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
         key = str(turn_id or "").strip()
@@ -627,8 +650,10 @@ class L1TurnStore:
 
     def context_view(self, active_turn_id: str, settled_turns: Iterable[L1TurnIR] = ()) -> "L1ContextView":
         from pal.memory.context_view import L1ContextView, TurnView, projected_messages
-        from pal.memory.native_selection import NativeActiveSelection, NativeSettledHistory
-        active = self.get(active_turn_id)
+        from pal.memory.native_selection import NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
+        active = self.active_record(active_turn_id)
+        if active is None:
+            active = self.get(active_turn_id)  # explicit compatibility read of missing/closed IDs
         selection = settled_turns if isinstance(settled_turns, NativeSettledHistory) else None
         selected = tuple(settled_turns) if selection is None else ()
         sources = (*selected, *((active,) if active is not None else ()))
@@ -645,6 +670,11 @@ class L1TurnStore:
                 for namespace, key, proof in record.facts.coverage:
                     coverage.setdefault((namespace, key), []).append((record.turn_id, proof))
         for turn in sources:
+            if isinstance(turn, NativeActiveTurn):
+                views[turn.turn_id] = turn.context_view()
+                for namespace, key, proof in turn.facts.coverage:
+                    coverage.setdefault((namespace, key), []).append((turn.turn_id, proof))
+                continue
             facts = self._records.context_facts(turn, settled=turn is not active)
             if facts is not None:
                 views[turn.turn_id] = TurnView(IndexedMessages(turn.messages, facts.positions), MappingProxyType(dict(facts.tool_results)))

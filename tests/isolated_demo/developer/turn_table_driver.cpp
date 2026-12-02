@@ -222,6 +222,65 @@ void tool_result_publication() {
   std::thread foreign([&] { check(table.prepare_tool_result("t", "late", part.dump(), "now", false, false).outcome.code == TableCode::wrong_owner); });
   foreign.join();
 }
+void context_publication_and_active_facts() {
+  TurnTable table;
+  auto payload = ir::Json::parse(turn("ctx", "active", 0, "prefix"), nullptr, false);
+  payload["metadata"]["conversation_tracking"] = true;
+  auto start = table.prepare(TableChange::append, {{payload.dump()}});
+  check(bool(start.outcome) && bool(table.publish(start.ticket)));
+  auto original = table.active_record("ctx", table.lookup("ctx").token);
+  check(bool(original.outcome) && original.revision == 0 && original.last_role == ir::Role::user && original.raw_ids.size() == 1);
+  auto user = fragment("user", "interjection", ir::Role::user);
+  ContextAppend input{ContextAppendKind::user, {{user}}, {}, "", "null", "stamp"};
+  auto one = table.prepare_context("ctx", input, true);
+  check(bool(one.outcome) && one.changed && one.references.value->turn_id == "ctx");
+  check(table.lookup("ctx").token.value == original.token.value);
+  check(bool(table.publish(one.ticket)));
+  auto again = table.prepare_context("ctx", input, true);
+  check(bool(again.outcome) && !again.changed && !again.ticket.value && again.token.value == one.token.value && !again.references.value);
+  auto current = table.active_record("ctx", one.token);
+  check(current.revision == 1 && current.raw_ids.size() == 2);
+  check(current.raw.value->messages->back().metadata["conversation_timestamp"] == "stamp");
+  check(original.raw.value->messages->size() == 1);
+  auto context = fragment("context", "new context", ir::Role::user);
+  auto extra = fragment("extra", "new context", ir::Role::user);
+  ContextAppend batch{ContextAppendKind::user_batch, {{context, context, extra}}, 1, "ext", "{\"states\":{}}", ""};
+  auto two = table.prepare_context("ctx", batch, false);
+  check(two.changed && bool(two.outcome) && !two.references.value && bool(table.publish(two.ticket)));
+  auto header = table.active_record("ctx", two.token);
+  check(header.revision == 4 && header.raw_ids.size() == 4);
+  check(table.prepare_context("ctx", batch, false).outcome.code == TableCode::stale);
+  batch.expected_revision = 4;
+  auto replay = table.prepare_context("ctx", batch, false);
+  check(bool(replay.outcome) && !replay.changed);
+  auto conflict = fragment("context", "wrong", ir::Role::user);
+  batch.inputs.payloads = {fragment("unpublished", "text", ir::Role::user), conflict};
+  check(table.prepare_context("ctx", batch, false).outcome.code == TableCode::schema);
+  check(table.lookup("ctx").token.value == two.token.value);
+  ir::Message prompt;
+  prompt.role = ir::Role::developer;
+  prompt.message_id = "prompt";
+  prompt.semantic_kind = "pal_prompt_context";
+  prompt.parts.emplace_back(ir::Text{"instruction"});
+  ContextAppend p{ContextAppendKind::prompt, {{std::get<ir::Json>(ir::encode_message(prompt)).dump()}}, 4, "", "{\"excluded\":[]}", ""};
+  auto three = table.prepare_context("ctx", p, true);
+  check(three.changed && bool(three.outcome) && bool(table.publish(three.ticket)));
+  auto facts = table.active_record("ctx", three.token);
+  check(facts.revision == 5 && facts.last_role == ir::Role::developer && facts.excludable == std::vector<std::string>{"prompt"});
+  check(facts.context.facts.messages.size() == facts.raw_ids.size());
+  ir::Message assistant;
+  assistant.role = ir::Role::assistant;
+  assistant.message_id = "call";
+  assistant.parts.emplace_back(ir::ToolCall{"c", "probe", ir::Json::object()});
+  auto draft = table.stream_assistant("ctx", std::get<ir::Json>(ir::encode_message(assistant)).dump());
+  check(bool(draft.outcome));
+  p.expected_revision = 6;
+  auto unchanged = table.prepare_context("ctx", p, true);
+  check(bool(unchanged.outcome) && !unchanged.changed);
+  p.metadata_payload = "{\"excluded\":[\"prompt\"]}";
+  check(table.prepare_context("ctx", p, false).outcome.code == TableCode::schema);
+  check(table.lookup("ctx").token.value == draft.token.value);
+}
 int main(int argc, char** argv) {
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-deltas") {
     delta_benchmark();
@@ -229,6 +288,7 @@ int main(int argc, char** argv) {
   }
   delta_round_parity();
   tool_result_publication();
+  context_publication_and_active_facts();
 
   TurnTable table;
   auto a = table.prepare(TableChange::append, {{turn("L", "settled", 0, "original")}});

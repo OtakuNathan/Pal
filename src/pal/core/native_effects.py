@@ -438,7 +438,8 @@ class NativeRoundEffects:
         # acknowledgement. FF keeps the effect outstanding until this settles.
         async def commit() -> bool:
             try:
-                await memory.append_interjection(ctx.turn_id, message)
+                if not memory.publish_native_l1_user(ctx.turn_id, message):
+                    await memory.append_interjection(ctx.turn_id, message)
             except Exception:
                 if not memory.contains_l1_message(ctx.turn_id, message.message_id):
                     return False

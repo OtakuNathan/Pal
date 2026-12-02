@@ -765,3 +765,176 @@ def test_native_tool_reference_validation_is_detached_and_legacy_observers_are_e
     assert not observed and not store.has_successful_tool("probe")
     store.remove_change_listener(legacy)
     assert store.publish_native_tool_result("t", result, "", rollback=False) is not None
+
+
+def test_native_context_mutations_preserve_exact_portable_revisions_and_noops(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.native_selection import NativeActiveTurn
+    from pal.shared.tool_protocol import ToolCallIR
+
+    if not getattr(native_module, "HISTORY_CONTEXT_MUTATION_ENABLED", False):
+        pytest.skip("native context mutation required")
+    direct = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    portable = MemoryService()
+    base = L1TurnIR.begin("t", user_text="fixed", metadata={"conversation_tracking": True})
+    for service in (direct, portable):
+        service.history.append(base)
+    monkeypatch.setattr("pal.memory.service.utc_now", lambda: "stamp")
+    forbidden_calls = []
+    def forbidden(*args, **kwargs):
+        forbidden_calls.append(True)
+        raise AssertionError("native context write used whole-turn compatibility")
+
+    def write(method, *args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden)
+            patch.setattr(NativeTurnTable, "prepare", forbidden)
+            assert getattr(direct, method)(*args, **kwargs)
+
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("interjection"),), message_id="user")
+    write("publish_native_l1_user", "t", user)
+    expected = portable.append_l1_user("t", user)
+    assert direct.active_l1_turn("t") == expected
+    pin = direct.active_l1_record("t")
+    assert isinstance(pin, NativeActiveTurn) and pin.last_role == MessageRole.USER
+    write("publish_native_l1_user", "t", user)
+    assert portable.append_l1_user("t", user) is expected
+    assert direct.active_l1_record("t") is pin
+    context = LLMMessageIR(MessageRole.USER, (TextPartIR("tool context"),), message_id="ctx")
+    context2 = replace(context, message_id="ctx2")
+    batch = (context, context, context2)
+    coverage = {"states": {"key": {"revision": 1, "message_id": "ctx"}}}
+    write("publish_native_l1_user_contexts", "t", batch, coverage_namespace="extension",
+          coverage=coverage, expected_revision=expected.revision)
+    expected = portable.append_l1_user_contexts("t", batch, coverage_namespace="extension",
+                                              coverage=coverage, expected_revision=expected.revision)
+    assert direct.active_l1_turn("t") == expected and expected.revision == 4
+    after_batch = direct.active_l1_record("t")
+    write("publish_native_l1_user_contexts", "t", batch, coverage_namespace="extension",
+          coverage=coverage, expected_revision=expected.revision)
+    assert direct.active_l1_record("t") is after_batch
+    assert portable.append_l1_user_contexts("t", batch, coverage_namespace="extension", coverage=coverage) is expected
+    prompt = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("directive"),), message_id="prompt",
+                          semantic_kind="pal_prompt_context")
+    state = {"version": 1, "sources": {}, "excluded": []}
+    write("publish_native_l1_prompt_contexts", "t", (prompt,), state, expected_revision=expected.revision)
+    expected = portable.append_l1_prompt_contexts("t", (prompt,), state, expected_revision=expected.revision)
+    assert direct.active_l1_turn("t") == expected and expected.revision == 5
+    write("publish_native_l1_prompt_contexts", "t", (prompt,), state, expected_revision=5)
+    assert direct.active_l1_record("t").revision == 5
+    with pytest.raises(L1TurnProtocolError, match="lossless canonical"):
+        direct.publish_native_l1_prompt_contexts("t", (), {"bad": {1, 2}}, expected_revision=5)
+    with pytest.raises(NativeTurnTableError) as stale:
+        direct.publish_native_l1_user_contexts("t", (), expected_revision=4)
+    assert stale.value.code is TableCode.STALE
+    with pytest.raises(L1TurnProtocolError):
+        direct.publish_native_l1_user_contexts("t", (replace(context, message_id="unpublished"),
+                                                  replace(context, parts=(TextPartIR("conflict"),))))
+    assert direct.active_l1_turn("t") == expected
+    # An unchanged prompt context is permitted with a pending call; changes
+    # cannot split the accepted tool batch. Neither refusal publishes.
+    message = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("c", "probe"),), message_id="assistant")
+    for service in (direct, portable):
+        service.history.stream_assistant("t", message)
+    pending = portable.active_l1_turn("t")
+    write("publish_native_l1_prompt_contexts", "t", (prompt,), state, expected_revision=pending.revision)
+    with pytest.raises(L1TurnProtocolError, match="closed tool batch"):
+        direct.publish_native_l1_prompt_contexts("t", (replace(prompt, message_id="new"),), state,
+                                                expected_revision=pending.revision)
+    with pytest.raises(L1TurnProtocolError, match="closed tool batch"):
+        direct.publish_native_l1_user_contexts("t", (), coverage_namespace="extension", coverage=coverage)
+    assert direct.active_l1_turn("t") == pending
+    assert not forbidden_calls
+    assert pin.materialize().revision == 1  # old detached record survives every new publication
+
+
+def test_native_active_record_facts_and_targeted_context_reads(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.native_selection import NativeActiveTurn
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+
+    if not getattr(native_module, "HISTORY_ACTIVE_RECORD_ENABLED", False):
+        pytest.skip("native active record required")
+    native = L1TurnStore(table_factory=table_factory)
+    portable = L1TurnStore()
+    base = L1TurnIR.begin("t", user_text="fixed")
+    body = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("hidden"),), message_id="hidden",
+                        semantic_kind="pal_prompt_context")
+    assistant = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("c", "probe"),), message_id="call")
+    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("c", "probe", "result"),), message_id="result")
+    turn = replace(base, messages=(*base.messages, body, assistant, result), revision=4, metadata={
+        "prompt_context_state": {"excluded": ["hidden"]},
+        "observation_coverage": {"ext": {"states": {"key": {"revision": 1, "message_id": "result"}}}},
+    })
+    for store in (native, portable):
+        store.append(turn)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("active header or visibility read full native turn")
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeTurnTable, "get", forbidden)
+        patch.setattr(NativeActiveTurn, "materialize", forbidden)
+        view = native.active_record("t")
+        assert isinstance(view, NativeActiveTurn)
+        assert view.raw_ids == tuple(m.message_id for m in turn.messages)
+        assert view.visible_ids == tuple(portable.context_view("t").turns["t"].messages)
+        assert view.excludable == ("hidden",) and view.last_role == MessageRole.TOOL
+        assert view.result_messages() == (result,)
+        assert view.evidence_messages(frozenset({"probe"}), "checklist") == (assistant, result)
+        actual = native.context_view("t")
+        assert actual.state_proof("ext", "key", 1) == portable.context_view("t").state_proof("ext", "key", 1)
+        assert actual.turns["t"].messages["result"] == result and not view.materialized
+        assert native.context_view("t") is actual
+    assert view.materialize() == turn
+
+
+def test_native_prompt_context_planner_reads_only_owner_facts_and_checklist_evidence(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.native_selection import NativeActiveTurn
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+
+    if not getattr(native_module, "HISTORY_ACTIVE_RECORD_ENABLED", False):
+        pytest.skip("native active facts required")
+    direct = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    portable = MemoryService()
+    base = L1TurnIR.begin("t", user_text="fixed")
+    call = ToolCallIR("c", "upsert_checklist", {"plan": [{"step": "a"}, {"step": "b", "status": "completed"}]})
+    result = ToolResultIR("c", "upsert_checklist", json.dumps({
+        "active": True, "total": 2, "done": 1,
+        "echo": {"tag": "checklist", "markdown": "- a", "payload": {"active": True}},
+    }))
+    turn = replace(base, messages=(*base.messages,
+        LLMMessageIR(MessageRole.ASSISTANT, (call,), message_id="call"),
+        LLMMessageIR(MessageRole.TOOL, (result,), message_id="result")), revision=2)
+    for service in (direct, portable):
+        service.history.append(turn)
+    stable = [LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("stable"),), message_id="stable")]
+    checklist_candidate = {"key": "checklist", "role": "user", "content": "Checklist:\n- a", "coverage_kind": "checklist"}
+    calls = []
+    original_message = NativeActiveTurn.message_at
+    def read(record, position):
+        calls.append(record.raw_ids[position])
+        return original_message(record, position)
+    monkeypatch.setattr(NativeActiveTurn, "message_at", read)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("prompt context plan used full native turn")
+    for boundary, value, checklist in (
+        ("a", "first", {"active": True, "remaining": ["a"]}),
+        ("a", "first", {"active": True, "remaining": ["a"]}),
+        ("a", "changed", {"active": True, "remaining": ["a", "c"]}),
+        ("b", "changed", {"active": False, "remaining": []}),
+        ("b", None, None),
+    ):
+        candidates = [] if value is None else [{"key": "route", "role": "developer", "content": value}, checklist_candidate]
+        frozen, expected = portable.prepare_l1_prompt_context_record("t", stable, candidates, boundary=boundary, checklist=checklist)
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden)
+            patch.setattr(NativeTurnTable, "prepare", forbidden)
+            patch.setattr(NativeActiveTurn, "materialize", forbidden)
+            actual_frozen, record = direct.prepare_l1_prompt_context_record("t", stable, candidates, boundary=boundary, checklist=checklist)
+            assert actual_frozen == frozen and isinstance(record, NativeActiveTurn) and not record.materialized
+            assert record.metadata == expected.metadata and record.revision == expected.revision
+        assert direct.active_l1_turn("t") == expected
+    assert "call" in calls and "result" in calls
+    assert base.messages[0].message_id not in calls

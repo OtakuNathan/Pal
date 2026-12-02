@@ -85,13 +85,17 @@ template <class C, class T> optional<Command> command(py_backend::context_t& c, 
   return optional<Command>(Command{C{std::move(*value)}});
 }
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
-inline std::optional<std::vector<Ref>> history_refs(py_backend::context_t& c, PyObject* value) {
+struct HistoryRefs {
+  std::string turn;
+  std::vector<Ref> refs;
+};
+inline std::optional<HistoryRefs> history_refs(py_backend::context_t& c, PyObject* value) {
   auto pin = py_backend::converter<::pal::native_v1::history::ToolReferencePin>::from(c, value);
   if(!pin || pin->value->legacy) return {};
   std::vector<Ref> refs;
   refs.reserve(pin->value->refs.size());
   for(auto const& ref : pin->value->refs) refs.push_back({ref.snapshot_id, ref.path, ref.digest, ref.size_bytes, ref.origin_call_id, ref.coverage});
-  return refs;
+  return HistoryRefs{pin->value->turn_id, std::move(refs)};
 }
 #endif
 template <class C> optional<Command> empty_command(PyObject* v) {
@@ -160,16 +164,15 @@ template <> struct py_backend::converter<::pal::native_v1::execution::snapshots:
     case 25: {
       auto refs = history_refs(c, v);
       if(!refs) return {};
-      return Command{ValidateHistoryReferences{std::move(*refs)}};
+      return Command{ValidateHistoryReferences{std::move(refs->refs)}};
     }
     case 26: {
-      if(!catalog_py_detail::tuple(v, 3)) return {};
+      if(!catalog_py_detail::tuple(v, 2)) return {};
       auto scope = converter<std::string>::from(c, PyTuple_GET_ITEM(v, 0));
-      auto turn = converter<std::string>::from(c, PyTuple_GET_ITEM(v, 1));
-      auto refs = history_refs(c, PyTuple_GET_ITEM(v, 2));
-      if(!scope || !turn || !refs) return {};
+      auto refs = history_refs(c, PyTuple_GET_ITEM(v, 1));
+      if(!scope || !refs || refs->turn.empty()) return {};
       Transfer transfer;
-      transfer.successors.push_back({{OwnerKind::history, std::move(*scope), std::move(*turn)}, std::move(*refs)});
+      transfer.successors.push_back({{OwnerKind::history, std::move(*scope), std::move(refs->turn)}, std::move(refs->refs)});
       return Command{TransferOwners{std::move(transfer)}};
     }
 #endif

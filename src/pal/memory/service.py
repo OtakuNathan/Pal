@@ -64,7 +64,8 @@ from pal.memory.visibility_values import RoundSafetyEvidence
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
-from pal.memory.turn_storage import NativeToolPublication
+from pal.memory.turn_storage import ContextAppend, ContextAppendKind, NativeToolPublication
+from pal.memory.native_selection import NativeActiveTurn
 from pal.memory.turn_ir import (
     L1TurnIR,
     L1TurnProtocolError,
@@ -716,9 +717,17 @@ class MemoryService:
         candidates: list[dict[str, Any]], *, boundary: str,
         checklist: dict[str, Any] | None = None,
         settled_turns: Sequence[L1TurnIR] = (), freeze_preamble: bool = False) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR]:
+        frozen, record = self.prepare_l1_prompt_context_record(turn_id, stable, candidates, boundary=boundary,
+            checklist=checklist, settled_turns=settled_turns, freeze_preamble=freeze_preamble)
+        return frozen, self.l1_store.active(turn_id) if isinstance(record, NativeActiveTurn) else record
+
+    def prepare_l1_prompt_context_record(self, turn_id: str, stable: list[LLMMessageIR],
+        candidates: list[dict[str, Any]], *, boundary: str,
+        checklist: dict[str, Any] | None = None,
+        settled_turns: Sequence[L1TurnIR] = (), freeze_preamble: bool = False) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR | NativeActiveTurn]:
         from pal.memory.prompt_context import prepare_context
         from pal.memory.context_view import projected_messages
-        active = self.active_l1_turn(turn_id)
+        active = self.active_l1_record(turn_id)
         if active is None:
             raise L1TurnProtocolError(f"L1 turn is not active: {turn_id}")
         epoch = self._prompt_epoch() if freeze_preamble else ""
@@ -748,7 +757,12 @@ class MemoryService:
             preamble_epoch=epoch, preamble_sources=pinned_sources,
             checklist=checklist,
             settled_history=settled_history)
-        updated = self.append_l1_prompt_contexts(turn_id, additions, state, expected_revision=active.revision)
+        if self.publish_native_l1_prompt_contexts(turn_id, additions, state, expected_revision=active.revision):
+            updated = self.active_l1_record(turn_id)
+            if updated is None:
+                raise L1TurnProtocolError("published prompt context lost active record")
+        else:
+            updated = self.append_l1_prompt_contexts(turn_id, additions, state, expected_revision=active.revision)
         return frozen, updated
 
     def clear_generation_projection(self) -> None:
@@ -781,6 +795,10 @@ class MemoryService:
 
     def has_successful_tool(self, alias: str) -> bool:
         return self.l1_store.turns.has_successful_tool(alias)
+
+    def active_l1_record(self, turn_id: str) -> L1TurnIR | NativeActiveTurn | None:
+        receipt = self.l1_store.turns.native_active_record(turn_id)
+        return receipt.value if receipt is not None else self.active_l1_turn(turn_id)
 
     def active_l1_turn(self, turn_id: str) -> L1TurnIR | None:
         turn = self.l1_store.turns.get(turn_id)
@@ -897,6 +915,25 @@ class MemoryService:
         self.l1_store.replace(updated)
         return updated
 
+    def publish_native_l1_user(self, turn_id: str, message: LLMMessageIR) -> bool:
+        return self.l1_store.turns.publish_native_context(
+            turn_id, ContextAppend(ContextAppendKind.USER, (message,), timestamp=utc_now()))
+
+    def publish_native_l1_user_contexts(
+        self, turn_id: str, messages: tuple[LLMMessageIR, ...], *, coverage_namespace: str = "",
+        coverage: dict[str, Any] | None = None, expected_revision: int | None = None,
+    ) -> bool:
+        return self.l1_store.turns.publish_native_context(turn_id, ContextAppend(
+            ContextAppendKind.USER_BATCH, tuple(messages), expected_revision, coverage_namespace,
+            coverage if coverage_namespace else None))
+
+    def publish_native_l1_prompt_contexts(
+        self, turn_id: str, messages: tuple[LLMMessageIR, ...], state: dict[str, Any],
+        *, expected_revision: int,
+    ) -> bool:
+        return self.l1_store.turns.publish_native_context(turn_id, ContextAppend(
+            ContextAppendKind.PROMPT, tuple(messages), expected_revision, metadata=state))
+
     def append_l1_user(self, turn_id: str, message: LLMMessageIR) -> L1TurnIR:
         """Append a user message into an active L1 transcript.
 
@@ -904,6 +941,8 @@ class MemoryService:
         executing tools; the message lands right after the finished tool
         batch and is seen by the next LLM generation.
         """
+        if self.publish_native_l1_user(turn_id, message):
+            return self.l1_store.active(turn_id)
         current = self.l1_store.active(turn_id)
         if current.metadata.get("conversation_tracking"):
             message = replace(message, metadata={**thaw_json(message.metadata),
@@ -927,6 +966,9 @@ class MemoryService:
     ) -> L1TurnIR:
         """Append one tool batch's user-context sidecars in a single store write."""
 
+        if self.publish_native_l1_user_contexts(turn_id, messages, coverage_namespace=coverage_namespace,
+                                                coverage=coverage, expected_revision=expected_revision):
+            return self.l1_store.active(turn_id)
         current = self.l1_store.active(turn_id)
         if expected_revision is not None and current.revision != expected_revision:
             raise L1TurnProtocolError("observation source snapshot changed")
@@ -940,6 +982,8 @@ class MemoryService:
         self, turn_id: str, messages: tuple[LLMMessageIR, ...], state: dict[str, Any],
         *, expected_revision: int,
     ) -> L1TurnIR:
+        if self.publish_native_l1_prompt_contexts(turn_id, messages, state, expected_revision=expected_revision):
+            return self.l1_store.active(turn_id)
         current = self.l1_store.active(turn_id)
         if current.revision != expected_revision:
             raise L1TurnProtocolError("prompt context source snapshot changed")
