@@ -124,6 +124,9 @@ public:
       return table.validate_submission(std::move(pin), std::move(fence), {whole.value, intra.value}, std::move(ids));
     });
   }
+  auto restrict_compact_cut(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole, TableNumber intra) const {
+    return read_owner([pin = std::move(pin), whole, intra](Table const& table) { return table.restrict_compact_cut(pin, {whole.value, intra.value}); });
+  }
   auto capture_frozen_span(TableNumber whole, TableNumber intra, std::string stamp) const {
     return read_owner([whole, intra, stamp = std::move(stamp)](Table const& table) mutable {
       return table.capture_frozen_span({whole.value, intra.value}, std::move(stamp));

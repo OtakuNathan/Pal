@@ -12,7 +12,7 @@ from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.contracts import L1CloseKind
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
-from pal.memory.native_submission import NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
+from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
 from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR, ToolResultIR, invoked_tool_alias
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
@@ -158,6 +158,7 @@ class TurnTable(Protocol):
     @property
     def compact_install_enabled(self) -> bool: ...
     def prepare_compact_install(self, seed: L1TurnIR, proof: NativeFrozenSpan, *, references: bool) -> NativeCompactMutation: ...
+    def restrict_compact_cut(self, proof: NativeFrozenSpan, whole: int, intra: int) -> NativeCompactRestriction | None: ...
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None: ...
     def validate_frozen_span(self, proof: NativeFrozenSpan) -> bool: ...
     def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None: ...
@@ -363,6 +364,9 @@ class PythonTurnTable:
 
     def prepare_compact_install(self, seed: L1TurnIR, proof: NativeFrozenSpan, *, references: bool) -> NativeCompactMutation:
         raise L1TurnProtocolError("native compact install unavailable")
+
+    def restrict_compact_cut(self, proof: NativeFrozenSpan, whole: int, intra: int) -> NativeCompactRestriction | None:
+        return None
 
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
         return None

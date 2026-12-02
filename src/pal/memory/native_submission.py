@@ -68,3 +68,9 @@ class NativeFrozenSpan:
     intra: int
     stamp: str
     _pin: object = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompactRestriction:
+    """An admitted native selection, including an exhausted search."""
+    position: tuple[int, int] | None

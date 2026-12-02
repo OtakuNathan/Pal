@@ -1353,6 +1353,41 @@ public:
     if(packed.size() > max_capture_bytes || references.size() > max_capture_bytes) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
     return {{}, {table_id_, std::move(current.keys)}, std::move(packed), std::move(references)};
   }
+  [[nodiscard]] TablePosition restrict_compact_cut(FrozenSpanPin pin, SubmissionPosition floor) const {
+    if(!pin.value) return {{TableCode::invalid, "missing frozen compact span"}};
+    auto const& proof = *pin.value;
+    auto fence = validate_frozen_span(pin, proof.cut, proof.stamp);
+    if(!fence.outcome) return {fence.outcome};
+    if(!fence.seen) return {{TableCode::stale, "frozen compact span changed"}};
+    if(floor > proof.cut || (floor.intra && (floor.whole >= proof.turns.size() || floor.intra > proof.turns[floor.whole].messages.size())))
+      return {{TableCode::invalid, "compact floor outside capture"}};
+    auto summary_only = [](SubmissionSpan const& span, std::size_t count) {
+      if(!count) return false;
+      for(std::size_t n = 0; n < count; ++n)
+        if(span.at(n).semantic_kind != "runtime_context_summary") return false;
+      return true;
+    };
+    for(std::size_t i = 0; i < floor.whole + bool(floor.intra); ++i) {
+      auto const& span = proof.turns[i].messages;
+      auto count = i == floor.whole ? floor.intra : span.size();
+      if(!summary_only(span, count)) return {{}, floor};
+    }
+    std::vector<SubmissionPosition> candidates;
+    auto record = position_at(floor.whole);
+    for(std::size_t i = floor.whole; i < proof.turns.size(); ++i, ++record) {
+      auto const& span = proof.turns[i].messages;
+      if(summary_only(span, span.size())) continue;
+      auto end = std::min(span.size(), complete_extent(*record));
+      for(std::size_t n = 1; n <= end; ++n) {
+        auto role = span.at(n - 1).role;
+        if((role != ir::Role::assistant && role != ir::Role::tool) || !closed_at(*record, n)) continue;
+        SubmissionPosition where = i < proof.cut.whole && n == span.size() ? SubmissionPosition{i + 1, 0} : SubmissionPosition{i, n};
+        if(floor < where && where < proof.cut) candidates.push_back(where);
+      }
+    }
+    if(candidates.empty()) return {{TableCode::missing, "no smaller complete compact source"}};
+    return {{}, candidates[candidates.size() / 2]};
+  }
   [[nodiscard]] TableLookup open_round(std::string const& id) const noexcept {
     auto key = lookup(id);
     if(!key.outcome) return key;

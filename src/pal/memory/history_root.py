@@ -750,6 +750,15 @@ class HistoryRoot:
         if run.phase != CompactPhase.RUNNING or not self._snapshot_unchanged(run.snapshot):
             raise StaleRun("captured history changed before source selection", run_id=run_id)
         cut = self._cut
+        proof = run.snapshot.native_span
+        restriction = self.store.restrict_compact_cut(proof, cut.turn_count, cut.intra_messages) if proof is not None else None
+        if restriction is not None:
+            if restriction.position is None:
+                raise NoBeneficialCompaction("no smaller complete source fits the standard tier", run_id=run_id)
+            whole, intra = restriction.position
+            cut = replace(cut, turn_count=whole, intra_messages=intra)
+            run.snapshot = self._capture_snapshot(run_id, cut, self._turns_through(cut))
+            return run.snapshot
         turns = self._turns_through(cut)
         if not turns or all(self._is_summary_only(turn) for turn in turns):
             # A first compact can have only a seed in L. Try a smaller

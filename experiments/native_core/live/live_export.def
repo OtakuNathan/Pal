@@ -229,6 +229,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(validate_submission)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, ::pal::native_v1::history::SubmissionPin, ::pal::native_v1::history::SubmissionFence, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::SubmissionIds)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(restrict_compact_cut)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TablePosition, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(capture_frozen_span)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableFrozenSpan, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, std::string)
     END_MEMBER_CALLABLE_GROUP
