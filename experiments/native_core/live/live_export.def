@@ -53,6 +53,12 @@ BEGIN_CLASS(pal_live, LiveSession)
     BEGIN_MEMBER_CALLABLE_GROUP(release_reset)
         DECL_MEMBER_FUNCTION(std::string, const std::string&, bool)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(admission_revision)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::live::AdmissionRevision)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(snapshot_value)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::View)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(snapshot_json)
         DECL_MEMBER_FUNCTION(std::string)
     END_MEMBER_CALLABLE_GROUP

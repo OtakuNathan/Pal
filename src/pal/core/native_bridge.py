@@ -62,6 +62,8 @@ class NativeTransport(NativeTimerTransport, NativeControlTransport, Protocol):
     def barrier(self, name: str, enabled: bool) -> str: ...
     def set_serving(self, enabled: bool) -> str: ...
     def snapshot_json(self) -> str: ...
+    def admission_revision(self) -> int: ...
+    def snapshot_value(self) -> dict[str, Any]: ...
     def drain_json(self) -> str: ...
     def drain_values(self) -> list[dict[str, Any]]: ...
     def complete(self, attempt: str, terminal_json: str) -> bool: ...
@@ -114,6 +116,7 @@ class NativeResidentBridge:
         self.module_registry = module_registry
         self.on_changed = on_changed
         self._view_listeners: set[Callable[[], None]] = set()
+        self._typed_view = False
         self._typed_effects = False
         self._typed_notices = False
         self._typed_owner = False
@@ -122,6 +125,7 @@ class NativeResidentBridge:
             transport = module.LiveSession(queued_users, queued_events, event_owner is not None, not transient)
             # Select the declared ABI before any work is transferred.
             declarations = module.__dict__
+            self._typed_view = declarations.get("RESIDENT_VIEW_ENABLED", 0) == 1
             self._typed_effects = declarations.get("EFFECT_VALUES_ENABLED", 0) == 1
             self._typed_notices = declarations.get("NOTICE_VALUES_ENABLED", 0) == 1
             self._typed_owner = declarations.get("OWNER_VALUES_ENABLED", 0) == 1
@@ -141,8 +145,13 @@ class NativeResidentBridge:
         self._fd = self.transport.wake_fd()
         self.loop.add_reader(self._fd, self._on_ready)
 
+    def view_change_key(self) -> int | dict[str, Any]:
+        if self._typed_view:
+            return self.transport.admission_revision()
+        return self.snapshot()
+
     def snapshot(self) -> dict[str, Any]:
-        value = json.loads(self.transport.snapshot_json())
+        value = self.transport.snapshot_value() if self._typed_view else json.loads(self.transport.snapshot_json())
         if not isinstance(value, dict):
             raise ValueError("native snapshot is not an object")
         return value

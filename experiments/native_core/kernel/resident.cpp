@@ -491,6 +491,11 @@ public:
     return true;
   }
 
+  std::uint64_t admission_revision() const noexcept {
+    auto held = view_.load(std::memory_order_acquire);
+    return held ? held->admission_revision : 0;
+  }
+
   View view() const {
     auto const held = view_.load(std::memory_order_acquire);
     return held ? *held : View{};
@@ -891,7 +896,7 @@ private:
        a.temporary_hold.has_value() != b.temporary_hold.has_value())
       return false;
     if(a.control_hold && (a.control_hold->reference != b.control_hold->reference || a.control_hold->kind != b.control_hold->kind)) return false;
-    if(a.temporary_hold && a.temporary_hold->reference != b.temporary_hold->reference) return false;
+    if(a.temporary_hold && (a.temporary_hold->reference != b.temporary_hold->reference || a.temporary_hold->kind != b.temporary_hold->kind)) return false;
     if(auto const* running = std::get_if<Running>(&a.phase)) return same_lease(running->owner, std::get<Running>(b.phase).owner);
     if(auto const* finishing = std::get_if<Finalizing>(&a.phase)) return same_lease(finishing->owner, std::get<Finalizing>(b.phase).owner);
     return true;
@@ -900,9 +905,10 @@ private:
   void publish_view() {
     auto next = current_view();
     auto previous = view_.load(std::memory_order_acquire);
-    next.admission_revision = previous ? previous->admission_revision : 0;
-    if(!previous || !same_view(*previous, next)) ++next.admission_revision;
-    view_.store(std::make_shared<View const>(std::move(next)), std::memory_order_release);
+    if(!previous || !same_view(*previous, next)) {
+      next.admission_revision = previous ? previous->admission_revision + 1 : 1;
+      view_.store(std::make_shared<View const>(std::move(next)), std::memory_order_release);
+    }
     observer_.view_changed();
   }
 
@@ -2207,6 +2213,7 @@ Enqueue Resident::schedule_timer(TimerOffer offer) { return state_->schedule_tim
 
 bool Resident::cancel_timer(std::uint64_t identity) { return state_->cancel_timer(identity); }
 
+std::uint64_t Resident::admission_revision() const noexcept { return state_->admission_revision(); }
 View Resident::snapshot() const { return state_->view(); }
 
 void Resident::request_stop() { state_->request_stop(); }

@@ -250,6 +250,41 @@ inline PyObject* notice(NoticeValue const& value) {
   return d.release();
 }
 }
+template <> struct py_backend::converter<::pal::native_v1::live::AdmissionRevision> {
+  static PyObject* to(context_t&, ::pal::native_v1::live::AdmissionRevision r) { return notice_py_detail::number(r.value); }
+};
+template <> struct py_backend::converter<::pal::native_v1::View> {
+  static PyObject* to(context_t&, ::pal::native_v1::View const& view) {
+    using namespace notice_py_detail;
+    Dict d;
+    std::visit(
+        [&]<class T>(T const& phase) {
+          if constexpr(std::is_same_v<T, Idle>) {
+            d.str("phase", "idle");
+            d.put("owner", Py_NewRef(Py_None));
+          } else {
+            d.str("phase", std::is_same_v<T, Running> ? "running" : "finalizing");
+            d.put("owner", owner(phase.owner));
+          }
+        },
+        view.phase);
+    List barriers;
+    for(auto const& barrier : view.barriers) barriers.push(text(barrier));
+    d.put("barriers", barriers.release());
+    d.put("pending_users", number(view.pending_users));
+    d.put("other_work", PyBool_FromLong(view.other_work));
+    d.put("pending_owner_events", number(view.pending_owner_events));
+    d.put("owner_work_active", PyBool_FromLong(view.owner_work_active));
+    d.put("source_scan_pending", PyBool_FromLong(view.source_scan_pending));
+    d.put("compaction_active", PyBool_FromLong(view.compaction_active));
+    d.put("control_hold", view.control_hold ? owner(*view.control_hold) : Py_NewRef(Py_None));
+    d.put("temporary_hold", view.temporary_hold ? owner(*view.temporary_hold) : Py_NewRef(Py_None));
+    d.put("admission_revision", identity(view.admission_revision));
+    d.put("serving", PyBool_FromLong(view.serving));
+    d.str("background_admission", name(admission(view, TurnKind::background)));
+    return d.release();
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::live::NoticeBatchValue> {
   static PyObject* to(context_t&, ::pal::native_v1::live::NoticeBatchValue const& batch) {
     notice_py_detail::List values;

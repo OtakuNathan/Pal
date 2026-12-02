@@ -4,6 +4,9 @@
 #include <vector>
 
 namespace pal::native_v1::live {
+struct AdmissionRevision {
+  std::uint64_t value;
+};
 // Detached mailbox values. Callbacks and scheduler ownership remain inside
 // LiveSession. Only the admitted operation's owning input crosses Portal.
 using EffectInputValue =

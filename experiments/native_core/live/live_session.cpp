@@ -924,6 +924,8 @@ std::string LiveSession::release_reset(std::string const& reference, bool commit
     return std::string(name(state_->release_control({wire::decimal_id(reference), ControlWorkKind::reset}, committed)));
   } catch(std::invalid_argument const&) { return "invalid"; }
 }
+std::uint64_t LiveSession::admission_revision() const noexcept { return state_->resident().admission_revision(); }
+View LiveSession::snapshot_value() const { return state_->resident().snapshot(); }
 std::string LiveSession::snapshot_json() const {
   auto view = state_->resident().snapshot();
   std::string barriers = "[";

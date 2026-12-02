@@ -111,11 +111,11 @@ class NativeControlTransactions:
         self._maintenance: _Maintenance | None = None
         self._maintenance_releases: dict[NativeControlLease, asyncio.Task[bool]] = {}
         self._changed = asyncio.Event()
-        self._last_view = self.bridge.snapshot()
+        self._last_view = self.bridge.view_change_key()
         self._unsubscribe = bridge.subscribe_view(self._observe)
 
     def _observe(self) -> None:
-        view = self.bridge.snapshot()
+        view = self.bridge.view_change_key()
         if view != self._last_view:
             self._last_view = view
             self._changed.set()

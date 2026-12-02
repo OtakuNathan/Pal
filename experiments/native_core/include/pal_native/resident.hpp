@@ -325,6 +325,7 @@ public:
   // producers; only the FF owner arms/expires native deadlines.
   Enqueue schedule_timer(TimerOffer);
   bool cancel_timer(std::uint64_t identity);
+  std::uint64_t admission_revision() const noexcept;
   View snapshot() const; // coherent value; never a live view or authority
   // Quiesce ingress and wake the native loop without waiting for effects.
   // The business owner must keep servicing outstanding effects until stopped.

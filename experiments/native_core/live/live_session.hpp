@@ -44,6 +44,8 @@ public:
   std::string release_control(std::string const& reference, std::string const& kind);
   bool withdraw_control_claim(std::string const& reference);
   std::string release_reset(std::string const& reference, bool committed);
+  std::uint64_t admission_revision() const noexcept;
+  View snapshot_value() const;
   std::string snapshot_json() const;
   std::string drain_json();
   NoticeBatchValue drain_values();
