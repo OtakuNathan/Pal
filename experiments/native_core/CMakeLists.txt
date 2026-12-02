@@ -260,7 +260,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         find_package(OpenSSL REQUIRED COMPONENTS Crypto)
         add_executable(native_execution_gate_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_gate_driver.cpp)
-        target_include_directories(native_execution_gate_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
+        target_include_directories(native_execution_gate_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
         target_link_libraries(native_execution_gate_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -305,7 +305,7 @@ if(PAL_NATIVE_BUILD_TESTS)
             string(REPLACE "native_" "" snapshot_source "${snapshot_target}")
             add_executable(${snapshot_target}
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/${snapshot_source}.cpp)
-            target_include_directories(${snapshot_target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
+            target_include_directories(${snapshot_target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/include
                 ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
             target_link_libraries(${snapshot_target} PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto)
             if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
