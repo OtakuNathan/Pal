@@ -1023,7 +1023,18 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         return portable_begin(service, turn_id, **kwargs)
     monkeypatch.setattr(MemoryService, "begin_l1_turn", guard_opening)
     from pal.llm.native_model_service import NativeModelHost
-    from pal.llm.shapes.openai_completion import openai_tool_definition
+    from pal.llm.ir import WireShape
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.shapes.base import ShapeContext
+    from pal.llm.shapes.openai_completion import OpenAICompletionCodec, openai_tool_definition
+    sources = []
+    previous_prepare = NativeProjectionBridge.prepare
+
+    def prepare(bridge, endpoint, request):
+        sources.append(request)
+        return previous_prepare(bridge, endpoint, request)
+
+    monkeypatch.setattr(NativeProjectionBridge, "prepare", prepare)
     sends = []
     previous_request = NativeModelHost._request
 
@@ -1051,6 +1062,15 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         native_tool_round=True, default_profile=True, capture_wire=wire)
     if getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False):
         assert sends and len(wire) == 2
+        if getattr(native_module, "HISTORY_INTERJECTION_PROJECTION_ENABLED", False):
+            from pal.llm.ir import NativeRightMessages
+            assert len(sends) == 2 and all(isinstance(request.messages, NativeRightMessages) for request, _ in sends)
+            assert "interjection_sources" not in json.dumps(wire)
+            assert len(sources) == len(wire)
+            context = ShapeContext(WireShape.OPENAI_COMPLETION, "test-local", "local", provider_id="test")
+            for request, body in zip(sources, wire, strict=True):
+                reference_wire = OpenAICompletionCodec().encode(request, context).payload
+                assert body == {**reference_wire, "stream": True, "stream_options": {"include_usage": True}}
         frozen = sends[0][0].native_tools
         assert frozen is not None and frozen.definitions
         reference = [openai_tool_definition(tool) for tool in frozen.definitions]

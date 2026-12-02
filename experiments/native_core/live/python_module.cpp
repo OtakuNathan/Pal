@@ -545,6 +545,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_RESTRICTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_INSTALL_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_REFERENCE_BATCH_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_INTERJECTION_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ACTIVE_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "NATIVE_ACCEPTED_OUTPUT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "TERMINAL_ANSWER_CLASSIFICATION_ENABLED", model_enabled) != 0 ||

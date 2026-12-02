@@ -1015,7 +1015,7 @@ public:
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
       if(it.key() == "committed_items" || it.key() == "pal_effort_update") metadata[it.key()] = it.value();
       else if(it.key() != "conversation_origin" && it.key() != "conversation_timestamp" && it.key() != "result_snapshots" &&
-              it.key() != "continuity_part_index")
+              it.key() != "continuity_part_index" && it.key() != "interjection_sources")
         return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
     }
     auto value = message;

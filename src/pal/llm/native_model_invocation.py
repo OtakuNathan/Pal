@@ -53,7 +53,7 @@ _LOCAL_REQUEST = frozenset({
     "max_output_recovery_enabled", "max_output_recovery_stage", "max_output_recovery_attempt",
     "retry_cause",
 })
-_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_part_index"})
+_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_part_index", "interjection_sources"})
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update"})
 _AUTH = {
     WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
