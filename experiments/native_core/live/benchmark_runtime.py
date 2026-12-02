@@ -1,6 +1,6 @@
-"""Compare two private, separately running residents with the same stub workload.
+"""Compare two private resident processes with a stub or loopback SSE workload.
 
-Linux-only process metrics. No real provider requests or existing runtime roots.
+Linux-only process metrics. No external provider requests or existing runtime roots.
 Results cover the resident process, not its sidecars or the client process.
 """
 from __future__ import annotations
@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
 from pal.channel.endpoints.socket_protocol import read_socket_message
@@ -34,27 +36,41 @@ def process_metrics(pid: int) -> tuple[float, int]:
     return cpu_seconds, pss
 
 
-def provision(root: Path) -> None:
+def provision(root: Path, provider_url: str | None = None) -> None:
     provisioned = WizardService().provision_stub_runtime(root)
     try:
         endpoint = LLMEndpointRepository().get("stub-stub-model")
         endpoint.context_window = 200_000
         endpoint.max_output_tokens = 8192
         endpoint.save()
-        RuntimeSettingRepository().set_active_llm_endpoint_id("stub-stub-model")
+        if provider_url is None:
+            RuntimeSettingRepository().set_active_llm_endpoint_id("stub-stub-model")
+        else:
+            LLMEndpointRepository().upsert(endpoint_id="test-loopback", provider="test", model_id="loopback",
+                display_name="Private loopback", wire_shape="openai_completion", base_url=provider_url,
+                auth_kind="api_key_ref", credential_ref="PAL_BENCHMARK_LOCAL_KEY",
+                context_window=200000, max_output_tokens=8192, thinking_levels_blob=["off"],
+                default_thinking_level="off", supports_tools=True, supports_streaming=True, supports_vision=False,
+                input_modalities_blob=["text"], output_modalities_blob=["text"], priority=0,
+                enabled=True, capabilities_blob={})
+            RuntimeSettingRepository().set_active_llm_endpoint_id("test-loopback")
     finally:
         provisioned.database.close()
 
 
-async def measure(root: Path, backend: str, messages: int) -> dict:
-    provision(root)
+async def measure(root: Path, backend: str, messages: int, provider_url: str | None = None) -> dict:
+    provision(root, provider_url)
     socket = default_socket_path(root)
     latencies: list[float] = []
     samples: list[int] = []
     with (root / "benchmark.log").open("w") as log:
         flags = [] if backend == "native" else ["--python-core"]
+        from pal.core.native_profile import _PILOTS
+        environment = {name: value for name, value in os.environ.items() if name not in _PILOTS.values()}
+        environment.update(PAL_BENCHMARK_LOCAL_KEY="local-only-benchmark", NO_PROXY="127.0.0.1,localhost",
+                           no_proxy="127.0.0.1,localhost")
         child = subprocess.Popen([sys.executable, "-m", "pal.main", "run", *flags, "--runtime-root", str(root)],
-                                 stdout=log, stderr=subprocess.STDOUT)
+                                 stdout=log, stderr=subprocess.STDOUT, env=environment)
         try:
             async with asyncio.timeout(90):
                 while not socket.is_socket():
@@ -76,7 +92,8 @@ async def measure(root: Path, backend: str, messages: int) -> dict:
                             if payload.get("type") in {"done", "llm_done", "error"}:
                                 terminal = payload
                         answer = terminal.get("final_text") or "".join(chunks)
-                        if terminal.get("finish_reason") not in {"stub", "stop", "fallback"} or "stub response" not in answer:
+                        expected = "stub response" if provider_url is None else "private loopback response"
+                        if terminal.get("finish_reason") not in {"stub", "stop", "fallback"} or expected not in answer:
                             raise AssertionError(f"{backend} returned {terminal!r}, {answer!r}")
                     finally:
                         await session.aclose()
@@ -116,7 +133,11 @@ async def measure(root: Path, backend: str, messages: int) -> dict:
                     await asyncio.to_thread(child.wait)
             if child.returncode != 0:
                 raise RuntimeError(f"{backend} exited {child.returncode}; see {root / 'benchmark.log'}")
-    point = ResidentJournalStore(root).read()
+    store = ResidentJournalStore(root, read_only=True)
+    try:
+        point = store.read()
+    finally:
+        store.close()
     if point is None:
         raise AssertionError(f"{backend} private resident produced no checkpoint")
     memory = point["modules"]["memory"]["payload"]
@@ -125,18 +146,61 @@ async def measure(root: Path, backend: str, messages: int) -> dict:
              for message in turn["messages"]]) for turn in memory["l1_turns"]]
     if len(turns) != messages + 1 or any(turn["state"] != "settled" for turn in turns):
         raise AssertionError(f"{backend} did not settle every benchmark turn")
-    return dict(backend=backend, messages=messages, root=str(root),
-                response_ms=latencies, median_response_ms=statistics.median(latencies),
+    p95 = sorted(latencies)[max(0, (95 * len(latencies) + 99) // 100 - 1)]
+    return dict(backend=backend, messages=messages, root=str(root), workload="sse" if provider_url else "stub",
+                response_ms=latencies, median_response_ms=statistics.median(latencies), p95_response_ms=p95,
                 resident_cpu_seconds=cpu_end-cpu_start, idle_pss_kib=pss_start,
                 settled_pss_kib=pss_end, sampled_peak_pss_kib=max(samples),
                 checkpoint_memory_keys=sorted(memory), history_turns=turns)
 
 
-async def run(messages: int) -> None:
-    root = Path(tempfile.mkdtemp(prefix="pal-native-benchmark."))
+@contextlib.contextmanager
+def loopback_sse():
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert body["model"] == "loopback" and body["stream"] is True
+            base = {"id": "loopback", "model": "loopback", "object": "chat.completion.chunk"}
+            frames = [
+                {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "private "}, "finish_reason": None}]},
+                {**base, "choices": [{"index": 0, "delta": {"content": "loopback response"}, "finish_reason": None}]},
+                {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                {**base, "choices": [], "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}},
+            ]
+            data = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n"
+            wire = data.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(wire)))
+            self.end_headers()
+            try:
+                # Real SSE framing over a persistent loopback connection.
+                self.wfile.write(wire)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+async def run(messages: int, workload: str = "stub") -> None:
+    root = Path(tempfile.mkdtemp(prefix="p.bench."))
     results = []
-    for backend in ("python", "native"):
-        results.append(await measure(root / backend, backend, messages))
+    with loopback_sse() if workload == "sse" else contextlib.nullcontext(None) as url:
+        for backend in ("python", "native"):
+            results.append(await measure(root / backend, backend, messages, url))
     if results[0]["history_turns"] != results[1]["history_turns"]:
         raise AssertionError("The two private workloads have different settled L1 content")
     print(json.dumps(results, indent=2))
@@ -145,7 +209,8 @@ async def run(messages: int) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--messages", type=int, default=5)
+    parser.add_argument("--workload", choices=("stub", "sse"), default="stub")
     args = parser.parse_args()
     if args.messages < 1:
         parser.error("--messages must be positive")
-    asyncio.run(run(args.messages))
+    asyncio.run(run(args.messages, args.workload))
