@@ -533,11 +533,11 @@ class NativeRoundEffects:
                         self.agent.state.diagnostics.append({"kind": "native.interjection.notification_failed", "error": exception_report(error)})
             for envelope in batch:
                 try:
-                    error = await _acknowledge_cross_scope_interjection_async(context=self.agent.context, envelope=envelope, continuation=ctx)
+                    delivery_error = await _acknowledge_cross_scope_interjection_async(context=self.agent.context, envelope=envelope, continuation=ctx)
                 except asyncio.CancelledError as cancelled:
-                    error = cancelled
-                if error is not None:
-                    self.agent.state.diagnostics.append({"kind": "native.interjection.delivery_failed", "error": exception_report(error)})
+                    delivery_error = cancelled
+                if delivery_error is not None:
+                    self.agent.state.diagnostics.append({"kind": "native.interjection.delivery_failed", "error": exception_report(delivery_error)})
 
         task = asyncio.create_task(commit())
         try:
