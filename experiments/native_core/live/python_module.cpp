@@ -1,5 +1,6 @@
 #include "live_session.hpp"
 #include "turn_guard_binding.hpp"
+#include "../kernel/channel_preview.hpp"
 #include "history_cut_binding.hpp"
 #include "execution_dispatch_binding.hpp"
 #include "execution_catalog_binding.hpp"
@@ -22,6 +23,10 @@
 // Portal's generated native class namespace is nested in portal. Keep that
 // adapter detail out of the actual transport and resident contracts.
 namespace portal::pal_live {
+class ChannelPreview : public ::pal::native_v1::presentation::ChannelPreview {
+public:
+  using ::pal::native_v1::presentation::ChannelPreview::ChannelPreview;
+};
 class PromptLayout {
   const ::pal::native_v1::prompt::Layout layout_;
 
@@ -155,6 +160,7 @@ private:
 #include "execution_dispatch_converters.hpp"
 #include "execution_catalog_converters.hpp"
 #include "turn_guard_converters.hpp"
+#include "channel_preview_converters.hpp"
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
 #include "native_batch_converters.hpp"
 #endif
@@ -337,6 +343,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ExecutionRoutes::register_all(*state->context, module);
     portal::exports::ExecutionCatalog::register_all(*state->context, module);
     portal::exports::FrozenToolSurface::register_all(*state->context, module);
+    portal::exports::ChannelPreview::register_all(*state->context, module);
     portal::exports::TurnStagnation::register_all(*state->context, module);
     portal::exports::PromptLayout::register_all(*state->context, module);
     portal::exports::ExecutionSearchRank::register_all(*state->context, module);
@@ -372,8 +379,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #else
     constexpr int model_noexcept = 0;
 #endif
-    if(PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
+    if(PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 || PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 ||
        PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||

@@ -400,6 +400,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         return old_preview_read(parts)
 
     async def preview_update(executor, continuation, update):
+        if getattr(native_module, "CHANNEL_PREVIEW_ENABLED", False):
+            assert isinstance(continuation.channel_preview, native_module.ChannelPreview)
         if isinstance(update.response.message.parts, NativePreviewParts):
             preview_updates.append(update)
         return await old_preview_update(executor, continuation, update)

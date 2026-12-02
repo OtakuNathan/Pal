@@ -5,9 +5,10 @@ from pal.shared.tool_protocol import ToolCallIR
 import asyncio
 from collections.abc import Generator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, cast
 from uuid import uuid4
 
+from pal.core.channel_preview import ChannelPreview, PortableChannelPreview, PreviewText
 from pal.llm.contracts import LLMGenerationResult
 from pal.shared import EffectKind, LLMFinishReason, LLMPreflightStatus, PromptAssemblyContext, RuntimeStatus, ToolExecutionResult, TurnDeliveryBinding
 from pal.foundation import EventEnvelope
@@ -161,7 +162,8 @@ class TurnEffectState:
     channel_stream_active: bool = False
     channel_stream_terminal_text: str = ""
     channel_stream_terminal_finish_reason: str = ""
-    channel_preview_text: str = ""
+    channel_preview: ChannelPreview = field(default_factory=PortableChannelPreview, init=False, repr=False, compare=False)
+    channel_preview_text: str = cast(str, PreviewText())
 
 
 @dataclass

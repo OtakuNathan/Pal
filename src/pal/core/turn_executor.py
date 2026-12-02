@@ -1154,7 +1154,7 @@ class TurnExecutor:
             if preview_stream:
                 continuation.channel_stream_terminal_text = ""
                 continuation.channel_stream_terminal_finish_reason = ""
-                continuation.channel_preview_text = ""
+                continuation.channel_preview.clear()
         if projection_pack is not None:
             iterator = stream(
                 request,
@@ -1349,9 +1349,13 @@ class TurnExecutor:
             preview = ChannelStreamUpdate(kind=ChannelStreamUpdateKind.REASONING_DELTA, reasoning_text=update.text_delta)
         else:
             return
-        await self._call_output_port_async(output.queue_stream_update, binding, preview)
         if preview.kind == ChannelStreamUpdateKind.TEXT_DELTA:
-            continuation.channel_preview_text += preview.text
+            delivered = continuation.channel_preview
+            delivered.reserve(preview.text)
+            await self._call_output_port_async(output.queue_stream_update, binding, preview)
+            delivered.append_reserved(preview.text)
+        else:
+            await self._call_output_port_async(output.queue_stream_update, binding, preview)
 
     async def _emit_synthetic_stream_terminal(
         self,

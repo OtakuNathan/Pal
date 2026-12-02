@@ -380,6 +380,28 @@ BEGIN_CLASS(pal_live, FrozenToolSurface)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, ChannelPreview)
+    DECL_CONSTRUCTOR(::pal::native_v1::presentation::Extent)
+    BEGIN_MEMBER_CALLABLE_GROUP(reserve)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::presentation::Reserve, ::pal::native_v1::presentation::Text)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(append_reserved)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::presentation::Delivery, ::pal::native_v1::presentation::Text)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(matched)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::presentation::Extent, ::pal::native_v1::presentation::Text)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(text)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::presentation::Text)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(has_text)
+        DECL_MEMBER_FUNCTION(bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(clear)
+        DECL_MEMBER_FUNCTION(void)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Owner-local bounded turn stagnation window.
 BEGIN_CLASS(pal_live, TurnStagnation)
     DECL_CONSTRUCTOR(unsigned, unsigned)

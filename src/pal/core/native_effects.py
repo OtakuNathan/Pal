@@ -7,6 +7,7 @@ FF chooses the next effect and the lifetime of the generation lease.
 from __future__ import annotations
 
 import asyncio
+import sys
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
 
@@ -78,7 +79,9 @@ class NativeRoundEffects:
         self._active: _Active | None = None
         self._draft: tuple[str, PreparedLLMRound] | None = None
         self._batch: str | None = None
-        self._native_batch_pins = load_native_extension().__dict__.get("NATIVE_BATCH_PIN_ENABLED", 0) == 1
+        module = load_native_extension()
+        self._native_batch_pins = module.__dict__.get("NATIVE_BATCH_PIN_ENABLED", 0) == 1
+        self._preview_factory = module.ChannelPreview if module.__dict__.get("CHANNEL_PREVIEW_ENABLED", 0) == 1 else None
         self._texts: dict[str, tuple[str, int, str, str]] = {}
 
     def _next(self) -> str:
@@ -276,6 +279,13 @@ class NativeRoundEffects:
             ctx = ExternalTurnContext(turn_id=lease.turn, correlation_id=correlation_id, opening_event=event,
                 delivery_binding=binding, control_scope_key=binding.control_scope_key,
                 turn_settings_snapshot={**settings, "prompt_log_enabled": prompt_log})
+        if self._preview_factory is not None:
+            prefix = self._preview_factory(sys.maxsize)
+            if ctx.channel_preview.has_text():
+                seed = ctx.channel_preview.text()
+                prefix.reserve(seed)
+                prefix.append_reserved(seed)
+            ctx.channel_preview = prefix
         assembly = PromptAssemblyContext(event=event, core_mode=mode)
         self._active = _Active(lease, ctx, assembly)
         # The native Open request has consumed this ingress. The context keeps
@@ -311,7 +321,7 @@ class NativeRoundEffects:
                 # Production budget advice precedes provider invocation. An
                 # empty preview needs no terminal channel event (which older
                 # socket clients would mistake for the end of the turn).
-                if ctx.channel_preview_text:
+                if ctx.channel_preview.has_text():
                     await self._finish_preview(ctx, str(LLMFinishReason.COMPACT_REQUIRED))
                 return _ok(advice="needs_compaction", target_input_budget=outcome.target_input_budget,
                            reserved_output_tokens=outcome.reserved_output_tokens)
@@ -366,14 +376,13 @@ class NativeRoundEffects:
             await self.executor._call_output_port_async(output.queue_stream_update, ctx.delivery_binding,
                 ChannelStreamUpdate(kind=ChannelStreamUpdateKind.DONE, finish_reason=reason))
         ctx.channel_stream_terminal_finish_reason = reason
-        ctx.channel_preview_text = ""
+        ctx.channel_preview.clear()
 
     async def _publish_accepted_stream(self, ctx: ExternalTurnContext, text: str, finish_reason: str) -> str | None:
         # Some providers return only a state frame. Others preview every byte.
         # Fill an unshown accepted suffix before its canonical terminal, but
         # do not repeat a preview that already equals the accepted text.
-        preview = ctx.channel_preview_text
-        missing = text[len(preview):] if text.startswith(preview) else text
+        missing = text[ctx.channel_preview.matched(text):]
         if missing:
             delta = await self.executor.execute_turn_effect_async(ctx, MailboxReplyStreamUpdateEffect(
                 update=ChannelStreamUpdate(kind=ChannelStreamUpdateKind.TEXT_DELTA, text=missing)))
@@ -386,7 +395,7 @@ class NativeRoundEffects:
             return None
         ctx.channel_stream_terminal_text = text.strip()
         ctx.channel_stream_terminal_finish_reason = finish_reason
-        ctx.channel_preview_text = ""
+        ctx.channel_preview.clear()
         return str(update_id)
 
     async def _accept(self, active: _Active, number: int, reference: str) -> Mapping[str, Any]:
