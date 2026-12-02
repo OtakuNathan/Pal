@@ -7,6 +7,7 @@
 #include <flow/flow.h>
 #endif
 #include <uv.h>
+#include <openssl/crypto.h>
 #include <variant>
 
 namespace pal::native_v1::execution::snapshots::files {
@@ -199,7 +200,18 @@ class FileAwaitable final : public flux_foundry::fast_awaitable_base<FileAwaitab
   Job job_;
   uv_work_t work_{};
   std::optional<Completion> result_;
+  // libuv retains its process-wide worker pool beyond an individual FF
+  // lane and even beyond dynamic image teardown. Release OpenSSL's
+  // thread-local RNG/error/provider resources on the actual worker before
+  // returning it to the pool. This does not free the owning Writer's
+  // explicit EVP context or the process-wide OpenSSL library.
+  struct CryptoThreadScope {
+    CryptoThreadScope() noexcept = default;
+    CryptoThreadScope(CryptoThreadScope const&) = delete;
+    ~CryptoThreadScope() noexcept { OPENSSL_thread_stop(); }
+  };
   static void work(uv_work_t* request) noexcept {
+    CryptoThreadScope crypto;
     auto* self = static_cast<FileAwaitable*>(request->data);
     self->result_.emplace(perform(std::move(self->job_.operation)));
   }

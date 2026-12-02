@@ -73,3 +73,11 @@ all C++ code in this subtree.
 - Measure performance on the real build. Exception-free control flow is
   intended to reduce instruction footprint and improve predictability;
   binary size and I-cache performance are evidence, not assumptions.
+
+- End-to-end native acceptance includes Valgrind Memcheck (or report the
+  concrete platform/tool blocker) on native standalone lifecycle tests and
+  a real private resident startup, generation/tool round and shutdown.
+  Record definite/indirect loss and memory-access errors unsuppressed first.
+  Distinguish independently reproduced third-party import losses and
+  still-reachable caches from actual Pal-owned resource loss; do not
+  silently suppress an error or claim whole-process leak freedom.

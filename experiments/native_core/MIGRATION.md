@@ -725,3 +725,19 @@ earlier native accepted-response publication. Python still receives
 semantic facts for channel/tool Facades and other current compatibility
 consumers. It is not yet a fully native TurnExecutor or a claim that
 every terminal consumer is native.
+
+## Worker-scope OpenSSL cleanup and final memory acceptance
+
+Valgrind exposed that completion of a snapshot FF work receipt does not
+retire libuv's process-wide worker. The snapshot worker now releases
+OpenSSL's thread-local RNG/error/provider resources on that same worker at
+the physical callback boundary, before returning the work item to the pool.
+The explicit Writer-owned EVP digest and global OpenSSL library are
+not torn down by this scope. No lifecycle transition or IO receipt
+semantics change. See [OpenSSL thread cleanup](https://docs.openssl.org/3.5/man3/OPENSSL_init_crypto/).
+
+End-to-end acceptance includes Memcheck with native standalone drivers
+and a real isolated native resident/tool round; do not confuse reachable
+library caches, independently reproduced third-party import losses and
+actual native-owned loss. Record unsuppressed results and any precise
+baseline evidence rather than silently excluding an error.
