@@ -2142,8 +2142,10 @@ private:
   }
 
   void after_item() {
-    // Shutdown drives the owned program to its close; it never admits.
-    if(closing_.load(std::memory_order_acquire)) {
+    // A stop arriving during this reduction has its own FF tick. Only a
+    // reduction that drained owner timers/work may close the executor.
+    const bool stopping = closing_.load(std::memory_order_acquire);
+    if(stopping) {
       shutdown_timers();
       shutdown_owner_work();
       if(pending_reset_claim_) refuse_pending_reset(ControlUnavailable::closing);
@@ -2168,7 +2170,7 @@ private:
     settle_reset_claim();
     pump_owner_work();
     publish_view();
-    if(closing_.load(std::memory_order_acquire) && ready_to_join()) {
+    if(stopping && ready_to_join()) {
       // Idempotent: the close gate rejects a second request. Closing on the loop
       // thread releases the async handle once the accepted tasks drained.
       if(loop_service_ && !service_shutdown_) {
@@ -2197,7 +2199,7 @@ private:
     if(!executor_ || executor_->error() != 0) {
       startup_failure_ = ResidentCreateFailure{ResidentCreateCode::executor_init, executor_ ? executor_->error() : 0};
       executor_.reset();
-      (void)uv_loop_close(&loop_);
+      close_loop();
       unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident executor"});
       mark_stopped();
       return;
@@ -2207,7 +2209,7 @@ private:
       unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident deadline timer"});
       executor_->close();
       uv_run(&loop_, UV_RUN_DEFAULT);
-      (void)uv_loop_close(&loop_);
+      close_loop();
       mark_stopped();
       return;
     }
@@ -2221,7 +2223,7 @@ private:
       shutdown_timers();
       executor_->close();
       uv_run(&loop_, UV_RUN_DEFAULT);
-      (void)uv_loop_close(&loop_);
+      close_loop();
       mark_stopped();
       return;
     }
@@ -2229,8 +2231,13 @@ private:
     executor_ready_.store(true, std::memory_order_release);
     startup_.count_down();
     uv_run(&loop_, UV_RUN_DEFAULT);
-    (void)uv_loop_close(&loop_);
+    close_loop();
     mark_stopped();
+  }
+
+  void close_loop() {
+    if(auto status = uv_loop_close(&loop_); status != 0)
+      unresolved_.push_back({FaultKind::transport, Extent::uncertain, std::string("cannot close resident loop: ") + uv_strerror(status)});
   }
 
   void mark_stopped() {

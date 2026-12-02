@@ -7,6 +7,7 @@
 #include <thread>
 #include <cstdio>
 #include <pthread.h>
+#include <uv.h>
 
 #if defined(__cpp_exceptions)
 #error "exercise the actual exception-disabled resident"
@@ -88,7 +89,38 @@ void check_user_transfer_capacity() {
   wait([&] { return resident.snapshot().pending_users == 2; });
   check(resident.stop_and_join().clean);
 }
+void check_stop_during_view_publication() {
+  struct ShutdownOrder final : LoopService {
+    uv_loop_t* loop{};
+    bool open_timer = false, stopped = false;
+    bool attach(uv_loop_t& owner) noexcept override {
+      loop = &owner;
+      return true;
+    }
+    void shutdown() noexcept override {
+      stopped = true;
+      uv_walk(
+          loop,
+          [](uv_handle_t* handle, void* open) {
+            if(handle->type == UV_TIMER && !uv_is_closing(handle)) *static_cast<bool*>(open) = true;
+          },
+          &open_timer);
+    }
+  } service;
+  Port port;
+  TraceSink trace;
+  auto created = Resident::create({2, 4, 1}, port, trace, nullptr, &service);
+  auto& resident = *std::get<std::unique_ptr<Resident>>(created);
+  trace.hold = true;
+  check(resident.post(SetServing{true}) == Enqueue::queued);
+  wait([&] { return trace.entered.load(); });
+  resident.request_stop();
+  trace.resume = true;
+  check(resident.stop_and_join().clean);
+  check(service.stopped && !service.open_timer);
+}
 int main() {
+  check_stop_during_view_publication();
   check_user_transfer_capacity();
   Port port;
   TraceSink trace;
