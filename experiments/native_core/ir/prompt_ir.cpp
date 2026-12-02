@@ -2,6 +2,7 @@
 #error "Native IR must compile with exceptions disabled"
 #endif
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/utf8_whitespace.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/json_values.hpp"
 #include <map>
@@ -942,23 +943,31 @@ Result<ResponseFacts> encode_response_facts(ResponseRef response) {
   return ResponseFacts{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}};
 }
 std::optional<std::string_view> finish_name(Finish value) noexcept { return name(value, Finish_names); }
-Result<TerminalIndex> encode_terminal_index(ResponseRef response) {
+Result<ClassifiedTerminalIndex> encode_classified_terminal_index(ResponseRef response) {
   IR_REQUIRE(response && response->message.replay, "missing terminal replay facts");
   auto semantic = encode_validated_response(*response, ReplayEncoding::omitted, PartsEncoding::omitted);
   auto const& replay = *response->message.replay;
   TerminalPartsIndex facts;
+  bool nonblank = false;
   auto const& parts = response->message.parts;
   facts.count = parts.size();
   for(std::size_t i = 0; i < parts.size(); ++i) {
-    if(auto* text = std::get_if<Text>(&parts[i])) facts.answer_bytes += text->text.size();
-    else if(auto* thought = std::get_if<Reasoning>(&parts[i])) facts.reasoning_bytes += thought->text.size();
+    if(auto* text = std::get_if<Text>(&parts[i])) {
+      facts.answer_bytes += text->text.size();
+      if(!nonblank) nonblank = utf8::first_nonspace(text->text) != text->text.size();
+    } else if(auto* thought = std::get_if<Reasoning>(&parts[i])) facts.reasoning_bytes += thought->text.size();
     else if(auto* call = std::get_if<ToolCall>(&parts[i])) {
       IR_REQUIRE(std::none_of(facts.calls.begin(), facts.calls.end(), [&](auto const& prior) { return prior.call_id == call->call_id; }),
                  "duplicate native terminal tool identity");
       facts.calls.push_back({call->call_id, i});
     }
   }
-  return TerminalIndex{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}, std::move(facts)};
+  return ClassifiedTerminalIndex{
+      {std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}, std::move(facts)}, nonblank};
+}
+Result<TerminalIndex> encode_terminal_index(ResponseRef response) {
+  IR_TRY(classified, encode_classified_terminal_index(std::move(response)));
+  return std::move(classified.index);
 }
 Result<TerminalFacts> encode_terminal_facts(ResponseRef response) {
   IR_TRY(index, encode_terminal_index(response));

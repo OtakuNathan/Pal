@@ -409,7 +409,7 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
         interpret = NativeModelHost._observation
 
         def observe(value):
-            if value[0] == 14:
+            if value[0] in (14, 15):
                 raw_terminal.append(value[1])
             return interpret(value)
 
@@ -506,11 +506,9 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
     assert text_reads == []
     answer = "".join(p.text for p in expected if isinstance(p, TextPartIR))
     reasoning = "".join(p.text for p in expected if isinstance(p, ReasoningPartIR))
-    if hasattr(native_module, "response_has_nonblank_answer"):
+    if getattr(native_module, "TERMINAL_ANSWER_CLASSIFICATION_ENABLED", False):
         assert terminal.message.has_nonblank_answer == bool(answer.strip())
         assert text_reads == []
-        with pytest.raises(ValueError, match="response pin"):
-            native_module.response_has_nonblank_answer(None)
     assert terminal.message.text == answer
     assert terminal.message.text == answer
     if hasattr(native_module, "read_response_text"):
@@ -519,7 +517,15 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
     assert terminal.message.reasoning_text == reasoning
     if hasattr(native_module, "read_response_text"):
         assert text_reads == [False, True]
-        raw, handle, identity, (count, answer_bytes, reasoning_bytes, locators) = raw_terminal.pop()
+        raw, handle, identity, indexed = raw_terminal.pop()
+        count, answer_bytes, reasoning_bytes, locators = indexed[:4]
+        if getattr(native_module, "TERMINAL_ANSWER_CLASSIFICATION_ENABLED", False):
+            from pal.llm.transport_contracts import LLMTransportError
+            assert indexed[4] is bool(answer.strip())
+            old = interpret((14, (raw, handle, identity, indexed[:4])))
+            assert old.response.message.has_nonblank_answer == bool(answer.strip())
+            with pytest.raises(LLMTransportError, match="answer classification"):
+                interpret((15, (raw, handle, identity, (*indexed[:4], None))))
         assert answer_bytes == len(answer.encode()) and reasoning_bytes == len(reasoning.encode())
         eager = interpret((5, (raw, handle, identity, (count, answer, reasoning, locators))))
         assert eager.response.message.text == answer and eager.response.message.reasoning_text == reasoning

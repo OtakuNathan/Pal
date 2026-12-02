@@ -862,7 +862,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         def no_early_read(*_):
             raise AssertionError("accepted text read before its scheduled presentation")
         monkeypatch.setattr(NativeIRPin, "read_accepted_output", present)
-        if hasattr(native_module, "response_has_nonblank_answer"):
+        if getattr(native_module, "TERMINAL_ANSWER_CLASSIFICATION_ENABLED", False):
             monkeypatch.setattr(NativeIRPin, "read_response_text", no_early_read)
     receipts = []
     original_receipt = native_bridge.effect_receipt

@@ -231,6 +231,7 @@ class NativeIndexedTerminalReceipt:
     answer_bytes: int
     reasoning_bytes: int
     calls: tuple[NativeCallLocator, ...]
+    nonblank_answer: bool | None = None
     _answer: str | None = field(default=None, init=False, compare=False, repr=False)
     _reasoning: str | None = field(default=None, init=False, compare=False, repr=False)
 
@@ -239,6 +240,9 @@ class NativeIndexedTerminalReceipt:
         if (type(self.answer_bytes) is not int or self.answer_bytes < 0
                 or type(self.reasoning_bytes) is not int or self.reasoning_bytes < 0):
             raise ValueError("invalid native terminal text extent")
+        if self.nonblank_answer is not None and (type(self.nonblank_answer) is not bool
+                or (self.nonblank_answer and not self.answer_bytes)):
+            raise ValueError("invalid native answer classification")
 
     @property
     def text(self) -> str:
@@ -570,7 +574,9 @@ class LLMMessageIR:
         answer = self.answer_source
         if isinstance(answer, str):
             return bool(answer.strip())
-        return answer.pin.has_nonblank_answer(answer.answer_bytes)
+        if answer.nonblank_answer is None:  # Previous terminal-index receipt.
+            return bool(answer.text.strip())
+        return answer.nonblank_answer
 
     @property
     def text(self) -> str:

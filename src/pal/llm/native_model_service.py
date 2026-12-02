@@ -546,8 +546,8 @@ class NativeModelHost:
                 call = json.loads(view)
                 return NativeTool(ToolCallIR(call["call_id"], call["name"], call["arguments"]), pin, preview)
             return NativeItem(*view, pin, preview)
-        if kind in (5, 14):
-            if kind == 14 and (type(payload) is not tuple or len(payload) != 4):
+        if kind in (5, 14, 15):
+            if kind in (14, 15) and (type(payload) is not tuple or len(payload) != 4):
                 raise LLMTransportError("invalid indexed native terminal receipt")
             if isinstance(payload, tuple):
                 if len(payload) not in (2, 3, 4):
@@ -565,10 +565,18 @@ class NativeModelHost:
                         NativeReplayPayload(receipt, True) if has_source else None)
                     parts = None
                     if len(payload) == 4:
-                        count, text, reasoning, locators = payload[3]
-                        receipt_type = NativeIndexedTerminalReceipt if kind == 14 else NativeTerminalPartsReceipt
-                        parts = NativeTerminalParts(receipt_type(pin, count, text, reasoning,
-                            tuple(NativeCallLocator(call_id, position) for call_id, position in locators)))
+                        facts = payload[3]
+                        if kind == 15:
+                            if type(facts) is not tuple or len(facts) != 5 or type(facts[4]) is not bool:
+                                raise LLMTransportError("invalid native answer classification")
+                            count, text, reasoning, locators, nonblank = facts
+                        else:
+                            count, text, reasoning, locators = facts
+                            nonblank = None
+                        calls = tuple(NativeCallLocator(call_id, position) for call_id, position in locators)
+                        terminal_parts = (NativeTerminalPartsReceipt(pin, count, text, reasoning, calls) if kind == 5
+                            else NativeIndexedTerminalReceipt(pin, count, text, reasoning, calls, nonblank))
+                        parts = NativeTerminalParts(terminal_parts)
                     return NativeComplete(response_from_native_facts(fields, replay, pin, parts))
                 response = response_from_payload(fields)
                 object.__setattr__(response.message, "native_response_pin", pin)

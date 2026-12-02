@@ -280,6 +280,11 @@ struct TerminalIndex {
   ReplayLocator replay;
   TerminalPartsIndex parts;
 };
+struct ClassifiedTerminalIndex {
+  TerminalIndex index;
+  bool has_nonblank_answer;
+};
+[[nodiscard]] Result<ClassifiedTerminalIndex> encode_classified_terminal_index(ResponseRef);
 [[nodiscard]] Result<TerminalIndex> encode_terminal_index(ResponseRef);
 // The consumer reads synchronously while the response (or joined buffer) is pinned.
 template <class Member, class Consume>

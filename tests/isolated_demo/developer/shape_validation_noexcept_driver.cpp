@@ -840,6 +840,14 @@ int main(int argc, char** argv) {
           Presentation{"The LLM completed this turn without producing a final answer.", "fallback"});
     check(std::get<Presentation>(ir::present_terminal_text(silent_pin, 0, false, render)) == Presentation{"", "tool_calls"});
     check(std::holds_alternative<ir::Error>(ir::present_terminal_text(mixed_pin, 0, true, render)));
+    auto classified = [](ir::ResponseRef pin) { return std::get<ir::ClassifiedTerminalIndex>(ir::encode_classified_terminal_index(std::move(pin))); };
+    check(classified(mixed_pin).has_nonblank_answer && !classified(silent_pin).has_nonblank_answer);
+    auto spaced = *done->response;
+    spaced.message.parts = {ir::Text{"　"}, ir::Reasoning{"private"}, ir::Text{"\t\n\x1c"}, ir::Text{" "}};
+    check(!classified(std::get<ir::ResponseRef>(ir::NativeValues::seal_response(spaced))).has_nonblank_answer);
+    spaced.message.parts.push_back(ir::Text{std::string(1, '\0')});
+    check(classified(std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(spaced)))).has_nonblank_answer);
+    check(std::holds_alternative<ir::Error>(ir::encode_classified_terminal_index({})));
     auto indexed = std::get<ir::TerminalIndex>(ir::encode_terminal_index(mixed_pin));
     auto legacy = std::get<ir::TerminalFacts>(ir::encode_terminal_facts(mixed_pin));
     check(legacy.parts.text == std::string("a\0界", 5) && legacy.parts.reasoning == "一二" && legacy.semantic == indexed.semantic);

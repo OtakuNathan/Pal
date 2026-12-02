@@ -77,15 +77,6 @@ class NativeIRPin:
             raise ValueError(f"native accepted output read refused: {diagnostic}")
         return text, reason
 
-    def has_nonblank_answer(self, expected_bytes: int) -> bool:
-        import _pal_native_resident
-        if self.kind is not NativeIRPinKind.RESPONSE:
-            raise ValueError("invalid answer classification pin")
-        query = getattr(_pal_native_resident, "response_has_nonblank_answer", None)
-        if query is None:  # The older terminal-index ABI only exposes a full text read.
-            return bool(self.read_response_text(False, expected_bytes).strip())
-        return query(self.handle)
-
     def read_response_text(self, reasoning: bool, expected_bytes: int) -> str:
         import _pal_native_resident
         if (self.kind is not NativeIRPinKind.RESPONSE or type(reasoning) is not bool
