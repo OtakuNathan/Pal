@@ -107,7 +107,9 @@ def test_native_core_host_real_channel_and_package_source_control_port(native_mo
                 return [getattr(item, 'text', '') for item in deliveries]
 
             channel.emit(status)
-            await until(core.bridge, lambda _: any('Pal status' in text for text in queued_texts()))
+            await until(core.bridge, lambda view: any('Pal status' in text for text in queued_texts())
+                        and not view['owner_work_active'] and not view['source_scan_pending']
+                        and not channel.mailbox.has_pending())
             token=await control.try_enter_memory_maintenance_async()
             assert token is not None
             control.begin_memory_sleep(token,component='dreaming')

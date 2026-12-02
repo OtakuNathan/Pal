@@ -384,8 +384,10 @@ def test_live_bridge_runs_real_production_generation_execution_and_history(nativ
                         ResponseHandle("second", {"message_id": "second-msg"}), "other-scope")
                     interjection = EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind="channel",
                         event_id="interjected", payload={"text": "Please keep the summary concise."})
-                    assert owner.post_user(bridge, ChannelEnvelope(interjection, second_binding.endpoint,
-                        second_binding.response_handle, second_binding)) == "queued"
+                    for item in (interjection, EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind="channel",
+                            event_id="interjected-again", payload={"text": "Include both note titles."})):
+                        assert owner.post_user(bridge, ChannelEnvelope(item, second_binding.endpoint,
+                            second_binding.response_handle, second_binding)) == "queued"
                     owner.tool_release.set()
                 await asyncio.wait_for(owner.closed.wait(), 20)
                 await until(bridge, lambda view: view["phase"] == "idle")
@@ -411,8 +413,10 @@ def test_live_bridge_runs_real_production_generation_execution_and_history(nativ
                 assert turn["messages"][0]["semantic_kind"] == "runtime_context_artifact"
                 assert turn["messages"][0]["metadata"]["opening_turn_id"] == "opening-turn"
             if mode == "interjection":
-                assert any(message["semantic_kind"] == "user_interjection" for message in turn["messages"])
-                assert [result["acknowledged_prefix"] for op, _, result in actual if op == "interject"] == [1]
+                merged, = (message for message in turn["messages"] if message["semantic_kind"] == "user_interjection")
+                assert "".join(part["text"] for part in merged["parts"] if part["kind"] == "text") == (
+                    "Please keep the summary concise.\n\nInclude both note titles.")
+                assert [result["acknowledged_prefix"] for op, _, result in actual if op == "interject"] == [2]
             assert session.ports.journal.read() is not None
             # The outbox used the immutable initiating response handle.
             queued = [*session.ports.outbox.outbox, *(delivery.item
