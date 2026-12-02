@@ -26,6 +26,9 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
 # The actual resident reducer has a typed startup and receipt contract.
 # The CPython/Portal edge remains a separately compiled exception boundary.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(live/effect_values.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-exceptions"
+        COMPILE_DEFINITIONS PAL_NATIVE_REQUIRE_EFFECT_NOEXCEPT=1)
     set_source_files_properties(kernel/resident.cpp PROPERTIES
         COMPILE_OPTIONS "-fno-exceptions"
         COMPILE_DEFINITIONS PAL_NATIVE_REQUIRE_RESIDENT_NOEXCEPT=1)
@@ -153,7 +156,7 @@ if(PAL_NATIVE_BUILD_LIVE)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
-        live/python_module.cpp live/live_session.cpp kernel/resident.cpp)
+        live/python_module.cpp live/live_session.cpp live/effect_values.cpp kernel/resident.cpp)
     target_include_directories(_pal_native_resident PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
@@ -198,6 +201,15 @@ if(PAL_NATIVE_BUILD_TESTS)
         target_compile_definitions(native_prompt_layout_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
     endif()
     add_test(NAME native_prompt_layout_test COMMAND native_prompt_layout_driver)
+    add_executable(native_effect_values_driver live/effect_values.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/effect_values_driver.cpp)
+    target_include_directories(native_effect_values_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(native_effect_values_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_effect_values_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
+    add_test(NAME native_effect_values_test COMMAND native_effect_values_driver)
+
 
 
 

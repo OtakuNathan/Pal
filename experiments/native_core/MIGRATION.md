@@ -445,6 +445,21 @@ process restarts. The L1 owner also supplies per-record visibility/proof
 indexes and the active-round compaction guard. Warm stable rendering and
 ordinary ToolDefinitionIR reconstruction are omitted. See [prompt](prompt/README.md)
 and [history](history/README.md). Full history materialization at some Python
-Facade/extension policies and the Turn Executor business-effect receipt bridge
-are not claimed eliminated. The remaining provider-specific compatibility
-strategies are still explicit pre-admission decisions.
+Facade/extension policies are not claimed eliminated. The remaining provider-
+specific compatibility strategies are still explicit pre-admission decisions.
+
+## Follow-up: direct owning FF/Portal mailbox values
+
+The ordinary resident effect and owner-work lanes no longer serialize notices
+or terminals through JSON. The wake descriptor drains an owning variant batch
+through Portal. The owner returns explicit operation receipts; C++ validates
+the admitted operation, handle/count domain, capacity, result alternative and
+close-stage evidence before delivering the single FF terminal. Both ABI forms
+share the exact attempt-consumption and mailbox-exposure paths. The new
+terminal validation translation unit and driver build with exceptions disabled.
+This changes the boundary representation rather than the Jacquard transition
+relation. The old JSON endpoints remain explicit compatibility/isolated test
+adapters; snapshot and join diagnostic JSON remain. Python business façades
+still author terminal mappings and own plugin/service payloads. CPython argument
+conversion and allocation failures remain adapter-level concerns, not proof
+of strong allocation safety throughout the linked extension.

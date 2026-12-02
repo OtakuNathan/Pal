@@ -2,6 +2,8 @@
 
 #include "pal_native/http.hpp"
 #include "pal_native/websocket.hpp"
+#include "effect_values.hpp"
+#include "notice_values.hpp"
 #include <memory>
 #include <string>
 
@@ -37,13 +39,16 @@ public:
   bool notify_sources();
   std::string post_owner_event(std::string const& reference, std::string const& kind);
   bool complete_owner_work(std::string const& attempt, std::string const& terminal_json);
+  bool complete_owner_value(std::string const& attempt, OwnerReceiptValue value);
   std::string claim_control(std::string const& reference, std::string const& kind, std::string const& origin_attempt);
   std::string release_control(std::string const& reference, std::string const& kind);
   bool withdraw_control_claim(std::string const& reference);
   std::string release_reset(std::string const& reference, bool committed);
   std::string snapshot_json() const;
   std::string drain_json();
+  NoticeBatchValue drain_values();
   bool complete(std::string const& attempt, std::string const& terminal_json);
+  bool complete_effect_value(std::string const& attempt, EffectReceiptValue value);
 
   // Transitional provider-neutral HTTP observations for compatibility
   // workers. next/close may wait; callers must not hold the interpreter lock.

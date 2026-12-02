@@ -1,0 +1,260 @@
+#pragma once
+namespace portal {
+namespace notice_py_detail {
+using namespace ::pal::native_v1;
+using namespace ::pal::native_v1::live;
+using Ref = py_backend::object_ref;
+inline Ref owned(PyObject* value) { return Ref(history_py_detail::checked(value), py_backend::ref_policy::owned); }
+inline PyObject* text(std::string_view value) {
+  return history_py_detail::checked(PyUnicode_FromStringAndSize(value.data(), static_cast<Py_ssize_t>(value.size())));
+}
+inline PyObject* number(std::uint64_t value) { return history_py_detail::checked(PyLong_FromUnsignedLongLong(value)); }
+inline PyObject* identity(std::uint64_t value) { return text(std::to_string(value)); }
+struct Dict {
+  Ref value = owned(PyDict_New());
+  void put(char const* key, PyObject* item) {
+    auto v = owned(item);
+    if(PyDict_SetItemString(value.get(), key, v.get()) != 0) throw py_backend::python_error("native notice field conversion failed");
+  }
+  void str(char const* key, std::string_view v) { put(key, text(v)); }
+  PyObject* release() { return value.release(); }
+};
+struct List {
+  Ref value = owned(PyList_New(0));
+  void push(PyObject* item) {
+    auto v = owned(item);
+    if(PyList_Append(value.get(), v.get()) != 0) throw py_backend::python_error("native notice list conversion failed");
+  }
+  PyObject* release() { return value.release(); }
+};
+template <class E, std::size_t N> std::string_view enum_name(E value, std::string_view const (&names)[N]) {
+  auto i = static_cast<std::size_t>(value);
+  if(i >= N) throw py_backend::python_error("invalid native notice enum");
+  return names[i];
+}
+inline auto name(TurnKind v) {
+  constexpr std::string_view n[] = {"chat", "background"};
+  return enum_name(v, n);
+}
+inline auto name(Admission v) {
+  constexpr std::string_view n[] = {"eligible", "barrier", "running", "finalizing", "draining", "user_priority"};
+  return enum_name(v, n);
+}
+inline auto name(BackgroundUnavailable v) {
+  constexpr std::string_view n[] = {"closing", "generation_exhausted", "transition_rejected"};
+  return enum_name(v, n);
+}
+inline auto name(TimerDisposition v) {
+  constexpr std::string_view n[] = {"due", "cancelled", "shutdown", "unavailable"};
+  return enum_name(v, n);
+}
+inline auto name(ExitKind v) {
+  constexpr std::string_view n[] = {"completed", "interrupted", "aborted"};
+  return enum_name(v, n);
+}
+inline auto name(FaultKind v) {
+  constexpr std::string_view n[] = {"schema", "stale", "unavailable", "revoked", "cancelled", "outbox_rejected", "closure_pending", "transport", "unsupported"};
+  return enum_name(v, n);
+}
+inline auto name(MemoryStatus v) {
+  constexpr std::string_view n[] = {"closed", "pending", "unconfirmed"};
+  return enum_name(v, n);
+}
+inline auto name(ClosePoint v) {
+  constexpr std::string_view n[] = {"not_attempted", "saved", "degraded", "unconfirmed"};
+  return enum_name(v, n);
+}
+inline auto name(OwnerEventKind v) {
+  constexpr std::string_view n[] = {"user", "control", "ordinary"};
+  return enum_name(v, n);
+}
+inline auto name(ControlWorkKind v) {
+  constexpr std::string_view n[] = {"idle_operation", "context_change", "memory_maintenance", "reset", "temporary_turn"};
+  return enum_name(v, n);
+}
+inline auto name(ControlUnavailable v) {
+  constexpr std::string_view n[] = {"closing",       "cancelled",       "stale",      "barrier",         "active_turn",
+                                    "pending_users", "pending_sources", "owner_busy", "unresolved_close"};
+  return enum_name(v, n);
+}
+inline auto name(ControlReleaseDisposition v) {
+  constexpr std::string_view n[] = {"released", "stale"};
+  return enum_name(v, n);
+}
+inline PyObject* owner(Lease const& v) {
+  Dict d;
+  d.str("turn", v.turn_id);
+  d.str("kind", name(v.kind));
+  d.put("generation", identity(v.generation));
+  return d.release();
+}
+inline PyObject* owner(ControlLease const& v) {
+  Dict d;
+  d.put("reference", identity(v.reference));
+  d.str("kind", name(v.kind));
+  return d.release();
+}
+inline PyObject* close(CloseCode const& v) {
+  Dict d;
+  d.str("memory", name(v.memory));
+  d.str("checkpoint", name(v.checkpoint));
+  d.put("diagnostic", v.diagnostic ? text(name(*v.diagnostic)) : Py_NewRef(Py_None));
+  return d.release();
+}
+inline PyObject* input(UserInput const& v) {
+  Dict d;
+  d.str("message_id", v.message_id);
+  d.str("text", v.text);
+  d.str("binding", v.binding);
+  return d.release();
+}
+inline void effect(Dict& d, EffectNoticeValue const& value) {
+  d.str("type", "effect");
+  d.put("attempt", identity(value.attempt));
+  d.put("owner", owner(value.ticket.owner));
+  List args;
+  args.push(text(value.ticket.owner.turn_id));
+  args.push(number(value.ticket.owner.generation));
+  args.push(number(value.ticket.sequence));
+  std::visit(
+      [&]<class Op>(Op const& op) {
+        if constexpr(std::is_same_v<Op, Open>) {
+          d.str("operation", "open");
+          args.push(text(op.opening.message_id));
+          args.push(text(op.opening.text));
+          args.push(text(op.opening.binding));
+        } else if constexpr(std::is_same_v<Op, OpenBackground>) {
+          d.str("operation", "open_background");
+          args.push(number(op.opening.reference));
+        } else if constexpr(std::is_same_v<Op, Preflight>) d.str("operation", "preflight");
+        else if constexpr(std::is_same_v<Op, Interject>) {
+          d.str("operation", "interject");
+          List prefix;
+          for(auto const& item : op.prefix) prefix.push(input(item));
+          args.push(prefix.release());
+        } else if constexpr(std::is_same_v<Op, Generate>) {
+          d.str("operation", "generate");
+          args.push(number(value.round));
+        } else if constexpr(std::is_same_v<Op, Compact>) {
+          d.str("operation", "compact");
+          args.push(number(value.round));
+          args.push(number(op.budget.target_input_budget));
+          args.push(number(op.budget.reserved_output_tokens));
+          args.push(PyBool_FromLong(op.limit_reached));
+        } else if constexpr(std::is_same_v<Op, Accept>) {
+          d.str("operation", "accept");
+          args.push(number(value.round));
+          args.push(identity(op.draft.value));
+        } else if constexpr(std::is_same_v<Op, Invoke>) {
+          d.str("operation", "invoke");
+          args.push(number(value.round));
+          args.push(identity(op.batch.value));
+          args.push(text(op.id.value));
+        } else if constexpr(std::is_same_v<Op, SealRound>) {
+          d.str("operation", "seal_round");
+          args.push(number(value.round));
+        } else if constexpr(std::is_same_v<Op, Reply>) {
+          d.str("operation", "reply");
+          args.push(number(value.round));
+          args.push(identity(op.text.value));
+          args.push(text("terminal"));
+        } else if constexpr(std::is_same_v<Op, PresentUpdate>) {
+          d.str("operation", "present_update");
+          args.push(number(value.round));
+          args.push(identity(op.text.value));
+        } else if constexpr(std::is_same_v<Op, CloseTurn>) {
+          d.str("operation", "close_turn");
+          args.push(text(name(op.kind)));
+          args.push(text(op.reason));
+        }
+      },
+      value.input);
+  d.put("args", args.release());
+}
+inline PyObject* notice(NoticeValue const& value) {
+  Dict d;
+  std::visit(
+      [&]<class T>(T const& v) {
+        if constexpr(std::is_same_v<T, EffectNoticeValue>) effect(d, v);
+        else if constexpr(std::is_same_v<T, CancelNoticeValue>) {
+          d.str("type", "cancel");
+          d.put("owner", owner(v.ticket.owner));
+          d.put("sequence", identity(v.ticket.sequence));
+        } else if constexpr(std::is_same_v<T, StopNoticeValue>) {
+          d.str("type", "stop_latched");
+          d.put("owner", owner(v.owner));
+        } else if constexpr(std::is_same_v<T, BackgroundNoticeValue>) {
+          d.str("type", "background");
+          d.put("reference", identity(v.reference));
+          std::visit(
+              [&]<class B>(B const& receipt) {
+                if constexpr(std::is_same_v<B, BackgroundAdmitted>) {
+                  d.str("status", "admitted");
+                  d.put("owner", owner(receipt.owner));
+                } else if constexpr(std::is_same_v<B, BackgroundRefused>) {
+                  d.str("status", "refused");
+                  d.str("reason", std::visit([](auto why) { return name(why); }, receipt.reason));
+                } else {
+                  d.str("status", "ended");
+                  d.put("owner", owner(receipt.owner));
+                  d.str("exit", name(receipt.exit));
+                  d.put("close", receipt.close ? close(*receipt.close) : Py_NewRef(Py_None));
+                }
+              },
+              v.receipt);
+        } else if constexpr(std::is_same_v<T, TimerReceipt>) {
+          d.str("type", "timer");
+          d.put("reference", identity(v.identity));
+          d.str("status", name(v.disposition));
+        } else if constexpr(std::is_same_v<T, OwnerNoticeValue>) {
+          d.str("type", "owner_work");
+          d.put("attempt", identity(v.attempt));
+          std::visit(
+              [&]<class O>(O const& op) {
+                if constexpr(std::is_same_v<O, ScanSources>) {
+                  d.str("operation", "scan_sources");
+                  d.put("capacity", number(op.capacity));
+                } else if constexpr(std::is_same_v<O, DispatchOwnerEvent>) {
+                  d.str("operation", "dispatch_event");
+                  d.put("capacity", number(op.capacity));
+                  d.put("reference", identity(op.event.reference));
+                  d.str("kind", name(op.event.kind));
+                } else {
+                  d.str("operation", "timer_callback");
+                  d.put("reference", identity(op.reference));
+                }
+              },
+              v.input);
+        } else if constexpr(std::is_same_v<T, DiscardOwnerValue>) {
+          d.str("type", "discard_owner_event");
+          d.put("reference", identity(v.event.reference));
+          d.str("kind", name(v.event.kind));
+        } else if constexpr(std::is_same_v<T, DiscardTimerValue>) {
+          d.str("type", "discard_timer_callback");
+          d.put("reference", identity(v.reference));
+        } else if constexpr(std::is_same_v<T, ControlClaimValue>) {
+          d.str("type", "control_claim");
+          d.put("owner", owner(v.owner));
+          if(auto* refused = std::get_if<ControlRefused>(&v.receipt)) {
+            d.str("status", "refused");
+            d.str("reason", name(refused->reason));
+          } else d.str("status", "claimed");
+        } else if constexpr(std::is_same_v<T, ControlReleaseValue>) {
+          d.str("type", "control_release");
+          d.put("owner", owner(v.owner));
+          d.str("status", name(v.disposition));
+        } else if constexpr(std::is_same_v<T, ChangedValue>) d.str("type", "changed");
+        else if constexpr(std::is_same_v<T, StoppedValue>) d.str("type", "stopped");
+      },
+      value);
+  return d.release();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::live::NoticeBatchValue> {
+  static PyObject* to(context_t&, ::pal::native_v1::live::NoticeBatchValue const& batch) {
+    notice_py_detail::List values;
+    for(auto const& item : batch.notices) values.push(notice_py_detail::notice(item));
+    return values.release();
+  }
+};
+}

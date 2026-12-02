@@ -94,8 +94,12 @@ running process or its selected runtime configuration.
 `live_session.hpp` is the C++ owner transport. `live_export.def` exports it via
 Portal (`LiveSession(queued_users, queued_events, owner_work, persistence_required)`
 explicitly selects source/dispatch and durable versus transient ownership),
-and `detail/effect_wire.hpp` defines the shared effect wire schema used
-by both transports. The FF thread never enters Python.
+and the native effect and owner-work contracts define the terminal algebra.
+The FF thread never enters Python. Current live extensions declare
+`NOTICE_VALUES_ENABLED=1`, `EFFECT_VALUES_ENABLED=1` and
+`OWNER_VALUES_ENABLED=1`. The owner-loop adapter selects those capabilities
+once at construction. The JSON transport (`detail/effect_wire.hpp`) remains
+an explicit legacy/isolated adapter, not a retry route.
 
 * `post_user` and `offer_background` transfer ingress only on `queued`.
   A duplicate chat identity pending or currently leased returns `duplicate`
@@ -103,15 +107,19 @@ by both transports. The FF thread never enters Python.
   Background offers reserve both their decision and possible joined receipt
   before transfer. They are refused explicitly if native admission loses.
 * `wake_fd()` is borrowed, read-only, and owned by the session. On readiness the
-  owner calls `drain_json()`; it must not read or close the descriptor itself.
-  Native queues typed requests and receipts; the JSON encoding is performed on
-  the service owner thread when draining, not on the FF reducer.
+  owner calls `drain_values()`; it must not read or close the descriptor itself.
+  The owning `NoticeBatchValue` carries detached typed operation inputs and
+  lifecycle receipts, never callbacks or borrowed FF state. Portal projects
+  it directly to the existing owner-loop notice schema. Both drain formats use
+  the same mailbox exposure/credit/wake commit under the producer mutex.
 * A notice of type `effect` contains `attempt`, `operation`, `owner` and `args`.
   The arguments are the same ordered operation schema as the isolated effect
   port. A unique `attempt` identifies the exact issue, independently of the
-  resident ticket (a known close retry reuses its ticket). `complete` accepts
-  one terminal for the exposed attempt; an unknown or duplicate attempt is
-  inert. Bad terminal values are explicit uncertain faults, not replay.
+  resident ticket (a known close retry reuses its ticket).
+  `complete_effect_value` accepts an owning tagged terminal, validates the
+  exact pending operation and exposes one FF receipt; an unknown or duplicate
+  attempt is inert. Bad authored terminal values are explicit uncertain faults,
+  not replay. Close keeps memory settlement and durable point independent.
 * `preflight` or `generate` may return typed `needs_compaction` advice with
   target input and reserved output budgets. The resident issues `compact`
   with the round ordinal, budgets and its limit decision. The owner installs
@@ -140,8 +148,9 @@ by both transports. The FF thread never enters Python.
   `post_owner_event(reference, kind)` transfers an original owner-local event.
   `owner_work` notices carry exact attempts for `scan_sources`, `dispatch_event`,
   and `timer_callback`. Scan/derived capacity is reserved before transfer;
-  a dispatch may retry only an unconsumed user reference. `complete_owner_work`
-  accepts one typed terminal for an exposed attempt. The native lane orders
+  a dispatch may retry only an unconsumed user reference. `complete_owner_value`
+  accepts one typed terminal for an exposed attempt and checks the declared
+  capacity, disposition and event reference domain. The native lane orders
   callbacks with ordinary handlers, retains raw-user priority and returns
   unissued refs with `discard_owner_event` / `discard_timer_callback`.
 * `claim_control(reference, kind, origin_attempt)` transfers an exclusive

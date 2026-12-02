@@ -54,13 +54,20 @@ public:
   bool notify_sources() { return session_.notify_sources(); }
   std::string post_owner_event(std::string const& ref, std::string const& kind) { return session_.post_owner_event(ref, kind); }
   bool complete_owner_work(std::string const& attempt, std::string const& result) { return session_.complete_owner_work(attempt, result); }
+  bool complete_owner_value(std::string const& attempt, ::pal::native_v1::live::OwnerReceiptValue value) {
+    return session_.complete_owner_value(attempt, std::move(value));
+  }
   std::string claim_control(std::string const& ref, std::string const& kind, std::string const& origin) { return session_.claim_control(ref, kind, origin); }
   std::string release_control(std::string const& ref, std::string const& kind) { return session_.release_control(ref, kind); }
   bool withdraw_control_claim(std::string const& ref) { return session_.withdraw_control_claim(ref); }
   std::string release_reset(std::string const& ref, bool committed) { return session_.release_reset(ref, committed); }
   std::string snapshot_json() const { return session_.snapshot_json(); }
   std::string drain_json() { return session_.drain_json(); }
+  ::pal::native_v1::live::NoticeBatchValue drain_values() { return session_.drain_values(); }
   bool complete(std::string const& attempt, std::string const& result) { return session_.complete(attempt, result); }
+  bool complete_effect_value(std::string const& attempt, ::pal::native_v1::live::EffectReceiptValue value) {
+    return session_.complete_effect_value(attempt, std::move(value));
+  }
   bool http_enabled() const { return session_.http_enabled(); }
   bool transport_values_enabled() const noexcept { return session_.transport_values_enabled(); }
   std::string http_submit_value(std::string const& pool, ::pal::native_v1::http::Request value) {
@@ -125,6 +132,8 @@ private:
 #include "transport_value_converters.hpp"
 #include "execution_dispatch_converters.hpp"
 #include "execution_catalog_converters.hpp"
+#include "effect_value_converters.hpp"
+#include "notice_value_converters.hpp"
 #include "prompt_layout_converters.hpp"
 #include "execution_rank_converters.hpp"
 #include "execution_logical_converters.hpp"
@@ -227,7 +236,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "EFFECT_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "NOTICE_VALUES_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "OWNER_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }

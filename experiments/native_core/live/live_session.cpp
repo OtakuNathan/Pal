@@ -665,6 +665,46 @@ public:
     if(changed_) append("{\"type\":\"changed\"}");
     if(stopped_notice_) append("{\"type\":\"stopped\"}");
     out += ']';
+    consume_notices();
+    return out;
+  }
+  NoticeBatchValue drain_values() {
+    std::lock_guard lock{mutex_};
+    NoticeBatchValue out;
+    out.notices.reserve(queue_.size() + 2);
+    for(auto const& notice : queue_) {
+      std::visit(
+          [&](auto const& value) {
+            using T = std::decay_t<decltype(value)>;
+            if constexpr(std::is_same_v<T, EffectReady>) {
+              if(!pending_ || pending_->attempt != value.attempt) std::terminate();
+              std::visit(
+                  [&](auto const& request) {
+                    out.notices.emplace_back(EffectNoticeValue{value.attempt, request.ticket, round_, EffectInputValue{request.input}});
+                  },
+                  pending_->effect);
+            } else if constexpr(std::is_same_v<T, Cancel>) out.notices.emplace_back(CancelNoticeValue{value.ticket});
+            else if constexpr(std::is_same_v<T, StopLatched>) out.notices.emplace_back(StopNoticeValue{value.owner});
+            else if constexpr(std::is_same_v<T, Background>) out.notices.emplace_back(BackgroundNoticeValue{value.reference, value.receipt});
+            else if constexpr(std::is_same_v<T, TimerReceipt>) out.notices.emplace_back(value);
+            else if constexpr(std::is_same_v<T, OwnerReady>) {
+              if(!pending_owner_ || pending_owner_->attempt != value.attempt) std::terminate();
+              std::visit([&](auto const& request) { out.notices.emplace_back(OwnerNoticeValue{value.attempt, OwnerInputValue{request.input}}); },
+                         pending_owner_->work);
+            } else if constexpr(std::is_same_v<T, DiscardOwner>) out.notices.emplace_back(DiscardOwnerValue{value.event});
+            else if constexpr(std::is_same_v<T, DiscardTimer>) out.notices.emplace_back(DiscardTimerValue{value.reference});
+            else if constexpr(std::is_same_v<T, ControlDecision>) out.notices.emplace_back(ControlClaimValue{value.requested, value.receipt});
+            else if constexpr(std::is_same_v<T, ControlReleased>) out.notices.emplace_back(ControlReleaseValue{value.owner, value.disposition});
+          },
+          notice);
+    }
+    if(changed_) out.notices.emplace_back(ChangedValue{});
+    if(stopped_notice_) out.notices.emplace_back(StoppedValue{});
+    consume_notices();
+    return out;
+  }
+  // One commit path for both representations, under the producer mutex.
+  void consume_notices() {
     for(auto const& notice : queue_) {
       if(std::holds_alternative<EffectReady>(notice)) pending_->issued = true;
       if(std::holds_alternative<OwnerReady>(notice)) pending_owner_->issued = true;
@@ -690,9 +730,8 @@ public:
     changed_ = false;
     stopped_notice_ = false;
     wake_.clear(); // same mutex as producers; no lost wake at the drain edge
-    return out;
   }
-  bool complete(std::uint64_t attempt, std::string_view terminal) {
+  template <class Decode> bool complete_with(std::uint64_t attempt, Decode decode) {
     std::optional<Pending> work;
     {
       std::lock_guard lock{mutex_};
@@ -703,11 +742,7 @@ public:
     std::visit(
         [&](auto& request) {
           using Op = std::decay_t<decltype(request.input)>;
-          auto outcome = [&]() -> Terminal<Op> {
-            try {
-              return wire::decode(request.input, terminal);
-            } catch(std::exception const& error) { return wire::fault_terminal<Op>({FaultKind::schema, Extent::uncertain, error.what()}); }
-          }();
+          auto outcome = decode(request.input);
           if constexpr(std::is_same_v<Op, SealRound>) {
             if(std::holds_alternative<Point>(outcome) && std::holds_alternative<BatchRef>(request.input.round)) {
               std::lock_guard lock{mutex_};
@@ -727,7 +762,18 @@ public:
         work->effect);
     return true;
   }
-  bool complete_owner(std::uint64_t attempt, std::string_view terminal) {
+  bool complete(std::uint64_t attempt, std::string_view terminal) {
+    return complete_with(attempt, [terminal](auto const& input) {
+      using Op = std::decay_t<decltype(input)>;
+      try {
+        return wire::decode(input, terminal);
+      } catch(std::exception const& error) { return wire::fault_terminal<Op>({FaultKind::schema, Extent::uncertain, error.what()}); }
+    });
+  }
+  bool complete_effect_value(std::uint64_t attempt, EffectReceiptValue receipt) {
+    return complete_with(attempt, [receipt = std::move(receipt)](auto const& input) mutable { return terminal_value(input, std::move(receipt)); });
+  }
+  template <class Decode> bool complete_owner_with(std::uint64_t attempt, Decode decode) {
     std::optional<PendingOwner> work;
     {
       std::lock_guard lock{mutex_};
@@ -735,8 +781,14 @@ public:
       work = std::move(pending_owner_);
       pending_owner_.reset();
     }
-    std::visit([&](auto& request) { request.finish(decode_owner(request.input, terminal)); }, work->work);
+    std::visit([&](auto& request) { request.finish(decode(request.input)); }, work->work);
     return true;
+  }
+  bool complete_owner(std::uint64_t attempt, std::string_view terminal) {
+    return complete_owner_with(attempt, [terminal](auto const& input) { return decode_owner(input, terminal); });
+  }
+  bool complete_owner_value(std::uint64_t attempt, OwnerReceiptValue receipt) {
+    return complete_owner_with(attempt, [receipt = std::move(receipt)](auto const& input) mutable { return terminal_owner_value(input, std::move(receipt)); });
   }
   std::string joined() {
     {
@@ -841,6 +893,13 @@ bool LiveSession::complete_owner_work(std::string const& attempt, std::string co
     return state_->complete_owner(wire::decimal_id(attempt), terminal);
   } catch(std::invalid_argument const&) { return false; }
 }
+bool LiveSession::complete_owner_value(std::string const& attempt, OwnerReceiptValue receipt) {
+  std::uint64_t identity = 0;
+  auto end = attempt.data() + attempt.size();
+  auto parsed = std::from_chars(attempt.data(), end, identity);
+  if(parsed.ec != std::errc{} || parsed.ptr != end || !identity) return false;
+  return state_->complete_owner_value(identity, std::move(receipt));
+}
 std::string LiveSession::claim_control(std::string const& reference, std::string const& kind, std::string const& origin) {
   try {
     return std::string(name(state_->claim_control({wire::decimal_id(reference), control_kind(kind)}, origin == "0" ? 0 : wire::decimal_id(origin))));
@@ -896,10 +955,18 @@ std::string LiveSession::snapshot_json() const {
                "\"background_admission\":" + quote(name(admission(view, TurnKind::background)))});
 }
 std::string LiveSession::drain_json() { return state_->drain_json(); }
+NoticeBatchValue LiveSession::drain_values() { return state_->drain_values(); }
 bool LiveSession::complete(std::string const& attempt, std::string const& terminal) {
   try {
     return state_->complete(wire::decimal_id(attempt), terminal);
   } catch(std::invalid_argument const&) { return false; }
+}
+bool LiveSession::complete_effect_value(std::string const& attempt, EffectReceiptValue receipt) {
+  std::uint64_t identity = 0;
+  auto end = attempt.data() + attempt.size();
+  auto parsed = std::from_chars(attempt.data(), end, identity);
+  if(parsed.ec != std::errc{} || parsed.ptr != end || !identity) return false;
+  return state_->complete_effect_value(identity, std::move(receipt));
 }
 void LiveSession::request_stop() { state_->resident().request_stop(); }
 std::string LiveSession::join_json() { return state_->joined(); }

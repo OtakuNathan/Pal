@@ -21,6 +21,7 @@ from pal.core.native_event_owner import NativeEventOwner, OwnerEventBatch
 from pal.core.native_control_admission import NativeControlAdmission, NativeControlTransport
 from pal.core.native_timers import NativeTimerScheduler, NativeTimerTransport
 from pal.core.native_backend import load_native_extension
+from pal.core.native_effect_values import Receipt, effect_receipt, fault_receipt, owner_receipt
 from pal.shared.timers import TimerScopePort
 
 if TYPE_CHECKING:
@@ -62,10 +63,13 @@ class NativeTransport(NativeTimerTransport, NativeControlTransport, Protocol):
     def set_serving(self, enabled: bool) -> str: ...
     def snapshot_json(self) -> str: ...
     def drain_json(self) -> str: ...
+    def drain_values(self) -> list[dict[str, Any]]: ...
     def complete(self, attempt: str, terminal_json: str) -> bool: ...
+    def complete_effect_value(self, attempt: str, value: Receipt) -> bool: ...
     def notify_sources(self) -> bool: ...
     def post_owner_event(self, reference: str, kind: str) -> str: ...
     def complete_owner_work(self, attempt: str, terminal_json: str) -> bool: ...
+    def complete_owner_value(self, attempt: str, value: Receipt) -> bool: ...
     def request_stop(self) -> None: ...
     def join_json(self) -> str: ...
 
@@ -110,8 +114,18 @@ class NativeResidentBridge:
         self.module_registry = module_registry
         self.on_changed = on_changed
         self._view_listeners: set[Callable[[], None]] = set()
+        self._typed_effects = False
+        self._typed_notices = False
+        self._typed_owner = False
         if transport is None:
-            transport = load_native_extension().LiveSession(queued_users, queued_events, event_owner is not None, not transient)
+            module = load_native_extension()
+            transport = module.LiveSession(queued_users, queued_events, event_owner is not None, not transient)
+            # Select the declared ABI before any work is transferred.
+            declarations = module.__dict__
+            self._typed_effects = declarations.get("EFFECT_VALUES_ENABLED", 0) == 1
+            self._typed_notices = declarations.get("NOTICE_VALUES_ENABLED", 0) == 1
+            self._typed_owner = declarations.get("OWNER_VALUES_ENABLED", 0) == 1
+
         self.transport = transport
         self.event_owner = event_owner
         self.timers = NativeTimerScheduler(transport, self.loop, record_diagnostic, native_dispatch=event_owner is not None)
@@ -309,14 +323,23 @@ class NativeResidentBridge:
                     self.owner.abandon_generation(effect.owner)
                 except Exception as error:
                     terminal = _fault("transport", "uncertain", exception_report(error))
-            try:
-                encoded = json.dumps(terminal, ensure_ascii=True, allow_nan=False)
-            except (TypeError, ValueError) as error:
-                encoded = json.dumps(_fault("schema", "uncertain", exception_report(error)))
-            # Remove the owner task before returning the terminal to FF, which
-            # may then issue the next effect immediately.
-            del self._effects[effect.attempt]
-            if not self.transport.complete(effect.attempt, encoded):
+            if self._typed_effects:
+                try:
+                    value = effect_receipt(effect.operation, terminal)
+                except (TypeError, ValueError, KeyError) as error:
+                    value = fault_receipt("schema", "uncertain", exception_report(error))
+                # The native terminal algebra validates this value against the
+                # pending operation before publishing the exact FF receipt.
+                del self._effects[effect.attempt]
+                accepted = self.transport.complete_effect_value(effect.attempt, value)
+            else:
+                try:
+                    encoded = json.dumps(terminal, ensure_ascii=True, allow_nan=False)
+                except (TypeError, ValueError) as error:
+                    encoded = json.dumps(_fault("schema", "uncertain", exception_report(error)))
+                del self._effects[effect.attempt]
+                accepted = self.transport.complete(effect.attempt, encoded)
+            if not accepted:
                 raise RuntimeError("native resident rejected its unique effect terminal")
         except Exception as error:
             self.loop.call_exception_handler({"message": "native effect terminal failed", "exception": error})
@@ -350,19 +373,32 @@ class NativeResidentBridge:
                 _OWNER_WORK_CONTEXT.reset(token)
 
         self._owner_task = self.loop.create_task(run(), name=f"native.owner.{operation}:{attempt}")
-        self._owner_task.add_done_callback(lambda task: self._owner_done(attempt, task))
+        self._owner_task.add_done_callback(lambda task: self._owner_done(attempt, operation, task))
 
-    def _owner_done(self, attempt: str, task: asyncio.Task[Mapping[str, Any]]) -> None:
+    def _owner_done(self, attempt: str, operation: str, task: asyncio.Task[Mapping[str, Any]]) -> None:
         if self._owner_task is not task:
             raise RuntimeError("native owner task identity mismatch")
         try:
             terminal = task.result()
-            encoded = json.dumps(terminal, ensure_ascii=True, allow_nan=False)
         except (Exception, asyncio.CancelledError) as error:
-            encoded = json.dumps(_fault("transport", "uncertain", exception_report(error)))
-        self._owner_task = None
-        self._owner_attempt = "0"
-        if not self.transport.complete_owner_work(attempt, encoded):
+            terminal = _fault("transport", "uncertain", exception_report(error))
+        if self._typed_owner:
+            try:
+                value = owner_receipt(operation, terminal)
+            except (TypeError, ValueError, KeyError) as error:
+                value = fault_receipt("schema", "uncertain", exception_report(error))
+            self._owner_task = None
+            self._owner_attempt = "0"
+            accepted = self.transport.complete_owner_value(attempt, value)
+        else:
+            try:
+                encoded = json.dumps(terminal, ensure_ascii=True, allow_nan=False)
+            except (TypeError, ValueError) as error:
+                encoded = json.dumps(_fault("transport", "uncertain", exception_report(error)))
+            self._owner_task = None
+            self._owner_attempt = "0"
+            accepted = self.transport.complete_owner_work(attempt, encoded)
+        if not accepted:
             raise RuntimeError("native resident rejected its unique owner work terminal")
 
     def _current_owner_attempt(self) -> str:
@@ -370,7 +406,7 @@ class NativeResidentBridge:
         return context[1] if context is not None and context[0] is self and context[1] == self._owner_attempt else "0"
 
     def _on_ready(self) -> None:
-        notices = json.loads(self.transport.drain_json())
+        notices = self.transport.drain_values() if self._typed_notices else json.loads(self.transport.drain_json())
         for notice in notices:
             kind = notice["type"]
             if kind == "effect":
