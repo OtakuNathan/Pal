@@ -395,7 +395,7 @@ from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 
 @pytest.mark.parametrize("shape", list(WireShape))
 def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
-    from pal.llm.ir import NativePreviewParts, NativeReplayPayload, TextPartIR
+    from pal.llm.ir import NativePreviewParts, NativeReplayPayload, NativeTerminalParts, TextPartIR
     from pal.llm.native_model_service import (
         NativeActivity, NativeComplete, NativeEndpointConfig, NativeItem,
         NativeModelHost, NativeReasoning, NativeText, NativeTool, read_native_preview,
@@ -440,6 +440,8 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
                 terminal = observation.response
                 assert terminal.message.native_response_pin is not None
                 assert terminal.message.has_certified_native_replay
+                assert type(terminal.message.parts) is NativeTerminalParts
+                assert not terminal.message.parts.materialized
                 assert type(terminal.message.replay.payload) is NativeReplayPayload
                 assert not terminal.message.replay.payload.materialized
                 host.close_stream(receipt.stream_id)
@@ -478,7 +480,19 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
 
     assert len(snapshots) >= 5
     assert [call.call_id for call in calls] == ["call-a", "call-b"]
-    assert tuple(terminal.message.parts) == tuple(expected)
+    parts = terminal.message.parts
+    assert type(parts) is NativeTerminalParts and not parts.materialized
+    assert "NativeTerminalParts" in repr(parts) and not parts.materialized
+    assert len(parts) == len(expected)
+    assert terminal.message.text == "".join(p.text for p in expected if isinstance(p, TextPartIR))
+    assert terminal.message.reasoning_text == "".join(p.text for p in expected if isinstance(p, ReasoningPartIR))
+    assert terminal.message.tool_call_ids == ("call-a", "call-b") and terminal.message.has_tool_calls
+    assert parts.call_view.materialized_count == 0
+    assert parts.call_view[0] == calls[0]
+    assert parts.call_view.materialized_count == 1 and not parts.materialized
+    assert native_module.read_response_tool_call(terminal.message.native_response_pin.handle,
+        parts.receipt.calls[0].part_index, "wrong")[0] != 0
+    assert tuple(parts) == tuple(expected) and parts.materialized
     if not completion:
         assert commitments
     for preview, parts in snapshots:
@@ -499,6 +513,8 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
     from pal.llm.context_budget import message_fingerprint
     portable_message = response_from_payload(response_to_payload(terminal)).message
     assert message_fingerprint(terminal.message) == message_fingerprint(portable_message)
+    authored_no_replay = replace(terminal.message, replay=None)
+    assert message_fingerprint(authored_no_replay) == message_fingerprint(replace(portable_message, replay=None))
     rebound = replace(terminal.message.replay, endpoint_id="other")
     from pal.llm.ir import NativeReplayPayload
     assert type(rebound.payload) is not NativeReplayPayload and rebound.payload == terminal.message.replay.payload

@@ -508,10 +508,13 @@ Result<Message> decode_message(Json v) {
 }
 namespace {
 enum class ReplayEncoding { full, omitted };
-Result<Json> encode_message_fields(Message const& m, ReplayEncoding replay_encoding) {
-  IR_STATUS(validate_message(m));
+enum class PartsEncoding { full, omitted };
+// Private encoder for a value that was just checked, or belongs to an
+// immutable native seal. Public authored encoders still validate first.
+Json encode_validated_message(Message const& m, ReplayEncoding replay_encoding, PartsEncoding parts_encoding = PartsEncoding::full) {
   Json parts = Json::array();
-  for(auto const& p : m.parts) parts.push_back(encode_part(p));
+  if(parts_encoding == PartsEncoding::full)
+    for(auto const& p : m.parts) parts.push_back(encode_part(p));
   Json replay = nullptr;
   if(replay_encoding == ReplayEncoding::full && m.replay)
     replay = {{"wire_shape", m.replay->shape.value},
@@ -527,7 +530,10 @@ Result<Json> encode_message_fields(Message const& m, ReplayEncoding replay_encod
   return v;
 }
 }
-Result<Json> encode_message(Message const& m) { return encode_message_fields(m, ReplayEncoding::full); }
+Result<Json> encode_message(Message const& m) {
+  IR_STATUS(validate_message(m));
+  return encode_validated_message(m, ReplayEncoding::full);
+}
 Result<AssistantDeltaRef> NativeValues::seal_assistant_delta(AssistantDelta delta) {
   auto checked = std::visit(
       [](auto const& value) -> Status {
@@ -911,9 +917,8 @@ Result<ResponseRef> decode_response(Json v) {
   return NativeValues::seal_response(std::move(r));
 }
 namespace {
-Result<Json> encode_response_fields(Response const& r, ReplayEncoding replay_encoding) {
-  IR_STATUS(validate_response(r));
-  IR_TRY(message, encode_message_fields(r.message, replay_encoding));
+Json encode_validated_response(Response const& r, ReplayEncoding replay_encoding, PartsEncoding parts_encoding = PartsEncoding::full) {
+  auto message = encode_validated_message(r.message, replay_encoding, parts_encoding);
   return Json{{"message", std::move(message)},
               {"finish_reason", *name(r.finish_reason, Finish_names)},
               {"usage", encode_usage(r.usage)},
@@ -926,12 +931,55 @@ Result<Json> encode_response_fields(Response const& r, ReplayEncoding replay_enc
               {"attempt_ids", r.attempt_ids}};
 }
 }
-Result<Json> encode_response(Response const& r) { return encode_response_fields(r, ReplayEncoding::full); }
+Result<Json> encode_response(Response const& r) {
+  IR_STATUS(validate_response(r));
+  return encode_validated_response(r, ReplayEncoding::full);
+}
 Result<ResponseFacts> encode_response_facts(ResponseRef response) {
   IR_REQUIRE(response && response->message.replay, "missing response replay facts");
-  IR_TRY(semantic, encode_response_fields(*response, ReplayEncoding::omitted));
+  auto semantic = encode_validated_response(*response, ReplayEncoding::omitted);
   auto const& replay = *response->message.replay;
   return ResponseFacts{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}};
+}
+Result<TerminalFacts> encode_terminal_facts(ResponseRef response) {
+  IR_REQUIRE(response && response->message.replay, "missing terminal replay facts");
+  auto semantic = encode_validated_response(*response, ReplayEncoding::omitted, PartsEncoding::omitted);
+  auto const& replay = *response->message.replay;
+  TerminalPartsFacts facts;
+  auto const& parts = response->message.parts;
+  facts.count = parts.size();
+  std::size_t text_size = 0, reasoning_size = 0, call_size = 0;
+  for(auto const& part : parts) {
+    if(auto* text = std::get_if<Text>(&part)) text_size += text->text.size();
+    else if(auto* thought = std::get_if<Reasoning>(&part)) reasoning_size += thought->text.size();
+    else if(std::holds_alternative<ToolCall>(part)) ++call_size;
+  }
+  facts.text.reserve(text_size);
+  facts.reasoning.reserve(reasoning_size);
+  facts.calls.reserve(call_size);
+  for(std::size_t i = 0; i < parts.size(); ++i) {
+    if(auto* text = std::get_if<Text>(&parts[i])) facts.text += text->text;
+    else if(auto* thought = std::get_if<Reasoning>(&parts[i])) facts.reasoning += thought->text;
+    else if(auto* call = std::get_if<ToolCall>(&parts[i])) {
+      IR_REQUIRE(std::none_of(facts.calls.begin(), facts.calls.end(), [&](auto const& prior) { return prior.call_id == call->call_id; }),
+                 "duplicate native terminal tool identity");
+      facts.calls.push_back({call->call_id, i});
+    }
+  }
+  return TerminalFacts{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}, std::move(facts)};
+}
+Result<Json> read_response_parts(ResponseRef response) {
+  IR_REQUIRE(response, "missing native response pin");
+  Json parts = Json::array();
+  for(auto const& part : response->message.parts) parts.push_back(encode_part(part));
+  return parts;
+}
+Result<Json> read_response_tool_call(ResponseRef response, std::size_t index, std::string call_id) {
+  IR_REQUIRE(response && index < response->message.parts.size(), "invalid native tool part locator");
+  auto const& part = response->message.parts[index];
+  auto* call = std::get_if<ToolCall>(&part);
+  IR_REQUIRE(call && call->call_id == call_id, "native tool part identity changed");
+  return encode_part(part);
 }
 #undef IR_REQUIRE
 #undef IR_STATUS

@@ -666,7 +666,63 @@ int terminal_facts_benchmark() {
   }
   return 0;
 }
+int terminal_parts_benchmark() {
+  for(auto bytes : {4096u, 65536u}) {
+    ir::Response response;
+    response.message.role = ir::Role::assistant;
+    response.message.message_id = "tool-terminal";
+    response.message.state = ir::State::complete;
+    response.message.parts.emplace_back(ir::Text{"working"});
+    ir::Json arguments = {{"payload", std::string(bytes, 'x')}};
+    response.message.parts.emplace_back(ir::ToolCall{"call", "inspect", arguments});
+    response.message.replay = ir::Replay{
+        {"openai_completion"},
+        "endpoint",
+        "model",
+        {{"message",
+          {{"role", "assistant"},
+           {"content", "working"},
+           {"tool_calls", ir::Json::array({{{"id", "call"}, {"type", "function"}, {"function", {{"name", "inspect"}, {"arguments", arguments.dump()}}}}})}}}},
+        {}};
+
+    response.finish_reason = ir::Finish::tool_calls;
+    auto sealed = ir::NativeValues::seal_response(std::move(response));
+    auto* pin = std::get_if<ir::ResponseRef>(&sealed);
+    check(pin);
+    constexpr std::size_t count = 12'000;
+    auto measure = [&](bool summary) {
+      std::size_t wire = 0, calls = 0;
+      auto start = std::chrono::steady_clock::now();
+      for(std::size_t i = 0; i < count; ++i) {
+        if(summary) {
+          auto encoded = ir::encode_terminal_facts(*pin);
+          auto* value = std::get_if<ir::TerminalFacts>(&encoded);
+          check(value);
+          calls += value->parts.calls.size();
+          wire += value->semantic.dump().size() + value->parts.text.size() + value->parts.reasoning.size();
+          for(auto const& call : value->parts.calls) wire += call.call_id.size();
+        } else {
+          auto encoded = ir::encode_response_facts(*pin);
+          auto* value = std::get_if<ir::ResponseFacts>(&encoded);
+          check(value);
+          calls += value->semantic.at("message").at("parts").at(1).at("kind") == "tool_call";
+          wire += value->semantic.dump().size();
+        }
+      }
+      return std::tuple{std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), wire, calls};
+    };
+    for(unsigned round = 0; round < 5; ++round) {
+      auto first = measure(round % 2 != 0), second = measure(round % 2 == 0);
+      auto previous = round % 2 ? second : first, next = round % 2 ? first : second;
+      check(std::get<2>(previous) == std::get<2>(next));
+      std::printf("argument_bytes=%u round=%u previous_ms=%.3f summary_ms=%.3f previous_bytes=%zu summary_text_bytes=%zu checksum=%zu\n", bytes, round,
+                  std::get<0>(previous), std::get<0>(next), std::get<1>(previous), std::get<1>(next), std::get<2>(next));
+    }
+  }
+  return 0;
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--benchmark-terminal-parts") return terminal_parts_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-terminal-facts") return terminal_facts_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-three-shape-parsers") return three_shape_parser_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-responses-parser") return responses_parser_benchmark();
@@ -758,6 +814,11 @@ int main(int argc, char** argv) {
     check(complete && complete->at("message").at("replay").is_object());
     (*complete)["message"]["replay"] = nullptr;
     check(complete->dump() == view->semantic.dump());
+    auto terminal = ir::encode_terminal_facts(done->response);
+    auto* summary = std::get_if<ir::TerminalFacts>(&terminal);
+    check(summary && summary->parts.count == 1 && summary->parts.text == "hello" && summary->parts.calls.empty());
+    check(summary->semantic.at("message").at("parts").empty());
+    check(std::get<ir::Json>(ir::read_response_parts(done->response)).at(0).at("text") == "hello");
     check(std::holds_alternative<ir::Error>(ir::encode_response_facts({})));
     check(m::Completed{done->response}.replay == m::ReplayProof::unproven);
   }
@@ -796,6 +857,14 @@ int main(int argc, char** argv) {
     auto* done = std::get_if<m::Completed>(&result);
     check(done && done->response->finish_reason == ir::Finish::tool_calls);
     check(std::get<ir::ToolCall>(done->response->message.parts[0]).arguments["x"] == 1);
+    auto terminal = ir::encode_terminal_facts(done->response);
+    auto* summary = std::get_if<ir::TerminalFacts>(&terminal);
+    check(summary && summary->parts.count == 1 && summary->parts.calls.size() == 1 && summary->parts.calls[0].call_id == "c" &&
+          summary->parts.calls[0].part_index == 0);
+    auto call = ir::read_response_tool_call(done->response, 0, "c");
+    check(std::get<ir::Json>(call).at("arguments").at("x") == 1);
+    check(std::holds_alternative<ir::Error>(ir::read_response_tool_call(done->response, 0, "wrong")));
+    check(std::holds_alternative<ir::Error>(ir::read_response_tool_call(done->response, 1, "c")));
   }
   for(auto bad :
       {R"(null)", R"([])", R"({})", R"({"choices":null})", R"({"choices":[null]})", R"({"choices":[{"message":null,"finish_reason":"stop"}]})",

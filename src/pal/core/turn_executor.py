@@ -48,6 +48,7 @@ from pal.llm.contracts import LLMGenerationResult, LLMPreflightRequest
 from pal.llm.conversions import tool_definition_ir_from_dict
 from pal.llm.serde import message_to_payload
 from pal.llm.ir import (
+    NativeToolCallSequence,
     ArtifactRefPartIR,
     ImagePartIR,
     InstructionScopeIR,
@@ -503,7 +504,7 @@ class TurnExecutor:
             outcome = await self.accept_prepared_llm_round(prepared)
         finally:
             self.abandon_prepared_llm_round(prepared)
-        if not outcome.tool_calls:
+        if not outcome.response.message.has_tool_calls:
             await self._checkpoint_resident_async(continuation.turn_id, "round", continuation)
         if (
             self._handle_llm_provider_errors
@@ -621,12 +622,13 @@ class TurnExecutor:
             # Publish the final assistant contribution and its batch together.
             # Until here streaming tool calls are drafts, including a terminal
             # frame still awaiting iterator/channel teardown.
-            if outcome.tool_calls or (prepared.deferred and outcome is original):
+            if outcome.response.message.has_tool_calls or (prepared.deferred and outcome is original):
                 self._upsert_l1_assistant(continuation, outcome.response.message)
-            if outcome.tool_calls:
+            if outcome.response.message.has_tool_calls:
                 continuation.accepted_tool_batch_open = True
                 continuation.pending_assistant_tool_text = str(outcome.text or "")
-                continuation.pending_tool_call_batch = list(outcome.tool_calls)
+                calls = outcome.response.message.tool_call_view
+                continuation.pending_tool_call_batch = calls if type(calls) is NativeToolCallSequence else list(calls)
                 continuation.pending_tool_results = []
             # F2: observe only what the transport receipt authorizes.
             self.projection.accept(prepared.projection, continuation, outcome)
@@ -722,7 +724,7 @@ class TurnExecutor:
         if outcome.finish_reason != LLMFinishReason.COMPACT_REQUIRED:
             continuation.finalization_attempted = True
         if outcome.finish_reason != LLMFinishReason.COMPACT_REQUIRED and (
-            outcome.tool_calls or not outcome.text.strip()
+            outcome.response.message.has_tool_calls or not outcome.text.strip()
         ):
             self._discard_l1_assistant(
                 continuation,
@@ -1273,10 +1275,10 @@ class TurnExecutor:
             message = update.response.message
             native_delta = update.native_delta
             if native_delta is None or not self.memory.current.stream_native_delta(str(continuation.turn_id), native_delta):
-                if message.native_response_pin is not None and message.tool_calls:
+                if message.native_response_pin is not None and message.has_tool_calls:
                     self._upsert_l1_assistant(continuation, message, provisional=True)
                 else:
-                    if message.tool_calls:
+                    if message.has_tool_calls:
                         message = replace(message, state=MessageState.IN_PROGRESS)
                     self._upsert_l1_assistant(continuation, message)
         channel_update: ChannelStreamUpdate | None = None
@@ -1875,7 +1877,7 @@ class TurnExecutor:
                 LLMResponseMode.REVIEW,
             }:
                 return response_mode
-            if outcome.tool_calls:
+            if outcome.response.message.has_tool_calls:
                 return LLMResponseMode.OPERATIONAL
             if outcome.text.strip():
                 return LLMResponseMode.CHAT
@@ -1912,14 +1914,14 @@ class TurnExecutor:
         if message.native_response_pin is not None and memory_service.stream_native_response(
                 str(continuation.turn_id), message, provisional=provisional):
             return
-        if provisional and message.tool_calls:
+        if provisional and message.has_tool_calls:
             message = replace(message, state=MessageState.IN_PROGRESS)
         if not message.semantic_kind:
             message = replace(
                 message,
                 semantic_kind=(
                     L1MessageKind.ASSISTANT_TOOL_CALL
-                    if message.tool_calls
+                    if message.has_tool_calls
                     else L1MessageKind.ASSISTANT_REPLY
                 ),
             )

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pal.shared.tool_protocol import ToolCallIR
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import uuid4
@@ -150,7 +150,7 @@ class TurnEffectState:
     preferred_llm_model_id: str | None = None
     turn_settings_snapshot: dict[str, Any] = field(default_factory=dict)
     tool_observations: list[ToolObservation] = field(default_factory=list)
-    pending_tool_call_batch: list[ToolCallIR] = field(default_factory=list)
+    pending_tool_call_batch: Sequence[ToolCallIR] = field(default_factory=list)
     pending_tool_results: list[ToolExecutionResult] = field(default_factory=list)
     pending_assistant_tool_text: str = ""
     emitted_reply_texts: list[str] = field(default_factory=list)

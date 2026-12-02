@@ -351,14 +351,20 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     active_reads, active_materializations, active_records = [], [], []
     right_reads, right_budgets, right_sends = [], [], []
     submitted, submission_reads, accepted_proofs = [], [], []
-    from pal.llm.ir import NativeReplayPayload
-    native_replays, replay_reads = [], []
+    from pal.llm.ir import NativeReplayPayload, NativeTerminalParts
+    native_replays, replay_reads, native_parts, part_reads = [], [], [], []
     old_replay_read = NativeReplayPayload._materialize
     def read_replay(payload):
         import traceback
         replay_reads.append("".join(traceback.format_stack(limit=12)))
         return old_replay_read(payload)
     monkeypatch.setattr(NativeReplayPayload, "_materialize", read_replay)
+    old_part_read = NativeTerminalParts._materialize
+    def read_parts(parts):
+        import traceback
+        part_reads.append("".join(traceback.format_stack(limit=12)))
+        return old_part_read(parts)
+    monkeypatch.setattr(NativeTerminalParts, "_materialize", read_parts)
     native_writes, legacy_writes, budget_writes, preview_reads, preview_updates = [], [], [], [], []
     old_native_write = NativeTurnTable.stream_native_response
     old_legacy_write = NativeTurnTable.stream_assistant
@@ -371,6 +377,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         native_writes.append((accepted, message.native_response_pin, provisional))
         if message.has_certified_native_replay:
             native_replays.append(message.replay.payload)
+            assert type(message.parts) is NativeTerminalParts
+            native_parts.append(message.parts)
         return accepted
 
     def write_legacy(table, turn_id, message):
@@ -635,6 +643,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         if expected_native:
             assert native_replays
             assert not replay_reads and all(not payload.materialized for payload in native_replays), "\n".join(replay_reads)
+            assert native_parts and not part_reads and all(not parts.materialized for parts in native_parts), "\n".join(part_reads)
 
         if getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
             assert selected_requests, "ordinary second turn must consume native selected history"
@@ -815,6 +824,17 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
 
     if not getattr(native_module, "HISTORY_TOOL_MUTATION_ENABLED", False):
         pytest.skip("native tool result publication required")
+    from pal.llm.ir import NativeTerminalParts, NativeToolCallSequence
+    reads = []
+    old_call_read = NativeToolCallSequence._read
+    def actual_call(view, index):
+        if index not in view._cache:
+            reads.append(view.call_id_at(index))
+        return old_call_read(view, index)
+    def no_terminal_parts(*args, **kwargs):
+        raise AssertionError("native tool round materialized all terminal parts")
+    monkeypatch.setattr(NativeTerminalParts, "_materialize", no_terminal_parts)
+    monkeypatch.setattr(NativeToolCallSequence, "_read", actual_call)
     old = MemoryService.publish_native_l1_tool_result
     observed = []
     def forbidden(*args, **kwargs):
@@ -834,6 +854,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         True, True, True, True, True, True, True, True, True, True,
         native_streaming=True, native_tool_round=True, default_profile=True, capture_wire=wire)
     assert len(observed) == 1 and observed[0][0] is not None
+    assert reads == ["native-call"]
     result = observed[0][1]
     assert result.call_id == "native-call" and result.ok and result.snapshot_refs
     results = [message for message in wire[1]["messages"] if message.get("role") == "tool"]

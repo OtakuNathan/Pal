@@ -189,6 +189,169 @@ class NativePreviewParts(Sequence[ContentPartIR]):
 
 
 @dataclass(frozen=True, slots=True)
+class NativeCallLocator:
+    call_id: str
+    part_index: int
+
+    def __post_init__(self) -> None:
+        if type(self.call_id) is not str or not self.call_id or type(self.part_index) is not int or self.part_index < 0:
+            raise ValueError("invalid native tool call locator")
+
+
+@dataclass(frozen=True, slots=True)
+class NativeTerminalPartsReceipt:
+    pin: NativeIRPin
+    part_count: int
+    text: str
+    reasoning_text: str
+    calls: tuple[NativeCallLocator, ...]
+
+    def __post_init__(self) -> None:
+        if (self.pin.kind is not NativeIRPinKind.RESPONSE or type(self.part_count) is not int or self.part_count < 0
+                or type(self.text) is not str or type(self.reasoning_text) is not str or type(self.calls) is not tuple):
+            raise ValueError("invalid native terminal parts receipt")
+        ids: set[str] = set()
+        prior = -1
+        for call in self.calls:
+            if (type(call) is not NativeCallLocator or call.call_id in ids
+                    or not prior < call.part_index < self.part_count):
+                raise ValueError("invalid native terminal tool locators")
+            ids.add(call.call_id)
+            prior = call.part_index
+
+
+def _native_assistant_part(value: Mapping[str, Any]) -> ContentPartIR:
+    kind = value["kind"]
+    if kind == "text" and type(value["text"]) is str:
+        return TextPartIR(value["text"])
+    if kind == "reasoning" and type(value["text"]) is str and type(value["redacted"]) is bool:
+        return ReasoningPartIR(value["text"], value["redacted"])
+    if kind == "image" and type(value["source"]) is str:
+        media_type = value.get("media_type")
+        if media_type is None or type(media_type) is str:
+            return ImagePartIR(value["source"], media_type or None)
+    if kind == "tool_call" and type(value["call_id"]) is str and type(value["name"]) is str and isinstance(value["arguments"], Mapping):
+        return _ToolCallIR(value["call_id"], value["name"], value["arguments"])
+    raise ValueError("invalid detached native assistant part")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeToolCallSequence(Sequence[_ToolCallIR]):
+    """Only the addressed tool Facade reads its exact argument value."""
+
+    receipt: NativeTerminalPartsReceipt
+    _cache: dict[int, _ToolCallIR] = field(default_factory=dict, init=False, repr=False)
+
+    def __len__(self) -> int:
+        return len(self.receipt.calls)
+
+    def call_id_at(self, index: int) -> str:
+        return self.receipt.calls[index].call_id
+
+    def _seed(self, index: int, value: _ToolCallIR) -> None:
+        if value.call_id != self.call_id_at(index) or (index in self._cache and self._cache[index] != value):
+            raise RuntimeError("native tool call cache identity changed")
+        self._cache[index] = value
+
+    def _read(self, index: int) -> _ToolCallIR:
+        if index in self._cache:
+            return self._cache[index]
+        locator = self.receipt.calls[index]
+        value = _native_assistant_part(json.loads(self.receipt.pin.read_response_tool_call(locator.part_index, locator.call_id)))
+        if not isinstance(value, _ToolCallIR) or value.call_id != locator.call_id:
+            raise RuntimeError("native tool call locator changed")
+        self._seed(index, value)
+        return value
+
+    @overload
+    def __getitem__(self, index: int) -> _ToolCallIR: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[_ToolCallIR, ...]: ...
+    def __getitem__(self, index: int | slice) -> _ToolCallIR | tuple[_ToolCallIR, ...]:
+        if isinstance(index, slice):
+            return tuple(self._read(i) for i in range(len(self))[index])
+        return self._read(range(len(self))[index])
+
+    def __iter__(self) -> Iterator[_ToolCallIR]:
+        for index in range(len(self)):
+            yield self._read(index)
+
+    def __eq__(self, other: object) -> bool:
+        if other is self:
+            return True
+        if isinstance(other, Sequence):
+            return tuple(self) == tuple(other)
+        return NotImplemented
+
+    @property
+    def materialized_count(self) -> int:
+        return len(self._cache)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeTerminalParts(Sequence[ContentPartIR]):
+    """Immutable semantic facts and an explicit cold complete parts reader."""
+
+    receipt: NativeTerminalPartsReceipt
+    _parts: tuple[ContentPartIR, ...] | None = field(default=None, init=False, repr=False)
+    _calls: NativeToolCallSequence = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_calls", NativeToolCallSequence(self.receipt))
+
+    @property
+    def materialized(self) -> bool:
+        return self._parts is not None
+
+    @property
+    def call_view(self) -> NativeToolCallSequence:
+        return self._calls
+
+    def _materialize(self) -> tuple[ContentPartIR, ...]:
+        if self._parts is None:
+            raw = json.loads(self.receipt.pin.read_response_parts())
+            if type(raw) is not list:
+                raise ValueError("native response parts must be an array")
+            parts = tuple(_native_assistant_part(part) for part in raw)
+            calls = tuple((part.call_id, i) for i, part in enumerate(parts) if isinstance(part, _ToolCallIR))
+            if (len(parts) != self.receipt.part_count
+                    or "".join(part.text for part in parts if isinstance(part, TextPartIR)) != self.receipt.text
+                    or "".join(part.text for part in parts if isinstance(part, ReasoningPartIR)) != self.receipt.reasoning_text
+                    or calls != tuple((call.call_id, call.part_index) for call in self.receipt.calls)):
+                raise RuntimeError("native terminal parts facts changed")
+            for index, locator in enumerate(self.receipt.calls):
+                part = parts[locator.part_index]
+                if not isinstance(part, _ToolCallIR):
+                    raise RuntimeError("native terminal tool locator changed")
+                self._calls._seed(index, part)
+            object.__setattr__(self, "_parts", parts)
+        return self._parts
+
+    def __len__(self) -> int:
+        return self.receipt.part_count
+
+    @overload
+    def __getitem__(self, index: int) -> ContentPartIR: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[ContentPartIR, ...]: ...
+    def __getitem__(self, index: int | slice) -> ContentPartIR | tuple[ContentPartIR, ...]:
+        return self._materialize()[index]
+
+    def __iter__(self) -> Iterator[ContentPartIR]:
+        return iter(self._materialize())
+
+    def __eq__(self, other: object) -> bool:
+        if other is self:
+            return True
+        if isinstance(other, Sequence):
+            return tuple(self) == tuple(other)
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"NativeTerminalParts(count={len(self)}, calls={len(self._calls)}, materialized={self.materialized})"
+
+
+@dataclass(frozen=True, slots=True)
 class NativeReplayReceipt:
     """Exact shape-certified replay identity backed by a detached native response."""
     pin: NativeIRPin
@@ -289,7 +452,7 @@ class ReplayEnvelope:
 @dataclass(frozen=True)
 class LLMMessageIR:
     role: MessageRole
-    parts: tuple[ContentPartIR, ...] | NativePreviewParts = ()
+    parts: tuple[ContentPartIR, ...] | NativePreviewParts | NativeTerminalParts = ()
     message_id: str = field(default_factory=lambda: str(uuid4()))
     state: MessageState = MessageState.COMPLETE
     semantic_kind: str = ""
@@ -323,6 +486,9 @@ class LLMMessageIR:
                 and self.state == MessageState.IN_PROGRESS and self.replay is None
                 and self.instruction_scope == InstructionScopeIR.PERSISTENT):
             return
+        if (type(self.parts) is NativeTerminalParts and self.role == MessageRole.ASSISTANT
+                and self.state == MessageState.COMPLETE and self.instruction_scope == InstructionScopeIR.PERSISTENT):
+            return
         object.__setattr__(self, "parts", tuple(self.parts))
         for part in self.parts:
             if isinstance(part, ReasoningPartIR) and self.role != MessageRole.ASSISTANT:
@@ -344,6 +510,8 @@ class LLMMessageIR:
 
     @property
     def text(self) -> str:
+        if type(self.parts) is NativeTerminalParts:
+            return self.parts.receipt.text
         return "".join(
             part.text if isinstance(part, TextPartIR) else part.content
             for part in self.parts
@@ -352,10 +520,34 @@ class LLMMessageIR:
 
     @property
     def reasoning_text(self) -> str:
+        if type(self.parts) is NativeTerminalParts:
+            return self.parts.receipt.reasoning_text
         return "".join(part.text for part in self.parts if isinstance(part, ReasoningPartIR))
 
     @property
+    def has_tool_calls(self) -> bool:
+        if type(self.parts) is NativeTerminalParts:
+            return bool(self.parts.receipt.calls)
+        if type(self.parts) is NativePreviewParts:
+            return self.parts.receipt.has_tool_calls
+        return any(isinstance(part, _ToolCallIR) for part in self.parts)
+
+    @property
+    def tool_call_ids(self) -> tuple[str, ...]:
+        if type(self.parts) is NativeTerminalParts:
+            return tuple(call.call_id for call in self.parts.receipt.calls)
+        return tuple(call.call_id for call in self.tool_calls)
+
+    @property
+    def tool_call_view(self) -> Sequence[_ToolCallIR]:
+        if type(self.parts) is NativeTerminalParts:
+            return self.parts.call_view
+        return self.tool_calls
+
+    @property
     def tool_calls(self) -> tuple[_ToolCallIR, ...]:
+        if type(self.parts) is NativeTerminalParts:
+            return tuple(self.parts.call_view)
         return tuple(part for part in self.parts if isinstance(part, _ToolCallIR))
 
 

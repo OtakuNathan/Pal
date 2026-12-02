@@ -265,5 +265,25 @@ struct ResponseFacts {
   ReplayLocator replay;
 };
 [[nodiscard]] Result<ResponseFacts> encode_response_facts(ResponseRef);
+struct ToolCallLocator {
+  std::string call_id;
+  std::size_t part_index;
+};
+struct TerminalPartsFacts {
+  std::size_t count = 0;
+  std::string text, reasoning;
+  std::vector<ToolCallLocator> calls;
+};
+struct TerminalFacts {
+  Json semantic;
+  ReplayLocator replay;
+  TerminalPartsFacts parts;
+};
+// Semantic facts and exact locators, not materialized assistant parts.
+// Individual Facade reads must name the sealed native part identity.
+[[nodiscard]] Result<TerminalFacts> encode_terminal_facts(ResponseRef);
+[[nodiscard]] Result<Json> read_response_parts(ResponseRef);
+[[nodiscard]] Result<Json> read_response_tool_call(ResponseRef, std::size_t part_index, std::string call_id);
+
 [[nodiscard]] Result<Json> encode_assistant_preview_parts(AssistantPreviewRef);
 } // namespace pal::native_v1::ir

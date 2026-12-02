@@ -19,7 +19,7 @@ from pal.core.turn_executor import PreparedLLMRound
 from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, ToolCallEffect
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_report
-from pal.llm.ir import LLMMessageIR
+from pal.llm.ir import LLMMessageIR, NativeToolCallSequence
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.prompt_context import completed_tool_contexts, completed_tool_context_candidates
 from pal.memory.contracts import L1CloseKind
@@ -398,7 +398,7 @@ class NativeRoundEffects:
         finally:
             self.executor.abandon_prepared_llm_round(prepared)
         text = message.text
-        calls = [call.call_id for call in message.tool_calls]
+        calls = list(message.tool_call_ids)
         if calls:
             self._batch = self._next()
             return _ok(kind="batch", batch=self._batch, calls=calls,
@@ -412,9 +412,14 @@ class NativeRoundEffects:
         ctx = active.context
         index = len(ctx.pending_tool_results)
         if (self._batch != reference or ctx.llm_round_index != number or not ctx.accepted_tool_batch_open
-                or index >= len(ctx.pending_tool_call_batch) or ctx.pending_tool_call_batch[index].call_id != call_id):
+                or index >= len(ctx.pending_tool_call_batch)):
             return _fault("stale", "not_applied", "call is not the next accepted batch member")
-        call = ctx.pending_tool_call_batch[index]
+        batch = ctx.pending_tool_call_batch
+        if type(batch) is NativeToolCallSequence and batch.call_id_at(index) != call_id:
+            return _fault("stale", "not_applied", "call is not the next accepted batch member")
+        call = batch[index]
+        if call.call_id != call_id:
+            return _fault("stale", "not_applied", "call is not the next accepted batch member")
         # A withdrawn/unknown tool is a domain rejection, not an effect
         # transport failure. Execution resolves its captured generation and
         # appends the paired rejection exactly as on the Python resident.

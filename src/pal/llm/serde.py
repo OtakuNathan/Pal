@@ -17,6 +17,7 @@ from pal.llm.ir import (
     MessageRole,
     MessageState,
     NativeReplayPayload,
+    NativeTerminalParts,
     PromptRegionIR,
     ReasoningPartIR,
     ReplayEnvelope,
@@ -70,14 +71,17 @@ def response_from_payload(payload: Mapping[str, Any]) -> LLMResponseIR:
 
 
 def response_from_native_facts(payload: Mapping[str, Any], replay: ReplayEnvelope,
-                               pin: NativeIRPin) -> LLMResponseIR:
+                               pin: NativeIRPin, parts: NativeTerminalParts | None = None) -> LLMResponseIR:
     """Construct the facade once from an exact native semantic receipt."""
     message_payload = payload.get("message")
     if (not isinstance(message_payload, Mapping) or "replay" not in message_payload
             or message_payload["replay"] is not None
             or type(replay.payload) is not NativeReplayPayload or replay.payload.receipt.pin is not pin):
         raise ValueError("invalid native response facts receipt")
-    message = _message_from_payload(message_payload, replay)
+    if parts is not None and (parts.receipt.pin is not pin or message_payload.get("parts") != []
+                              or message_payload.get("role") != "assistant" or message_payload.get("state") != "complete"):
+        raise ValueError("invalid native terminal parts facts")
+    message = _message_from_payload(message_payload, replay, parts)
     object.__setattr__(message, "native_response_pin", pin)
     return _response_from_payload(payload, message)
 
@@ -144,10 +148,11 @@ def message_from_payload(payload: Mapping[str, Any]) -> LLMMessageIR:
     return _message_from_payload(payload, replay)
 
 
-def _message_from_payload(payload: Mapping[str, Any], replay: ReplayEnvelope | None) -> LLMMessageIR:
+def _message_from_payload(payload: Mapping[str, Any], replay: ReplayEnvelope | None,
+                          native_parts: NativeTerminalParts | None = None) -> LLMMessageIR:
     return LLMMessageIR(
         role=MessageRole(str(payload.get("role") or "user")),
-        parts=tuple(part_from_payload(item) for item in payload.get("parts") or ()),
+        parts=native_parts if native_parts is not None else tuple(part_from_payload(item) for item in payload.get("parts") or ()),
         message_id=str(payload.get("message_id") or ""),
         state=MessageState(str(payload.get("state") or "complete")),
         semantic_kind=str(payload.get("semantic_kind") or ""),

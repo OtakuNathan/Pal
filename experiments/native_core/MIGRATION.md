@@ -741,3 +741,41 @@ and a real isolated native resident/tool round; do not confuse reachable
 library caches, independently reproduced third-party import losses and
 actual native-owned loss. Record unsuppressed results and any precise
 baseline evidence rather than silently excluding an error.
+
+## Follow-up: detached terminal semantic facts and exact call locators
+
+The certified native terminal now also omits complete semantic parts
+from the Portal JSON facts. It carries a typed terminal receipt:
+part count, answer/reasoning text, and ordered exact call IDs with
+native part positions, all against the same immutable response pin
+as the replay locator. The sealed immutable pin already proves the generic IR
+schema; its terminal facts do not revalidate the same native value.
+The common IR exposes explicit full-parts and
+single-call reads. A single-call read checks its part position and
+call identity before converting the value. Neither an accepted-call
+inventory nor a boolean/text query requires a complete Python
+assistant message.
+
+On the ordinary native turn, the accepted batch retains the detached
+native call sequence instead of a copied Python list of all arguments.
+The generated FF TurnProgram continues to own order/admission;
+the native effect edge validates the next call ID before reading the
+addressed argument object for the Python tool Facade. Actual Facade/
+channel reads are cached per call within that immutable value view.
+Full parts are available only to explicit compatibility readers
+(including an authored transformation or a debug/serialization path).
+The portable budget fingerprint reads the exact detached semantic
+value when necessary rather than hashing a lazy view identity.
+No new parallel turn-lifecycle state machine is introduced.
+
+The model image ABI remains 13; the common IR/host extension adds the
+terminal facts and member-read entrypoints. Older unproven/complete
+terminal receipts retain their explicit compatibility contract.
+Native terminal/standard tool rounds prove no full parts or replay
+materialization, and the tool round reads exactly its addressed call.
+
+Remaining TurnExecutor effects still include Python-owned tool
+result/context assembly and orchestration, failure/finalization behavior,
+resident bootstrap/management, prompt composition, compact business
+planning and model-specific strategies. Those are distinct from the
+deliberately retained Python tool decorators and sidecar RPC boundary.

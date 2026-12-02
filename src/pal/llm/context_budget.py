@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 if TYPE_CHECKING:
     from pal.llm.endpoint_spec import LLMEndpointSpec
 
-from pal.llm.ir import LLMMessageIR, LLMRequestIR, NativeReplayPayload, WireShape
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, NativeReplayPayload, NativeTerminalParts, WireShape
 from pal.shared.tool_protocol import ToolDefinitionIR
 
 OUTPUT_LIMIT = 65_535
@@ -78,7 +78,7 @@ def standard_input_limit(endpoint: LLMEndpointSpec) -> int | None:
 def message_fingerprint(message: LLMMessageIR) -> bytes:
     replay = message.replay
     if replay is None:
-        content = message.parts
+        content = tuple(message.parts) if type(message.parts) is NativeTerminalParts else message.parts
     else:
         # The portable fingerprint has always hashed the frozen value's
         # representation, not the identity of a native compatibility view.

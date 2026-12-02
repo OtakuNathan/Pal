@@ -158,6 +158,7 @@ private:
 #endif
 
 #include <exception>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -240,9 +241,59 @@ PyObject* read_response_replay(PyObject*, PyObject* args) {
 #endif
   return Py_BuildValue("(iss)", 1, "invalid native response replay receipt", "");
 }
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+::pal::native_v1::ir::ResponseRef response_pin(PyObject* value) noexcept {
+  using namespace portal::native_response_py_detail;
+  if(!PyCapsule_IsValid(value, capsule_name)) return {};
+  auto* pin = static_cast<Response*>(PyCapsule_GetPointer(value, capsule_name));
+  return pin && *pin ? *pin : Response{};
+}
+PyObject* response_member(::pal::native_v1::ir::Result<::pal::native_v1::ir::Json> value) {
+  namespace ir = ::pal::native_v1::ir;
+  if(auto* error = std::get_if<ir::Error>(&value)) {
+    auto diagnostic = std::string(error->diagnostic);
+    return Py_BuildValue("(iss)", 1, diagnostic.c_str(), "");
+  }
+  try {
+    auto encoded = std::get<ir::Json>(value).dump();
+    return Py_BuildValue("(iss)", 0, "", encoded.c_str());
+  } catch(std::exception const& error) {
+    PyErr_SetString(PyExc_RuntimeError, error.what());
+    return nullptr;
+  }
+}
+#endif
+PyObject* read_response_parts(PyObject*, PyObject* value) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  return response_member(::pal::native_v1::ir::read_response_parts(response_pin(value)));
+#else
+  return Py_BuildValue("(iss)", 1, "native response parts unavailable", "");
+#endif
+}
+PyObject* read_response_tool_call(PyObject*, PyObject* args) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  PyObject* value = nullptr;
+  PyObject* position = nullptr;
+  PyObject* call_id = nullptr;
+  if(!PyArg_ParseTuple(args, "OOO", &value, &position, &call_id)) return nullptr;
+  if(PyLong_CheckExact(position) && PyUnicode_CheckExact(call_id)) {
+    auto index = PyLong_AsUnsignedLongLong(position);
+    if(PyErr_Occurred()) return nullptr;
+    Py_ssize_t size = 0;
+    auto* text = PyUnicode_AsUTF8AndSize(call_id, &size);
+    if(!text) return nullptr;
+    if(index <= std::numeric_limits<std::size_t>::max())
+      return response_member(::pal::native_v1::ir::read_response_tool_call(response_pin(value), static_cast<std::size_t>(index),
+                                                                           std::string(text, static_cast<std::size_t>(size))));
+  }
+#endif
+  return Py_BuildValue("(iss)", 1, "invalid native response tool locator", "");
+}
 PyMethodDef module_methods[] = {{"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
                                 {"read_preview_parts", read_preview_parts, METH_O, nullptr},
                                 {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},
+                                {"read_response_parts", read_response_parts, METH_O, nullptr},
+                                {"read_response_tool_call", read_response_tool_call, METH_VARARGS, nullptr},
                                 {nullptr, nullptr, 0, nullptr}};
 PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_native_resident", nullptr, sizeof(ModuleState), module_methods, nullptr, traverse, nullptr, free_module};
 } // namespace

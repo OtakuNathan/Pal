@@ -15,7 +15,7 @@ import re
 from typing import Any, Mapping, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_to_payload, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -548,20 +548,25 @@ class NativeModelHost:
             return NativeItem(*view, pin, preview)
         if kind == 5:
             if isinstance(payload, tuple):
-                if len(payload) not in (2, 3):
+                if len(payload) not in (2, 3, 4):
                     raise LLMTransportError("invalid native terminal receipt")
                 raw, raw_pin = payload[:2]
                 if raw_pin is None:
                     raise LLMTransportError("native terminal has no response pin")
                 pin = NativeIRPin(NativeIRPinKind.RESPONSE, raw_pin)
                 fields = json.loads(raw)
-                if len(payload) == 3:
+                if len(payload) >= 3:
                     shape, endpoint, model, has_source = payload[2]
                     receipt = NativeReplayReceipt(pin, WireShape(shape), endpoint, model, has_source)
                     replay = ReplayEnvelope(receipt.wire_shape, endpoint, model,
                         NativeReplayPayload(receipt, False),
                         NativeReplayPayload(receipt, True) if has_source else None)
-                    return NativeComplete(response_from_native_facts(fields, replay, pin))
+                    parts = None
+                    if len(payload) == 4:
+                        count, text, reasoning, locators = payload[3]
+                        parts = NativeTerminalParts(NativeTerminalPartsReceipt(pin, count, text, reasoning,
+                            tuple(NativeCallLocator(call_id, position) for call_id, position in locators)))
+                    return NativeComplete(response_from_native_facts(fields, replay, pin, parts))
                 response = response_from_payload(fields)
                 object.__setattr__(response.message, "native_response_pin", pin)
                 return NativeComplete(response)

@@ -40,3 +40,21 @@ class NativeIRPin:
         if code != 0:
             raise RuntimeError(f"native replay read refused: {diagnostic}")
         return payload
+
+    def read_response_parts(self) -> str:
+        import _pal_native_resident
+        if self.kind is not NativeIRPinKind.RESPONSE:
+            raise ValueError("invalid native response parts read")
+        code, diagnostic, payload = _pal_native_resident.read_response_parts(self.handle)
+        if code != 0:
+            raise RuntimeError(f"native response parts read refused: {diagnostic}")
+        return payload
+
+    def read_response_tool_call(self, part_index: int, call_id: str) -> str:
+        import _pal_native_resident
+        if self.kind is not NativeIRPinKind.RESPONSE or type(part_index) is not int or part_index < 0 or type(call_id) is not str:
+            raise ValueError("invalid native response tool locator")
+        code, diagnostic, payload = _pal_native_resident.read_response_tool_call(self.handle, part_index, call_id)
+        if code != 0:
+            raise RuntimeError(f"native response tool read refused: {diagnostic}")
+        return payload

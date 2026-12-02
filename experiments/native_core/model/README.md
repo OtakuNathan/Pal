@@ -640,3 +640,22 @@ track cold reads and assert zero replay materializations in native two-
 turn generation, while direct shape tests read exact replay after host
 shutdown and compare it with the reference. The full durable JSON
 encoder remains unchanged.
+
+### Terminal parts and accepted tool-call locators
+
+The shape-certified terminal receipt additionally keeps its complete
+semantic parts on the native response pin. Its typed summary includes
+the part count, visible/reasoning text and ordered tool locators
+(call ID plus exact part position). The common host does not serialize
+all semantic parts or arguments to the normal terminal Facade.
+The explicit full-parts compatibility reader verifies its reconstructed
+value against those facts. The single-call reader rejects a wrong
+position or identity without searching other parts.
+
+The native TurnExecutor uses the inventory and keeps the detached
+call sequence through the existing generated turn program. It validates
+the next accepted call before reading only that Facade's tool value;
+channel presentation can explicitly read the same immutable call.
+No replay or complete semantic parts read is needed in ordinary
+native tool and answer rounds. The full durable encoder remains
+the portable/reference path, not a fallback after a typed refusal.

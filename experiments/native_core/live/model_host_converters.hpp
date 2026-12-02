@@ -346,9 +346,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
               py_backend::object_ref pin(history_py_detail::checked(converter<ir::ResponseRef>::to(ctx, item.response)), py_backend::ref_policy::owned);
               return tagged(5, history_py_detail::checked(Py_BuildValue("(NN)", payload.release(), pin.release())));
             }
-            auto encoded = ir::encode_response_facts(item.response);
+            auto encoded = ir::encode_terminal_facts(item.response);
             if(auto* error = std::get_if<ir::Error>(&encoded)) return tagged(7, failure(ctx, encode_failure(*error)));
-            auto facts = std::get<ir::ResponseFacts>(std::move(encoded));
+            auto facts = std::get<ir::TerminalFacts>(std::move(encoded));
             py_backend::object_ref payload(history_py_detail::checked(text(ctx, facts.semantic.dump())), py_backend::ref_policy::owned);
             py_backend::object_ref pin(history_py_detail::checked(converter<ir::ResponseRef>::to(ctx, item.response)), py_backend::ref_policy::owned);
             py_backend::object_ref shape(history_py_detail::checked(text(ctx, facts.replay.shape.value)), py_backend::ref_policy::owned);
@@ -357,7 +357,20 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
             py_backend::object_ref identity(history_py_detail::checked(Py_BuildValue("(NNNO)", shape.release(), endpoint.release(), model.release(),
                                                                                      facts.replay.has_source ? Py_True : Py_False)),
                                             py_backend::ref_policy::owned);
-            return tagged(5, history_py_detail::checked(Py_BuildValue("(NNN)", payload.release(), pin.release(), identity.release())));
+            py_backend::object_ref calls(history_py_detail::checked(PyTuple_New(facts.parts.calls.size())), py_backend::ref_policy::owned);
+            for(std::size_t i = 0; i < facts.parts.calls.size(); ++i) {
+              auto const& locator = facts.parts.calls[i];
+              py_backend::object_ref call_id(history_py_detail::checked(text(ctx, locator.call_id)), py_backend::ref_policy::owned);
+              py_backend::object_ref position(history_py_detail::checked(number(locator.part_index)), py_backend::ref_policy::owned);
+              PyTuple_SET_ITEM(calls.get(), i, history_py_detail::checked(Py_BuildValue("(NN)", call_id.release(), position.release())));
+            }
+            py_backend::object_ref count(history_py_detail::checked(number(facts.parts.count)), py_backend::ref_policy::owned);
+            py_backend::object_ref answer(history_py_detail::checked(text(ctx, facts.parts.text)), py_backend::ref_policy::owned);
+            py_backend::object_ref reasoning(history_py_detail::checked(text(ctx, facts.parts.reasoning)), py_backend::ref_policy::owned);
+            py_backend::object_ref parts(
+                history_py_detail::checked(Py_BuildValue("(NNNN)", count.release(), answer.release(), reasoning.release(), calls.release())),
+                py_backend::ref_policy::owned);
+            return tagged(5, history_py_detail::checked(Py_BuildValue("(NNNN)", payload.release(), pin.release(), identity.release(), parts.release())));
           } else if constexpr(std::is_same_v<T, m::Cancelled>) return tagged(6, Py_NewRef(Py_None));
           else if constexpr(std::is_same_v<T, m::Counted>) return tagged(8, number(item.input_tokens));
           else if constexpr(std::is_same_v<T, m::CompactionProposal>)
