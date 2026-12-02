@@ -1926,3 +1926,52 @@ The four final regression batches passed 3,107/1 skipped, 2,711/12,
 original core-a run caught the premature maintenance assertion. The
 corrected host/owner suite passed 20 consecutive runs before the whole
 core-a batch was rerun.
+
+## Native interjection publication
+
+The installed native wheel from `c9de7aec` exercised two ordinary channel
+inputs during a real decorated tool invocation. The next loopback request
+contained one merged user message. The encrypted journal retained both
+source texts in order after rollback to the portable reader. The test made
+the Python merge path fail if called. Both three-process restart orders
+restored three settled turns. A separate SSE comparison recovered the same
+six-turn history from both backends. All 13 observable corpus pairs matched.
+
+The L1 contract tests compared text, multipart/artifact input, source tracking
+on/off, embedded NUL, escaped IDs, DEL and non-BMP Unicode with the portable
+assembler. They checked single and batched identities and changed-content
+refusals. An exact retry after the clock advanced kept the initial revision.
+Observer rejection before publication left L1 intact. An observer failing
+after publication produced a distinct error and an idempotent retry. A
+separate cancellation check retained the prefix receipt after four caller
+cancellations and recorded a cancelled secondary delivery independently.
+
+- The release and minimal builds passed. All 41 CTest cases passed, including
+  the exception-disabled table driver. That driver checked abort, malformed
+  UTF-8 in a later member and replay after publication. UBSan completed
+  without a diagnostic. The existing generated publication, CAS and closure
+  rollback models passed TLC, and six negative controls produced their
+  expected counterexamples.
+- Focused source and installed runs passed 118 and 83 cases respectively.
+  Architecture tests passed 21 cases, and mypy checked 102 source files.
+- In unsuppressed Memcheck the standalone table driver freed every block and
+  reported zero errors. The installed interjection/tool/checkpoint case
+  passed. Its process reported 2,424 bytes definite (64 in the loader,
+  240 in pydantic_core, 2,120 in cryptography), zero indirect and 1,504
+  possible, exit 99. A separate two-turn private native SSE process reported
+  240 bytes definite in pydantic_core, zero indirect and 1,216 possible,
+  exit 99.
+
+`history/benchmark_interjection.py` alternated both paths on identical
+fresh native tables using 1,024-byte text members and checked the full
+result after each timing. Across 61 samples, median merge-and-publication
+time in microseconds for Python assembly and native assembly was 43.81/15.35
+for one member, 181.78/46.51 for four and 1,099.30/264.29 for 32.
+These measurements cover formation and L1 publication. They exclude
+transport, tool execution and disk checkpoint time.
+
+The four full regression batches passed 9,281 tests with 109 skips.
+The core batches passed 3,113 and 2,711 cases, and the Bunshin batches
+passed 1,833 and 1,624. After the final Python local-variable rename,
+the real interjection follow-up test passed again and mypy accepted
+all 102 checked files.
