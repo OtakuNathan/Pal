@@ -885,3 +885,24 @@ terminal observation carries a boolean alongside the answer byte extent
 and call locators, so response-mode inference can distinguish whitespace
 after tools without reading the text. Earlier receipt versions retain
 their existing text access.
+
+## Foreground native loop and channel admission
+
+The current native CLI starts asyncio on the process main thread. The resident
+runs its FF/libuv executor on a dedicated thread. Python channels and business
+effects are attached to the asyncio loop. Transferring the resident loop to
+the foreground is still pending.
+
+The target is one bounded ingress mailbox per resident. Every channel submits
+the same owned envelope through its adapter. Producers receive an explicit
+admission outcome. The resident alone consumes arrivals and drives the
+existing turn schedule. Completion and shutdown capacity must remain available
+when user ingress is full. A temporary resident keeps its own mailbox.
+
+Python-compatible interjection takes the eligible FIFO prefix at the existing
+tool-loop boundary. A cross-scope input retains its source and the active turn
+keeps its opening delivery authority. Acknowledgement consumes the prefix
+after durable acceptance, including recovery of an already-applied message.
+A rejected head and its successors stay in order. Foreground activation also
+needs signal delivery, startup-failure reporting and a shutdown drain while
+Python channel and tool callbacks can still settle their outstanding work.

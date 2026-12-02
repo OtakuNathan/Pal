@@ -346,16 +346,16 @@ public:
     bool const is_user = std::holds_alternative<UserInput>(event);
     auto held = std::unique_ptr<Event>(new(std::nothrow) Event(std::move(event)));
     if(!held) return Enqueue::full;
-    std::string user_id;
+    std::set<std::string>::iterator identity;
     // A concurrent duplicate may only observe a transferred identity.
     // Keep the short identity claim through FF queue admission; if event
     // capacity rejects it, another producer can still transfer that ID.
     std::unique_lock<std::mutex> identity_lock;
     if(is_user) {
-      user_id = std::get<UserInput>(*held).message_id;
       identity_lock = std::unique_lock(user_identity_mutex_);
-      auto [identity, inserted] = user_identities_.insert(user_id);
-      if(!inserted) return Enqueue::duplicate;
+      auto claimed = user_identities_.insert(std::get<UserInput>(*held).message_id);
+      if(!claimed.second) return Enqueue::duplicate;
+      identity = claimed.first;
       std::size_t queued = queued_users_.load(std::memory_order_acquire);
       for(;;) {
         if(queued >= limits_.queued_users - std::min(limits_.queued_users, staged_users_.load(std::memory_order_acquire))) {
@@ -369,7 +369,7 @@ public:
     for(;;) {
       if(in_flight >= limits_.queued_events) {
         release_user_quota(is_user);
-        if(is_user) user_identities_.erase(user_id);
+        if(is_user) user_identities_.erase(identity);
         return Enqueue::full;
       }
       if(events_in_flight_.compare_exchange_weak(in_flight, in_flight + 1, std::memory_order_acq_rel, std::memory_order_acquire)) { break; }
@@ -383,7 +383,7 @@ public:
     if(!accepted) {
       (void)events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
       release_user_quota(is_user);
-      if(is_user) user_identities_.erase(user_id);
+      if(is_user) user_identities_.erase(identity);
       return closing_.load(std::memory_order_acquire) ? Enqueue::closed : Enqueue::full;
     }
     return Enqueue::queued;
@@ -878,11 +878,6 @@ private:
   }
 
   // ---- bounded queues (owner loop only; staged_users_ mirrors the size) ----
-  void push_user(UserInput const& input) {
-    users_.push_back(input);
-    staged_users_.store(users_.size(), std::memory_order_release);
-  }
-
   std::size_t user_count() const { return staged_users_.load(std::memory_order_acquire) + queued_users_.load(std::memory_order_acquire); }
 
   // Only normalized users can open a turn or be folded into a prefix; one still
@@ -1093,8 +1088,9 @@ private:
         [this](auto& value) {
           using T = std::decay_t<decltype(value)>;
           if constexpr(std::is_same_v<T, UserInput>) {
-            push_user(value);
-            emit_queued(value.message_id);
+            users_.push_back(std::move(value));
+            staged_users_.store(users_.size(), std::memory_order_release);
+            emit_queued(users_.back().message_id);
           } else if constexpr(std::is_same_v<T, Interrupt>) {
             interrupt(value.owner);
           } else if constexpr(std::is_same_v<T, Barrier>) {
