@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pal.memory.contracts import OpeningInput
+
 import asyncio
 from types import MappingProxyType
 
@@ -568,6 +570,21 @@ class L1TurnStore:
         if facts is not None:
             for _, changed in hooks:
                 changed(turn_id, facts)
+
+    def publish_native_opening(self, turn_id: str, request: OpeningInput) -> bool:
+        # Summary seeds install a Continuity object through the compatibility append hook.
+        if request.user_message is not None and request.user_message.semantic_kind == "runtime_context_summary":
+            return False
+        hooks = self._native_mutation_hooks()
+        if hooks is None:
+            return False
+        key = str(turn_id or "").strip()
+        receipt = self._records.prepare_opening(key, request, references=bool(hooks))
+        if receipt is None:
+            return False
+        if receipt.mutation is not None:
+            self._publish_native_mutation(key, receipt.mutation, hooks)
+        return True
 
     def publish_native_context(self, turn_id: str, request: ContextAppend | InterjectionAppend) -> bool:
         key = str(turn_id or "").strip()

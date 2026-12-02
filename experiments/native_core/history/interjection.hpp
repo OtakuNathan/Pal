@@ -5,9 +5,11 @@
 namespace pal::native_v1::history {
 struct IngressText {
   std::string id, text, metadata;
+  std::string semantic_kind{};
 };
+using IngressMessage = std::variant<IngressText, std::string>;
 struct InterjectionMember {
-  std::variant<IngressText, std::string> input;
+  IngressMessage input;
   std::string created_at;
 };
 struct InterjectionAppend {
@@ -16,27 +18,36 @@ struct InterjectionAppend {
   std::string timestamp;
 };
 
-inline ir::Result<ir::Message> read_interjection_member(InterjectionMember member, bool track_sources) {
+inline ir::Result<ir::Message> read_ingress_message(IngressMessage input) {
   ir::Message message;
-  if(auto* text = std::get_if<IngressText>(&member.input)) {
-    if(text->id.find_first_not_of(" \t\r\n\v\f") == std::string::npos || !ir::valid_utf8(text->id) || !ir::valid_utf8(text->text))
-      return ir::Error{ir::ErrorKind::schema, "invalid interjection text or identity"};
+  if(auto* text = std::get_if<IngressText>(&input)) {
+    if(text->id.find_first_not_of(" \t\r\n\v\f") == std::string::npos || !ir::valid_utf8(text->id) || !ir::valid_utf8(text->text) ||
+       !ir::valid_utf8(text->semantic_kind))
+      return ir::Error{ir::ErrorKind::schema, "invalid user text or identity"};
+    message.semantic_kind = std::move(text->semantic_kind);
     message.message_id = std::move(text->id);
     message.parts.emplace_back(ir::Text{std::move(text->text)});
     if(text->metadata != "{}") {
       auto parsed = ir::parse_json(text->metadata);
       if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
       message.metadata = std::get<ir::Json>(std::move(parsed));
-      if(!message.metadata.is_object()) return ir::Error{ir::ErrorKind::schema, "invalid interjection metadata"};
+      if(!message.metadata.is_object()) return ir::Error{ir::ErrorKind::schema, "invalid user metadata"};
     }
   } else {
-    auto parsed = ir::parse_json(std::get<std::string>(member.input));
+    auto parsed = ir::parse_json(std::get<std::string>(input));
     if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
     auto decoded = ir::decode_message(std::get<ir::Json>(std::move(parsed)));
     if(auto* error = std::get_if<ir::Error>(&decoded)) return *error;
     message = std::get<ir::Message>(std::move(decoded));
-    if(message.role != ir::Role::user || message.parts.empty()) return ir::Error{ir::ErrorKind::schema, "invalid interjection member"};
+    if(message.role != ir::Role::user) return ir::Error{ir::ErrorKind::schema, "initial message requires user role"};
   }
+  return message;
+}
+inline ir::Result<ir::Message> read_interjection_member(InterjectionMember member, bool track_sources) {
+  auto value = read_ingress_message(std::move(member.input));
+  if(auto* error = std::get_if<ir::Error>(&value)) return *error;
+  auto message = std::get<ir::Message>(std::move(value));
+  if(message.parts.empty()) return ir::Error{ir::ErrorKind::schema, "empty interjection member"};
   message.semantic_kind = "user_interjection";
   if(track_sources) {
     if(!ir::valid_utf8(member.created_at)) return ir::Error{ir::ErrorKind::schema, "invalid interjection timestamp"};

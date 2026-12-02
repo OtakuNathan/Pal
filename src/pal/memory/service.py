@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 from pal.foundation import HeatPolicy, HeatStateMachine, utc_now
 from pal.memory.contracts import (
+    OpeningInput,
     DEFAULT_GHOST_TTL,
     DEFAULT_HOT_TTL,
     L1Store,
@@ -76,6 +77,7 @@ from pal.memory.turn_ir import (
     L1TurnStore,
     source_stamp_for_turns,
 )
+from pal.llm.effort_updates import EFFORT_UPDATE
 from pal.llm.ir import (
     ArtifactRefPartIR,
     InstructionScopeIR,
@@ -780,6 +782,27 @@ class MemoryService:
         self.l2_store.items.clear()
         self.l2_store.heat_registry.clear()
         self.l2_store.top_of_mind_refs.clear()
+
+    def admit_l1_turn(self, turn_id: str, opening: OpeningInput) -> None:
+        if opening.metadata.get("conversation_tracking"):
+            self._conversation_turns.add(turn_id)
+        if self.l1_store.turns.publish_native_opening(turn_id, opening):
+            return
+        message, text = opening.user_message, opening.user_text
+        if opening.conversation_timestamp is not None or opening.effort_update is not None:
+            if message is None and text:
+                message = LLMMessageIR(MessageRole.USER, (TextPartIR(text),), semantic_kind="user_request")
+                text = ""
+            if message is not None:
+                metadata = thaw_json(message.metadata)
+                kind = message.semantic_kind
+                if opening.conversation_timestamp is not None:
+                    metadata.update(conversation_origin="user", conversation_timestamp=opening.conversation_timestamp)
+                    kind = kind or "user_request"
+                if opening.effort_update is not None:
+                    metadata[EFFORT_UPDATE] = opening.effort_update
+                message = replace(message, metadata=metadata, semantic_kind=kind)
+        self.begin_l1_turn(turn_id, user_text=text, user_message=message, metadata=opening.metadata)
 
     def begin_l1_turn(
         self,

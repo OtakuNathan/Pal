@@ -169,6 +169,36 @@ template <> struct py_backend::converter<::pal::native_v1::history::ContextAppen
     return ContextAppend{static_cast<ContextAppendKind>(*kind), std::move(*inputs), expected, std::move(*ns), std::move(*payload), std::move(*timestamp)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::OpeningInput> {
+  static optional<::pal::native_v1::history::OpeningInput> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 4) return {};
+    auto read = [&](PyObject* item) { return converter<std::string>::from(ctx, item); };
+    auto metadata = read(PyTuple_GET_ITEM(value, 0));
+    auto update = read(PyTuple_GET_ITEM(value, 3));
+    if(!metadata || !update) return {};
+    OpeningInput out{std::move(*metadata), {}, {}, std::move(*update)};
+    auto stamp = PyTuple_GET_ITEM(value, 2);
+    if(stamp != Py_None) {
+      auto timestamp = read(stamp);
+      if(!timestamp) return {};
+      out.timestamp.emplace(std::move(*timestamp));
+    }
+    auto body = PyTuple_GET_ITEM(value, 1);
+    if(PyTuple_CheckExact(body)) {
+      if(PyTuple_GET_SIZE(body) != 4) return {};
+      auto id = read(PyTuple_GET_ITEM(body, 0)), text = read(PyTuple_GET_ITEM(body, 1)), meta = read(PyTuple_GET_ITEM(body, 2)),
+           kind = read(PyTuple_GET_ITEM(body, 3));
+      if(!id || !text || !meta || !kind) return {};
+      out.message.emplace(IngressText{std::move(*id), std::move(*text), std::move(*meta), std::move(*kind)});
+    } else if(body != Py_None) {
+      auto payload = read(body);
+      if(!payload) return {};
+      out.message.emplace(std::move(*payload));
+    }
+    return out;
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::InterjectionAppend> {
   static optional<::pal::native_v1::history::InterjectionAppend> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1::history;

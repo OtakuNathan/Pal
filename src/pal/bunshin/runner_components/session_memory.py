@@ -2,6 +2,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 from pal.memory import MemoryService
+from pal.memory.contracts import OpeningInput
 from pal.memory.turn_ir import L1TurnState
 
 
@@ -46,14 +47,10 @@ class SessionMemory:
         while True:
             recovery_id = f"{base}:recovery:{token}" if suffix == 0 else f"{base}:recovery:{token}:{suffix}"
             if memory_service.history.get(recovery_id) is None:
-                memory_service.begin_l1_turn(
-                    recovery_id,
-                    user_text=str(user_text or ""),
-                    metadata={
-                        "_pal_input_id": active_input_id,
-                        "recovery_of": base,
-                    },
-                )
+                memory_service.admit_l1_turn(recovery_id, OpeningInput(
+                    user_text=str(user_text or ""), user_message=None,
+                    metadata={"_pal_input_id": active_input_id, "recovery_of": base},
+                    conversation_timestamp=None, effort_update=None))
                 return recovery_id
             suffix += 1
 

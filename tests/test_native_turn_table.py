@@ -1435,3 +1435,67 @@ def test_native_interjection_publication_tracks_observer_failure(native_module, 
     assert isinstance(error.value.__cause__, ValueError)
     assert store.publish_native_context("t", request)
     assert [m.message_id for m in store.get("t").messages].count("next") == 1
+
+
+@pytest.mark.parametrize("shape", ["empty", "raw", "text", "rich"])
+@pytest.mark.parametrize("tracking", [False, True])
+def test_opening_native_matches_portable_and_reuses_active_turn(native_module, table_factory, monkeypatch, shape, tracking):
+    from uuid import UUID
+    from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.contracts import OpeningInput
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory import native_turn_storage
+
+    if not getattr(native_module, "HISTORY_OPENING_ENABLED", False):
+        pytest.skip("native opening required")
+    raw = "text\0中文" if shape == "raw" else ""
+    msg = None
+    if shape in ("text", "rich"):
+        parts = (TextPartIR("a\nb"),) if shape == "text" else (ArtifactRefPartIR("document"), TextPartIR("suffix"))
+        msg = LLMMessageIR(MessageRole.USER, parts, message_id="stable", metadata={"nested": [1, False],
+            "conversation_origin": "prior"}, semantic_kind="custom" if shape == "rich" else "")
+    metadata = {"_pal_input_id": "input", "conversation_tracking": tracking}
+    update = {"previous": "low", "selected": "high"} if shape != "empty" else None
+    opening = OpeningInput(raw, msg, metadata, "clock" if tracking else None, update)
+    portable = MemoryService()
+    portable.admit_l1_turn("t", opening)
+    expected = portable.active_l1_turn("t")
+    if shape == "raw":
+        monkeypatch.setattr(native_turn_storage, "uuid4", lambda: UUID(expected.messages[0].message_id))
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    with monkeypatch.context() as hot:
+        hot.setattr(native_turn_storage, "_encode", lambda *_: pytest.fail("encoded an entire opening turn"))
+        hot.setattr(native_turn_storage.NativeTurnTable, "get", lambda *_: pytest.fail("materialized a turn during admission"))
+        if shape != "rich":
+            hot.setattr(native_turn_storage, "_encode_message", lambda *_: pytest.fail("serialized a plain opening message"))
+        native.admit_l1_turn("t", opening)
+        native.admit_l1_turn("t", replace(opening, conversation_timestamp="later", metadata={"changed": True}))
+    assert native.active_l1_turn("t") == expected
+    native.settle_l1_turn("t")
+    with pytest.raises(L1TurnProtocolError, match="already closed"):
+        native.admit_l1_turn("t", opening)
+
+
+def test_opening_native_refusal_abort_and_reference_hook_retry(native_module, table_factory):
+    from pal.memory.contracts import OpeningInput
+
+    if not getattr(native_module, "HISTORY_OPENING_ENABLED", False):
+        pytest.skip("native opening required")
+    store = L1TurnStore(table_factory=table_factory)
+    request = OpeningInput("text", None, {}, None, None)
+    observed = []
+    def changed(key, facts):
+        observed.append((key, facts.count))
+    def reject(*_):
+        raise ValueError("opening rejected")
+    def listener(*_):
+        pytest.fail("whole-turn listener used")
+    store.add_change_listener(listener, validate_references=reject, changed_references=changed)
+    with pytest.raises(ValueError, match="opening rejected"):
+        store.publish_native_opening("t", request)
+    assert store.get("t") is None and not observed
+    store.remove_change_listener(listener)
+    store.add_change_listener(listener, validate_references=lambda *_: None, changed_references=changed)
+    assert store.publish_native_opening("t", request)
+    assert store.publish_native_opening("t", request)
+    assert observed == [("t", 0)]

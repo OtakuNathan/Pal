@@ -188,6 +188,9 @@ public:
   auto prepare_context(std::string const& id, ::pal::native_v1::history::ContextAppend input, bool references) {
     return write_owner([&id, input = std::move(input), references](Table& table) mutable { return table.prepare_context(id, std::move(input), references); });
   }
+  auto prepare_opening(std::string const& id, ::pal::native_v1::history::OpeningInput input, bool references) {
+    return write_owner([&id, input = std::move(input), references](Table& table) mutable { return table.prepare_opening(id, std::move(input), references); });
+  }
   auto prepare_interjection(std::string const& id, ::pal::native_v1::history::InterjectionAppend input, bool references) {
     return write_owner(
         [&id, input = std::move(input), references](Table& table) mutable { return table.prepare_interjection(id, std::move(input), references); });

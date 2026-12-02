@@ -129,6 +129,12 @@ struct TablePrepared {
   TableNumber ticket;
   std::vector<std::uint64_t> tokens;
 };
+struct OpeningInput {
+  std::string turn_metadata;
+  std::optional<IngressMessage> message;
+  std::optional<std::string> timestamp;
+  std::string effort_update;
+};
 struct TurnInputs {
   std::vector<std::string> payloads;
 };
@@ -1590,19 +1596,59 @@ private:
     return {{}, {ticket}, std::move(tokens)};
   }
 
-  [[nodiscard]] TableToolPrepared prepare_owned_value(Turn next, ToolRollbackPin rollback, bool include_refs) {
+  [[nodiscard]] TableToolPrepared prepare_owned_value(Turn next, ToolRollbackPin rollback, bool include_refs, TableChange change = TableChange::replace) {
     ToolReferencePin references;
     if(include_refs) {
       auto refs = tool_reference_facts(next);
       if(auto* error = std::get_if<TableOutcome>(&refs)) return {*error};
       references = std::get<ToolReferencePin>(std::move(refs));
     }
-    auto prepared = prepare_values(TableChange::replace, 1, [&](std::size_t) { return validate_turn(std::move(next)); });
+    auto prepared = prepare_values(change, 1, [&](std::size_t) { return validate_turn(std::move(next)); });
     if(!prepared.outcome) return {prepared.outcome};
     return {{}, prepared.ticket, {prepared.tokens.front()}, std::move(rollback), std::move(references)};
   }
 
 public:
+  [[nodiscard]] TableContextPrepared prepare_opening(std::string const& id, OpeningInput input, bool include_refs) {
+    auto key = lookup(id);
+    if(key.outcome) {
+      if(current_.index.find(id)->second->turn.state != TurnState::active) return {{TableCode::invalid, "L1 turn is already closed"}};
+      return {{}, {}, key.token, false, {}};
+    }
+    if(key.outcome.code != TableCode::missing) return {key.outcome};
+    if(id.find_first_not_of(" \t\r\n\v\f") == id.npos || id.find('\0') != id.npos || !ir::valid_utf8(id))
+      return {{TableCode::schema, "invalid opening identity"}};
+    auto meta = ir::parse_json(input.turn_metadata);
+    if(auto* error = std::get_if<ir::Error>(&meta)) return {table_error(*error)};
+    auto metadata = std::get<ir::Json>(std::move(meta));
+    if(!metadata.is_object()) return {{TableCode::schema, "invalid opening metadata"}};
+    std::vector<ir::Message> messages;
+    if(input.message) {
+      auto value = read_ingress_message(std::move(*input.message));
+      if(auto* error = std::get_if<ir::Error>(&value)) return {table_error(*error)};
+      auto message = std::get<ir::Message>(std::move(value));
+      if(input.timestamp) {
+        if(!ir::valid_utf8(*input.timestamp)) return {{TableCode::schema, "invalid opening timestamp"}};
+        if(message.semantic_kind.empty()) message.semantic_kind = "user_request";
+        message.metadata["conversation_origin"] = "user";
+        message.metadata["conversation_timestamp"] = std::move(*input.timestamp);
+      }
+      if(!input.effort_update.empty()) {
+        auto update = ir::parse_json(input.effort_update);
+        if(auto* error = std::get_if<ir::Error>(&update)) return {table_error(*error)};
+        auto data = std::get<ir::Json>(std::move(update));
+        if(!data.is_object()) return {{TableCode::schema, "invalid opening effort update"}};
+        message.metadata["pal_effort_update"] = std::move(data);
+      }
+      messages.emplace_back(std::move(message));
+    } else if(!input.effort_update.empty()) return {{TableCode::schema, "effort update requires an opening message"}};
+    auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+    auto prepared = prepare_owned_value({id, TurnState::active, 0, std::move(metadata), std::get<ir::MessageBatch>(std::move(sealed))}, {}, include_refs,
+                                        TableChange::append);
+    if(!prepared.outcome) return {prepared.outcome};
+    return {{}, prepared.ticket, prepared.token, true, std::move(prepared.references)};
+  }
   [[nodiscard]] TablePrepared prepare(TableChange kind, TurnInputs inputs) {
     return prepare_values(kind, inputs.payloads.size(), [&](std::size_t i) { return decode_turn(inputs.payloads[i]); });
   }

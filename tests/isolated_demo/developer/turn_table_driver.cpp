@@ -589,6 +589,26 @@ void shape_repair_contract(std::string root) {
   }
   std::cout << "four stateless shape replay repair images passed after unload\n";
 }
+void opening_publication() {
+  TurnTable table;
+  OpeningInput input{"{}", IngressText{"initial", "body", "{}", ""}, "stamp", R"({"selected":"high"})"};
+  auto pending = table.prepare_opening("t", input, true);
+  check(bool(pending.outcome) && pending.changed && table.lookup("t").outcome.code == TableCode::missing);
+  check(bool(table.abort(pending.ticket)));
+  auto bad = input;
+  bad.timestamp = std::string(1, char(0xff));
+  check(table.prepare_opening("t", std::move(bad), false).outcome.code == TableCode::schema);
+  bad = input;
+  bad.effort_update = "[]";
+  check(table.prepare_opening("t", std::move(bad), false).outcome.code == TableCode::schema);
+  check(table.lookup("t").outcome.code == TableCode::missing);
+  auto first = table.prepare_opening("t", input, false);
+  auto stale = table.prepare_opening("t", input, false);
+  check(bool(first.outcome) && bool(stale.outcome) && bool(table.publish(first.ticket)));
+  check(table.publish(stale.ticket).code == TableCode::stale);
+  auto replay = table.prepare_opening("t", std::move(input), false);
+  check(bool(replay.outcome) && !replay.changed && replay.token.value == first.token.value);
+}
 void interjection_publication() {
   TurnTable table;
   auto open = table.prepare(TableChange::append, {{turn("i")}});
@@ -623,6 +643,7 @@ int main(int argc, char** argv) {
   semantic_checkpoint_contract();
   tool_context_pin_publication();
   context_publication_and_active_facts();
+  opening_publication();
   interjection_publication();
   prompt_plan_publication();
   record_actions();

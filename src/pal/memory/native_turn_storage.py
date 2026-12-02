@@ -1,12 +1,14 @@
 """Owner-local Portal compatibility for the typed C++ L1 record table."""
 from __future__ import annotations
 
+from pal.memory.contracts import OpeningInput
+
 import json
 from pathlib import Path
 from uuid import uuid4
 from enum import IntEnum
 from functools import partial
-from typing import Callable, Protocol, cast
+from typing import Any, Mapping, Callable, Protocol, cast
 from weakref import WeakValueDictionary
 
 from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, PromptRegionIR, TextPartIR, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
@@ -57,17 +59,27 @@ RecordReceiptWire = tuple[int, str, int, int, bool, object | None, object | None
 InterjectionMemberWire = tuple[str, str] | tuple[str, str, str, str]
 
 
-def _interjection_member(message: LLMMessageIR, created_at: str) -> InterjectionMemberWire:
+def _metadata_payload(value: Mapping[str, Any]) -> str:
+    if not value:
+        return "{}"
+    payload = json.dumps(thaw_json(value), separators=(",", ":"), allow_nan=False)
+    if freeze_json_mapping(json.loads(payload)) != freeze_json_mapping(value):
+        raise L1TurnProtocolError("user input metadata is not a lossless canonical IR value")
+    return payload
+
+
+def _plain_user_text(message: LLMMessageIR) -> TextPartIR | None:
     parts = message.parts
     if (message.role == MessageRole.USER and message.state == MessageState.COMPLETE
             and message.prompt_region == PromptRegionIR.UNSPECIFIED and message.replay is None
             and len(parts) == 1 and type(parts[0]) is TextPartIR):
-        metadata = "{}"
-        if message.metadata:
-            metadata = json.dumps(thaw_json(message.metadata), separators=(",", ":"), allow_nan=False)
-            if freeze_json_mapping(json.loads(metadata)) != message.metadata:
-                raise L1TurnProtocolError("interjection metadata is not a lossless canonical IR value")
-        return created_at, message.message_id, parts[0].text, metadata
+        return parts[0]
+    return None
+
+
+def _interjection_member(message: LLMMessageIR, created_at: str) -> InterjectionMemberWire:
+    if (part := _plain_user_text(message)) is not None:
+        return created_at, message.message_id, part.text, _metadata_payload(message.metadata)
     return created_at, _encode_message(message)
 
 
@@ -111,6 +123,8 @@ class NativeTableBinding(Protocol):
     def validate_frozen_span(self, pin: object, whole: int, intra: int, stamp: str) -> tuple[int, str, bool]: ...
     def prepare_tool_contexts(self, turn_id: str, request: tuple[object, tuple[tuple[tuple[str, str, str, tuple[str, ...]], ...], ...]],
                               references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
+    def prepare_opening(self, turn_id: str, request: tuple[str, str | tuple[str, str, str, str] | None, str | None, str],
+                        references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_interjection(self, turn_id: str, request: tuple[tuple[InterjectionMemberWire, ...], bool, str],
                              references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_context(self, turn_id: str, request: tuple[int, tuple[str, ...], int | None, str, str, str],
@@ -146,6 +160,7 @@ class NativeTableModule(Protocol):
     read_submission: Callable[[object], tuple[int, str, str]]
     HISTORY_RESPONSE_PIN_ENABLED: int
     HISTORY_ACTIVE_RECORD_ENABLED: int
+    HISTORY_OPENING_ENABLED: int
     HISTORY_INTERJECTION_ENABLED: int
     HISTORY_CONTEXT_MUTATION_ENABLED: int
     HISTORY_TOOL_CONTEXT_ENABLED: int
@@ -219,7 +234,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -236,6 +251,7 @@ class NativeTurnTable:
         self._delta_pin = delta_pin
         self._tool_reference_reader = tool_reference_reader
         self._context_mutation = context_mutation
+        self._opening = opening
         self._interjection = interjection
         self._tool_context = tool_context
         self._prompt_plan = prompt_plan
@@ -671,6 +687,23 @@ class NativeTurnTable:
         return tuple({ref.snapshot_id: ref for ref in (
             ResultSnapshotRef.from_dict(item) for item in json.loads(payload))}.values())
 
+    def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool) -> NativeContextReceipt | None:
+        if not self._opening:
+            return None
+        message = request.user_message
+        body: str | tuple[str, str, str, str] | None = None
+        if message is not None:
+            if request.user_text:
+                raise ValueError("provide user_message or user_text, not both")
+            part = _plain_user_text(message)
+            body = ((message.message_id, part.text, _metadata_payload(message.metadata), message.semantic_kind)
+                    if part is not None else _encode_message(message))
+        elif request.user_text:
+            body = (str(uuid4()), request.user_text, "{}", "user_request")
+        update = _metadata_payload(request.effort_update) if request.effort_update is not None else ""
+        receipt = self._native.prepare_opening(turn_id, (_metadata_payload(request.metadata), body, request.conversation_timestamp, update), references)
+        return self._context_receipt("prepare_opening", receipt, references)
+
     def prepare_context(self, turn_id: str, request: ContextAppend | InterjectionAppend, *, references: bool) -> NativeContextReceipt | None:
         if isinstance(request, InterjectionAppend):
             if not self._interjection:
@@ -1028,5 +1061,9 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         interjection = binding.HISTORY_INTERJECTION_ENABLED == 1
     except AttributeError:
         interjection = False
-    return lambda: NativeTurnTable(constructor, interjection=interjection, projection_facts=projection_facts, tool_success=tool_success,
+    try:
+        opening = binding.HISTORY_OPENING_ENABLED == 1
+    except AttributeError:
+        opening = False
+    return lambda: NativeTurnTable(constructor, opening=opening, interjection=interjection, projection_facts=projection_facts, tool_success=tool_success,
                                    preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read)

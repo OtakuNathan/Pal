@@ -65,10 +65,10 @@ from pal.llm.ir import (
     TextPartIR,
 )
 from pal.memory.compact import memory_candidates_from_compact_result, compact_normalization_diagnostics
-from pal.memory.contracts import L1MessageKind, MemoryPackRequest
+from pal.memory.contracts import L1MessageKind, MemoryPackRequest, OpeningInput
 from pal.memory.prompt_context import legacy_dated_preamble
 from pal.memory.effort_pin import plan_effort_pin, pinned_think_levels
-from pal.llm.effort_updates import EFFORT_PIN, EFFORT_UPDATE
+from pal.llm.effort_updates import EFFORT_PIN
 from pal.shared import (
     GuardAction,
     LLMPreflightStatus,
@@ -1990,18 +1990,11 @@ class TurnExecutor:
         user_message = event_payload if isinstance(event_payload, LLMMessageIR) else None
         text = "" if user_message is not None else extract_text_from_payload(event_payload).strip()
         turn_metadata = {"_pal_input_id": self._active_input_id(continuation, assembly_context)}
+        timestamp = None
+        update = None
         if self.context.port_registry.get(RESIDENT_HISTORY.name) is not None:
-            origin = "user"
-            if user_message is None and text:
-                user_message = LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR(text),),
-                                           semantic_kind="user_request")
-                text = ""
-            if user_message is not None:
-                user_message = replace(user_message, semantic_kind=user_message.semantic_kind or "user_request",
-                    metadata={**thaw_json(user_message.metadata),
-                    "conversation_origin": origin,
-                    "conversation_timestamp": event.created_at if event is not None else datetime.now(timezone.utc).isoformat()})
-            turn_metadata.update(conversation_tracking=True, conversation_input_kind=origin)
+            timestamp = event.created_at if event is not None else datetime.now(timezone.utc).isoformat()
+            turn_metadata.update(conversation_tracking=True, conversation_input_kind="user")
         # Admission is the sole point at which a new resident turn can
         # select an effort or append a configuration update to its input.
         if (assembly_context.core_mode != "bunshin"
@@ -2014,19 +2007,7 @@ class TurnExecutor:
             if desired in facts.get("thinking_levels", ()) and (user_message is not None or text):
                 pin, update = plan_effort_pin(memory_service, facts, desired)
                 turn_metadata[EFFORT_PIN] = pin
-                if update is not None:
-                    if user_message is None:
-                        user_message = LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR(text),),
-                                                   semantic_kind="user_request")
-                        text = ""
-                    user_message = replace(user_message, metadata={
-                        **thaw_json(user_message.metadata), EFFORT_UPDATE: update})
-        memory_service.begin_l1_turn(
-            str(continuation.turn_id),
-            user_text=text,
-            user_message=user_message,
-            metadata=turn_metadata,
-        )
+        memory_service.admit_l1_turn(str(continuation.turn_id), OpeningInput(text, user_message, turn_metadata, timestamp, update))
 
     async def _append_l1_tool_result_async(
         self,

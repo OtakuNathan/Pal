@@ -36,6 +36,15 @@ L2HeatLevel = HeatLevel
 L2HeatState = HeatState
 
 
+@dataclass(frozen=True, slots=True)
+class OpeningInput:
+    user_text: str
+    user_message: LLMMessageIR | None
+    metadata: dict[str, Any]
+    conversation_timestamp: str | None
+    effort_update: dict[str, Any] | None
+
+
 class InterjectionRejectedError(RuntimeError):
     """The native owner refused to prepare the prefix before any L1 publication."""
 
@@ -383,6 +392,8 @@ class MemoryServicePort(Protocol):
     def l2_entries(self) -> tuple[L2Entry, ...]: ...
 
     def upsert_l2_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = False) -> list[L2Entry]: ...
+
+    def admit_l1_turn(self, turn_id: str, opening: OpeningInput) -> None: ...
 
     def begin_l1_turn(
         self,

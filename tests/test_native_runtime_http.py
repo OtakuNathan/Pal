@@ -991,6 +991,15 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
 
     if not getattr(native_module, "HISTORY_INTERJECTION_ENABLED", False):
         pytest.skip("native interjection required")
+    from pal.memory.service import MemoryService
+    portable_begin = MemoryService.begin_l1_turn
+    def guard_opening(service, turn_id, **kwargs):
+        msg = kwargs.get("user_message")
+        if getattr(native_module, "HISTORY_OPENING_ENABLED", False) and (
+                kwargs.get("user_text") == "offline native HTTP test" or (msg and msg.text == "offline native HTTP test")):
+            pytest.fail("Python constructed the native opening turn")
+        return portable_begin(service, turn_id, **kwargs)
+    monkeypatch.setattr(MemoryService, "begin_l1_turn", guard_opening)
     original = effects.NativeRoundEffects._invoke
     async def interject(owner, active, *args):
         channel = owner.agent.context.require_port("channel:channel")

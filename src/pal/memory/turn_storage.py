@@ -1,6 +1,8 @@
 """Selected physical base/round owner; prepared table writes are detached."""
 from __future__ import annotations
 
+from pal.memory.contracts import OpeningInput
+
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping, Sequence
@@ -198,6 +200,7 @@ class TurnTable(Protocol):
     def contains_message(self, turn_id: str, identity: str) -> bool: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation: ...
+    def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool) -> NativeContextReceipt | None: ...
     def prepare_context(self, turn_id: str, request: ContextAppend | InterjectionAppend, *, references: bool) -> NativeContextReceipt | None: ...
     def prepare_tool_contexts(self, turn_id: str, pin: NativeIRPin, groups: tuple[tuple[ToolContextMessageIR, ...], ...],
                               *, references: bool) -> NativeContextReceipt | None: ...
@@ -432,6 +435,9 @@ class PythonTurnTable:
             return current.snapshot()
         position = self._positions.get(turn_id)
         return self._records[position] if position is not None else None
+
+    def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool) -> NativeContextReceipt | None:
+        return None
 
     def prepare_context(self, turn_id: str, request: ContextAppend | InterjectionAppend, *, references: bool) -> NativeContextReceipt | None:
         return None
