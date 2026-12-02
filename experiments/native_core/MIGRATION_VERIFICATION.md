@@ -1070,3 +1070,161 @@ Canonical hashing/tool work and whole-turn behavior are not benchmarked.
 Exact installed resident image sections in bytes (previous `c1f94b1f`
 versus `824d8a06`): .text 2,686,968 -> 2,713,144; .rodata 66,376 ->
 66,440. No hardware I-cache improvement is claimed.
+
+## Shape-certified terminal replay, portable value parity and worker memory scope
+
+Business commit `405baa4e` advances the shape image ABI to 13 and keeps
+certified terminal replay on the exact detached native response pin.
+The semantic facts receipt intentionally omits both accepted and
+source replay JSON. Its shape-owned proof is checked against the
+selected endpoint. No provider identity or replay policy enters HTTP.
+The portable budget value fingerprint and authored replay-rebinding
+contracts are preserved by `3fe45741` and `80e78068`; neither fix
+extends dynamic-access exceptions. An authored rebound replay is
+detached compatibility data, never a certification of the original
+native response. Gemini's prior native missing/null arguments acceptance
+is normalized within its shape with exact original source evidence;
+the already-existing bare portable representation differences for
+these inputs are explicitly tested.
+
+The exact final snapshot `913feb63` includes the OpenSSL worker-local
+cleanup discovered by Memcheck. Verification:
+
+- Exception-disabled IR/shape build and all 41 CTest tests passed.
+  The no-exception driver checks the typed semantic receipt against the
+  full encoding, certified/unproven authority and accepted/source replay
+  evidence. The actual model registry/shape TLC checker passed all 115
+  baseline and expected-mutant cases; the snapshot capture and ledger
+  checkers passed all 6 and 16 cases respectively, with generated-relation
+  conformance. No lifecycle topology changes.
+- The amended terminal driver and the snapshot capture driver passed
+  ASan/UBSan. Domain mypy (102 files), formal inventory and architecture
+  contracts passed.
+- The initial terminal matrix exposed portable fingerprint and authored
+  replay alias compatibility regressions, which were corrected and
+  exercised directly. The final exact matrix was run again after the
+  alias fix and worker cleanup: core-a 2,971/2, core-b 2,774/11,
+  bunshin-a 1,833/44, bunshin-b 1,624/52 (passed/skipped), total
+  9,202 passed and 109 skipped.
+- A wheel from exact `913feb63` archive built and installed privately.
+  170 installed shape/model/runtime/snapshot cases passed (1 skipped).
+  Ordinary native two-turn runtime tests assert no replay materialization;
+  direct shape tests read exact replay after image/host closure. Both
+  native/Python/native mapped and Python/native/Python legacy three-turn
+  restart sequences recovered the same settled history.
+- No active user instance or runtime configuration was changed.
+
+The isolated Release driver `--benchmark-terminal-facts` compares
+12,000 terminal encodes per sample with the same semantic checksum,
+five alternating CPU-affined samples on Ryzen 5 7640HS:
+
+| Opaque replay member | Full encode median (ms) | Semantic facts median (ms) | Full JSON bytes/receipt | Facts JSON bytes/receipt |
+|---|---:|---:|---:|---:|
+| 4,096 bytes | 450.666 | 180.431 | 5,015 | 758 |
+| 65,536 bytes | 2,663.668 | 105.532 | 66,455 | 758 |
+
+These are isolated C++ encoding measurements (not provider or whole-turn
+latency); the small typed locator and native capsule are not included
+in the JSON byte counts.
+
+### Whole resident paired measurement
+
+The exact installed `3fe45741` wheel was also exercised using the same
+private loopback benchmark as earlier, default native versus explicit
+portable backend, identical final L1 content and no real provider calls.
+This is a single paired run on the same workstation during other
+development activity, not a controlled incremental comparison to an older
+native commit. PSS covers only the resident process, not sidecars/client.
+
+| Workload | Metric | Python | Native |
+|---|---|---:|---:|
+| 40 loopback SSE turns | Resident CPU seconds | 4.88 | 2.13 |
+| | Response p50 ms | 124.90 | 95.07 |
+| | Response p95 ms | 207.75 | 130.73 |
+| | Warm idle PSS MiB | 176.09 | 158.79 |
+| | Settled PSS MiB | 181.58 | 171.36 |
+| | Sampled peak PSS MiB | 181.58 | 171.52 |
+| 25 stub turns | Resident CPU seconds | 1.68 | 2.03 |
+| | Response p50 ms | 72.92 | 120.35 |
+| | Response p95 ms | 111.28 | 174.99 |
+| | Warm idle PSS MiB | 148.54 | 157.65 |
+| | Settled PSS MiB | 150.65 | 164.71 |
+
+For the loopback workload this is 56.4% less resident CPU, 23.9% lower
+median latency, and about 10.2–17.3 MiB less resident PSS. The pure stub
+still exposes native fixed overhead when there is no actual wire work;
+no universal speed or memory improvement is claimed.
+
+Exact installed image sections (before: `46a5515b`; after:
+`913feb63`; bytes):
+
+| Image | Previous .text | New .text | Previous .rodata | New .rodata |
+|---|---:|---:|---:|---:|
+| Resident | 2713144 | 2716536 | 66440 | 66504 |
+| Common IR | 219957 | 220789 | 13528 | 13560 |
+| Model host | 459688 | 459752 | 22410 | 22410 |
+| Completion | 274824 | 274984 | 25872 | 25872 |
+| Anthropic | 290364 | 290140 | 32736 | 32736 |
+| Responses | 346293 | 346293 | 43408 | 43408 |
+| Interactions | 307266 | 308450 | 31536 | 31536 |
+
+No hardware instruction-cache performance claim.
+
+### Unsuppressed Valgrind acceptance
+
+The user requested an end-to-end Memcheck gate. Valgrind 3.24.0 and the
+matching Debian libc debug package were extracted privately, without
+changing the system package installation. Runs used
+`--leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect --track-origins=yes --error-exitcode=99`.
+The raw logs are in `/var/tmp/pal-valgrind.heQD/` on this workstation.
+
+- Native shape validation, turn guard, execution gate, journal and
+  snapshot ledger standalone drivers: no lost blocks, all allocations
+  freed, 0 errors. Fifteen actual native shape tool/replay/cancellation/
+  malformed loopback cases and 31 IR tests (51 driver subprocesses) also
+  passed with zero Memcheck errors.
+- The pre-fix native snapshot capture driver independently reproduced
+  160 definite bytes (4 blocks), 13,710 indirect bytes (62 blocks),
+  35 errors. In the real integrated tool round, leak stacks also named
+  `RAND_bytes_ex`, OpenSSL error/provider state, and the native
+  `FileAwaitable::work` on a libuv worker.
+- `913feb63` adds a worker-local RAII `OPENSSL_thread_stop()` scope.
+  This releases thread resources at the physical callback boundary,
+  before returning the global worker to libuv, rather than pretending
+  that an FF completion retires that worker. It does not call global
+  `OPENSSL_cleanup` or destroy the Writer's explicitly owned digest.
+  The corrected standalone driver had 7,081 allocations and 7,081
+  frees, 0 bytes at exit, 0 errors. The [OpenSSL lifetime documentation](https://docs.openssl.org/3.5/man3/OPENSSL_init_crypto/)
+  describes the thread-local cleanup API.
+
+The real installed native integrated tool runtime test passed before and
+after the correction. Unsuppressed process-exit results:
+
+| Run | Definitely lost | Indirectly lost | Possibly lost | Memcheck error contexts |
+|---|---:|---:|---:|---:|
+| Integrated tool before worker fix | 3,648 B | 8,942 B | 1,264 B | 59 |
+| Integrated tool after worker fix | 2,584 B | 0 B | 1,344 B | 22 |
+| Native CLI, 6 SSE turns + warmup, final wheel | 240 B | 0 B | 1,216 B | 3 |
+| Portable CLI, same workload/final wheel | 2,600 B | 0 B | 9,088 B | 22 |
+
+Both private CLI runs fully settled seven turns including warmup and
+produced a valid checkpoint. Both still exit Memcheck with code 99
+because the unsuppressed process has residual definite losses.
+The corrected integrated tool test itself passed. The native worker
+OpenSSL loss contexts disappeared, as did all indirect loss. The
+remaining integrated definite allocations are 160 B in Pydantic Core,
+2,360 B in cryptography's Rust extension, and one 64 B glibc dynamic
+loader scope allocation whose stack enters CPython's import machinery;
+that last allocation is not independently isolated yet. Remaining
+possible-loss stacks belong to Pydantic Core, cryptography and rpds.
+No memory-access error was reported in these final runs.
+
+Independent imports reproduce 240 definite bytes in `pydantic_core`,
+2,360 definite bytes in `cryptography.hazmat.bindings._rust`, and the
+48-byte possible rpds allocation. A combined import reproduces 2,600
+definite bytes and 22 contexts. Bare Python and standalone
+`import _pal_native_resident` both have zero Memcheck error contexts
+and no definite/indirect loss. Therefore the observed native worker
+leak is fixed and the remaining external allocations are reported
+rather than suppressed; whole-process leak freedom is **not** claimed.
+The final all-native migration acceptance must rerun this gate.
