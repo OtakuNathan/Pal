@@ -292,6 +292,34 @@ PyObject* response_member(::pal::native_v1::ir::Result<::pal::native_v1::ir::Jso
   }
 }
 #endif
+PyObject* response_replay_contains(PyObject*, PyObject* args) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  namespace ir = ::pal::native_v1::ir;
+  PyObject *value, *source, *key;
+  if(!PyArg_ParseTuple(args, "OOO", &value, &source, &key)) return nullptr;
+  if(PyBool_Check(source) && PyUnicode_CheckExact(key)) {
+    Py_ssize_t size = 0;
+    PyObject* encoded = nullptr;
+    char const* bytes;
+    if(PyUnicode_IS_ASCII(key)) bytes = PyUnicode_AsUTF8AndSize(key, &size);
+    else {
+      // A Python key may include an isolated surrogate. Its surrogatepass
+      // spelling cannot match an admitted UTF-8 JSON key.
+      encoded = PyUnicode_AsEncodedString(key, "utf-8", "surrogatepass");
+      if(!encoded) return nullptr;
+      bytes = PyBytes_AS_STRING(encoded);
+      size = PyBytes_GET_SIZE(encoded);
+    }
+    if(!bytes) return nullptr;
+    auto result = ir::response_replay_contains(response_pin(value), source == Py_True ? ir::ReplayMember::source : ir::ReplayMember::canonical,
+                                               std::string_view(bytes, static_cast<std::size_t>(size)));
+    Py_XDECREF(encoded);
+    if(auto* error = std::get_if<ir::Error>(&result)) return Py_BuildValue("(isO)", 1, error->diagnostic.data(), Py_None);
+    return Py_BuildValue("(isO)", 0, "", std::get<bool>(result) ? Py_True : Py_False);
+  }
+#endif
+  return Py_BuildValue("(isO)", 1, "invalid native replay key query", Py_None);
+}
 PyObject* read_response_parts(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
   return response_member(::pal::native_v1::ir::read_response_parts(response_pin(value)));
@@ -340,6 +368,7 @@ PyObject* read_response_tool_call(PyObject*, PyObject* args) {
 }
 PyMethodDef module_methods[] = {{"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
                                 {"read_preview_parts", read_preview_parts, METH_O, nullptr},
+                                {"response_replay_contains", response_replay_contains, METH_VARARGS, nullptr},
                                 {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},
                                 {"read_response_text", read_response_text, METH_VARARGS, nullptr},
                                 {"read_response_parts", read_response_parts, METH_O, nullptr},

@@ -320,6 +320,8 @@ template <class Member, class Consume>
   }
   return consume(std::string_view(bytes.get(), extent));
 }
+enum class ReplayMember { canonical, source };
+[[nodiscard]] Result<bool> response_replay_contains(ResponseRef, ReplayMember, std::string_view key);
 [[nodiscard]] Result<Json> read_response_parts(ResponseRef);
 [[nodiscard]] Result<Json> read_response_tool_call(ResponseRef, std::size_t part_index, std::string call_id);
 

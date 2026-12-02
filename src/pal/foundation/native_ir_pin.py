@@ -41,6 +41,21 @@ class NativeIRPin:
             raise RuntimeError(f"native replay read refused: {diagnostic}")
         return payload
 
+    def response_replay_contains(self, source: bool, key: str) -> bool | None:
+        """None denotes an image predating native replay key queries."""
+        import _pal_native_resident
+        if self.kind is not NativeIRPinKind.RESPONSE or type(source) is not bool or type(key) is not str:
+            raise ValueError("invalid native response replay key query")
+        query = _pal_native_resident.__dict__.get("response_replay_contains")
+        if query is None:
+            return None
+        code, diagnostic, found = query(self.handle, source, key)
+        if code != 0:
+            raise RuntimeError(f"native replay key query refused: {diagnostic}")
+        if type(found) is not bool:
+            raise RuntimeError("invalid native replay key query result")
+        return found
+
     def read_response_parts(self) -> str:
         import _pal_native_resident
         if self.kind is not NativeIRPinKind.RESPONSE:

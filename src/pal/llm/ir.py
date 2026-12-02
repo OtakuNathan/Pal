@@ -432,6 +432,15 @@ class NativeReplayPayload(Mapping[str, Any]):
         """Explicit compatibility value read (never a native authority)."""
         return self._materialize()
 
+    def __contains__(self, key: object) -> bool:
+        if self._payload is not None:
+            return key in self._payload
+        if type(key) is str:
+            found = self.receipt.pin.response_replay_contains(self.source, key)
+            if found is not None:
+                return found
+        return key in self._materialize()
+
     def __getitem__(self, key: str) -> Any:
         return self._materialize()[key]
 

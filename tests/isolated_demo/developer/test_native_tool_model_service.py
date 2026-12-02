@@ -570,6 +570,25 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
     assert "NativeReplayPayload" in repr(terminal.message.replay.payload)
     assert not terminal.message.replay.payload.materialized
     assert native_module.read_response_replay(terminal.message.native_response_pin.handle, True)[0] != 0
+    if hasattr(native_module, "response_replay_contains"):
+        from pal.llm.compaction import is_native_window
+        payload = terminal.message.replay.payload
+        assert not is_native_window(terminal.message)
+        assert "missing\0field" not in payload and "不存在" not in payload and "\ud800" not in payload
+        assert not payload.materialized
+        with pytest.raises(RuntimeError, match="missing native response replay source"):
+            terminal.message.native_response_pin.response_replay_contains(True, "field")
+        with monkeypatch.context() as patch:
+            patch.setattr(native_module, "response_replay_contains", lambda *_: (1, "broken", None))
+            with pytest.raises(RuntimeError, match="broken"):
+                is_native_window(terminal.message)
+        legacy_view = NativeReplayPayload(payload.receipt, False)
+        with monkeypatch.context() as patch:
+            patch.delattr(native_module, "response_replay_contains")
+            assert "absent" not in legacy_view and legacy_view.materialized
+        with pytest.raises(TypeError):
+            [] in legacy_view
+        assert not payload.materialized
     replay = response_to_payload(terminal)["message"]["replay"]
     context = ShapeContext(shape, "endpoint", "offline")
     reference = response_to_payload(list(codec_for_shape(shape).decode(
@@ -650,6 +669,12 @@ def test_native_terminal_replay_proof_preserves_source_evidence(native_module, c
     message = terminal.message
     replay = message.replay
     assert replay is not None and message.native_response_pin is not None
+    if hasattr(native_module, "response_replay_contains"):
+        for source, mapping in ((False, replay.payload), (True, replay.source_payload)):
+            assert not mapping.materialized
+            reference_keys = json.loads(message.native_response_pin.read_response_replay(source)).keys()
+            assert all(key in mapping for key in reference_keys)
+            assert "absent" not in mapping and not mapping.materialized
     if case == "completion_length_source":
         assert message.has_certified_native_replay
         assert type(replay.payload) is NativeReplayPayload and type(replay.source_payload) is NativeReplayPayload

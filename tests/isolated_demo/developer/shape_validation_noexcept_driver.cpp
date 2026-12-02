@@ -821,7 +821,14 @@ int main(int argc, char** argv) {
     check(std::get<std::string>(ir::read_terminal_text<ir::Reasoning>(done->response, 0, capture)).empty());
     auto mixed = *done->response;
     mixed.message.parts = {ir::Text{std::string("a\0", 2)}, ir::Reasoning{"一"}, ir::Text{"界"}, ir::Reasoning{"二", true}, ir::Text{""}};
+    std::string replay_key("界\0x", 5);
+    mixed.message.replay->payload[replay_key] = nullptr;
+    mixed.message.replay->source_payload = ir::Json{{"source_only", false}};
     auto mixed_pin = std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(mixed)));
+    check(std::get<bool>(ir::response_replay_contains(mixed_pin, ir::ReplayMember::canonical, replay_key)));
+    check(!std::get<bool>(ir::response_replay_contains(mixed_pin, ir::ReplayMember::source, replay_key)));
+    check(std::get<bool>(ir::response_replay_contains(mixed_pin, ir::ReplayMember::source, "source_only")));
+    check(std::holds_alternative<ir::Error>(ir::response_replay_contains(done->response, ir::ReplayMember::source, "missing")));
     auto indexed = std::get<ir::TerminalIndex>(ir::encode_terminal_index(mixed_pin));
     auto legacy = std::get<ir::TerminalFacts>(ir::encode_terminal_facts(mixed_pin));
     check(legacy.parts.text == std::string("a\0界", 5) && legacy.parts.reasoning == "一二" && legacy.semantic == indexed.semantic);

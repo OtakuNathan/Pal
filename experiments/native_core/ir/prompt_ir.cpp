@@ -970,6 +970,13 @@ Result<TerminalFacts> encode_terminal_facts(ResponseRef response) {
   }
   return TerminalFacts{std::move(index.semantic), std::move(index.replay), std::move(facts)};
 }
+Result<bool> response_replay_contains(ResponseRef response, ReplayMember member, std::string_view key) {
+  IR_REQUIRE(response && response->message.replay, "missing native response replay");
+  auto const& replay = *response->message.replay;
+  if(member == ReplayMember::canonical) return replay.payload.contains(key);
+  IR_REQUIRE(member == ReplayMember::source && replay.source_payload, "missing native response replay source");
+  return replay.source_payload->contains(key);
+}
 Result<Json> read_response_parts(ResponseRef response) {
   IR_REQUIRE(response, "missing native response pin");
   Json parts = Json::array();
