@@ -282,19 +282,24 @@ public:
            limits.queued_events <= (std::numeric_limits<std::size_t>::max() - kDrainBudget - 8 - limits.outstanding_effects) / 3;
   }
   ~State() {
-    if(worker_started_ && pthread_equal(worker_, pthread_self())) std::terminate();
+    if(active_owner_ == this) std::terminate();
     (void)join();
   }
 
   int start() noexcept {
+    pthread_t thread{};
     auto code = pthread_create(
-        &worker_, nullptr,
+        &thread, nullptr,
         [](void* opaque) -> void* {
-          static_cast<State*>(opaque)->run();
+          auto* state = static_cast<State*>(opaque); // pthread entry ABI
+          active_owner_ = state;
+          state->run();
+          active_owner_ = nullptr;
           return nullptr;
         },
         this);
     worker_started_ = code == 0;
+    if(worker_started_) worker_.emplace(thread);
     return code;
   }
   std::optional<ResidentCreateFailure> startup_failure() const noexcept {
@@ -508,16 +513,20 @@ public:
   }
 
   Drain join() {
-    request_stop();
-    if(worker_started_ && pthread_equal(worker_, pthread_self())) {
+    // A pthread_t is no longer an identity after pthread_join. In particular,
+    // a later GC worker can reuse its value. Only the active owner thread has
+    // this thread-local identity; no dereference or cross-thread borrow.
+    if(active_owner_ == this) {
       auto refused = drain();
       refused.clean = false;
       refused.unresolved.push_back({FaultKind::unavailable, Extent::not_applied, "resident cannot join its own owner loop"});
       return refused;
     }
-    if(worker_started_ && !worker_joined_) {
-      if(pthread_join(worker_, nullptr) != 0) std::terminate();
-      worker_joined_ = true;
+    std::lock_guard lock(join_mutex_); // one physical join capability
+    request_stop();
+    if(worker_) {
+      if(pthread_join(*worker_, nullptr) != 0) std::terminate();
+      worker_.reset();
     }
     receipt_route_->close();
     retired_.store(true, std::memory_order_release); // no later callback may mutate a joined session
@@ -657,10 +666,12 @@ private:
   LoopService* const loop_service_;
   std::shared_ptr<ReceiptRoute> receipt_route_;
   bool service_shutdown_ = false;
-  pthread_t worker_{};
+  inline static thread_local State const* active_owner_ = nullptr; // identity only
+  std::mutex join_mutex_;
+  std::optional<pthread_t> worker_; // single externally consumed join capability
   std::latch startup_{1};
   std::optional<ResidentCreateFailure> startup_failure_; // published by startup latch
-  bool worker_started_ = false, worker_joined_ = false;  // external lifetime owner
+  bool worker_started_ = false;                          // immutable startup receipt
 
   // Owner-loop input; staged_users_ mirrors its size for producers.
   std::deque<UserInput> users_;

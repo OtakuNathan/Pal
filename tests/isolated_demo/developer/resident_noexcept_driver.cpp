@@ -6,6 +6,7 @@
 #include <source_location>
 #include <thread>
 #include <cstdio>
+#include <pthread.h>
 
 #if defined(__cpp_exceptions)
 #error "exercise the actual exception-disabled resident"
@@ -136,4 +137,35 @@ int main() {
   check(bool(late.duplicate));
   late.duplicate(Fault{FaultKind::unavailable, Extent::not_applied, "late duplicate"});
   check(trace.stopped_count == 5);
+  // POSIX thread IDs may be recycled immediately after join. The unique
+  // owner must remain destructible from another worker that reuses the ID.
+  struct WorkerTrace final : Observer {
+    pthread_t thread{};
+    void observe(Trace const&) noexcept override {}
+    void stopped() noexcept override { thread = pthread_self(); }
+  } physical;
+  for(unsigned attempt = 0; attempt != 16; ++attempt) {
+    auto value = Resident::create({2, 4, 1}, port, physical);
+    auto resident_owner = std::move(std::get<std::unique_ptr<Resident>>(value));
+    check(resident_owner->stop_and_join().clean);
+    std::thread reaper([owner = std::move(resident_owner)]() mutable {
+      check(owner->stop_and_join().clean);
+      owner.reset();
+    });
+    reaper.join();
+  }
+  // Two external callers race for the same join permission; only one
+  // pthread_join is allowed, and both see the immutable drain receipt.
+  auto value = Resident::create({2, 4, 1}, port, trace);
+  auto& concurrent = *std::get<std::unique_ptr<Resident>>(value);
+  std::atomic<unsigned> clean{0};
+  std::thread first([&] {
+    if(concurrent.stop_and_join().clean) ++clean;
+  });
+  std::thread second_join([&] {
+    if(concurrent.stop_and_join().clean) ++clean;
+  });
+  first.join();
+  second_join.join();
+  check(clean == 2 && trace.stopped_count == 6);
 }
