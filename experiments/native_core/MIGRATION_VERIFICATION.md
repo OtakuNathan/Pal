@@ -1831,3 +1831,31 @@ whitespace and embedded NUL. An exhaustive scalar check reproduced the
 - The final development revision passed all four regression batches,
   2,984/2 skipped, 2,823/11 skipped, 1,833/44 skipped and 1,624/52
   skipped (9,264 passed, 109 skipped).
+
+## Channel envelope transfer and the tool Facade — `98515c72`
+
+The resident moves an accepted envelope into the owner inbox. Its synchronous
+duplicate check retains the original identity claim through FF admission and
+can erase that claim directly if capacity is refused. The process entry still
+uses asyncio and the resident still owns a dedicated libuv thread.
+
+The tool Facade receives the addressed call name and a detached Python argument
+object directly from the sealed C++ part. Tests compare it with the previous
+JSON reader for the four model shapes, and cover wrong identity, missing
+position, repeated reads after external mutation, and the old native image
+contract. Forced finalization uses the sealed answer classification.
+
+- Release/minimal builds, all 41 CTest cases and the resident verifier passed,
+  including the concurrent-ingress/stop corpus, ASan, UBSan and TSan. The
+  compiler warns that TSan does not instrument `atomic_thread_fence`.
+  The four architecture suites passed 21 tests. The standalone native
+  resident reported zero Memcheck errors and freed its allocations.
+- Two focused pytest runs passed 40 and 34 tests respectively, with overlap.
+  They exercised real scheduled tool calls, projection acceptance and refusal,
+  interjection delivery authority, and the live bridge.
+- Nine alternating samples of 50 reads each compared the previous native
+  JSON dump/Python parse with direct typed argument transfer. On the same
+  sealed Anthropic response, a nested 120-byte argument took 3.96/0.66 µs
+  per read and a 229,388-byte Unicode argument took 390.22/93.15 µs.
+  Both paths returned equal values. These measurements isolate argument
+  extraction before the tool runs.
