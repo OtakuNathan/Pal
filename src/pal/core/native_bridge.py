@@ -23,9 +23,11 @@ from pal.core.native_control_view import Activity, Busy, ControlProbe, ControlSt
 from pal.core.native_timers import NativeTimerScheduler, NativeTimerTransport
 from pal.core.native_backend import load_native_extension
 from pal.core.native_effect_values import Receipt, effect_receipt, fault_receipt, owner_receipt
+from pal.shared.payloads import extract_text_from_payload
 from pal.shared.timers import TimerScopePort
 
 if TYPE_CHECKING:
+    from pal.shared.agent_io import ChannelEnvelope
     from pal.core.module_registry import ModuleHandle, ModuleRegistry
 
 
@@ -58,6 +60,7 @@ class NativeInputFull(RuntimeError):
 class NativeTransport(NativeTimerTransport, NativeControlTransport, Protocol):
     def wake_fd(self) -> int: ...
     def post_user(self, message_id: str, text: str, binding: str) -> str: ...
+    def post_user_reference(self, message_id: str, reference: str) -> str: ...
     def offer_background(self, turn: str, reference: str) -> str: ...
     def interrupt(self, turn: str, kind: str, generation: str) -> str: ...
     def barrier(self, name: str, enabled: bool) -> str: ...
@@ -121,6 +124,7 @@ class NativeResidentBridge:
         self.module_registry = module_registry
         self.on_changed = on_changed
         self._view_listeners: set[Callable[[], None]] = set()
+        self._registered_user_input = False
         self._typed_control = False
         self._typed_view = False
         self._typed_effects = False
@@ -131,6 +135,7 @@ class NativeResidentBridge:
             transport = module.LiveSession(queued_users, queued_events, event_owner is not None, not transient)
             # Select the declared ABI before any work is transferred.
             declarations = module.__dict__
+            self._registered_user_input = declarations.get("REGISTERED_USER_INPUT_ENABLED", 0) == 1
             self._typed_control = declarations.get("RESIDENT_CONTROL_FACTS_ENABLED", 0) == 1
             self._typed_view = declarations.get("RESIDENT_VIEW_ENABLED", 0) == 1
             self._typed_effects = declarations.get("EFFECT_VALUES_ENABLED", 0) == 1
@@ -186,6 +191,12 @@ class NativeResidentBridge:
     def subscribe_view(self, listener: Callable[[], None]) -> Callable[[], None]:
         self._view_listeners.add(listener)
         return lambda: self._view_listeners.discard(listener)
+
+    def post_registered_user(self, envelope: ChannelEnvelope, reference: str) -> str:
+        event = envelope.event
+        if self._registered_user_input:
+            return self.transport.post_user_reference(event.event_id, reference)
+        return self.transport.post_user(event.event_id, extract_text_from_payload(event.payload), reference)
 
     def post_user(self, message_id: str, text: str, binding: str) -> str:
         return self.transport.post_user(message_id, text, binding)

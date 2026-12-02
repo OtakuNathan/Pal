@@ -44,11 +44,13 @@ inline std::string payload(Ticket const& t, std::initializer_list<std::string_vi
   return out;
 }
 
+inline std::string user_text(UserInput const& input) { return input.text ? quote(*input.text) : "null"; }
+
 inline std::string ingress(std::vector<UserInput> const& prefix) {
   std::string out = "[";
   for(auto const& input : prefix) {
     if(out.size() != 1) out += ',';
-    out += join('{', '}', {"\"message_id\":" + quote(input.message_id), "\"text\":" + quote(input.text), "\"binding\":" + quote(input.binding)});
+    out += join('{', '}', {"\"message_id\":" + quote(input.message_id), "\"text\":" + user_text(input), "\"binding\":" + quote(input.binding)});
   }
   out += ']';
   return out;
@@ -158,7 +160,7 @@ inline std::uint64_t decimal_id(std::string_view token) {
 
 template <class Op> EncodedEffect encode(Op const& op, Ticket const& t, std::uint64_t round) {
   if constexpr(std::is_same_v<Op, Open>) {
-    return {"open", payload(t, {quote(op.opening.message_id), quote(op.opening.text), quote(op.opening.binding)})};
+    return {"open", payload(t, {quote(op.opening.message_id), user_text(op.opening), quote(op.opening.binding)})};
   } else if constexpr(std::is_same_v<Op, OpenBackground>) {
     return {"open_background", payload(t, {std::to_string(op.opening.reference)})};
   } else if constexpr(std::is_same_v<Op, Preflight>) {

@@ -65,6 +65,7 @@ public:
   LiveSession(unsigned users, unsigned events, bool owner_work, bool persistence_required) : session_(users, events, owner_work, persistence_required) {}
   int wake_fd() const { return session_.wake_fd(); }
   std::string post_user(std::string const& id, std::string const& text, std::string const& binding) { return session_.post_user(id, text, binding); }
+  std::string post_user_reference(std::string const& id, std::string const& reference) { return session_.post_user_reference(id, reference); }
   std::string offer_background(std::string const& turn, std::string const& ref) { return session_.offer_background(turn, ref); }
   std::string interrupt(std::string const& turn, std::string const& kind, std::string const& generation) { return session_.interrupt(turn, kind, generation); }
   std::string barrier(std::string const& name, bool enabled) { return session_.barrier(name, enabled); }
@@ -379,8 +380,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #else
     constexpr int model_noexcept = 0;
 #endif
-    if(PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
+    if(PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 || PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 ||
        PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||

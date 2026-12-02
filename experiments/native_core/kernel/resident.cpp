@@ -784,7 +784,7 @@ private:
         [](auto const& value) {
           using T = std::decay_t<decltype(value)>;
           if constexpr(std::is_same_v<T, UserInput>) {
-            return !value.message_id.empty();
+            return !value.message_id.empty() && (value.text || !value.binding.empty());
           } else if constexpr(std::is_same_v<T, Barrier>) {
             return !value.name.empty();
           } else if constexpr(std::is_same_v<T, BackgroundOffer>) {

@@ -222,3 +222,33 @@ def test_native_typed_and_legacy_turn_mailbox_observable_parity(native_module):
             assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
 
     assert asyncio.run(run(True)) == asyncio.run(run(False))
+
+
+def test_registered_user_preserves_exact_identity_and_empty_inline_text(native_module):
+    if not getattr(native_module, "REGISTERED_USER_INPUT_ENABLED", False):
+        pytest.skip("requires registered native ingress")
+
+    async def run(typed):
+        owner = AsyncOwner()
+        owner.generate_release.clear()
+        transport = None if typed else native_module.LiveSession(64, 128, False, True)
+        bridge = NativeResidentBridge(owner, transport=transport)
+        try:
+            port = bridge.transport
+            for invalid in ("", "0", "+1", "01", " 1", "1\x00", str(2**64)):
+                assert port.post_user_reference("bad", invalid) == "invalid"
+            assert port.post_user_reference("", "1") == "invalid"
+            assert port.post_user_reference("first", str(2**64 - 1)) == "queued"
+            await asyncio.wait_for(owner.generating.wait(), 5)
+            assert port.post_user_reference("first", "2") == "duplicate"
+            assert bridge.post_user("second", "", "inline") == "queued"
+            owner.generate_release.set()
+            await until(bridge, lambda v: v["phase"] == "idle" and v["pending_users"] == 0)
+            opened = [args[3:] for operation, args in owner.operations if operation == "open"]
+            assert opened == [["first", None, str(2**64 - 1)], ["second", "", "inline"]]
+            return owner.operations
+        finally:
+            owner.generate_release.set()
+            assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+
+    assert asyncio.run(run(True)) == asyncio.run(run(False))

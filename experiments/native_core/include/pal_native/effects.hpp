@@ -26,7 +26,11 @@ struct Ticket {
 // Normalized conversational input only. binding names the edge-owned delivery
 // binding; neither a later interjection nor a provider can redirect the reply.
 struct UserInput {
-  std::string message_id, text, binding;
+  std::string message_id;
+  // A registered envelope keeps its content at the owner named by binding.
+  // An explicitly supplied empty text is still inline content.
+  std::optional<std::string> text{std::in_place};
+  std::string binding;
 };
 // A prepared internal runtime observation and its opening delivery authority
 // are kept by the business owner, not turned into a synthetic user message.

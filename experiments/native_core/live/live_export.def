@@ -8,6 +8,9 @@ BEGIN_CLASS(pal_live, LiveSession)
     BEGIN_MEMBER_CALLABLE_GROUP(post_user)
         DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(post_user_reference)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(offer_background)
         DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP

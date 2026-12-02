@@ -101,10 +101,11 @@ inline PyObject* close(CloseCode const& v) {
   d.put("diagnostic", v.diagnostic ? text(name(*v.diagnostic)) : Py_NewRef(Py_None));
   return d.release();
 }
+inline PyObject* user_text(UserInput const& v) { return v.text ? text(*v.text) : Py_NewRef(Py_None); }
 inline PyObject* input(UserInput const& v) {
   Dict d;
   d.str("message_id", v.message_id);
-  d.str("text", v.text);
+  d.put("text", user_text(v));
   d.str("binding", v.binding);
   return d.release();
 }
@@ -121,7 +122,7 @@ inline void effect(Dict& d, EffectNoticeValue const& value) {
         if constexpr(std::is_same_v<Op, Open>) {
           d.str("operation", "open");
           args.push(text(op.opening.message_id));
-          args.push(text(op.opening.text));
+          args.push(user_text(op.opening));
           args.push(text(op.opening.binding));
         } else if constexpr(std::is_same_v<Op, OpenBackground>) {
           d.str("operation", "open_background");

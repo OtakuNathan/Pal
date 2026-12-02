@@ -259,7 +259,7 @@ public:
     expect("}");
     if(position_ != body_.size()) fail("trailing bytes after ingress record");
     if(is_blank(input.message_id)) fail("message_id must be non-empty");
-    if(is_blank(input.text)) fail("text must be non-empty");
+    if(is_blank(*input.text)) fail("text must be non-empty");
     if(is_blank(input.binding)) fail("binding must be non-empty");
     return input;
   }

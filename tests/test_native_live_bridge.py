@@ -303,10 +303,19 @@ def test_live_bridge_runs_real_production_generation_execution_and_history(nativ
                     target_input_budget=100_000, reserved_output_tokens=1024)
             return await original_preflight(request)
         monkeypatch.setattr(host.llm, "preflight", preflight)
+    registered = getattr(native_module, "REGISTERED_USER_INPUT_ENABLED", False)
+    if registered:
+        monkeypatch.setattr("pal.core.native_bridge.extract_text_from_payload",
+                            lambda *_: pytest.fail("materialized the registered envelope for FF"))
     actual = []
     replies = []
     class FixtureBusinessOwner(NativeRoundEffects):
         async def execute_effect(self, operation, args):
+            if registered and operation == "open":
+                assert args[4] is None and self._users[args[5]].event.event_id == args[3]
+            if registered and operation == "interject":
+                assert all(item["text"] is None and self._users[item["binding"]].event.event_id == item["message_id"]
+                           for item in args[3])
             if operation == "compact":
                 from tests.test_runtime_compaction import _valid_pal_payload
                 host.transport.attach([{"payload": {"choices": [{"message": {"role": "assistant",

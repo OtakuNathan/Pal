@@ -656,7 +656,7 @@ private:
           LeaseKey const key = key_of(request.ticket.owner);
           Op const& op = request.input;
           if constexpr(std::is_same_v<Op, Open>) {
-            return request.ticket.owner.kind == TurnKind::chat && !op.opening.message_id.empty() && !op.opening.binding.empty();
+            return request.ticket.owner.kind == TurnKind::chat && op.opening.text && !op.opening.message_id.empty() && !op.opening.binding.empty();
           } else if constexpr(std::is_same_v<Op, OpenBackground>) {
             return request.ticket.owner.kind == TurnKind::background && op.opening.reference != 0 && op.opening.turn_id == request.ticket.owner.turn_id;
           } else if constexpr(std::is_same_v<Op, Preflight> || std::is_same_v<Op, Generate>) {
@@ -665,7 +665,7 @@ private:
             if(request.ticket.owner.kind != TurnKind::chat || op.prefix.empty()) { return false; }
             std::set<std::string> seen;
             for(UserInput const& input : op.prefix) {
-              if(input.message_id.empty() || !seen.insert(input.message_id).second) { return false; }
+              if(!input.text || input.message_id.empty() || !seen.insert(input.message_id).second) { return false; }
             }
             return true;
           } else if constexpr(std::is_same_v<Op, Accept>) {

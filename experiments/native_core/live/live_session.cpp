@@ -33,6 +33,15 @@ namespace {
 using wire::quote;
 using wire::join;
 
+std::optional<std::uint64_t> canonical_reference(std::string_view reference) noexcept {
+  if(reference.empty() || reference.front() == '0') return {};
+  std::uint64_t value{};
+  auto end = reference.data() + reference.size();
+  auto parsed = std::from_chars(reference.data(), end, value);
+  if(parsed.ec != std::errc{} || parsed.ptr != end) return {};
+  return value;
+}
+
 class WakePipe {
 public:
   WakePipe() {
@@ -848,6 +857,10 @@ std::string LiveSession::post_user(std::string const& id, std::string const& tex
   if(binding.empty()) return "invalid";
   return std::string(name(state_->resident().post(UserInput{id, text, binding})));
 }
+std::string LiveSession::post_user_reference(std::string const& id, std::string const& reference) {
+  if(!canonical_reference(reference)) return "invalid";
+  return std::string(name(state_->resident().post(UserInput{id, std::nullopt, reference})));
+}
 std::string LiveSession::offer_background(std::string const& turn, std::string const& reference) {
   try {
     return std::string(name(state_->offer(turn, wire::decimal_id(reference))));
@@ -929,11 +942,7 @@ ControlFacts LiveSession::control_facts() const noexcept { return state_->reside
 ActiveOwnerValue LiveSession::active_owner() const { return {state_->resident().active_owner()}; }
 bool LiveSession::control_matches(std::string const& reference, std::string const& kind) const noexcept {
   auto hold = state_->resident().control_hold();
-  if(!hold || reference.empty() || reference.front() == '0') return false;
-  std::uint64_t id{};
-  auto end = reference.data() + reference.size();
-  auto parsed = std::from_chars(reference.data(), end, id);
-  return parsed.ec == std::errc{} && parsed.ptr == end && hold->reference == id && name(hold->kind) == kind;
+  return hold && canonical_reference(reference) == hold->reference && name(hold->kind) == kind;
 }
 bool LiveSession::control_probe(ControlProbe query) const noexcept {
   auto facts = control_facts();

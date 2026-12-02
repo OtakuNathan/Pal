@@ -27,7 +27,6 @@ from pal.memory.prompt_context import completed_tool_contexts, completed_tool_co
 from pal.memory.contracts import L1CloseKind
 from pal.shared import ChannelStreamUpdateKind, EventKind, LLMFinishReason, LLMPreflightStatus, PromptAssemblyContext, RuntimeStatus
 from pal.shared.agent_io import ChannelEnvelope, ChannelStreamUpdate, TurnDeliveryBinding
-from pal.shared.payloads import extract_text_from_payload
 
 if TYPE_CHECKING:
     from pal.core.native_bridge import NativeResidentBridge
@@ -100,7 +99,7 @@ class NativeRoundEffects:
         ref = self._next()
         self._users[ref] = envelope
         try:
-            result = bridge.post_user(envelope.event.event_id, extract_text_from_payload(envelope.event.payload), ref)
+            result = bridge.post_registered_user(envelope, ref)
         except BaseException:
             del self._users[ref]
             raise
