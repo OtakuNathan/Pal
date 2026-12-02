@@ -1491,3 +1491,36 @@ executor type to the constexpr overload of await.
   zero indirect and 1,344 B possible in 22 error contexts, exit 99.
   Definite-loss stacks attributed 2,280 B to the cryptography Rust
   extension, 240 B to Pydantic Core and 64 B to the loader scope.
+
+## Physical compact installation on native L1 — `f45b774d`
+
+Compact publication now splices complete, unchanged R records into the
+prepared successor. The table assigns fresh tokens to the summary and
+changed boundary or folded draft. An epoch check rejects stale prepared
+installs. Snapshot owners receive validated pins for the changed records
+and the identities of retired records in a single transfer. The portable
+observer contract remains available for full old/new record listeners.
+
+- CTest passed 41/41. Both release and minimal builds passed. The table
+  driver compared visible record bytes with full replacement and checked
+  stale rejection, token stability, subsequent draft updates and the
+  checkpoint delta. The installed wheel passed 228 tests and both
+  cross-backend restart sequences. The packaged source differs from the
+  development commit only in the verification document.
+- Four full regression batches passed 9,244 with 109 skipped
+  (3,096/1, 2,691/12, 1,833/44, 1,624/52). Formal inventory and
+  actual TLC checks passed for compact run (7), history cut (4), history
+  round (4), snapshot ledger (16) and turn publication (9), including
+  their expected mutant counterexamples. Architecture passed 21 tests
+  and mypy checked 102 source files.
+- The release table driver freed all 331,649 allocations with zero
+  Memcheck errors. The installed compact cases and real tool-context
+  round passed together (7 tests). The process reported 2,664 B
+  definite, zero indirect, 1,264 B possible, 23 contexts and exit 99.
+  Definite-loss stacks attributed 2,360 B to the cryptography Rust
+  extension, 240 B to Pydantic Core and 64 B to the loader scope.
+- CPU-affined installed-wheel benchmark, five alternating samples per
+  size, 128 retained R records. Median commit CPU for 4 KiB per record
+  was 9.824 ms on the full replacement path and 0.416 ms with native
+  publication. For 64 KiB it was 55.778 ms and 0.419 ms respectively.
+  The timed interval covers commit and excludes history setup.
