@@ -1886,3 +1886,126 @@ def test_scoped_append_preserves_or_initializes_state_and_checks_revision(native
                 None, expected_revision=expected.revision)
         assert conflict.value.code == TableCode.SCHEMA
         assert memory.active_l1_turn("turn") == expected
+
+
+def test_dated_preamble_stays_on_native_owner_through_restore_and_first_prompt(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.memory.native_selection import NativeActiveMetadata
+    from pal.memory.prompt_context import legacy_dated_preamble, select_stable_instructions
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    from pal.memory.visibility_values import LegacyStableInstructions
+
+    if not getattr(native_module, "HISTORY_LEGACY_PREAMBLE_ENABLED", False):
+        pytest.skip("owner-local legacy preamble selection required")
+    portable = MemoryService()
+    epoch = [portable.history_root.incarnation, portable.history_root.left_generation]
+    def instruction(text):
+        return LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR(text),), message_id=text)
+    for turn_id, seed_epoch, stable in (("older", epoch, ["one"]), ("latest", epoch, ["two", "three"]),
+                                        ("empty", epoch, []), ("obsolete", [epoch[0], 999], ["obsolete"])):
+        metadata = {"prompt_context_state": {"date_pin": {"epoch": seed_epoch}, "stable": [message_to_payload(instruction(t)) for t in stable]}}
+        portable.history.append(L1TurnIR(turn_id, (), L1TurnState.SETTLED, metadata=metadata))
+    value = MemoryRuntimeStatePort(portable).snapshot_state()
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    port = MemoryRuntimeStatePort(native)
+    port.install_prepared_state(port.prepare_restore_state(value))
+    authored = (instruction("authored"),)
+    expected = legacy_dated_preamble(portable)
+    assert [msg.text for msg in expected] == ["two", "three"]
+    for service in (native, portable):
+        service.begin_l1_turn("new", user_message=LLMMessageIR(MessageRole.USER, (TextPartIR("input"),), message_id="input"))
+    with monkeypatch.context() as hot:
+        def forbid(*_):
+            pytest.fail("legacy preamble lookup read a full native record or returned the prefix to Python")
+        hot.setattr(NativeTurnTable, "get", forbid)
+        hot.setattr(NativeActiveMetadata, "_materialize", forbid)
+        hot.setattr(LegacyStableInstructions, "materialize", forbid)
+        assert legacy_dated_preamble(native) == expected
+        source = select_stable_instructions(native, authored)
+        assert isinstance(source, LegacyStableInstructions)
+        frozen, _ = native.prepare_l1_prompt_context_record("new", source, [], boundary="request", freeze_preamble=True)
+    reference, _ = portable.prepare_l1_prompt_context_record("new", expected, [], boundary="request", freeze_preamble=True)
+    assert frozen == reference == expected
+    assert native.active_l1_turn("new") == portable.active_l1_turn("new")
+
+
+def test_dated_preamble_refuses_stale_plan_and_tracks_detached_publication(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.memory.prompt_context import legacy_dated_preamble, select_stable_instructions
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    from pal.memory.visibility_values import LegacyStableInstructions
+
+    if not getattr(native_module, "HISTORY_LEGACY_PREAMBLE_ENABLED", False):
+        pytest.skip("owner-local legacy preamble selection required")
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    stamp = [memory.history_root.incarnation, memory.history_root.left_generation]
+    message = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("old"),), message_id="date")
+    base = L1TurnIR("seed", (), L1TurnState.SETTLED)
+    marked = replace(base, revision=1, metadata={"prompt_context_state": {"date_pin": {"epoch": stamp}, "stable": [message_to_payload(message)]}})
+    store.append(base)
+    memory.begin_l1_turn("reader", user_text="input")
+    with store._records.prepare(TurnChange.REPLACE, (marked,)):
+        assert legacy_dated_preamble(memory) == ()
+    assert select_stable_instructions(memory, (message,)) == (message,)
+    store.replace(marked)
+    candidate = select_stable_instructions(memory, ())
+    assert isinstance(candidate, LegacyStableInstructions)
+    with store._records.prepare(TurnChange.REPLACE, (base,)):
+        assert legacy_dated_preamble(memory) == (message,)
+    store.replace(replace(base, revision=2))
+    original = memory.active_l1_turn("reader")
+    with pytest.raises(NativeTurnTableError) as stale:
+        memory.prepare_l1_prompt_context_record("reader", candidate, [], boundary="x", freeze_preamble=True)
+    assert stale.value.code == TableCode.STALE and memory.active_l1_turn("reader") == original
+    assert legacy_dated_preamble(memory) == ()
+    # Old payloads can omit newer fields. Only the winning instructions go
+    # through the existing serde normalizer when the stored spelling is sparse.
+    sparse = {"role": "system", "message_id": "date", "parts": [{"kind": "text", "text": "old"}]}
+    store.replace(replace(marked, revision=3, metadata={"prompt_context_state": {"date_pin": {"epoch": stamp}, "stable": [sparse]}}))
+    selected = select_stable_instructions(memory, ())
+    assert type(selected) is tuple and selected == legacy_dated_preamble(memory)
+    assert selected[0].text == "old"
+    store.replace(replace(marked, revision=4, metadata={"prompt_context_state": {"date_pin": {"epoch": None}, "stable": [sparse]}}))
+    with pytest.raises(NativeTurnTableError, match="invalid legacy date epoch"):
+        legacy_dated_preamble(memory)
+    store.replace_all([base])
+    assert legacy_dated_preamble(memory) == ()
+
+
+def test_legacy_prefix_epoch_follows_compact_cancel_commit_and_restore(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.prompt_context import legacy_dated_preamble
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from tests.test_runtime_prompt_facts import L2Entry, add_legacy_date_pin
+
+    if not getattr(native_module, "HISTORY_LEGACY_PREAMBLE_ENABLED", False):
+        pytest.skip("owner-local legacy preamble selection required")
+    portable = MemoryService()
+    portable.begin_l1_turn("old", user_text="task")
+    portable.prepare_l1_prompt_context("old", [], [], boundary="old")
+    expected = add_legacy_date_pin(portable, "old")
+    portable.upsert_l1_assistant("old", LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("done"),)))
+    portable.settle_l1_turn("old")
+    portable.history_root.promote()
+    saved = MemoryRuntimeStatePort(portable).snapshot_state()
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    port = MemoryRuntimeStatePort(native)
+    port.install_prepared_state(port.prepare_restore_state(saved))
+    for memory in (native, portable):
+        memory.begin_left_compaction("cancel", reason="manual")
+        memory.history_root.cancel("cancel", reason="cancelled")
+        assert legacy_dated_preamble(memory) == expected
+        memory.begin_left_compaction("commit", reason="manual")
+        memory.compact_left("commit", L2Entry(entry_id="seed", kind="summary", scope="session",
+                                            title="Summary", summary="done", rendered="done"))
+        assert not legacy_dated_preamble(memory)
+    with monkeypatch.context() as hot:
+        hot.setattr(NativeTurnTable, "get", lambda *_: pytest.fail("retired date prefix read a native record"))
+        assert legacy_dated_preamble(native) == ()

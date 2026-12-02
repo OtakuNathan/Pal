@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from html import unescape
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from pal.llm.ir import LLMMessageIR, MessageRole
 from pal.llm.serde import message_from_payload, message_to_payload
@@ -19,7 +19,7 @@ from pal.shared.json_values import thaw_json
 BodyPartWire = tuple[int, str, str | None]
 CandidateWire = tuple[int, str, str, str, str, str, bool, bool, int | None, str, str, str, str, tuple[BodyPartWire, ...]]
 ChecklistWire = tuple[bool, tuple[str, ...]]
-PromptPlanWire = tuple[str, str, str, tuple[CandidateWire, ...], ChecklistWire | None, tuple[object, ...], tuple[str, ...]]
+PromptPlanWire = tuple[str, str, str | tuple[str, int, int], tuple[CandidateWire, ...], ChecklistWire | None, tuple[object, ...], tuple[str, ...]]
 
 
 def _encode_message(message: LLMMessageIR) -> str:
@@ -29,7 +29,7 @@ def _encode_message(message: LLMMessageIR) -> str:
     return payload
 
 
-def encode_stable(messages: tuple[LLMMessageIR, ...]) -> str:
+def encode_stable(messages: Sequence[LLMMessageIR]) -> str:
     return "[" + ",".join(_encode_message(message) for message in messages) + "]"
 
 

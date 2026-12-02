@@ -10,7 +10,7 @@ from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.history_contracts import EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
-from pal.memory.visibility_values import IndexedMessages, PreamblePin, RoundSafetyEvidence
+from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, PreamblePin, RoundSafetyEvidence
 from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.contracts import InterjectionPublishedError
@@ -334,12 +334,14 @@ ReplacementReferenceCallback = Callable[[NativeHistoryReplacementFacts], None]
 ReplacementReferenceHooks = tuple[ReplacementReferenceCallback, ReplacementReferenceCallback]
 
 
-class L1TurnStore(EffortHistorySource):
+class L1TurnStore(EffortHistorySource, LegacyPreambleSource):
     """L1 owns streaming rounds; immutable history is indexed only for a request."""
 
     def __init__(self, turns: Iterable[L1TurnIR] = (), *, table_factory: TurnTableFactory | None = None) -> None:
         self._table_factory = table_factory or PythonTurnTable
         self._records = self._table_factory()
+        if isinstance(self._records, LegacyPreambleSource):
+            self.read_legacy_prefix = self._records.read_legacy_prefix
         if isinstance(self._records, EffortHistorySource):
             self.effort_reader = self._records.effort_reader
         self._change_listeners = []

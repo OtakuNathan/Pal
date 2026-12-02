@@ -120,7 +120,7 @@ class NativeContextReceipt:
 
 @dataclass(frozen=True, slots=True)
 class PromptPlanRequest:
-    stable: tuple[LLMMessageIR, ...]
+    stable: Sequence[LLMMessageIR]
     candidates: tuple[Mapping[str, Any], ...]
     boundary: str
     epoch: str

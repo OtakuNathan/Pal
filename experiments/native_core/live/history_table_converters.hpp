@@ -506,7 +506,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::PromptPlanIn
     if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 7) return {};
     auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto epoch = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
-    auto stable = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    auto* stable = PyTuple_GET_ITEM(value, 2);
     auto* candidates = PyTuple_GET_ITEM(value, 3);
     auto* checklist = PyTuple_GET_ITEM(value, 4);
     auto* settled = PyTuple_GET_ITEM(value, 5);
@@ -515,7 +515,17 @@ template <> struct py_backend::converter<::pal::native_v1::history::PromptPlanIn
     PromptPlanInput out;
     out.request.boundary = std::move(*boundary);
     out.request.epoch = std::move(*epoch);
-    out.stable_payload = std::move(*stable);
+    if(PyTuple_Check(stable)) {
+      if(PyTuple_GET_SIZE(stable) != 3) return {};
+      auto incarnation = converter<std::string>::from(ctx, PyTuple_GET_ITEM(stable, 0));
+      auto generation = history_py_detail::integer(PyTuple_GET_ITEM(stable, 1)), token = history_py_detail::integer(PyTuple_GET_ITEM(stable, 2));
+      if(!incarnation || !generation || !token || !*token) return {};
+      out.legacy = LegacyPrefixToken{std::move(*incarnation), *generation, *token};
+    } else {
+      auto payload = converter<std::string>::from(ctx, stable);
+      if(!payload) return {};
+      out.stable_payload = std::move(*payload);
+    }
     out.portable_evidence = std::move(*portable);
     out.request.candidates.reserve(PyTuple_GET_SIZE(candidates));
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(candidates); ++i) {

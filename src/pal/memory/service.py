@@ -64,7 +64,7 @@ from pal.memory.providers import L3PluginRegistry
 from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
-from pal.memory.visibility_values import PreamblePin, RoundSafetyEvidence
+from pal.memory.visibility_values import LegacyStableInstructions, PreamblePin, RoundSafetyEvidence
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase, OpeningEffortPolicy
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
@@ -735,7 +735,7 @@ class MemoryService(RegisteredOpeningOwner):
         settled_turns: Sequence[L1TurnIR] = (), freeze_preamble: bool = False) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR | NativeActiveTurn]:
         epoch = self._prompt_epoch() if freeze_preamble else ""
         native_frozen = self.l1_store.turns.publish_native_prompt_plan(turn_id, PromptPlanRequest(
-            tuple(stable), tuple(candidates), boundary, epoch, checklist, settled_turns))
+            stable if isinstance(stable, LegacyStableInstructions) else tuple(stable), tuple(candidates), boundary, epoch, checklist, settled_turns))
         if native_frozen is not None:
             updated = self.active_l1_record(turn_id)
             if updated is None:

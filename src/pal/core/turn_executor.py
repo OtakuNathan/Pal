@@ -66,7 +66,7 @@ from pal.llm.ir import (
 )
 from pal.memory.compact import memory_candidates_from_compact_result, compact_normalization_diagnostics
 from pal.memory.contracts import L1MessageKind, MemoryPackRequest, OpeningInput, RegisteredOpeningBody, RegisteredOpeningOwner
-from pal.memory.prompt_context import legacy_dated_preamble
+from pal.memory.prompt_context import select_stable_instructions
 from pal.memory.effort_pin import generation_think_levels, opening_effort_policy, plan_effort_pin
 from pal.llm.effort_updates import EFFORT_PIN
 from pal.shared import (
@@ -1532,7 +1532,7 @@ class TurnExecutor:
                 for message in prompt.messages if message.role in {MessageRole.SYSTEM, MessageRole.DEVELOPER})
             if (memory_service is not None and active_turn is not None
                     and logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"):
-                stable_messages = tuple(legacy_dated_preamble(memory_service)) or stable_messages
+                stable_messages = select_stable_instructions(memory_service, stable_messages)
         contextual_messages = [
             replace(message, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC)
             for message in prompt.messages

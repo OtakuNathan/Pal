@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from hashlib import sha256
+from weakref import ref
 from html import escape
 import json
 from typing import Any, Mapping, Sequence, TYPE_CHECKING
@@ -14,6 +15,7 @@ from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR, In
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.shared.json_values import thaw_json
 from pal.memory.native_selection import NativeActiveTurn
+from pal.memory.visibility_values import LegacyPreambleSource, LegacyPrefixToken, LegacyStableInstructions
 
 STATE_KEY = "prompt_context_state"
 CONTEXT_KIND = "pal_prompt_context"
@@ -31,6 +33,9 @@ def legacy_dated_preamble(memory: Any) -> tuple[LLMMessageIR, ...]:
     Never generate or refresh a date pin.
     """
     root = memory.history_root
+    history = memory.history
+    if isinstance(history, LegacyPreambleSource) and history.read_legacy_prefix is not None:
+        return history.read_legacy_prefix(root.incarnation, root.left_generation, 0, True).messages()
     epoch = (root.incarnation, root.left_generation)
     for turn in reversed(memory.history.turns):
         state = turn.metadata.get(STATE_KEY, {})
@@ -39,6 +44,21 @@ def legacy_dated_preamble(memory: Any) -> tuple[LLMMessageIR, ...]:
         if tuple(pin.get("epoch", ())) == epoch and stable:
             return tuple(message_from_payload(message) for message in stable)
     return ()
+
+
+def select_stable_instructions(memory: Any, authored: tuple[LLMMessageIR, ...]) -> tuple[LLMMessageIR, ...] | LegacyStableInstructions:
+    history = memory.history
+    if not isinstance(history, LegacyPreambleSource) or history.read_legacy_prefix is None:
+        return legacy_dated_preamble(memory) or authored
+    read = history.read_legacy_prefix
+    root = memory.history_root
+    incarnation, generation = root.incarnation, root.left_generation
+    receipt = read(incarnation, generation, 0, False)
+    if not receipt.token:
+        return authored
+    if receipt.payload:
+        return receipt.messages()
+    return LegacyStableInstructions(LegacyPrefixToken(incarnation, generation, receipt.token), ref(read))
 
 
 def _remaining(plan: Any) -> tuple[str, ...] | None:

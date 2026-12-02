@@ -1,16 +1,71 @@
 """Detached record facts; no secondary ownership or state machine."""
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
+import json
+from weakref import ReferenceType
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple, overload
 
 from pal.llm.ir import LLMMessageIR, MessageState, NativeFrozenPreamble
+from pal.llm.serde import message_from_payload
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
+
+
+class LegacyPrefixToken(NamedTuple):
+    incarnation: str
+    generation: int
+    token: int
+
+
+class LegacyPrefixReceipt(NamedTuple):
+    token: int
+    payload: str
+
+    def messages(self) -> tuple[LLMMessageIR, ...]:
+        return tuple(message_from_payload(item) for item in json.loads(self.payload)) if self.token else ()
+
+
+LegacyPrefixRead = Callable[[str, int, int, bool], LegacyPrefixReceipt]
+
+
+class LegacyPreambleSource:
+    read_legacy_prefix: LegacyPrefixRead | None = None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class LegacyStableInstructions(Sequence[LLMMessageIR]):
+    """Synchronous selection. Native publication rechecks the winning record."""
+    key: LegacyPrefixToken
+    owner: ReferenceType[LegacyPrefixRead]
+    _messages: tuple[LLMMessageIR, ...] | None = field(default=None, init=False, repr=False)
+
+    def materialize(self) -> tuple[LLMMessageIR, ...]:
+        if self._messages is not None:
+            return self._messages
+        read = self.owner()
+        if read is None:
+            raise RuntimeError("legacy preamble owner has expired")
+        result = read(*self.key, True).messages()
+        object.__setattr__(self, "_messages", result)
+        return result
+
+    def __iter__(self) -> Iterator[LLMMessageIR]:
+        return iter(self.materialize())
+
+    def __len__(self) -> int:
+        return len(self.materialize())
+
+    @overload
+    def __getitem__(self, index: int) -> LLMMessageIR: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[LLMMessageIR, ...]: ...
+    def __getitem__(self, index: int | slice) -> LLMMessageIR | tuple[LLMMessageIR, ...]:
+        return self.materialize()[index]
 
 
 class RoundSafetyKind(IntEnum):

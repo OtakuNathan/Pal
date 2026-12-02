@@ -725,9 +725,10 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         if getattr(native_module, "HISTORY_ACTIVE_RECORD_ENABLED", False):
             assert active_records and all(not record.materialized for record in active_records)
             assert not active_materializations, "\n".join(trace for _, trace in active_materializations)
-            # The one old-format preamble discovery is a cold epoch path;
-            # ordinary active prompt assembly must use owner-issued facts.
-            assert all("legacy_dated_preamble" in trace for _, trace in active_reads), "\n".join(trace for _, trace in active_reads)
+            if getattr(native_module, "HISTORY_LEGACY_PREAMBLE_ENABLED", False):
+                assert not active_reads, "\n".join(trace for _, trace in active_reads)
+            else:
+                assert all("legacy_dated_preamble" in trace for _, trace in active_reads), "\n".join(trace for _, trace in active_reads)
 
 
     else:

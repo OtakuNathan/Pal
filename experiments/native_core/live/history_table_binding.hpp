@@ -81,6 +81,9 @@ public:
   auto preamble_batch(std::string const& epoch, TableNumber token) const {
     return read_owner([&epoch, token](Table const& table) { return table.preamble_batch(epoch, token); });
   }
+  auto legacy_preamble(std::string const& incarnation, TableNumber generation, TableNumber expected, bool materialize) const {
+    return read_owner([&](Table const& table) { return table.legacy_preamble(incarnation, generation, expected, materialize); });
+  }
   auto frozen_preamble(std::string const& epoch, TableNumber known) const {
     return read_owner([&epoch, known](Table const& table) { return table.frozen_preamble(epoch, known); });
   }

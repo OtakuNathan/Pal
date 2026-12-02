@@ -231,9 +231,14 @@ struct TableSelectionPin {
   // are computed once with that selection, never by rescanning frozen L.
   std::shared_ptr<std::vector<std::size_t> const> checklist{};
 };
+struct LegacyPrefixToken {
+  std::string incarnation;
+  std::uint64_t generation, token;
+};
 struct PromptPlanInput {
   prompt_context::Request request;
   std::string stable_payload;
+  std::optional<LegacyPrefixToken> legacy{};
   std::vector<TableSelectionPin> settled;
   TurnInputs portable_evidence;
 };
@@ -500,6 +505,7 @@ class TurnTable final {
     std::uint64_t selected_token = 0;
     submission_detail::ProtocolIndex protocol{};
     bool has_effort_window = false, has_effort_update = false;
+    bool legacy_candidate = false, legacy_canonical = false;
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
@@ -520,6 +526,7 @@ class TurnTable final {
     std::map<std::string, std::list<Record>::iterator, std::less<>> index;
     std::map<std::string, std::size_t, std::less<>> successes;
     std::map<std::string, Preamble, std::less<>> preambles;
+    std::size_t legacy_candidates = 0;
   };
   struct Candidate {
     TableChange kind;
@@ -618,9 +625,30 @@ class TurnTable final {
   // The stable prompt is part of L1's durable record, not a separately
   // persisted cache. A root epoch (incarnation + compact generation) has
   // exactly one immutable value. Prepare validates before record publication.
+  static bool canonical_legacy_instructions(ir::Json const& stable) {
+    if(!stable.is_array() || stable.empty()) return false;
+    for(auto const& value : stable) {
+      auto decoded = ir::decode_message(value);
+      auto* message = std::get_if<ir::Message>(&decoded);
+      if(!message || (message->role != ir::Role::system && message->role != ir::Role::developer) || message->replay ||
+         !std::all_of(message->parts.begin(), message->parts.end(), [](auto const& part) { return std::holds_alternative<ir::Text>(part); }))
+        return false;
+      auto encoded = ir::encode_message(*message);
+      auto* canonical = std::get_if<ir::Json>(&encoded);
+      if(!canonical || *canonical != value) return false;
+    }
+    return true;
+  }
+
   [[nodiscard]] TableOutcome prepare_preamble(Record& record, Data& candidate) const {
     auto state = record.turn.metadata.find("prompt_context_state");
-    if(state == record.turn.metadata.end() || !state->is_object()) return {};
+    if(state == record.turn.metadata.end()) return {};
+    record.legacy_candidate = !state->is_object() || state->contains("date_pin");
+    if(record.legacy_candidate) {
+      ++candidate.legacy_candidates;
+      record.legacy_canonical = canonical_legacy_instructions(prompt_context::field(*state, "stable"));
+    }
+    if(!state->is_object()) return {};
     auto epoch = state->find("preamble_epoch");
     if(epoch == state->end()) return {};
     auto stable = state->find("stable");
@@ -688,10 +716,12 @@ class TurnTable final {
     return {};
   }
   void add_preambles(Data& candidate) noexcept {
+    current_.legacy_candidates += candidate.legacy_candidates;
     current_.preambles.merge(candidate.preambles);
     for(auto const& [epoch, entry] : candidate.preambles) current_.preambles.find(epoch)->second.count += entry.count;
   }
   void remove_preamble(Record const& record) noexcept {
+    if(record.legacy_candidate) --current_.legacy_candidates;
     if(record.preamble_epoch.empty()) return;
     auto found = current_.preambles.find(record.preamble_epoch);
     if(--found->second.count == 0) current_.preambles.erase(found);
@@ -943,6 +973,31 @@ public:
   }
 
 private:
+  // References passed to the visitor stay inside the owner read. Detached
+  // callers keep only an identity, checked against the newest eligible record.
+  template <class Visit> TableOutcome visit_legacy_prefix(std::string const& incarnation, std::uint64_t generation, std::uint64_t expected, Visit visit) const {
+    if(!on_owner()) return {TableCode::wrong_owner, "foreign turn owner"};
+    if(current_.legacy_candidates) {
+      auto remaining = current_.legacy_candidates;
+      for(auto it = current_.records.rbegin(); it != current_.records.rend() && remaining; ++it) {
+        if(!it->legacy_candidate) continue;
+        --remaining;
+        auto const& state = prompt_context::field(it->turn.metadata, "prompt_context_state");
+        auto const& pin = prompt_context::field(state, "date_pin");
+        if(!state.is_object() || !pin.is_object()) return {TableCode::schema, "invalid legacy date pin"};
+        auto epoch = pin.find("epoch");
+        if(epoch == pin.end()) continue;
+        if(!epoch->is_structured() && !epoch->is_string()) return {TableCode::schema, "invalid legacy date epoch"};
+        if(!epoch->is_array() || epoch->size() != 2 || (*epoch)[0] != incarnation || !submission_detail::json_equal((*epoch)[1], generation)) continue;
+        auto const& stable = prompt_context::field(state, "stable");
+        if(!visibility::truthy(stable)) continue;
+        if(expected && it->token != expected) break;
+        return visit(*it, stable);
+      }
+    }
+    return expected ? TableOutcome{TableCode::stale, "legacy preamble source changed"} : TableOutcome{};
+  }
+
   [[nodiscard]] EffortRead find_effort_pin(EffortRoute const& route) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     for(auto record = current_.records.rbegin(); record != current_.records.rend(); ++record) {
@@ -989,6 +1044,15 @@ public:
       }
     }
     return {{}, *base->get_ptr<std::string const*>()};
+  }
+  [[nodiscard]] TablePreamble legacy_preamble(std::string const& incarnation, TableNumber generation, TableNumber expected, bool materialize) const {
+    TablePreamble result{};
+    result.outcome = visit_legacy_prefix(incarnation, generation.value, expected.value, [&](Record const& record, ir::Json const& stable) -> TableOutcome {
+      result.token.value = record.token;
+      if(materialize || !record.legacy_canonical) result.payload = stable.dump();
+      return {};
+    });
+    return result;
   }
   [[nodiscard]] TableRead latest_effort_pin(EffortRoute const& route) const {
     auto result = find_effort_pin(route);
@@ -2041,7 +2105,16 @@ public:
     if(auto* error = std::get_if<TableOutcome>(&raw)) return {*error};
     auto messages = std::get<ir::MessageBatch>(std::move(raw));
     auto pinned = input.request.epoch.empty() ? current_.preambles.end() : current_.preambles.find(input.request.epoch);
-    if(pinned == current_.preambles.end()) {
+    if(input.legacy && pinned == current_.preambles.end()) {
+      auto const& source = *input.legacy;
+      if(!source.token) return {{TableCode::invalid, "empty legacy preamble token"}};
+      auto read = visit_legacy_prefix(source.incarnation, source.generation, source.token, [&](Record const& selected, ir::Json const& stable) -> TableOutcome {
+        if(!selected.legacy_canonical) return {TableCode::schema, "legacy preamble requires compatibility decoding"};
+        input.request.stable = stable;
+        return {};
+      });
+      if(!read) return {read};
+    } else if(pinned == current_.preambles.end()) {
       auto stable = ir::parse_json(input.stable_payload);
       if(auto* error = std::get_if<ir::Error>(&stable)) return {table_error(*error)};
       input.request.stable = std::get<ir::Json>(std::move(stable));
@@ -2510,6 +2583,7 @@ public:
       order.push_back(id);
       retained.insert(id);
       for(auto const& alias : old.successful_tools) ++data.successes[alias];
+      data.legacy_candidates += old.legacy_candidate;
       if(!old.preamble_epoch.empty()) {
         auto source = current_.preambles.find(old.preamble_epoch);
         if(source == current_.preambles.end()) return {TableCode::schema, "retained preamble unavailable"};
@@ -2619,6 +2693,7 @@ public:
       current_.index.swap(p.data.index);
       current_.successes.swap(p.data.successes);
       current_.preambles.swap(p.data.preambles);
+      std::swap(current_.legacy_candidates, p.data.legacy_candidates);
     } else {
       for(auto& old : current_.records)
         if(!retire(old)) return {TableCode::invalid, "illegal round retirement"};
@@ -2626,6 +2701,7 @@ public:
       current_.index.swap(p.data.index);
       current_.successes.swap(p.data.successes);
       current_.preambles.swap(p.data.preambles);
+      std::swap(current_.legacy_candidates, p.data.legacy_candidates);
     }
     ++epoch_;
     if(closed_change) {
