@@ -1113,3 +1113,20 @@ A resident reduction takes one stop observation for draining timers, owner
 work and closing its FF executor. If a stop arrives later during that
 reduction, the queued stop tick performs the drain. A libuv loop-close error
 adds an unresolved transport fault to the drain report.
+
+## Pre-upgrade dated instructions
+
+When resident prompt assembly has no modern frozen preamble, L1 can select
+the newest nonempty dated prefix for its incarnation and left generation.
+A count of potential source records follows detached append, replacement,
+compact retention and restore. A history without date pins answers immediately.
+Ordinary messages and tool results are never decoded to find a date pin.
+
+Canonical stored text instructions stay in the table through prompt planning.
+A token identifies the selected record and the native planner verifies it at
+use. A competing replacement returns a stale outcome before publication.
+Sparse or otherwise noncanonical persisted instructions use the existing
+message decoder for just the selected prefix. Borrowed prompts and explicit
+control reads can request the portable instructions. Earlier ABI-v2 modules
+use the existing portable search. The normal epoch freeze and compact
+retirement rules continue to govern the installed prefix.

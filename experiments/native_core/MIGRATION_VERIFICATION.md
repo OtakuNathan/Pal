@@ -2518,3 +2518,66 @@ installed 256-turn fixture with 4 KiB user messages and no date pin, this
 lookup decoded all 256 records (1,111,844 serialized characters) to return
 the empty result. The earlier two-turn instrumented run observed this lookup
 only on the first preamble assembly.
+
+## Legacy prefix selection at the L1 owner
+
+The native wheel archived from `0a0a2eae` exercises the first resident
+prompt after restore, plus explicit compatibility reads of dated instructions.
+The portable and native planners selected the same newest matching nonempty
+prefix and published equal turns and preambles. Neither whole-turn reads nor
+Python materialization of the selected canonical instructions was allowed in
+the native preparation test. Sparse historical payloads went through the
+previous semantic decoder. A stale choice and malformed epoch produced typed
+failures. An aborted replacement preserved the visible choice. A committed
+replacement, restore, compact cancellation and compact installation each
+produced the expected visible selection or miss. The ordinary two-turn SSE
+check on this image also forbids the last full active-record read that had
+been permitted for date discovery.
+
+The archived wheel passed 208 installed integration and history checks.
+Previous and current Python/native pairings both completed a private two-turn
+session, and each private Python/native restart sequence recovered three
+settled turns. The 41 CTest cases, minimal and exception-disabled release
+builds, 102-file domain type check, resident developer and verifier suites and
+249-file compact format check passed. Seven existing TLC models passed with
+the expected 15 mutant counterexamples. All 13 external scenario projections
+matched their Python oracle, while the internal trace files differed.
+
+The standalone L1 and resident drivers freed all allocations under unsuppressed
+Memcheck. Three installed tests covering restored legacy instructions, SSE
+and multipart interjections passed their behavior assertions under Memcheck.
+The integrated process exited 99 for 2,664 definitely lost bytes, zero
+indirect bytes and 1,264 possible bytes. Definite allocations were 2,360
+bytes in cryptography, 240 in pydantic-core and 64 in glibc loader scope
+resizing. There were no invalid reads or writes. The installed ELF text
+increased by 9,280 bytes to 3,046,584 bytes. No hardware I-cache measurement
+was available.
+
+A separate installed compact probe promoted one settled turn, retained 256
+settled turns on R and committed a new seed. Native history returned one
+352-character record read during commit. Afterwards, the Python conversation
+timestamp cleanup reconstructed 257 records (1,158,684 serialized characters)
+to prune its turn and message ID collections, even with both collections
+empty. This cost belongs to post-commit tracking and is separate from date
+discovery and native checkpoint writing.
+
+The four full regression batches finished with 9,337 passes and 109 skips.
+Separate processes then loaded the previous and current installed images.
+Each history held 4 KiB of user text per turn. The hit case placed the only
+matching date pin in the oldest turn. The timing measures prefix selection
+at prompt assembly, taking the median of 30 samples after five warmups.
+The new positive result is a checked source token. Conversion to an explicit
+compatibility tuple was checked for equality outside the timed interval.
+
+| Settled turns | Selection | Previous median (µs) | Current median (µs) | Full Python records decoded, previous/current |
+| ---: | --- | ---: | ---: | ---: |
+| 8 | Absent | 180.89 | 1.16 | 8/0 |
+| 8 | Oldest matches | 199.75 | 2.17 | 8/0 |
+| 256 | Absent | 5,921.55 | 1.18 | 256/0 |
+| 256 | Oldest matches | 5,913.53 | 2.72 | 256/0 |
+
+Twelve sequential private loopback SSE turns per backend produced equal
+ordered history. Python/native settled resident PSS measured 195,795/171,189
+KiB and resident CPU was 0.68/0.32 seconds. Client median latency was
+56.48/63.97 ms and p95 was 77.08/68.15 ms. These single-run measurements
+exclude sidecar memory.
