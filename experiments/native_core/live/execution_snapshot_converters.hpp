@@ -175,6 +175,38 @@ template <> struct py_backend::converter<::pal::native_v1::execution::snapshots:
       transfer.successors.push_back({{OwnerKind::history, std::move(*scope), std::move(refs->turn)}, std::move(refs->refs)});
       return Command{TransferOwners{std::move(transfer)}};
     }
+    case 27: {
+      if(!catalog_py_detail::tuple(v, 3)) return {};
+      auto scope = converter<std::string>::from(c, PyTuple_GET_ITEM(v, 0));
+      auto* pins = PyTuple_GET_ITEM(v, 1);
+      auto retired = catalog_py_detail::strings(c, PyTuple_GET_ITEM(v, 2));
+      if(!scope || scope->empty() || !PyTuple_CheckExact(pins) || !retired) return {};
+      Transfer transfer;
+      std::set<std::string, std::less<>> ids;
+      transfer.successors.reserve(PyTuple_GET_SIZE(pins));
+      transfer.retire.reserve(retired->size());
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(pins); ++i) {
+        auto refs = history_refs(c, PyTuple_GET_ITEM(pins, i));
+        if(!refs || refs->turn.empty() || !ids.insert(refs->turn).second) return {};
+        transfer.successors.push_back({{OwnerKind::history, *scope, std::move(refs->turn)}, std::move(refs->refs)});
+      }
+      for(auto& id : *retired) {
+        if(id.empty() || !ids.insert(id).second) return {};
+        transfer.retire.push_back({OwnerKind::history, *scope, std::move(id)});
+      }
+      return Command{TransferOwners{std::move(transfer)}};
+    }
+    case 28: {
+      if(!PyTuple_CheckExact(v)) return {};
+      ValidateHistoryReferences batch;
+      std::set<std::string, std::less<>> ids;
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(v); ++i) {
+        auto refs = history_refs(c, PyTuple_GET_ITEM(v, i));
+        if(!refs || refs->turn.empty() || !ids.insert(refs->turn).second) return {};
+        batch.refs.insert(batch.refs.end(), std::make_move_iterator(refs->refs.begin()), std::make_move_iterator(refs->refs.end()));
+      }
+      return Command{std::move(batch)};
+    }
 #endif
     default:
       return {};

@@ -260,6 +260,51 @@ void frozen_span_contract() {
   check(bool(reset.outcome) && bool(direct.publish(reset.ticket)));
   check(!direct.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
 }
+
+void compact_install_contract() {
+  TurnTable direct, legacy;
+  auto boundary = ir::Json::parse(turn("A", "active", 1, "left-boundary"), nullptr, false);
+  boundary["messages"].push_back(ir::Json::parse(fragment("tail", "right-boundary", ir::Role::user), nullptr, false));
+  auto seed = turn("seed", "settled", 0, "summary");
+  for(auto* table : {&direct, &legacy}) {
+    for(auto const& value : {turn("L", "settled", 0, "left"), boundary.dump(), turn("R", "active", 7, "unmodified right")}) {
+      auto prepared = table->prepare(TableChange::append, {{value}});
+      check(bool(prepared.outcome) && bool(table->publish(prepared.ticket)));
+    }
+  }
+  auto proof = direct.capture_frozen_span({1, 1}, "stamp");
+  check(bool(proof.outcome));
+  auto retained_token = direct.lookup("R").token;
+  auto retained_messages = std::get<ir::MessageBatch>(direct.read_messages("R", retained_token));
+  auto obsolete = direct.prepare_compact_install(proof.pin, {1, 1}, "stamp", seed, true);
+  check(bool(obsolete.outcome));
+  for(auto* table : {&direct, &legacy}) { check(bool(table->stream_assistant("A", fragment("draft", "mutable draft")).outcome)); }
+  check(direct.publish(obsolete.ticket).code == TableCode::stale);
+  check(bool(direct.abort(obsolete.ticket)));
+  auto prior = direct.checkpoint({});
+  check(bool(prior.outcome));
+  auto candidate = direct.prepare_compact_install(proof.pin, {1, 1}, "stamp", seed, true);
+  check(bool(candidate.outcome) && candidate.retired == std::vector<std::string>{"L"} && candidate.successors.size() == 2);
+  check(candidate.successors[0].value->turn_id == "seed" && candidate.successors[1].value->turn_id == "A");
+  check(direct.lookup("L").outcome.code == TableCode::ok && bool(direct.publish(candidate.ticket)));
+  check(direct.lookup("L").outcome.code == TableCode::missing);
+  check(direct.lookup("seed").token.value == candidate.seed_token.value);
+  check(direct.lookup("R").token.value == retained_token.value);
+  check(std::get<ir::MessageBatch>(direct.read_messages("R", retained_token)) == retained_messages);
+  auto suffix = ir::Json::parse(legacy.read("A", legacy.lookup("A").token).payload, nullptr, false);
+  suffix["messages"].erase(suffix["messages"].begin());
+  suffix["revision"] = suffix["revision"].get<std::uint64_t>() + 1;
+  auto old = legacy.prepare(TableChange::replace_all, {{seed, suffix.dump(), turn("R", "active", 7, "unmodified right")}});
+  check(bool(old.outcome) && bool(legacy.publish(old.ticket)));
+  for(auto const& id : {"seed", "A", "R"}) check(direct.read(id, direct.lookup(id).token).payload == legacy.read(id, legacy.lookup(id).token).payload);
+  check(!direct.open_round("A").token.value && !legacy.open_round("A").token.value);
+  auto changed = direct.checkpoint(prior.cursor);
+  auto encoded = ir::Json::from_msgpack(changed.payload, true, false);
+  check(bool(changed.outcome) && encoded["changed"].size() == 2);
+  check(encoded["changed"][0]["turn_id"] == "seed" && encoded["changed"][1]["turn_id"] == "A");
+  for(auto* table : {&direct, &legacy}) { check(bool(table->stream_assistant("A", fragment("draft", "completed draft")).outcome)); }
+  check(direct.read("A", direct.lookup("A").token).payload == legacy.read("A", legacy.lookup("A").token).payload);
+}
 void semantic_checkpoint_contract() {
   namespace checkpoint = pal::native_v1::history::checkpoint;
   std::string raw =
@@ -556,6 +601,7 @@ int main(int argc, char** argv) {
   delta_round_parity();
   tool_result_publication();
   frozen_span_contract();
+  compact_install_contract();
   semantic_checkpoint_contract();
   tool_context_pin_publication();
   context_publication_and_active_facts();

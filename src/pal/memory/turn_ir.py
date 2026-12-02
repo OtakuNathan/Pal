@@ -7,9 +7,10 @@ from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import IndexedMessages, PreamblePin, RoundSafetyEvidence
+from pal.memory.native_submission import NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.turn_storage import ContextAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
-from pal.shared.result_snapshot import NativeHistoryReferenceFacts
+from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
 
@@ -20,7 +21,7 @@ from typing import Callable, Any, Iterable, Mapping, TYPE_CHECKING
 if TYPE_CHECKING:
     from pal.memory.context_view import L1ContextView
     from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
-    from pal.memory.native_submission import NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
+    from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 
 from pal.llm.ir import (
     LLMMessageIR, NativeAssistantDelta, NativeHistoryBatch,
@@ -324,6 +325,8 @@ class L1TurnIR:
 
 ReferenceCallback = Callable[[str, NativeHistoryReferenceFacts], None]
 ReferenceHooks = tuple[ReferenceCallback, ReferenceCallback]
+ReplacementReferenceCallback = Callable[[NativeHistoryReplacementFacts], None]
+ReplacementReferenceHooks = tuple[ReplacementReferenceCallback, ReplacementReferenceCallback]
 
 
 class L1TurnStore:
@@ -335,6 +338,7 @@ class L1TurnStore:
         self._change_listeners = []
         self._change_validators = []
         self._reference_hooks: list[ReferenceHooks | None] = []
+        self._replacement_reference_hooks: list[ReplacementReferenceHooks | None] = []
         self._view_sources = None
         self._view = None
         self.continuity: Continuity | None = None
@@ -390,7 +394,9 @@ class L1TurnStore:
 
     def add_change_listener(self, listener, *, validate=None,
                             validate_references: ReferenceCallback | None = None,
-                            changed_references: ReferenceCallback | None = None) -> None:
+                            changed_references: ReferenceCallback | None = None,
+                            validate_replacement_references: ReplacementReferenceCallback | None = None,
+                            changed_replacement_references: ReplacementReferenceCallback | None = None) -> None:
         """Register a core ownership hook, not an extension notification.
 
         Validation may reject before publication. The ownership hook runs
@@ -400,17 +406,22 @@ class L1TurnStore:
         """
         if (validate_references is None) != (changed_references is None):
             raise ValueError("native history reference hooks must be registered as a pair")
+        if (validate_replacement_references is None) != (changed_replacement_references is None):
+            raise ValueError("native compact reference hooks must be registered as a pair")
         if listener not in self._change_listeners:
             self._change_listeners.append(listener)
             self._change_validators.append(validate)
             self._reference_hooks.append((validate_references, changed_references)
                                          if validate_references is not None and changed_references is not None else None)
+            self._replacement_reference_hooks.append((validate_replacement_references, changed_replacement_references)
+                if validate_replacement_references is not None and changed_replacement_references is not None else None)
 
     def remove_change_listener(self, listener) -> None:
         if listener in self._change_listeners:
             position = self._change_listeners.index(listener)
             self._change_validators.pop(position)
             self._reference_hooks.pop(position)
+            self._replacement_reference_hooks.pop(position)
             self._change_listeners.remove(listener)
 
     def _validate_change(self, turns) -> None:
@@ -692,6 +703,40 @@ class L1TurnStore:
         the provider stream or its decoder bookkeeping has not closed yet.
         """
         return self._records.has_open_round(turn_id)
+
+    def _native_replacement_hooks(self) -> tuple[ReplacementReferenceHooks, ...] | None:
+        if any(hook is None for hook in self._replacement_reference_hooks):
+            return None
+        return tuple(hook for hook in self._replacement_reference_hooks if hook is not None)
+
+    def native_compact_install_available(self, seed: L1TurnIR, proof: NativeFrozenSpan | None) -> bool:
+        return (type(proof) is NativeFrozenSpan and self._records.compact_install_enabled
+            and self._native_replacement_hooks() is not None and seed.state is L1TurnState.SETTLED
+            and self._read_continuity(seed) is not None)
+
+    def install_native_compact(self, seed: L1TurnIR, proof: NativeFrozenSpan, *,
+                               before_publish: Callable[[], None], after_publish: Callable[[], None]) -> None:
+        hooks = self._native_replacement_hooks()
+        continuity = self._read_continuity(seed)
+        if hooks is None or continuity is None or not self._records.compact_install_enabled:
+            raise L1TurnProtocolError("selected native compact authority changed")
+        prepared = self._records.prepare_compact_install(seed, proof, references=bool(hooks))
+        with prepared.reservation:
+            for validate, _ in hooks:
+                validate(prepared.facts)
+            if self._native_replacement_hooks() != hooks:
+                raise L1TurnProtocolError("compact reference ownership changed during preparation")
+            before_publish()
+            if self._native_replacement_hooks() != hooks:
+                raise L1TurnProtocolError("compact reference ownership changed before publication")
+            # The native prepared ticket rejects any intervening table epoch;
+            # no Python read of the unaffected R is needed for that fence.
+            prepared.reservation.publish()
+        self._summary_turn_id, self.continuity = seed.turn_id, continuity
+        self._invalidate_view()
+        after_publish()
+        for _, changed in hooks:
+            changed(prepared.facts)
 
     def replace_all(self, turns: Iterable[L1TurnIR], *, before_publish: Callable[[], None] | None = None,
                     after_publish: Callable[[], None] | None = None) -> None:

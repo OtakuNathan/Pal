@@ -1016,7 +1016,9 @@ class HistoryRoot:
                 expected_stamp=run.snapshot.stamp,
                 actual_stamp=self._snapshot_stamp(run.snapshot.cut),
             )
-        right = self._physical_right_for_install(run.snapshot.cut)
+        captured = run.snapshot
+        native_install = self.store.native_compact_install_available(seed_turn, captured.native_span)
+        right = () if native_install else self._physical_right_for_install(captured.cut)
         # ---- final admission, immediately before the non-awaiting publish
         # (review N1-R3): all expensive local construction is complete; the
         # run must still be ours and READY, the captured left identity must
@@ -1055,7 +1057,7 @@ class HistoryRoot:
 
         def before_publish() -> None:
             current = self._require_current_run(key)
-            if current is not run or current.phase is not CompactPhase.READY:
+            if current is not run or current.phase is not CompactPhase.READY or run.snapshot is not captured:
                 raise HistoryRootError("run lost commit eligibility before publication", run_id=key)
             if not self._snapshot_unchanged(run.snapshot):
                 raise LeftChangedSinceCapture("left changed before publication", run_id=key)
@@ -1069,8 +1071,14 @@ class HistoryRoot:
             def after_publish() -> None:
                 reservation.publish()
                 self._retire_run(run, self._owner.read_run(key))
-            self.store.replace_all([seed_turn, *right], before_publish=before_publish,
-                                   after_publish=after_publish)
+            if native_install:
+                proof = captured.native_span
+                if proof is None:
+                    raise HistoryRootError("selected native compact proof missing", run_id=key)
+                self.store.install_native_compact(seed_turn, proof, before_publish=before_publish, after_publish=after_publish)
+            else:
+                self.store.replace_all([seed_turn, *right], before_publish=before_publish,
+                                       after_publish=after_publish)
         return CompactOutcome(
             run_id=key,
             status="committed",

@@ -15,7 +15,7 @@ from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection,
 from pal.memory.native_submission import NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
 from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR, ToolResultIR, invoked_tool_alias
-from pal.shared.result_snapshot import NativeHistoryReferenceFacts
+from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
@@ -49,6 +49,12 @@ class TurnReservation:
     def __exit__(self, exc_type, exc, traceback) -> None:
         if not self._published:
             self._abort()
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompactMutation:
+    reservation: TurnReservation
+    facts: NativeHistoryReplacementFacts
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +155,9 @@ class TurnTable(Protocol):
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
     def select_native_history(self, input_id: str) -> NativeSettledHistory | None: ...
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None: ...
+    @property
+    def compact_install_enabled(self) -> bool: ...
+    def prepare_compact_install(self, seed: L1TurnIR, proof: NativeFrozenSpan, *, references: bool) -> NativeCompactMutation: ...
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None: ...
     def validate_frozen_span(self, proof: NativeFrozenSpan) -> bool: ...
     def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None: ...
@@ -347,6 +356,13 @@ class PythonTurnTable:
 
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None:
         return None
+
+    @property
+    def compact_install_enabled(self) -> bool:
+        return False
+
+    def prepare_compact_install(self, seed: L1TurnIR, proof: NativeFrozenSpan, *, references: bool) -> NativeCompactMutation:
+        raise L1TurnProtocolError("native compact install unavailable")
 
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
         return None

@@ -52,6 +52,21 @@ class NativeHistoryReferenceFacts:
         return iter(self.materialize())
 
 
+@dataclass(frozen=True, slots=True)
+class NativeHistoryReplacementFacts:
+    """Exact changed/retired owners; unaffected R references remain in place."""
+
+    successors: tuple[tuple[str, NativeHistoryReferenceFacts], ...]
+    retired: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        ids = [identity for identity, _ in self.successors]
+        if (any(type(identity) is not str or not identity for identity in (*ids, *self.retired))
+                or len(set((*ids, *self.retired))) != len(ids) + len(self.retired)
+                or any(type(facts) is not NativeHistoryReferenceFacts for _, facts in self.successors)):
+            raise ValueError("invalid native history replacement identities")
+
+
 def message_snapshot_refs(message) -> tuple[ResultSnapshotRef, ...]:
     refs = list(getattr(message, "snapshot_refs", ()))
     for part in getattr(message, "parts", ()):

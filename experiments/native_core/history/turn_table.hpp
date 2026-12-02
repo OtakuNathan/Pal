@@ -18,7 +18,7 @@
 
 namespace pal::native_v1::history {
 enum class TurnState { active, settled, interrupted, aborted };
-enum class TableChange : int { append = 1, replace = 2, replace_all = 3 };
+enum class TableChange : int { append = 1, replace = 2, replace_all = 3, compact_replace = 4 };
 enum class TableCode : int {
   ok = 0,
   missing = 1,
@@ -197,6 +197,12 @@ struct TableToolPrepared {
   TableNumber ticket{}, token{};
   ToolRollbackPin rollback{};
   ToolReferencePin references{};
+};
+struct TableCompactPrepared {
+  TableOutcome outcome{};
+  TableNumber ticket{}, seed_token{};
+  std::vector<ToolReferencePin> successors{};
+  std::vector<std::string> retired{};
 };
 struct TableContextPrepared {
   TableOutcome outcome{};
@@ -504,6 +510,10 @@ class TurnTable final {
     std::uint64_t epoch;
     Data data;
     TurnTxn txn;
+    // Compact replacement addresses retained R nodes by identity, never a
+    // borrowed iterator across the reservation boundary.
+    std::vector<std::string> compact_order{};
+    std::set<std::string, std::less<>> compact_retained{};
   };
   inline static std::atomic<std::uint64_t> next_table_{1};
   static std::uint64_t allocate_table() noexcept {
@@ -2156,6 +2166,97 @@ public:
       return {{TableCode::schema, "tool rollback result identity changed"}};
     return prepare_owned_value(pin.value->previous, {}, include_refs);
   }
+  [[nodiscard]] TableCompactPrepared prepare_compact_install(FrozenSpanPin pin, SubmissionPosition cut, std::string stamp, std::string seed_payload,
+                                                             bool include_refs) {
+    auto fence = validate_frozen_span(std::move(pin), cut, stamp);
+    if(!fence.outcome) return {fence.outcome};
+    if(!fence.seen) return {{TableCode::stale, "frozen compact span changed"}};
+    auto decoded = decode_turn(seed_payload);
+    if(auto* error = std::get_if<TableOutcome>(&decoded)) return {*error};
+    auto seed = std::get<DecodedTurn>(std::move(decoded));
+    if(seed.value.state != TurnState::settled || seed.value.messages->empty()) return {{TableCode::schema, "compact seed must be a settled record"}};
+    auto seed_id = seed.value.id;
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    if(!next_ticket_ || !next_token_ || epoch_ == max) return {{TableCode::exhausted, "compact record identity exhausted"}};
+    Data data;
+    std::vector<std::string> order, retired;
+    std::set<std::string, std::less<>> retained;
+    std::vector<ToolReferencePin> refs;
+    order.reserve(current_.records.size() - static_cast<std::size_t>(cut.whole) + 1);
+    retired.reserve(static_cast<std::size_t>(cut.whole));
+    std::size_t new_count = 0;
+    auto add_new = [&](DecodedTurn value) -> TableOutcome {
+      auto const& id = value.value.id;
+      if(data.index.contains(id)) return {TableCode::duplicate, "duplicate compact successor identity"};
+      if(new_count > max - next_token_) return {TableCode::exhausted, "compact record token exhausted"};
+      if(include_refs) {
+        auto facts = tool_reference_facts(value.value);
+        if(auto* error = std::get_if<TableOutcome>(&facts)) return *error;
+        refs.push_back(std::get<ToolReferencePin>(std::move(facts)));
+      }
+      auto token = next_token_ + new_count++;
+      data.records.push_back({token, std::move(value.value), {}, {}});
+      auto node = std::prev(data.records.end());
+      if(auto preamble = prepare_preamble(*node, data); !preamble) return preamble;
+      node->protocol = std::move(value.protocol);
+      node->successful_tools = successful_tools(node->turn);
+      if(node->turn.state != TurnState::active) node->settled_view = build_view(*node, true);
+      for(auto const& alias : node->successful_tools) ++data.successes[alias];
+      data.index.emplace(node->turn.id, node);
+      order.push_back(node->turn.id);
+      return {};
+    };
+    auto add_retained = [&](Record const& old) -> TableOutcome {
+      auto const& id = old.turn.id;
+      if(data.index.contains(id)) return {TableCode::duplicate, "duplicate compact successor identity"};
+      // Reserve index and ordering nodes now; no current-table iterator is
+      // retained in the plan. Publication resolves the exact retained ID.
+      data.index.emplace(id, std::list<Record>::iterator{});
+      order.push_back(id);
+      retained.insert(id);
+      for(auto const& alias : old.successful_tools) ++data.successes[alias];
+      if(!old.preamble_epoch.empty()) {
+        auto source = current_.preambles.find(old.preamble_epoch);
+        if(source == current_.preambles.end()) return {TableCode::schema, "retained preamble unavailable"};
+        auto entry = data.preambles.find(old.preamble_epoch);
+        if(entry == data.preambles.end()) {
+          auto value = source->second;
+          value.count = 1;
+          data.preambles.emplace(old.preamble_epoch, std::move(value));
+        } else ++entry->second.count;
+      }
+      return {};
+    };
+    if(auto result = add_new(std::move(seed)); !result) return {result};
+    auto it = current_.records.cbegin();
+    for(std::size_t i = 0; i < cut.whole; ++i, ++it)
+      if(it->turn.id != seed_id) retired.push_back(it->turn.id);
+    for(std::size_t i = static_cast<std::size_t>(cut.whole); it != current_.records.cend(); ++i, ++it) {
+      bool boundary = i == cut.whole && cut.intra;
+      if(!boundary && !it->draft) {
+        if(auto result = add_retained(*it); !result) return {result};
+        continue;
+      }
+      auto revision = it->draft ? it->draft->revision : it->turn.revision;
+      if(revision == max) return {{TableCode::exhausted, "compact suffix revision exhausted"}};
+      auto begin = boundary ? static_cast<std::size_t>(cut.intra) : 0;
+      auto extent = visible_extent(*it);
+      if(begin > extent) return {{TableCode::stale, "compact suffix changed"}};
+      std::vector<ir::Message> suffix;
+      suffix.reserve(extent - begin);
+      for(auto n = begin; n < extent; ++n) suffix.push_back(visible_at(*it, n));
+      auto sealed = ir::NativeValues::seal_messages(std::move(suffix));
+      if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+      auto value = validate_turn({it->turn.id, it->turn.state, revision + 1, it->turn.metadata, std::get<ir::MessageBatch>(std::move(sealed))});
+      if(auto* error = std::get_if<TableOutcome>(&value)) return {*error};
+      if(auto result = add_new(std::get<DecodedTurn>(std::move(value))); !result) return {result};
+    }
+    auto seed_token = next_token_;
+    auto ticket = next_ticket_++;
+    next_token_ += new_count;
+    pending_.try_emplace(ticket, Candidate{TableChange::compact_replace, epoch_, std::move(data), {}, std::move(order), std::move(retained)});
+    return {{}, {ticket}, {seed_token}, std::move(refs), std::move(retired)};
+  }
   [[nodiscard]] TableOutcome publish(TableNumber ticket) noexcept {
     if(!on_owner()) return {TableCode::wrong_owner, "foreign turn owner"};
     auto pos = pending_.find(ticket.value);
@@ -2167,12 +2268,22 @@ public:
     auto coherent = [](Record const& r) { return r.phase.open() == r.draft.has_value(); };
     if(p.kind == TableChange::replace) {
       if(!coherent(*current_.index.find(p.data.records.front().turn.id)->second)) return {TableCode::invalid, "incoherent round retirement"};
-    } else if(p.kind == TableChange::replace_all) {
+    } else if(p.kind == TableChange::replace_all || p.kind == TableChange::compact_replace) {
       for(auto const& old : current_.records)
         if(!coherent(old)) return {TableCode::invalid, "incoherent round retirement"};
     }
-    bool closed_change = p.kind == TableChange::replace_all;
-    if(p.kind != TableChange::replace_all) {
+    if(p.kind == TableChange::compact_replace) {
+      if(p.compact_order.size() != p.data.index.size()) return {TableCode::invalid, "incoherent compact order"};
+      for(auto const& id : p.compact_order) {
+        if(!p.data.index.contains(id)) return {TableCode::invalid, "compact successor missing"};
+        if(p.compact_retained.contains(id)) {
+          auto old = current_.index.find(id);
+          if(old == current_.index.end() || old->second->draft) return {TableCode::stale, "compact retained record changed"};
+        }
+      }
+    }
+    bool closed_change = p.kind == TableChange::replace_all || p.kind == TableChange::compact_replace;
+    if(!closed_change) {
       auto const& incoming = p.data.records.front().turn;
       closed_change = incoming.state != TurnState::active;
       if(p.kind == TableChange::replace) closed_change |= current_.index.find(incoming.id)->second->turn.state != TurnState::active;
@@ -2197,6 +2308,22 @@ public:
       current_.records.splice(old, p.data.records, replacement);
       index->second = replacement;
       current_.records.erase(old);
+    } else if(p.kind == TableChange::compact_replace) {
+      for(auto& old : current_.records)
+        if(!p.compact_retained.contains(old.turn.id) && !retire(old)) return {TableCode::invalid, "illegal round retirement"};
+      std::list<Record> merged;
+      for(auto const& id : p.compact_order) {
+        auto target = p.data.index.find(id);
+        if(p.compact_retained.contains(id)) {
+          auto node = current_.index.find(id)->second;
+          target->second = node;
+          merged.splice(merged.end(), current_.records, node);
+        } else merged.splice(merged.end(), p.data.records, target->second);
+      }
+      current_.records.swap(merged);
+      current_.index.swap(p.data.index);
+      current_.successes.swap(p.data.successes);
+      current_.preambles.swap(p.data.preambles);
     } else {
       for(auto& old : current_.records)
         if(!retire(old)) return {TableCode::invalid, "illegal round retirement"};

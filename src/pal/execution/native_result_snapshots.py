@@ -17,7 +17,7 @@ from pal.execution.result_snapshots import (
 )
 from pal.execution.output_rules import OMISSION_MARKER
 from pal.foundation.native_lifecycle_gate import NativeLifecycleGate
-from pal.shared.result_snapshot import NativeHistoryReferenceFacts, ResultSnapshotRef, turn_snapshot_refs
+from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts, ResultSnapshotRef, turn_snapshot_refs
 
 if TYPE_CHECKING:
     from pal.memory.history_contracts import HistoryReadPort
@@ -62,6 +62,8 @@ class SnapshotOp(IntEnum):
     EXTEND_OWNER = 24
     VALIDATE_HISTORY_PIN = 25
     TRANSFER_HISTORY_PIN = 26
+    TRANSFER_HISTORY_BATCH = 27
+    VALIDATE_HISTORY_BATCH = 28
 
 
 class CaptureCode(IntEnum):
@@ -220,6 +222,7 @@ class SnapshotModule(Protocol):
     EXECUTION_SNAPSHOT_SWEEP_ENABLED: int
     EXECUTION_SNAPSHOT_PREVIEW_ENABLED: int
     HISTORY_REFERENCE_TURN_ID_ENABLED: int
+    HISTORY_REFERENCE_BATCH_ENABLED: int
 
 
 def _status(operation: str, value: int) -> None:
@@ -245,10 +248,12 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
     not file retention. FF capture jobs and retirement effects exclusively
     own their file resources; the Python facade never receives unlink tickets.
     """
-    def __init__(self, binding: SnapshotBinding, runtime_root: Path | None = None, *, reference_turn_id: bool = False) -> None:
+    def __init__(self, binding: SnapshotBinding, runtime_root: Path | None = None, *, reference_turn_id: bool = False,
+                 reference_batch: bool = False) -> None:
         super().__init__(runtime_root)
         self._binding = binding
         self._reference_turn_id = reference_turn_id
+        self._reference_batch = reference_batch and reference_turn_id
         self._histories: dict[int, tuple[HistoryReadPort, str, HistoryListener]] = {}
         self._history_lock = threading.RLock()
         self._reclamation_error = False
@@ -475,14 +480,40 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
                 else:
                     apply_change((turn_id,), lambda: ((turn_id, facts.materialize()),))
 
+            def validate_replacement(facts: NativeHistoryReplacementFacts) -> None:
+                if all(value.canonical for _, value in facts.successors):
+                    try:
+                        self._write(SnapshotOp.VALIDATE_HISTORY_BATCH, tuple(value.pin for _, value in facts.successors))
+                    except NativeSnapshotError as exc:
+                        if exc.code == SnapshotCode.INVALID:
+                            raise ValueError("invalid result snapshot path") from exc
+                        raise
+                    return
+                for turn_id, value in facts.successors:
+                    validate_references(turn_id, value)
+
+            def changed_replacement(facts: NativeHistoryReplacementFacts) -> None:
+                if all(value.canonical for _, value in facts.successors):
+                    apply_transfer(SnapshotOp.TRANSFER_HISTORY_BATCH,
+                        lambda: (scope, tuple(value.pin for _, value in facts.successors), facts.retired))
+                else:
+                    # Previously admitted legacy metadata is an explicit
+                    # compatibility reader, not a retry after native refusal.
+                    apply_change(facts.retired, lambda: tuple((identity, value.materialize()) for identity, value in facts.successors))
+
             def changed(old: tuple[L1TurnIR, ...], new: tuple[L1TurnIR, ...]) -> None:
                 apply_change(tuple(turn.turn_id for turn in old),
                              lambda: tuple((turn.turn_id, turn_snapshot_refs(turn)) for turn in new))
 
             validate(history.turns)
-            history.add_change_listener(changed, validate=validate,
-                                        validate_references=validate_references,
-                                        changed_references=changed_references)
+            if self._reference_batch:
+                history.add_change_listener(changed, validate=validate,
+                    validate_references=validate_references, changed_references=changed_references,
+                    validate_replacement_references=validate_replacement, changed_replacement_references=changed_replacement)
+            else:
+                history.add_change_listener(changed, validate=validate,
+                                            validate_references=validate_references,
+                                            changed_references=changed_references)
             self._histories[key] = (history, scope, changed)
             changed((), history.turns)
 
@@ -614,5 +645,9 @@ def native_snapshot_factory(module: object, gate: NativeLifecycleGate) -> Snapsh
         reference_turn_id = capability.HISTORY_REFERENCE_TURN_ID_ENABLED == 1
     except AttributeError:
         reference_turn_id = False
+    try:
+        reference_batch = capability.HISTORY_REFERENCE_BATCH_ENABLED == 1
+    except AttributeError:
+        reference_batch = False
     binding = cast(SnapshotBinding, gate.native_transport)
-    return lambda root: NativeResultSnapshotStore(binding, root, reference_turn_id=reference_turn_id)
+    return lambda root: NativeResultSnapshotStore(binding, root, reference_turn_id=reference_turn_id, reference_batch=reference_batch)

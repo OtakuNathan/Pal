@@ -134,6 +134,12 @@ public:
       return table.validate_frozen_span(std::move(pin), {whole.value, intra.value}, stamp);
     });
   }
+  auto prepare_compact_install(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole, TableNumber intra, std::string stamp, std::string seed,
+                               bool references) {
+    return write_owner([pin = std::move(pin), whole, intra, stamp = std::move(stamp), seed = std::move(seed), references](Table& table) mutable {
+      return table.prepare_compact_install(std::move(pin), {whole.value, intra.value}, std::move(stamp), std::move(seed), references);
+    });
+  }
   auto select_history(std::string const& input, TableNumber known) {
     using Result = ::pal::native_v1::history::TableSelection;
     if(owner_ != std::this_thread::get_id()) return Result{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};

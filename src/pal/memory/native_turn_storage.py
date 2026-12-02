@@ -12,9 +12,9 @@ from weakref import WeakValueDictionary
 from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
-from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeContextReceipt, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
+from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
-from pal.shared.result_snapshot import NativeHistoryReferenceFacts, ResultSnapshotRef
+from pal.shared.result_snapshot import NativeHistoryReplacementFacts, NativeHistoryReferenceFacts, ResultSnapshotRef
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
@@ -86,6 +86,7 @@ class NativeTableBinding(Protocol):
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
     def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
+    def prepare_compact_install(self, pin: object, whole: int, intra: int, stamp: str, seed: str, references: bool) -> tuple[int, str, int, int, tuple[tuple[str, object, bool, int], ...], tuple[str, ...]]: ...
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> tuple[int, str, object | None]: ...
     def validate_frozen_span(self, pin: object, whole: int, intra: int, stamp: str) -> tuple[int, str, bool]: ...
     def prepare_tool_contexts(self, turn_id: str, request: tuple[object, tuple[tuple[tuple[str, str, str, tuple[str, ...]], ...], ...]],
@@ -117,6 +118,7 @@ class NativeTableModule(Protocol):
     HistoryTable: Callable[[int], NativeTableBinding]
     HISTORY_SUBMISSION_ENABLED: int
     HISTORY_FROZEN_SPAN_ENABLED: int
+    HISTORY_COMPACT_INSTALL_ENABLED: int
     read_submission: Callable[[object], tuple[int, str, str]]
     HISTORY_RESPONSE_PIN_ENABLED: int
     HISTORY_ACTIVE_RECORD_ENABLED: int
@@ -192,7 +194,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -200,6 +202,7 @@ class NativeTurnTable:
         self._context_facts = context_facts
         self._submission = submission
         self._frozen_span = frozen_span
+        self._compact_install = compact_install
         self._selection = selection
         self._active_projection = active_projection
         self._response_pin = response_pin
@@ -368,6 +371,45 @@ class NativeTurnTable:
         code, diagnostic, target_whole, target_intra = self._native.promotable(whole, intra, include_active)
         _check("promotable position", code, diagnostic)
         return target_whole, target_intra
+
+    @property
+    def compact_install_enabled(self) -> bool:
+        return self._compact_install
+
+    def prepare_compact_install(self, seed: L1TurnIR, proof: NativeFrozenSpan, *, references: bool) -> NativeCompactMutation:
+        if not self._compact_install or type(proof) is not NativeFrozenSpan:
+            raise L1TurnProtocolError("native compact install unavailable")
+        code, diagnostic, ticket, token, rows, retired = self._native.prepare_compact_install(
+            proof._pin, proof.whole, proof.intra, proof.stamp, _encode(seed), references)
+        _check("prepare_compact_install", code, diagnostic)
+        if ticket <= 0:
+            raise L1TurnProtocolError("invalid native compact ticket")
+
+        def abort() -> None:
+            _check("abort compact install", *self._native.abort(ticket))
+            self._views.pop(token, None)
+
+        try:
+            if (token <= 0 or (references and not rows) or (not references and rows)
+                    or any(pin is None or type(canonical) is not bool or type(count) is not int or count < 0
+                           for _, pin, canonical, count in rows)):
+                raise L1TurnProtocolError("invalid native compact receipt")
+            facts = NativeHistoryReplacementFacts(tuple((identity, NativeHistoryReferenceFacts(pin, canonical, count,
+                self._read_tool_reference_facts)) for identity, pin, canonical, count in rows), retired)
+            if references and facts.successors[0][0] != seed.turn_id:
+                raise L1TurnProtocolError("native compact seed reference missing")
+            self._views[token] = seed
+        except BaseException:
+            abort()
+            raise
+
+        def publish() -> None:
+            _check("publish compact install", *self._native.publish(ticket))
+            self._active_record_cache = None
+            self._selected_cache = None
+            self._cached_preamble = None
+
+        return NativeCompactMutation(TurnReservation(publish, abort), facts)
 
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
         if not self._frozen_span:
@@ -889,6 +931,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         repair_enabled = False
     repair_root = str(Path(binding.__file__).resolve().parent) if repair_enabled else ""
     try:
+        compact_install = binding.HISTORY_COMPACT_INSTALL_ENABLED == 1
+    except AttributeError:
+        compact_install = False
+    try:
         frozen_span = binding.HISTORY_FROZEN_SPAN_ENABLED == 1
     except AttributeError:
         frozen_span = False
@@ -897,4 +943,4 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         active_record = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, compact_install=compact_install)
