@@ -475,7 +475,7 @@ endif()
 if(PAL_NATIVE_BUILD_IR)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     find_package(nlohmann_json 3.11 REQUIRED)
-    add_library(pal_native_ir SHARED ir/prompt_ir.cpp)
+    add_library(pal_native_ir SHARED ir/prompt_ir.cpp ir/json_scanner.cpp)
     set_target_properties(pal_native_ir PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
     target_link_libraries(pal_native_ir PUBLIC nlohmann_json::nlohmann_json)
@@ -637,7 +637,7 @@ if(PAL_NATIVE_BUILD_IR)
         if(PAL_NATIVE_LEASE_CHECKING)
             target_compile_definitions(native_budget_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
-        add_executable(native_shape_validation_noexcept_driver ir/prompt_ir.cpp
+        add_executable(native_shape_validation_noexcept_driver ir/prompt_ir.cpp ir/json_scanner.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/shape_validation_noexcept_driver.cpp)
         target_include_directories(native_shape_validation_noexcept_driver PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/model/shapes

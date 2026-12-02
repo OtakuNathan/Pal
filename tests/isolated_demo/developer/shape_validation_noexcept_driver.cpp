@@ -10,6 +10,13 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstdio>
+#include <random>
+#include <bit>
+#include <ctime>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 namespace m = pal::native_v1::model;
 namespace s = m::shapes;
 namespace ir = pal::native_v1::ir;
@@ -96,6 +103,182 @@ void responses_parser_contract() {
   auto* item = std::get_if<rw::Event>(&complex);
   check(item && item->kind == rw::Kind::item_added && item->payload.at("arguments").at("q").at(1) == 2);
 }
+using ScanMode = ir::JsonScanMode;
+constexpr std::array scanner_modes{ScanMode::reference, ScanMode::scalar, ScanMode::scalar_batch, ScanMode::avx2, ScanMode::avx512, ScanMode::automatic};
+constexpr std::array scanner_names{"reference", "scalar", "scalar_batch", "avx2", "avx512", "automatic"};
+bool equal_events(ir::Result<rw::Event> const& a, ir::Result<rw::Event> const& b) {
+  auto* x = std::get_if<rw::Event>(&a);
+  auto* y = std::get_if<rw::Event>(&b);
+  if(!x || !y) return !x && !y; // doubly-invalid inputs may fail at different earliest checks
+  return x->kind == y->kind && x->name == y->name && x->sequence == y->sequence && x->item_id == y->item_id && x->output == y->output &&
+         x->content == y->content && x->summary == y->summary && x->delta == y->delta && x->text == y->text && x->arguments == y->arguments &&
+         x->payload == y->payload;
+}
+void compare_scanners(std::string_view wire) {
+  auto expected = rw::parse(wire, ScanMode::reference);
+  for(auto mode : scanner_modes) {
+    if(!ir::json_scan_available(mode) || mode == ScanMode::reference) continue;
+    auto actual = rw::parse(wire, mode);
+    if(!equal_events(expected, actual)) {
+      std::fprintf(stderr, "scanner parity mismatch mode=%d bytes=%zu\n", int(mode), wire.size());
+      std::abort();
+    }
+  }
+}
+struct TokenTrace final : ir::JsonTokenSink {
+  struct Token {
+    unsigned kind;
+    std::uint64_t bits = 0;
+    std::string text;
+    bool operator==(Token const&) const = default;
+  };
+  std::vector<Token> tokens;
+  bool add(unsigned kind, std::uint64_t bits = 0, std::string text = {}) {
+    tokens.push_back({kind, bits, std::move(text)});
+    return true;
+  }
+  bool null() override { return add(0); }
+  bool boolean(bool v) override { return add(1, v); }
+  bool number_integer(number_integer_t v) override { return add(2, static_cast<std::uint64_t>(v)); }
+  bool number_unsigned(number_unsigned_t v) override { return add(3, v); }
+  bool number_float(number_float_t v, std::string const& lexical) override { return add(4, std::bit_cast<std::uint64_t>(v), lexical); }
+  bool string(std::string& v) override { return add(5, 0, std::move(v)); }
+  bool start_object(std::size_t) override { return add(6); }
+  bool key(std::string& v) override { return add(7, 0, std::move(v)); }
+  bool end_object() override { return add(8); }
+  bool start_array(std::size_t) override { return add(9); }
+  bool end_array() override { return add(10); }
+  ir::Status error() const noexcept override { return {}; }
+};
+void compare_tokens(std::string_view wire) {
+  TokenTrace expected;
+  auto reference = ir::scan_json(wire, expected, ScanMode::reference);
+  for(auto mode : scanner_modes) {
+    if(!ir::json_scan_available(mode) || mode == ScanMode::reference) continue;
+    TokenTrace actual;
+    auto result = ir::scan_json(wire, actual, mode);
+    if(bool(reference) != bool(result) || (!reference && actual.tokens != expected.tokens)) {
+      std::fprintf(stderr, "JSON token parity mismatch mode=%d bytes=%zu\n", int(mode), wire.size());
+      std::abort();
+    }
+  }
+}
+void response_scanner_contract() {
+  for(auto wire :
+      {std::string_view(R"({"a":[null,true,false,0,-0,1,-1,18446744073709551615,-9223372036854775808,1.0,1e+06,-0.0,5e-324,1e-400,18446744073709551616]})"),
+       std::string_view(R"(["\u0000","\uD83C\uDF31","a\\b\r\n\t\f\b\/\"","你好","🌱"])"), std::string_view(R"({"a":1e400})"),
+       std::string_view(R"({ "a": 01 })"), std::string_view(R"([1,])"), std::string_view(R"([1e,2])"), std::string_view(R"({ "a": "\uD800" })"),
+       std::string_view(R"({"a":1} {})"), std::string_view(R"({"a":"\uDC00"})"), std::string_view("\xef\xbb\xbf [1,2]"), std::string_view(" \xef\xbb\xbf {}")})
+    compare_tokens(wire);
+  std::mt19937 rng(0x70616c);
+  std::array<std::string_view, 10> fragments{"a", " ", "\n", "\r", "\t", "\\", "\"", "你好", "🌱", std::string_view("\0", 1)};
+  for(unsigned i = 0; i < 1400; ++i) {
+    std::string delta;
+    auto count = rng() % 220;
+    for(unsigned j = 0; j < count; ++j) delta += fragments[rng() % fragments.size()];
+    ir::Json event = {{"delta", delta},
+                      {"output_index", rng() % 16},
+                      {"content_index", rng() % 3},
+                      {"item_id", "item"},
+                      {"sequence_number", i},
+                      {"extra", {{"arr", ir::Json::array({1, nullptr, true, 1.25})}}},
+                      {"type", "response.output_text.delta"}};
+    auto wire = event.dump(-1, ' ', i % 2);
+    wire.insert(0, i % 64, ' ');
+    compare_scanners(wire);
+    // Keep invalid-UTF8, truncated-token and structural mutations in the
+    // domain of the reference grammar as well as the shape contract.
+    if(!wire.empty()) {
+      auto mutated = wire;
+      auto index = rng() % mutated.size();
+      mutated[index] = static_cast<char>(rng() % 256);
+      compare_scanners(mutated);
+      compare_scanners(std::string_view(wire).substr(0, rng() % wire.size()));
+    }
+  }
+  // Every boundary offset, including escaped surrogate pairs, quotes and
+  // multibyte UTF-8 straddling the classifier's 64-byte batch.
+  for(unsigned n = 0; n < 130; ++n) {
+    std::string wire =
+        "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"" + std::string(n, 'x') + "\\uD83C\\uDF31\\\\\\\"你好\"}";
+    compare_scanners(wire);
+    auto malformed = wire;
+    malformed.insert(malformed.size() - 2, 1, static_cast<char>(0x01));
+    compare_scanners(malformed);
+  }
+  // Every possible byte at every position within a classifier batch, both
+  // inside strings and at a grammar whitespace boundary. No reliance on
+  // ASCII-only fixtures for vector byte-class equivalence.
+  for(unsigned offset = 0; offset < 64; ++offset) {
+    for(unsigned byte = 0; byte < 256; ++byte) {
+      auto text = std::string(offset, ' ');
+      text.push_back(static_cast<char>(34));
+      text.push_back(static_cast<char>(byte));
+      text.push_back('x');
+      text.push_back(static_cast<char>(34));
+      compare_tokens(text);
+      auto structural = std::string(offset, ' ');
+      structural.push_back(static_cast<char>(byte));
+      structural += "[0]";
+      compare_tokens(structural);
+    }
+  }
+#if defined(__unix__) || defined(__APPLE__)
+  auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+  auto* region = static_cast<char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  check(region != MAP_FAILED);
+  check(mprotect(region + page, page, PROT_NONE) == 0);
+  for(unsigned n = 0; n < 96; ++n) {
+    auto wire = std::string(n, ' ') + R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hello"})";
+    auto* start = region + page - wire.size();
+    std::copy(wire.begin(), wire.end(), start);
+    compare_scanners({start, wire.size()});
+  }
+  check(munmap(region, page * 2) == 0);
+#endif
+}
+int scanner_benchmark() {
+  std::array<std::string, 3> short_samples{
+      R"({"type":"response.output_text.delta","item_id":"msg_1234567890","output_index":0,"content_index":0,"sequence_number":13,"delta":"hello","logprobs":[]})",
+      R"({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"item_id":"rs_1234","sequence_number":14,"delta":"think more"})",
+      R"({"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_1234","sequence_number":15,"delta":"{\"query\":\"hello\"}"})"};
+  std::array<std::string, 3> long_samples;
+  for(unsigned i = 0; i < long_samples.size(); ++i) {
+    auto parsed = ir::parse_json(short_samples[i]);
+    check(std::holds_alternative<ir::Json>(parsed));
+    auto value = std::move(std::get<ir::Json>(parsed));
+    std::string text(4096, 'a');
+    if(i == 1) {
+      for(unsigned j = 200; j < text.size(); j += 200) text[j] = '\n';
+    }
+    if(i == 2) text += "你好 🌱";
+    value["delta"] = std::move(text);
+    long_samples[i] = value.dump();
+  }
+  auto measure = [&](auto const& samples, std::size_t count, ScanMode mode) {
+    std::size_t checksum = 0;
+    auto start = std::clock();
+    for(std::size_t i = 0; i < count; ++i) {
+      auto value = rw::parse(samples[i % samples.size()], mode);
+      auto* event = std::get_if<rw::Event>(&value);
+      check(event);
+      checksum += event->delta.size() + event->name.size() + event->output;
+    }
+    return std::pair{1000. * (std::clock() - start) / CLOCKS_PER_SEC, checksum};
+  };
+  for(unsigned round = 0; round < 5; ++round) {
+    for(unsigned offset = 0; offset < scanner_modes.size(); ++offset) {
+      auto index = (round + offset) % scanner_modes.size();
+      auto mode = scanner_modes[index];
+      if(!ir::json_scan_available(mode)) continue;
+      auto small = measure(short_samples, 150'000, mode);
+      auto large = measure(long_samples, 12'000, mode);
+      std::printf("round=%u mode=%s short_ms=%.3f long_ms=%.3f short_sum=%zu long_sum=%zu\n", round, scanner_names[index], small.first, large.first,
+                  small.second, large.second);
+    }
+  }
+  return 0;
+}
 int responses_parser_benchmark() {
   constexpr std::array<std::string_view, 3> samples{
       R"({"type":"response.output_text.delta","item_id":"msg_1234567890","output_index":0,"content_index":0,"sequence_number":13,"delta":"hello","logprobs":[]})",
@@ -108,7 +291,7 @@ int responses_parser_benchmark() {
     for(std::size_t i = 0; i < iterations; ++i) {
       auto wire = samples[i % samples.size()];
       if(typed) {
-        auto result = rw::parse(wire);
+        auto result = rw::parse(wire, ScanMode::reference);
         auto* event = std::get_if<rw::Event>(&result);
         check(event);
         bytes += event->delta.size() + static_cast<std::size_t>(event->output) + event->name.size();
@@ -134,6 +317,8 @@ int responses_parser_benchmark() {
 }
 int main(int argc, char** argv) {
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-responses-parser") return responses_parser_benchmark();
+  if(argc == 2 && std::string_view(argv[1]) == "--benchmark-json-scanners") return scanner_benchmark();
+  response_scanner_contract();
   responses_parser_contract();
   m::EndpointConfig config{"endpoint", "model", "http://example.invalid", {"openai_completion"}, {}, ir::Json::object()};
   static_assert(!std::is_copy_constructible_v<s::SemanticDraftCore> && !std::is_move_constructible_v<s::SemanticDraftCore>);

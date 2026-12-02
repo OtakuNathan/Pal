@@ -112,3 +112,36 @@ retained pointer or string view to scanner storage crosses it. Future
 scalar/SIMD lexer implementations must produce equivalent token values,
 error semantics and bounds. This is not a claim of SIMD throughput or of
 eliminating all open replay JSON.
+
+
+## Batched scalar/AVX2/AVX-512 scanner
+
+The new scanner keeps one bounded JSON grammar source and compiles its
+scalar and batched cursor policies. Batched policies classify each 64-byte
+view once and compress string stops and non-whitespace locations into two
+64-bit masks. The cursor consumes those masks monotonically with bit scans;
+there is no full-document intermediate token tape or per-token IO wake.
+AVX2 handles complete 32-byte chunks and a bounded scalar tail. AVX-512BW
+uses a 64-byte masked tail load; neither backend reads past the input view.
+
+The grammar emits the same owning token types and typed failures. It
+validates UTF-8, JSON escapes (including surrogate pairs), number grammar,
+depth, nodes and byte limits. Integers use checked native conversion;
+floating values preserve the reference numeric domain. An explicit reference
+mode retains the original scalar SAX scanner for differential tests.
+Automatic mode selects the available vector backend before any tokens are
+accepted, using direct scalar for frames shorter than one batch or for
+machines without supported vector instructions. There is no replay through
+another parser after a failure, and no global AVX compiler flag.
+
+Only Responses' compiled SSE envelope uses the new automatic mode at this
+stage. The existing two-argument canonical DOM parser stays on its original
+reference lexer. Other shapes and relaxed/open payload contracts are not
+silently migrated. The shared IR library adds the scanner entrypoint; deploy
+it together with the new Responses image.
+
+The shape validation driver compares all available modes against the
+reference token grammar, including all byte values at all batch positions,
+Unicode, numeric edge cases, randomized valid/mutated envelopes, truncation
+and a protected page immediately after the last byte. Run the CPU benchmark
+with `native_shape_validation_noexcept_driver --benchmark-json-scanners`.

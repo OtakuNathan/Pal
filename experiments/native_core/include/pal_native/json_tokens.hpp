@@ -27,7 +27,10 @@ public:
   virtual Status error() const noexcept = 0;
   virtual ~JsonTokenSink() = default;
 };
-// The current implementation is scalar. A future SIMD scanner must produce
-// the same token grammar, validation, and owning values.
+// The original reference lexer is retained for explicit differential checks.
+// The new scalar and vector classifiers share one bounded JSON grammar.
+enum class JsonScanMode { reference, scalar, scalar_batch, avx2, avx512, automatic };
+[[nodiscard]] bool json_scan_available(JsonScanMode mode) noexcept;
+[[nodiscard]] Status scan_json(std::string_view input, JsonTokenSink& sink, JsonScanMode mode);
 [[nodiscard]] Status scan_json(std::string_view input, JsonTokenSink& sink);
 }

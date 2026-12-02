@@ -403,9 +403,9 @@ public:
     return std::move(event_);
   }
 };
-inline ir::Result<Event> parse(std::string_view input) {
+inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
   Sink sink;
-  if(auto error = ir::scan_json(input, sink)) return *error;
+  if(auto error = ir::scan_json(input, sink, mode)) return *error;
   return std::move(sink).finish();
 }
 }
