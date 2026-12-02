@@ -1359,3 +1359,68 @@ forbids Python history reads, replacement and reference materialization.
   workload. No new suppression; whole-process leak freedom not claimed.
 - Exact release extension `.text` 2,721,656 → 2,747,768 B; `.rodata`
   66,696 → 67,304 B. No I-cache claim.
+
+## Native resident semantic checkpoint validator — `7d62f43f`
+
+The versioned resident checkpoint policy validates/render its semantic
+checkpoint in C++ and retains the existing Python durable proposal/L2
+owner. Wrapper/trailing-comma handling, exact field/refusal diagnostics,
+Unicode text, source snapshot deduplication/last-source identity, and
+complete rendered continuity are checked against the portable policy.
+The native control transaction also performs a real semantic compact
+and commit with the new validator; Bootstrap selects that policy only
+when the extension declares it. The deterministic differential test
+contains 300 generated cases; a separate draft run compared 1,500 cases
+with no difference within the admitted finite UTF-8 JSON domain.
+
+- Exact release and minimal native builds, 41/41 CTest, 7 compact-run,
+  4 history-cut and 10 turn-program actual TLC runs (including expected
+  mutant counterexamples), formal inventory, 21 architecture tests and
+  mypy/102 source files passed. Focused semantic/runtime regressions: 97
+  passed. The preceding `da53bf55` table driver also passed its exact
+  UBSan build/run and the minimal extension build.
+- Full private Python matrix (partition rebalanced by the new tests):
+  core-a 3,106/1 skipped; core-b 2,671/12 skipped; bunshin-a 1,833/44
+  skipped; bunshin-b 1,624/52 skipped. Total 9,234 passed, 109 skipped.
+- Exact archived-wheel native model/runtime/effect/checkpoint suite:
+  232 passed, 1 skipped. Both cross-backend restart sequences settled
+  three turns. No active runtime was modified.
+- Native no-exception table driver with checkpoint validation under
+  Memcheck: all 324,245 allocations freed, zero bytes, zero errors.
+  Installed native semantic compact transaction **and** real authored
+  tool-context round passed together under Memcheck; unsuppressed
+  process totals 2,664 B definite, 0 B indirect, 1,264 B possible,
+  23 error contexts, exit 99. Definite stacks: Pydantic Core 240 B,
+  cryptography Rust extension 2,360 B, glibc loader scope 64 B. No invalid
+  memory access or Pal-native-owned lost allocation was observed. The
+  loader allocation remains unisolated. No new suppressions; whole
+  process leak freedom is not claimed.
+- Release extension `.text` 2,747,768 → 2,775,352 B, `.rodata`
+  67,304 → 68,904 B; no I-cache claim.
+
+Exact installed checkpoint validator benchmark, CPU-affined process CPU
+milliseconds, five alternating-order samples including the Python cold
+L2 construction (same validated rendered text in each run):
+
+| Input continuity text | Validations/sample | Portable median | Native median | Local speedup |
+|---|---:|---:|---:|---:|
+| 4 KiB | 250 | 62.103 ms | 11.286 ms | 5.50× |
+| 64 KiB | 80 | 274.221 ms | 29.873 ms | 9.18× |
+
+Exact installed whole-resident paired private loopback benchmark, same
+machine and workload on both backends; the resident process only, not
+sidecars, and not external model/network latency. Both pairs produced
+identical settled L1 and valid checkpoints, with one warmup plus the
+measured requests:
+
+| Workload | Backend | Resident CPU s | p50 ms | p95 ms | Idle PSS MiB | Settled PSS MiB |
+|---|---|---:|---:|---:|---:|---:|
+| SSE, 40 turns | Python | 4.23 | 109.20 | 174.92 | 182.38 | 187.30 |
+| SSE, 40 turns | Native | 1.84 | 78.84 | 84.44 | 162.88 | 175.37 |
+| Stub, 25 turns | Python | 1.50 | 67.31 | 97.06 | 154.04 | 155.88 |
+| Stub, 25 turns | Native | 1.92 | 108.27 | 140.35 | 160.41 | 166.02 |
+
+SSE local resident CPU fell 56.5%, while the explicitly synthetic stub
+remains slower and larger under native composition. These are paired
+measurements of this release, not a universal speedup or a claim that all
+remaining Python hot paths have already been removed.
