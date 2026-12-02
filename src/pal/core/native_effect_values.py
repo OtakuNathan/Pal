@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from enum import IntEnum
 from typing import Any, TypeAlias
 
+from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+
 
 class ReceiptKind(IntEnum):
     FAULT = 0
@@ -28,6 +30,7 @@ class ReceiptKind(IntEnum):
     STREAM = 14
     DELIVERY_REJECTED = 15
     CLOSE = 16
+    NATIVE_BATCH = 17
 
 
 Receipt: TypeAlias = tuple[int, tuple[Any, ...]]
@@ -147,7 +150,14 @@ def effect_receipt(operation: str, terminal: Mapping[str, Any]) -> Receipt:
         kind = terminal.get("kind")
         if kind == "answer":
             return _receipt(ReceiptKind.ANSWER, _handle(terminal.get("text"), "text"))
-        if kind != "batch" or not isinstance(terminal.get("calls"), (list, tuple)):
+        if kind == "native_batch":
+            pin = terminal.get("response_pin")
+            if type(pin) is not NativeIRPin or pin.kind is not NativeIRPinKind.RESPONSE or "calls" in terminal:
+                raise ValueError("invalid native accepted batch pin")
+            mid = terminal["mid_text"]
+            return _receipt(ReceiptKind.NATIVE_BATCH, _handle(terminal.get("batch"), "batch"),
+                            pin.handle, 0 if mid is None else _handle(mid, "mid_text"))
+        if kind != "batch" or not isinstance(terminal.get("calls"), (list, tuple)) or "response_pin" in terminal:
             raise ValueError("invalid accepted batch")
         calls = tuple(_text(value, "call_id") for value in terminal["calls"])
         mid = terminal["mid_text"]

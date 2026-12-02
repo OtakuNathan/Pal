@@ -134,6 +134,9 @@ private:
 #include "execution_dispatch_converters.hpp"
 #include "execution_catalog_converters.hpp"
 #include "turn_guard_converters.hpp"
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+#include "native_batch_converters.hpp"
+#endif
 #include "effect_value_converters.hpp"
 #include "notice_value_converters.hpp"
 #include "prompt_layout_converters.hpp"
@@ -147,9 +150,6 @@ private:
 #include "execution_result_converters.hpp"
 #include "execution_output_converters.hpp"
 #include "persistence_converters.hpp"
-#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-#include "native_batch_converters.hpp"
-#endif
 #ifdef PAL_NATIVE_MODEL_SERVICE
 #include "model_host_converters.hpp"
 #endif
@@ -361,6 +361,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_SELECTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SUBMISSION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ACTIVE_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "NATIVE_BATCH_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RIGHT_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RESPONSE_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RESPONSE_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||

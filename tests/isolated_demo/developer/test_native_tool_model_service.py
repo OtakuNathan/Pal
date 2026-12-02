@@ -488,6 +488,33 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
     assert terminal.message.reasoning_text == "".join(p.text for p in expected if isinstance(p, ReasoningPartIR))
     assert terminal.message.tool_call_ids == ("call-a", "call-b") and terminal.message.has_tool_calls
     assert parts.call_view.materialized_count == 0
+    if getattr(native_module, "NATIVE_BATCH_PIN_ENABLED", False):
+        import asyncio
+        from pal.core.native_bridge import NativeResidentBridge
+        from tests.test_native_live_bridge import AsyncOwner, until
+
+        async def run_batch():
+            class PinOwner(AsyncOwner):
+                async def execute_effect(self, operation, args):
+                    if operation == "accept" and not any(op == "accept" for op, _ in self.operations):
+                        self.operations.append((operation, args))
+                        return {"status": "ok", "kind": "native_batch", "batch": "90",
+                                "response_pin": terminal.message.native_response_pin, "mid_text": "91"}
+                    return await super().execute_effect(operation, args)
+
+            owner = PinOwner()
+            bridge = NativeResidentBridge(owner)
+            try:
+                assert bridge.post_user("batch", "offline", "binding") == "queued"
+                await until(bridge, lambda snapshot: snapshot["phase"] == "idle" and bool(owner.operations))
+                assert [args[-1] for op, args in owner.operations if op == "invoke"] == ["call-a", "call-b"]
+                assert [op for op, _ in owner.operations] == ["open", "preflight", "generate", "accept",
+                    "present_update", "invoke", "invoke", "seal_round", "preflight", "generate", "accept",
+                    "seal_round", "reply", "close_turn"]
+            finally:
+                assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+        asyncio.run(run_batch())
+        assert not parts.materialized and parts.call_view.materialized_count == 0
     assert parts.call_view[0] == calls[0]
     assert parts.call_view.materialized_count == 1 and not parts.materialized
     assert native_module.read_response_tool_call(terminal.message.native_response_pin.handle,

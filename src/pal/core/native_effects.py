@@ -14,12 +14,13 @@ from pal.control.runtime_contracts import BackgroundObservation
 from pal.core.agent_turn_runtime import AgentTurnRuntime
 from pal.core.core_events import TURN_END, TURN_START, TURN_INPUT_ADMITTED
 from pal.core.interjection import prepare_interjection_batch, _acknowledge_cross_scope_interjection_async
+from pal.core.native_backend import load_native_extension
 from pal.core.native_bridge import NativeInputFull, NativeLease
 from pal.core.turn_executor import PreparedLLMRound
 from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, ToolCallEffect
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_report
-from pal.llm.ir import LLMMessageIR, NativeToolCallSequence
+from pal.llm.ir import LLMMessageIR, NativeTerminalParts, NativeToolCallSequence
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.prompt_context import completed_tool_contexts, completed_tool_context_candidates
 from pal.memory.contracts import L1CloseKind
@@ -77,6 +78,7 @@ class NativeRoundEffects:
         self._active: _Active | None = None
         self._draft: tuple[str, PreparedLLMRound] | None = None
         self._batch: str | None = None
+        self._native_batch_pins = load_native_extension().__dict__.get("NATIVE_BATCH_PIN_ENABLED", 0) == 1
         self._texts: dict[str, tuple[str, int, str, str]] = {}
 
     def _next(self) -> str:
@@ -398,12 +400,16 @@ class NativeRoundEffects:
         finally:
             self.executor.abandon_prepared_llm_round(prepared)
         text = message.text
-        calls = list(message.tool_call_ids)
-        if calls:
+        if message.has_tool_calls:
             self._batch = self._next()
-            return _ok(kind="batch", batch=self._batch, calls=calls,
-                       mid_text=self._store_text("present_update", number, text, str(LLMFinishReason.TOOL_CALLS))
-                           if text or active.context.channel_stream_active else None)
+            mid_text = (self._store_text("present_update", number, text, str(LLMFinishReason.TOOL_CALLS))
+                        if text or active.context.channel_stream_active else None)
+            if self._native_batch_pins and type(message.parts) is NativeTerminalParts and message.native_response_pin is not None:
+                pin = message.native_response_pin
+                if message.parts.receipt.pin is not pin:
+                    return _fault("schema", "applied", "accepted terminal parts pin changed")
+                return _ok(kind="native_batch", batch=self._batch, response_pin=pin, mid_text=mid_text)
+            return _ok(kind="batch", batch=self._batch, calls=list(message.tool_call_ids), mid_text=mid_text)
         return _ok(kind="answer", text=self._store_text("reply", number,
             text or "The LLM completed this turn without producing a final answer.",
             str(outcome.finish_reason) if text else str(LLMFinishReason.FALLBACK)))

@@ -217,3 +217,11 @@ the existing ExecutionGate owner lane. The Python adapter routes
 portable envelopes through typed value receipts; store and restore
 candidate identities are distinct types. All logical maps and visibility
 are owner-local, including temporary-turn stores.
+
+For a certified native model terminal with tools, the typed Accept receipt
+can carry the immutable response pin. Portal validates the capsule and
+builds the existing `Batch` effect's ordered identity vector directly
+from the sealed IR. It declines invalid capsules as an uncertain effect
+fault. The boundary capability `NATIVE_BATCH_PIN_ENABLED` selects this
+receipt before transferring the work; compatibility batches retain the
+explicit ordered-ID DTO and the same FF transition relation.

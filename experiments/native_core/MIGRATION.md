@@ -779,3 +779,22 @@ result/context assembly and orchestration, failure/finalization behavior,
 resident bootstrap/management, prompt composition, compact business
 planning and model-specific strategies. Those are distinct from the
 deliberately retained Python tool decorators and sidecar RPC boundary.
+
+## Follow-up: accepted native batch pin into the FF schedule
+
+A shape-certified terminal batch now transfers its exact detached native
+response pin in the Accept receipt, plus the existing local batch/text
+handles. The Portal converter derives the ordered call identities from
+that immutable C++ value, not a Python list copied from the terminal
+summary. The existing generated TurnProgram remains the sole schedule
+and lifecycle authority. A malformed native capsule becomes an explicit
+uncertain schema fault on the pending effect; it cannot launch an Invoke
+or trigger a second acceptance. The same ordered-call and matching-result
+checks apply to both receipt representations.
+
+Bootstrap selects the declared native-batch-pin capability. Older images
+and explicitly authored compatibility responses retain the prior
+ordered-ID DTO, selected before transfer; native rejection is not
+retried with that alternative. The receipt does not carry tool arguments
+or allocate a second Python assistant message. The addressed Facade
+still reads the one exact call and authors the plugin result.

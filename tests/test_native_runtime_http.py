@@ -824,7 +824,24 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
 
     if not getattr(native_module, "HISTORY_TOOL_MUTATION_ENABLED", False):
         pytest.skip("native tool result publication required")
-    from pal.llm.ir import NativeTerminalParts, NativeToolCallSequence
+    native_batch_pins = bool(getattr(native_module, "NATIVE_BATCH_PIN_ENABLED", False))
+    from pal.llm.ir import LLMMessageIR, NativeTerminalParts, NativeToolCallSequence
+    from pal.core.native_effect_values import ReceiptKind
+    import pal.core.native_bridge as native_bridge
+    receipts = []
+    original_receipt = native_bridge.effect_receipt
+    old_ids = LLMMessageIR.tool_call_ids.fget
+    def native_receipt(operation, terminal):
+        receipt = original_receipt(operation, terminal)
+        if operation == "accept":
+            receipts.append(receipt[0])
+        return receipt
+    def no_native_ids(message):
+        if native_batch_pins and type(message.parts) is NativeTerminalParts and message.native_response_pin is not None:
+            raise AssertionError("accepted native batch sent Python call identities")
+        return old_ids(message)
+    monkeypatch.setattr(LLMMessageIR, "tool_call_ids", property(no_native_ids))
+    monkeypatch.setattr(native_bridge, "effect_receipt", native_receipt)
     reads = []
     old_call_read = NativeToolCallSequence._read
     def actual_call(view, index):
@@ -855,6 +872,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         native_streaming=True, native_tool_round=True, default_profile=True, capture_wire=wire)
     assert len(observed) == 1 and observed[0][0] is not None
     assert reads == ["native-call"]
+    assert receipts == [ReceiptKind.NATIVE_BATCH if native_batch_pins else ReceiptKind.BATCH, ReceiptKind.ANSWER]
     result = observed[0][1]
     assert result.call_id == "native-call" and result.ok and result.snapshot_refs
     results = [message for message in wire[1]["messages"] if message.get("role") == "tool"]

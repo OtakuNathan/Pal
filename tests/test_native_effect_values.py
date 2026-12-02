@@ -35,6 +35,16 @@ def test_each_effect_receipt_uses_a_distinct_variant(operation, value, kind):
     assert receipt[0] == kind
 
 
+@pytest.mark.parametrize("fields", [
+    {"kind": "native_batch", "response_pin": None},
+    {"kind": "native_batch", "response_pin": object(), "calls": ["a"]},
+    {"kind": "batch", "response_pin": object(), "calls": ["a"]},
+])
+def test_batch_receipt_does_not_accept_mixed_or_untyped_authority(fields):
+    with pytest.raises(ValueError):
+        effect_receipt("accept", {"status": "ok", "batch": "1", "mid_text": None, **fields})
+
+
 def test_close_and_fault_preserve_independent_extent():
     closed = effect_receipt("close_turn", {"status": "close", "memory": "pending", "checkpoint": "not_attempted",
         "diagnostic": {"kind": "closure_pending", "diagnostic": "retry cleanup"}})
@@ -162,6 +172,36 @@ def test_invalid_receipt_is_one_uncertain_fault_not_an_effect_replay(native_modu
             report = await asyncio.wait_for(bridge.close(), 5)
         assert not report["clean"]
         assert [(fault["kind"], fault["extent"]) for fault in report["unresolved"]] == [("schema", "uncertain")]
+    asyncio.run(run())
+
+
+def test_invalid_native_batch_capsule_settles_as_one_uncertain_fault(native_module, monkeypatch):
+    if not getattr(native_module, "NATIVE_BATCH_PIN_ENABLED", False):
+        pytest.skip("native accepted batch pin required")
+    import pal.core.native_bridge as bridge_module
+
+    original = bridge_module.effect_receipt
+    def malformed(operation, terminal):
+        if operation == "accept":
+            # Exercise the native converter independently of the checked
+            # Python receipt factory. No arbitrary object is a native pin.
+            return (int(ReceiptKind.NATIVE_BATCH), (90, object(), 0))
+        return original(operation, terminal)
+    monkeypatch.setattr(bridge_module, "effect_receipt", malformed)
+
+    async def run():
+        owner = AsyncOwner()
+        owner.use_tools = True
+        bridge = NativeResidentBridge(owner)
+        try:
+            assert bridge.post_user("t", "hello", "binding") == "queued"
+            await until(bridge, lambda snapshot: snapshot["phase"] == "idle" and bool(owner.operations))
+            assert [op for op, _ in owner.operations] == ["open", "preflight", "generate", "accept", "close_turn"]
+            assert owner.operations[-1][1][-2:] == ["aborted", "fault:schema:accept"]
+        finally:
+            report = await asyncio.wait_for(bridge.close(), 5)
+        assert not report["clean"]
+        assert [(f["kind"], f["extent"]) for f in report["unresolved"]] == [("schema", "uncertain")]
     asyncio.run(run())
 
 

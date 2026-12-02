@@ -72,6 +72,26 @@ template <> struct py_backend::converter<::pal::native_v1::live::EffectReceiptVa
       if(*mid) batch.mid_text = MidTextRef{*mid};
       return make(std::move(batch));
     }
+    case 17: {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+      auto invalid = [&] { return make(Fault{FaultKind::schema, Extent::uncertain, "invalid accepted native response pin"}); };
+      if(size != 3) return invalid();
+      auto handle = integer(0), mid = integer(2);
+      auto response = converter<ir::ResponseRef>::from(ctx, at(1));
+      if(!handle || !mid || !response || !(*response)->message.replay || (*response)->message.role != ir::Role::assistant ||
+         (*response)->message.state != ir::State::complete)
+        return invalid();
+      Batch batch{BatchRef{*handle}, {}, {}};
+      auto const& parts = (*response)->message.parts;
+      batch.ordered_calls.reserve(parts.size());
+      for(auto const& part : parts)
+        if(auto* call = std::get_if<ir::ToolCall>(&part)) batch.ordered_calls.push_back(CallId{call->call_id});
+      if(*mid) batch.mid_text = MidTextRef{*mid};
+      return make(std::move(batch));
+#else
+      return make(Fault{FaultKind::unsupported, Extent::uncertain, "native response pins unavailable"});
+#endif
+    }
     case 11: {
       if(size != 3) return {};
       auto id = string(0);
