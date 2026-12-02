@@ -231,3 +231,58 @@ Both installed-package rollback/recovery directions passed:
 Python → native → Python on a legacy root and native → Python → native on
 a mapped root, each retaining three exact settled turns. No live root or
 installed user interpreter was changed.
+
+## Follow-up: compiled Responses SSE envelope (scalar)
+
+Development code snapshot `8c5ed84f` is the first shape-specific lexical
+schema pilot. It changes the native Responses SSE envelope, not the
+non-stream body parser or the request serializer. Shared IR syntax scanning
+is still scalar. The finite name tables and required field rules are
+generated at compile time; semantic phase topology remains Jacquard-owned.
+
+The exception-disabled shape driver admits/rejects escaped keys, arbitrary
+field order, UTF-8 and surrogate values, duplicate and nested duplicate
+keys, unknown event tags, missing/wrong-typed required fields, numeric overflow, raw NUL,
+depth limits and retained replay payloads. The four shape images and
+standalone drivers were rebuilt with the shared scanner. CTest: 39/39.
+The existing full model-registry/shape checker completed all 115 baseline
+and expected-mutant TLC checks, including the exact Responses item relation.
+Domain mypy: 102 files, no issues.
+
+The isolated release driver compares three representative delta envelopes
+(output text, reasoning summary, function arguments), 150,000 events per
+side. Across five alternating samples, its same-build DOM median was
+203.276 ms and compiled envelope median 158.879 ms (21.8% less wall time).
+Both produce the same observable checksum. A second isolated paired
+measurement uses the previous installed shared IR library versus the new
+shared IR and typed sink, 300,000 events per side: median process CPU
+403.302 ms versus 333.014 ms (17.4% less), five alternating samples with
+equal checksums. These are parser-level observations, not a measured
+whole-turn speedup. The old and new generic DOM CPU measurements overlap
+(three alternating samples: median 411.275 / 419.852 ms); there is no
+controlled claim of generic parser improvement.
+
+Exact installed release image sizes, in bytes:
+
+| Image/section | Previous | Scalar compiled envelope |
+|---|---:|---:|
+| Responses .text | 331029 | 339253 |
+| Responses .rodata | 28816 | 43408 |
+| Common IR .text | 141106 | 143314 |
+| Common IR .rodata | 10000 | 10096 |
+
+The shared scanner avoids duplicating lexical code inside the shape
+image; its DFA tables still have a data-footprint cost. No hardware I-cache
+or SIMD measurements are claimed. The wheel built from exact snapshot
+`8c5ed84f` includes the new common scanner and four provider images.
+Private installation, 28 Responses loopback item/tool cases, and both
+Python/native recovery directions on legacy and mapped roots passed.
+The active user instance was not touched.
+
+The full Python matrix recorded 2,978/1 (core-a), 2,718/12 (core-b),
+1,831/44 (bunshin-a), and 1,614/52 (bunshin-b) passed/skipped, respectively:
+9,141 passed, 109 skipped. One initial reference-restart failure exposed a
+preexisting marker/signal-handler publication race; the isolated reference
+fixture was corrected in `efd994c2`, the failing batch reran successfully,
+and seven focused reference tests passed, including the additional immediate-
+signal regression. No resident production lifecycle was changed by that fix.
