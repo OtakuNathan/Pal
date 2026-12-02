@@ -365,3 +365,65 @@ The final promoted development build's full matrix also passed:
 core-a 2,978/1, core-b 2,718/12, bunshin-a 1,832/44 and bunshin-b
 1,614/52 (passed/skipped), totaling 9,142 passed, 109 skipped,
 zero failures. The deployed user runtime was not modified.
+
+## Resident settled-L selection
+
+Implementation `3c8d8972` (exact source-archive wheel; the subsequent
+`c0e701b7` and `78b9e171` commits add regression assertions only).
+Ordinary admitted native-direct prompt assembly now uses the L1 owner's
+closed selection receipt, exact projection pins and detached facts. Active
+round mutation preserves warm receipts; closed mutation and full
+replacement invalidate them. Raw pin reads are independent of the table
+owner's lifetime and keep owner-thread affinity. Native refusal for
+unsupported semantic transforms chooses compatibility before native
+operation preparation. An exact old pin survives replacement/reset.
+
+The real two-turn HTTP/SSE default-profile regression checks both user
+messages and the previous assistant reply on the second wire request,
+absence of the Python wire encoder, no selected raw materialization during
+native generation, and zero ordinary settled record reads from
+`build_turn_prompt`. The DeepSeek compatibility profile continues to
+select its Python extension strategy before generation. Targeted native
+table tests cover warm/active mutation, duplicate identity, replacement,
+reset, detached pin lifetime, foreign-owner refusal, indexed evidence and
+unsupported projection.
+
+On the Ryzen 5 7640HS, the isolated `history/benchmark_selection.py`
+workload (256 closed turns, 8 messages each, 1 KiB text, 100 warm samples)
+compares the prior compatibility selection path (retained Python source
+views, visibility projection and native batch receipts) with native selected
+receipts. It measures neither whole-turn latency nor every remaining Python
+boundary.
+
+| Selection component | Compatibility | Native selected |
+|---|---:|---:|
+| Cold selection | 37.859 ms | 2.935 ms |
+| Warm selection median | 8.308 ms | 0.591 µs |
+| Additional PSS at selection | 6,700 KiB | 3,996 KiB |
+
+The installed wheel resident extension's `.text` changed from 2,315,896
+to 2,334,776 bytes; `.rodata` changed from 57,576 to 58,024 bytes.
+Instruction footprint grew modestly; no I-cache gain is inferred.
+The warm measurement is specifically receipt selection, not the later
+context/identity or wire processing. The Python R capture and cut payload
+proof still need migration, and cold selection still exports detached
+metadata for closed records.
+
+Native Release CTest passed 39/39, the exception-disabled table driver
+passed ASan/UBSan and Lease-checked UBSan, and mypy checked the 102 contract
+files. Actual TLC runs for streaming round, turn publication, cut and compact
+run checked the generated relations with 19/19 outcomes (9 safety runs,
+10 expected mutant counterexamples); the publication topology is unchanged.
+The exact installed private wheel passed 23 table/HTTP differential tests
+(23 deselected by the focused filter) and both legacy-root and mapped-root
+native/portable rollback sequences preserved all three settled turns.
+
+The final implementation's four-batch regression passed core-a 2,981/1,
+core-b 2,718/12, bunshin-a 1,832/44 and bunshin-b 1,614/52
+(passed/skipped): **9,145 passed, 109 skipped, zero failures**. The
+subsequently added unsupported-projection assertion also passed against the
+development build and the exact installed wheel, bringing the independently
+verified unique test count to 9,146. The strengthened settled-read assertion
+was separately rerun on both default profiles and included in the installed
+wheel loopback run. Formal inventory and compact formatting checks passed.
+No user runtime activation, configuration change or resident restart.
