@@ -78,3 +78,27 @@ def test_window_extent_and_ids_match_python_slices(native_module, native_root, m
     total, selected = root.store.read_range(-2)
     assert total == len(ids)
     assert tuple(turn.turn_id for turn in selected) == ids[-2:]
+
+
+def test_promote_complete_active_prefix_without_readback(native_module, native_root, monkeypatch):
+    if not getattr(native_module, "HISTORY_SUBMISSION_ENABLED", False):
+        pytest.skip("requires native promotion selection")
+    portable, native = HistoryRoot(), native_root()
+    left = (msg(MessageRole.USER, "q" * 16384, "u"), msg(MessageRole.ASSISTANT, "answer", "a"))
+    draft = msg(MessageRole.ASSISTANT, "partial", "d", state=MessageState.IN_PROGRESS)
+    for root in (portable, native):
+        root.store.append(L1TurnIR("T", left))
+        root.store.stream_assistant("T", draft)
+    records = native.store._records
+    before = records._native.lookup("T")
+    records._views.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(native.store, "read_range", lambda *_: pytest.fail("promotion exported the boundary turn"))
+        patch.setattr(records, "get", lambda *_: pytest.fail("promotion read a full turn"))
+        for _ in range(2):
+            a, b = portable.promote(include_active=True), native.promote(include_active=True)
+            assert (a.turn_count, a.intra_messages, a.revision) == (0, 2, 1)
+            assert (b.turn_count, b.intra_messages, b.revision) == (0, 2, 1)
+        assert records._native.lookup("T") == before
+    assert native.left_turns() == portable.left_turns()
+    assert native.right_messages() == portable.right_messages() == (draft,)

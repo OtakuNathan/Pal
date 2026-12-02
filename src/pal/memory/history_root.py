@@ -37,7 +37,6 @@ from pal.memory.turn_ir import (
     L1TurnIR,
     L1TurnState,
     L1TurnStore,
-    _close_message,
     _protocol_ids,
     left_span_stamp,
 )
@@ -643,34 +642,11 @@ class HistoryRoot:
         if self.active_run is not None:
             raise FrozenLeftDuringCompact("the cut became frozen before promotion")
         with self._reserve_owner(OwnerChangeKind.PROMOTE, owner, replace(owner, cut=candidate)) as reservation:
-            self._seal_frozen_boundary_prefix(candidate, reservation.publish)
+            # An advancing intra-turn position ends within the complete
+            # message prefix. A reentrant budget guard has already had its
+            # source checked above. Only the cut changes at publication.
+            reservation.publish()
         return self._cut
-
-    def _seal_frozen_boundary_prefix(self, cut: CutPosition, publish: Callable[[], None]) -> None:
-        """Prepare the boundary seal, then publish its cut before notifications."""
-        if cut.intra_messages <= 0:
-            publish()
-            return
-        index = cut.turn_count
-        _, turns = self.store.read_range(index, index + 1)
-        if not turns:
-            raise HistoryRootError("promotion boundary disappeared")
-        boundary = turns[0]
-        prefix = boundary.messages[:cut.intra_messages]
-        sealed = tuple(_close_message(message) for message in prefix)
-        if sealed == prefix:
-            publish()
-            return
-        updated = replace(
-            boundary, messages=(*sealed, *boundary.messages[cut.intra_messages:]),
-            revision=boundary.revision + 1,
-        )
-
-        def before_publish() -> None:
-            if self.active_run is not None:
-                raise FrozenLeftDuringCompact("the cut became frozen before publication")
-
-        self.store.replace(updated, before_publish=before_publish, after_publish=publish)
 
     # ------------------------------------------------------------------
     # Compact runs — open, ready, terminal arbitration (§5)
