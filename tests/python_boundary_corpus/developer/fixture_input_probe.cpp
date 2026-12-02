@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
             std::cout << index << "\t";
             emit(input->message_id);
             std::cout << "\t";
-            emit(input->text);
+            emit(input->text.value());
             std::cout << "\t";
             emit(input->binding);
             std::cout << "\n";

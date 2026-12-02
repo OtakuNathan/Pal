@@ -76,7 +76,7 @@ void emit_input(std::size_t const index, pal::native_v1::UserInput const& input)
     std::cout << index << '\t';
     emit_hex(input.message_id);
     std::cout << '\t';
-    emit_hex(input.text);
+    emit_hex(input.text.value());
     std::cout << '\t';
     emit_hex(input.binding);
     std::cout << '\n';
@@ -149,7 +149,7 @@ int main(int argc, char** argv) {
             std::cout << "present\t";
             emit_hex(input.message_id);
             std::cout << '\t';
-            emit_hex(input.text);
+            emit_hex(input.text.value());
             std::cout << '\t';
             emit_hex(input.binding);
             std::cout << '\n';
