@@ -286,3 +286,82 @@ preexisting marker/signal-handler publication race; the isolated reference
 fixture was corrected in `efd994c2`, the failing batch reran successfully,
 and seven focused reference tests passed, including the additional immediate-
 signal regression. No resident production lifecycle was changed by that fix.
+
+## Follow-up: batched SIMD scanner and common JSON promotion
+
+`138ef078` admits a bounded, provider-neutral JSON grammar with explicit
+direct scalar, scalar-batch, AVX2 and AVX-512BW cursor policies. Each batch
+is compressed into two 64-bit masks; no intermediate document-wide token
+tape is allocated. Vector instructions are isolated in target-attributed
+classifiers and selected before parsing. The reference SAX token producer
+is still explicit. The automatic Responses path uses the available vector
+mode on full batches and direct scalar for inputs shorter than 64 bytes or
+without supported SIMD. AVX2 and masked AVX-512 tails stay within the view.
+
+Five rotated CPU-time samples on the Ryzen 5 7640HS, with equal result
+checksums for each workload (150,000 representative small delta envelopes,
+12,000 4-KiB delta envelopes containing plain, escaped and Unicode text):
+
+| Scanner mode | Small frames median ms | 4-KiB frames median ms |
+|---|---:|---:|
+| Previous reference SAX | 160.615 | 251.697 |
+| New direct scalar grammar | 49.954 | 37.962 |
+| Scalar 64-byte batches | 63.447 | 57.314 |
+| AVX2 batches | 47.506 | 9.965 |
+| AVX-512BW batches | 46.562 | 9.151 |
+| Actual automatic selection | 47.018 | 9.136 |
+
+The complete scanner change is 3.4x and 27.5x faster on these parser
+workloads. The additional SIMD benefit over the **new direct scalar**
+grammar is approximately 6% and 76% less CPU, respectively; comparing
+identical batched cursor policies isolates the vector classification cost.
+These are not whole-turn/model latency measurements.
+
+In the release build the common IR .text grew from 143314 to 192693 bytes
+and .rodata from 10096 to 12248, while the Responses image .text changed
+339253 → 339221 and .rodata stayed 43408. A temporary classifier-erased
+single compiled grammar reduced the test executable's .text by about 31.1
+KiB and kept SIMD near equal, but slowed its direct scalar path on this
+machine; the specialized grammar instances were retained. No I-cache
+counter improvement is claimed.
+
+`ecb2e1bf` promotes the same scanner to the existing canonical
+`ir::parse_json` DOM sink, including all four shape codecs and open IR
+extension/argument paths. The reference parser remains explicitly callable;
+it is never retried after an automatic scanner error. No DOM layout,
+semantic guard or generated lifecycle topology changes. The standalone
+comparison of an Anthropic-style nested envelope (same counts as above)
+measured reference/automatic median CPU of 172.693/89.036 ms on small
+frames and 242.353/11.794 ms on 4-KiB frames, with identical checksums.
+Other shape-specific typed envelope compilers remain subsequent work.
+
+Direct differential tests cover token traces, typed envelopes and canonical
+DOM values/serialized order over generated Unicode/escaped and mutated
+inputs, numeric ranges, all 256 byte values at each 64-byte offset and
+protected page boundaries. Both the SIMD pilot and canonical promotion
+passed exception-disabled ASan/UBSan drivers. The prior formal model
+checker again completed all 115 baseline and expected-mutant checks;
+no runtime lifecycle relation was changed by the lexer.
+
+
+The portable-only classifier branch was also compiled and run with the
+x86 vector path excluded in a temporary driver build (not an ARM hardware
+test). The exact `138ef078` wheel passed 28 Responses item/tool loopbacks.
+The exact `ecb2e1bf` wheel passed 178 provider/host/auxiliary loopback
+tests (8 skipped by existing capability/shape conditions), and both
+legacy-root and mapped-root private rollback/recovery sequences retained
+three settled turns. The prior full SIMD pilot matrix passed 9,142 tests
+with 109 skips. CTest on the promoted native build passed 39/39.
+
+A supplementary CJK-heavy test (12,000 events, approximately 4 KiB decoded
+text, five rotated samples) measured reference/direct-scalar/automatic CPU
+of 228.924/43.018/47.969 ms with raw UTF-8 and
+310.904/126.023/139.401 ms with ASCII Unicode escapes. The new grammar
+still substantially improves both, but the batched automatic mode is
+slightly slower than direct scalar on these deliberately dense special-byte
+workloads. The large ASCII-span speedup is not a universal Unicode speedup.
+
+The final promoted development build's full matrix also passed:
+core-a 2,978/1, core-b 2,718/12, bunshin-a 1,832/44 and bunshin-b
+1,614/52 (passed/skipped), totaling 9,142 passed, 109 skipped,
+zero failures. The deployed user runtime was not modified.
