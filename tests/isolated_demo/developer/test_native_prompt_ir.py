@@ -169,3 +169,7 @@ def test_direct_native_request_prefix_pins_and_suffix(driver):
         result = run(driver, "request_prefix", {"prefix": payload["messages"][:boundary], "request": split})
         assert result["request"] == payload
         assert result["reused"] == (boundary == len(values))
+
+    unresolved = LLMMessageIR(MessageRole.USER, (ArtifactRefPartIR("artifact"),), message_id="artifact")
+    run(driver, "request_prefix", {"prefix": [message_to_payload(unresolved)],
+        "request": dict(payload, messages=[])}, valid=False)

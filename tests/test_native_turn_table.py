@@ -641,10 +641,25 @@ def test_native_active_projection_retains_exact_raw_pin_and_typed_request(native
         portable = replace(request, messages=reference)
         expected = host.measure_budget("endpoint", "other", "boundary", portable)
         assert (receipt.estimate, receipt.growth, receipt.baseline) == (expected.estimate, expected.growth, expected.baseline)
+        # Same scope, different exact record pin: prior R facts cannot be
+        # reused even if the physical message IDs are unchanged.
+        expanded = replace(user, parts=(TextPartIR("expanded " * 512),))
+        newer = replace(turn, revision=1, messages=(hidden, scoped, expanded, reply))
+        store.replace(newer)
+        changed_selection = store.native_active_projection(newer)
+        assert changed_selection is not None and changed_selection.batch.record_token != selected.batch.record_token
+        changed_view = NativeRightMessages(changed_selection.batch, (tail,), changed_selection.projected_right)
+        changed_request = replace(request, messages=changed_view)
+        measured = host.measure_budget("endpoint", "scope", "boundary", changed_request)
+        expected_new = host.measure_budget("endpoint", "other", "boundary",
+                                           replace(changed_request, messages=tuple(changed_view)))
+        assert measured.estimate == expected_new.estimate and measured.estimate > receipt.estimate
+        again = host.measure_budget("endpoint", "scope", "boundary", request)
+        assert again.estimate == receipt.estimate  # old pin remains exact
         assert host.shutdown()
     finally:
         host.close()
-    changed = replace(turn, revision=1, messages=(replace(user, parts=(ArtifactRefPartIR("artifact"),)),))
+    changed = replace(turn, revision=2, messages=(replace(user, parts=(ArtifactRefPartIR("artifact"),)),))
     store.replace(changed)
     assert store.native_active_projection(changed) is None
     assert selected.projected_right() == reference[:-1]
