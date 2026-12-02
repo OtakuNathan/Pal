@@ -589,6 +589,24 @@ void shape_repair_contract(std::string root) {
   }
   std::cout << "four stateless shape replay repair images passed after unload\n";
 }
+void interjection_publication() {
+  TurnTable table;
+  auto open = table.prepare(TableChange::append, {{turn("i")}});
+  check(bool(open.outcome) && bool(table.publish(open.ticket)));
+  InterjectionAppend request{{{IngressText{"a", "one", "{}"}, "first"}, {fragment("b", "two", ir::Role::user), "second"}}, true, "now"};
+  auto initial = table.lookup("i").token;
+  auto pending = table.prepare_interjection("i", request, true);
+  check(bool(pending.outcome) && pending.changed && table.lookup("i").token.value == initial.value);
+  check(bool(table.abort(pending.ticket)));
+  auto bad = request;
+  bad.members[1].input = IngressText{std::string(1, char(0xff)), "bad", "{}"};
+  check(table.prepare_interjection("i", std::move(bad), false).outcome.code == TableCode::schema);
+  check(table.lookup("i").token.value == initial.value);
+  pending = table.prepare_interjection("i", request, false);
+  check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
+  auto again = table.prepare_interjection("i", std::move(request), false);
+  check(bool(again.outcome) && !again.changed && !again.ticket.value);
+}
 int main(int argc, char** argv) {
   if(argc == 3 && std::string_view(argv[1]) == "--repair-root") {
     shape_repair_contract(argv[2]);
@@ -605,6 +623,7 @@ int main(int argc, char** argv) {
   semantic_checkpoint_contract();
   tool_context_pin_publication();
   context_publication_and_active_facts();
+  interjection_publication();
   prompt_plan_publication();
   record_actions();
 
