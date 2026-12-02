@@ -497,3 +497,80 @@ core-b 2,718/12, bunshin-a 1,832/44 and bunshin-b 1,614/52
 subsequent generated-history regression ran separately against the
 development and exact installed wheel, for 9,151 independently verified
 unique tests. No user runtime activation, restart or configuration change.
+
+## Native active R projection and model/budget pins
+
+Business implementation `ec1a3480`; subsequent test-only commits
+`7a28f13c` and `b4abaeb1` add active-pin replacement, artifact refusal
+and native usage-boundary assertions. The active L1 owner applies native
+visibility, region assignment and the shared admitted wire metadata policy,
+then issues its exact immutable active batch and detached raw compatibility
+pin. Warm record receipts take a read Lease. Ordinary direct budget and
+generation consume this pin; the JSON envelope contains only externally
+authored suffix messages. The native request decoder reuses the exact
+batch with an empty suffix, reserves once for a combined native vector
+otherwise, and refuses an unresolved artifact. The budget book keeps the
+pin as a separate fact segment and invalidates facts on exact replacement.
+The model shape ABI and existing lifecycle relations are unchanged; the
+host and Portal extension are built together.
+
+In the real default two-turn native HTTP/SSE case, all six budget calls
+carried the typed R pin, both generation calls carried it, the user
+messages and prior reply were present on the actual wire, and there were
+zero active projection compatibility materializations. The existing
+Python wire and budget differential tests compare the full effective
+request and usage-boundary behavior. Explicit DeepSeek compatibility
+still uses its selected policy before preparation. Direct native driver
+and Python tests verify old pin lifetime, cache reuse, changed same-ID
+content, typed suffix ordering and unresolved artifact refusal.
+
+The isolated `history/benchmark_right_projection.py` uses the same native
+host on both routes, with an already-constructed Python active view in
+the old route. 90 rotated samples per workload, 1 KiB text per active
+message and one small dynamic authored suffix, on Ryzen 5 7640HS:
+
+| Component | 512 messages: compatibility → native | 16 messages: compatibility → native |
+|---|---:|---:|
+| Warm request envelope construction | 2,035.686 → 26.929 µs | 73.254 → 9.347 µs |
+| Warm native budget receipt | 7,205.219 → 51.194 µs | 254.898 → 26.954 µs |
+| First budget receipt | 8,821.772 → 4,351.586 µs | 491.873 → 507.141 µs |
+| Native cold active pin preparation | 139.706 µs | 29.925 µs |
+
+These are local component measurements, not whole-turn performance or
+process-memory claims. The old source is already warm. A new active record
+revision still prepares its projected batch; native append/response writes
+and incremental per-span reuse remain open. A dynamic authored suffix
+requires one native joined vector for generation; the budget does not
+flatten it. Request policy/tool headers are still the external canonical
+envelope. The active Python prompt-context authoring and raw L1 reads needed
+by those effects are not claimed removed.
+
+The exact installed wheel passed 61 focused table/HTTP/IR tests (23
+deselected); both legacy-root and mapped-root native/portable recovery
+sequences retained all three settled turns. Release CTest 39/39 and
+exception-disabled ASan/UBSan table, pinned-request decoder and native
+budget driver passed. Actual TLC checkers for model registry/host/shape
+relations and history round/publication completed 123/123 outcomes
+(33 safety checks, 90 required mutant counterexamples); formal inventory
+and the 102 mypy contract files passed. The installed resident extension's
+`.text` changed from 2,376,120 to 2,390,648 bytes, and native model host
+`.text` from 445,352 to 449,448. No I-cache gain is inferred.
+
+The next bottleneck is the existing IR write boundary. A separate baseline
+using preconstructed cumulative assistant snapshots, each adding 64 bytes
+to one in-progress message, measured median of three runs:
+256 updates/16 KiB final text, Python table 0.11 ms versus current native
+compatibility writer 7.60 ms; 1,024 updates/64 KiB, 0.44 versus 78.85 ms.
+This deliberately isolates the already-materialized update transfers,
+not provider or user-visible latency. Reprocessing a growing JSON
+snapshot per delta is explicit migration debt; the next native write
+contract must consume incremental typed deltas instead.
+
+The four-batch regression passed core-a 2,988/1, core-b 2,718/12,
+bunshin-a 1,833/44 and bunshin-b 1,614/52 (passed/skipped):
+**9,153 passed, 109 skipped, zero failures**. The strengthened active
+replacement/invalid-artifact and native budget-driver assertions were
+separately rerun on the exact business build and installed focused
+wheel. The user runtime, sidecar contracts and decorated tool Facade
+were not changed or activated. This is one verified frontier of the
+larger resident-native goal, not completion of that goal.
