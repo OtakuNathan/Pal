@@ -1544,3 +1544,33 @@ counts, out-of-range cuts and a proof retained across reset.
 - Five native restriction tests and a real tool round passed together
   under Memcheck. Process totals were 2,664 B definite, zero indirect
   and 1,264 B possible with 23 error contexts, exit 99.
+
+## Windowed history index and visible boundary projection — `1eccd598`
+
+L1 range reads carry the total extent and just the selected identities
+through Portal. The native table clips signed slice bounds and seeks
+from the closer end of its record list. At an intra-turn cut the cold
+read encodes only the selected visible messages, retaining the record
+metadata, state and visible revision. A live draft participates only
+when its position is selected. The optional boundary receipt represents
+an exhausted slice. Full-record cache entries retain their original
+scope. Tests compare both sides to portable history, inspect the
+outgoing message identities and reject reads through a stale token.
+
+- Release/minimal builds and 41/41 CTest passed. The focused suite
+  including architecture checks passed 158 tests. Mypy passed for
+  102 source files. Full batches reported 3,116/1 skipped, 2,679/12
+  skipped, 1,833/44 skipped and 1,624/52 skipped (9,252/109).
+- Installed wheel passed 74 tests and both three-turn cross-backend
+  restart sequences. The initial integrated Memcheck tool case failed
+  before reaching the tool because the temporary Unix socket pathname
+  exceeded the OS limit. With a short private temporary root, the three
+  boundary cases and the real tool round all passed under Memcheck.
+  Process totals were 2,664 B definite, zero indirect and 1,264 B
+  possible in 23 error contexts, exit 99.
+- CPU-affined installed bench, 25 cold view reads/sample, five
+  alternating samples, 512 KiB in the opposite half of the boundary.
+  The median process CPU for the left projection was 51.202 ms through
+  full record decoding and 1.195 ms with native slicing. For the right
+  projection it was 47.663 ms and 0.667 ms. The comparison checks
+  identical projected records on every read.
