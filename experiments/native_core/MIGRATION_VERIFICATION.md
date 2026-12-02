@@ -1646,3 +1646,34 @@ forbids record readback while publishing or repeating the promotion.
 - Four boundary tests and one real host tool round passed in the
   unsuppressed Memcheck process. Exit 99, 2,600 B definite, zero
   indirect, 8,928 B possible, and 22 error contexts.
+
+## Delivered channel preview buffer — `26ccc830`
+
+The native turn reserves code-unit storage before handing a fragment to
+the channel, then records it after the delivery call returns. Reconciliation
+returns the matched Python character count. The accepted suffix and terminal
+remain channel effects. The buffer keeps capacity across rounds and promotes
+its unit width for mixed Unicode. Explicit text inspection retains the
+compatibility string, including NUL and isolated surrogates. Rejected
+allocation and failed async channel delivery preserve the observed prefix.
+
+- Release/minimal builds, 41/41 CTest, 21 architecture checks and the
+  102-file mypy contract check passed. Full batches passed 2,984/2
+  skipped, 2,821/11 skipped, 1,833/44 skipped and 1,624/52 skipped
+  (9,262/109). The installed wheel passed 64 tests and both cross-backend
+  three-turn restart sequences.
+- Installed CPU-affined microbenchmark, seven alternating samples with
+  16 characters per fragment. At 32 ASCII fragments the previous append
+  and final prefix check took 0.0030 ms, the native calls 0.0043 ms.
+  At 1,024 fragments the times were 0.150 and 0.093 ms. At 8,192 fragments
+  they were 53.749 and 1.077 ms. For mixed CJK/emoji at 8,192 fragments
+  they were 117.068 and 1.448 ms. Each run checked the accepted suffix.
+  These are buffer and reconciliation costs with channel I/O excluded.
+- The exception-disabled standalone buffer exercise finished unsuppressed
+  Memcheck with all 13 allocations freed and zero errors. The seven
+  preview tests and the installed real tool round passed together under
+  Memcheck with 2,664 B definite, zero indirect and 1,264 B possible in
+  23 contexts (exit 99). A fresh resident completed two private loopback
+  SSE turns, shut down and restored both settled turns. Its Memcheck
+  totals were 240 B definite, zero indirect and 1,216 B possible in
+  three contexts (exit 99).
