@@ -1,3 +1,6 @@
+#if defined(PAL_NATIVE_REQUIRE_MODEL_LANE_NOEXCEPT) && defined(__cpp_exceptions)
+#error "Native model registry must compile with exceptions disabled"
+#endif
 #include "pal_native/model_registry.hpp"
 #include "../execution/owner_cell.hpp"
 #include <dlfcn.h>

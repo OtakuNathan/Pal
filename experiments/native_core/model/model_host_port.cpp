@@ -1,0 +1,33 @@
+#include "pal_native/model_host_port.hpp"
+#include "host_lane.hpp"
+#include <new>
+#if defined(PAL_NATIVE_REQUIRE_MODEL_LANE_NOEXCEPT) && defined(__cpp_exceptions)
+#error "The actual model host lane must compile without exceptions"
+#endif
+
+namespace pal::native_v1::model {
+class ModelHostPort::Impl {
+public:
+  ModelHostLane lane;
+  explicit Impl(unsigned capacity) : lane(capacity) {}
+};
+ModelHostPort::ModelHostPort(unsigned capacity) noexcept : impl_(new(std::nothrow) Impl(capacity)) {}
+ModelHostPort::~ModelHostPort() = default;
+HostInit ModelHostPort::status() const noexcept { return impl_ ? impl_->lane.status() : HostInit{HostInitCode::executor, UV_ENOMEM}; }
+RegistryJoin ModelHostPort::shutdown() noexcept { return impl_ ? impl_->lane.shutdown() : RegistryJoin{{RegistryCode::closed}}; }
+namespace {
+template <class T> T no_lane() noexcept {
+  if constexpr(std::is_same_v<T, MountReply>) return {{RegistryCode::closed}};
+  else if constexpr(std::is_same_v<T, RegistryStatus>) return {RegistryCode::closed};
+  else if constexpr(std::is_same_v<T, LeftReceipt>) return {LeftCode::stale, "native model host unavailable"};
+  else if constexpr(std::is_same_v<T, budget::Reply>) return {budget::Code::closed, "native model host unavailable"};
+  else if constexpr(std::is_same_v<T, PollStatus>) return {PollCode::unavailable};
+  else if constexpr(std::is_same_v<T, PollAdmission> || std::is_same_v<T, PollTaken>) return {{PollCode::unavailable}};
+  else return T(host_failure(FailureKind::unavailable, Extent::not_submitted, "native model host unavailable"));
+}
+}
+#define PAL_HOST_CALL(Name, Result, Argument)                                                                                                                  \
+  Result ModelHostPort::Name(Argument value) noexcept { return impl_ ? impl_->lane.Name(std::move(value)) : no_lane<Result>(); }
+#include "pal_native/model_host_port.def"
+#undef PAL_HOST_CALL
+}

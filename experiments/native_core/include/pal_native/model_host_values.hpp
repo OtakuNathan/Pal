@@ -1,0 +1,143 @@
+#pragma once
+#include "pal_native/model_types.hpp"
+#include "pal_native/model_registry_status.hpp"
+#include <string_view>
+
+namespace pal::native_v1::model {
+struct LeftKey {
+  std::string endpoint, scope;
+  auto operator<=>(LeftKey const&) const = default;
+};
+struct LeftAccess {
+  LeftKey key;
+  std::uint64_t token = 0;
+};
+enum class LeftCode { ok, invalid, stale, capacity, syntax, schema, limit, exhausted };
+struct LeftReceipt {
+  LeftCode code = LeftCode::ok;
+  std::string_view diagnostic{};
+  std::uint64_t token = 0;
+  std::size_t count = 0;
+  explicit operator bool() const noexcept { return code == LeftCode::ok; }
+};
+enum class LeftChange { replace, append };
+struct LeftUpdate {
+  LeftAccess base;
+  LeftChange change = LeftChange::replace;
+  std::string segment;
+};
+struct LeftSync {
+  LeftAccess base;
+  std::string preamble;
+  std::vector<ir::MessageBatch> batches;
+};
+enum class PollRetire { closed, abandoned, unresolved };
+enum class PollCode { ok, wrong_owner, unavailable, missing, busy, stale, overflow, io, refused };
+struct PollStatus {
+  PollCode code = PollCode::ok;
+  int system = 0;
+  explicit operator bool() const noexcept { return code == PollCode::ok; }
+};
+struct PollOpened {
+  PollStatus status{};
+  int fd = -1;
+};
+struct PollTicket {
+  std::uint64_t value = 0;
+  friend bool operator==(PollTicket, PollTicket) = default;
+};
+struct PollAdmission {
+  PollStatus status{};
+  PollTicket ticket{};
+};
+struct PollTaken {
+  PollStatus status{};
+  std::optional<Observation> value{};
+};
+namespace budget {
+enum class Code { ok, invalid, syntax, schema, limit, closed, capacity, effort_binding, window_schema, window_origin, opaque_binding, replay_payload };
+struct Reply {
+  Code code = Code::ok;
+  std::string_view diagnostic{};
+  std::uint64_t estimate = 0, growth = 0, baseline = 0;
+  bool matched = false, uncertain = false, native_window = false;
+  std::size_t prepared_stable = 0;
+  explicit operator bool() const noexcept { return code == Code::ok; }
+};
+struct Input {
+  LeftKey key;
+  std::string boundary;
+  std::string preamble;
+  std::vector<ir::MessageBatch> stable;
+  std::string right;
+  std::string replay_policy{};
+};
+struct Remember {
+  Input input;
+  std::string response;
+  std::uint64_t tokens = 0;
+};
+}
+struct HostNumber {
+  std::uint64_t value = 0;
+};
+struct PollKey {
+  HostNumber stream;
+  PollTicket ticket;
+};
+struct HostOpened {
+  HostNumber id;
+  std::uint64_t wire_bytes = 0;
+  int poll_fd = -1;
+};
+struct MountInput {
+  std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
+  std::vector<http::Header> headers;
+  bool direct = false;
+  bool operator==(MountInput const&) const = default;
+};
+struct EndpointIds {
+  std::vector<std::string> values;
+};
+struct MountReply {
+  RegistryStatus status{};
+  http::PoolInitStatus pool{};
+};
+using HostGenerateResult = std::variant<HostOpened, Failure, MountReply>;
+struct HostRequest {
+  std::string endpoint, request;
+  std::uint32_t timeout_ms = 0;
+};
+struct HostGenerate {
+  HostRequest input;
+  std::string response_id;
+  bool stream = false;
+  std::string expected_wire{};
+  std::optional<MountInput> mount{};
+  bool poll = false;
+  std::optional<LeftAccess> left{};
+};
+struct HostAux {
+  HostRequest input;
+  AuxKind kind;
+  CountMode mode = CountMode::generation;
+  std::uint64_t target = 0;
+  std::optional<MountInput> mount;
+  bool poll = false;
+  std::optional<LeftAccess> left;
+};
+using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence>;
+struct HostCompact {
+  HostRequest input;
+  std::uint64_t target = 0;
+};
+enum class HostInitCode { ok, thread, loop, executor };
+struct HostInit {
+  HostInitCode code = HostInitCode::thread;
+  int system = 0;
+  explicit operator bool() const noexcept { return code == HostInitCode::ok; }
+};
+inline Failure host_failure(FailureKind kind, Extent extent = Extent::not_submitted, std::string diagnostic = {}) {
+  return {kind, extent, std::move(diagnostic), {}, nullptr, {}};
+}
+}

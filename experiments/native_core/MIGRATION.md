@@ -51,10 +51,13 @@ the actual Completion and Anthropic JSON/SSE decoders, including malformed
 wire values. Anthropic block transitions have generated topology and guarded
 TLC checks. The Responses and Gemini JSON/SSE decoders now use typed outcomes and
 generated item/block/step transitions with guarded TLC checks as well.
-All four complete model shape images, shared IR, registry and standalone
-model host now build in a separate consistent exception-disabled ABI mode
+All four complete model shape images, shared IR, registry and model host
+now build in a consistent exception-disabled ABI mode
 (`PAL_NATIVE_MODEL_NOEXCEPT`, strict Portal closure checks and optional Lease
-checking). Request encoding and wire storage refusal return typed outcomes;
+checking). The payload-enabled native wheel uses this mode: the CPython
+bridge forwards owning typed host values through a separate native host
+library; FF/Portal invocation implementation never enters the Python
+exception-enabled translation unit. Request encoding and wire storage refusal return typed outcomes;
 wire JSON validates UTF-8, finite values and bounded depth before serializing.
 The actual `kernel/resident.cpp` translation unit now compiles with
 `-fno-exceptions` in the normal Python-linked extension and standalone
@@ -270,14 +273,15 @@ The integration order and gates are:
    exports the bound service. Do not encode a Portal RPC wire frame for an
    in-process call just to dispatch it: external JSON remains converter-owned.
    A trusted, validated replacement publishes a generation through
-   the native registry. The opt-in production native model host mounts
+   the native registry. The production native model host mounts
    the bound endpoint and pins its exact generation in one FF owner command;
    retire only after every old decoder, callback, and object has joined.
    The registry and individual generation state now use scoped Lease owners,
    typed admission and loader outcomes, and generated/verified Jacquard
    lifecycles. A dedicated no-exception host and test image exercise actual
    replacement, retirement and unload; the actual four shape images and
-   standalone host also have a verified exception-disabled build mode. The live host uses owned IO ports (ABI 8),
+   actual live model host have a verified exception-disabled build mode.
+   The live host uses owned IO ports (ABI 12 plus JSON-mode bit),
    a Lease-owned stream index, typed admission and lower join receipts.
    Generate stages the request; the first pull can submit only after the
    compatibility cancellation capability has been bound. A cancel before

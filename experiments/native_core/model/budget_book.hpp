@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/model_host_values.hpp"
 #include "budget_values.hpp"
 #include "left_table.hpp"
 #include "replay_guard.hpp"
@@ -7,28 +8,6 @@
 #include <map>
 
 namespace pal::native_v1::model::budget {
-enum class Code { ok, invalid, syntax, schema, limit, closed, capacity, effort_binding, window_schema, window_origin, opaque_binding, replay_payload };
-struct Reply {
-  Code code = Code::ok;
-  std::string_view diagnostic{};
-  std::uint64_t estimate = 0, growth = 0, baseline = 0;
-  bool matched = false, uncertain = false, native_window = false;
-  std::size_t prepared_stable = 0;
-  explicit operator bool() const noexcept { return code == Code::ok; }
-};
-struct Input {
-  LeftKey key;
-  std::string boundary;
-  std::string preamble;
-  std::vector<ir::MessageBatch> stable;
-  std::string right;
-  std::string replay_policy{};
-};
-struct Remember {
-  Input input;
-  std::string response;
-  std::uint64_t tokens = 0;
-};
 inline Reply reply_error(ir::Error error) noexcept {
   auto code = error.kind == ir::ErrorKind::limit ? Code::limit : error.kind == ir::ErrorKind::syntax ? Code::syntax : Code::schema;
   return {code, error.diagnostic};

@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/model_host_values.hpp"
 #include "pal_native/model_types.hpp"
 #include "../execution/owner_cell.hpp"
 #if __has_include(<flux_foundry/utility/concurrent_queues.h>)
@@ -14,29 +15,6 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model {
-enum class PollRetire { closed, abandoned, unresolved };
-enum class PollCode { ok, wrong_owner, unavailable, missing, busy, stale, overflow, io, refused };
-struct PollStatus {
-  PollCode code = PollCode::ok;
-  int system = 0;
-  explicit operator bool() const noexcept { return code == PollCode::ok; }
-};
-struct PollOpened {
-  PollStatus status{};
-  int fd = -1;
-};
-struct PollTicket {
-  std::uint64_t value = 0;
-  friend bool operator==(PollTicket, PollTicket) = default;
-};
-struct PollAdmission {
-  PollStatus status{};
-  PollTicket ticket{};
-};
-struct PollTaken {
-  PollStatus status{};
-  std::optional<Observation> value{};
-};
 struct PollSlotMachine final : jacquard::ModelObservationSlot::Machine<PollSlotMachine> {
   struct Rules {
     template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, PollSlotMachine&) const noexcept { return true; }

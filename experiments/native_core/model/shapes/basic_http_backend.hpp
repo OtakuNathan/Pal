@@ -1,4 +1,7 @@
 #pragma once
+#if defined(PAL_NATIVE_REQUIRE_MODEL_LANE_NOEXCEPT) && defined(__cpp_exceptions)
+#error "Native shape must compile with exceptions disabled"
+#endif
 #include "pal_native/model_service.hpp"
 #include "codec_values.hpp"
 #include <new>

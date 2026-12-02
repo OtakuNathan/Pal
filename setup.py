@@ -29,6 +29,7 @@ class NativeResidentBuild(build_ext):
         optional = {
             "PAL_NATIVE_BUILD_HTTP": "ON" if http_enabled else "OFF",
             "PAL_NATIVE_BUILD_IR": "ON" if payload_enabled else "OFF",
+            "PAL_NATIVE_MODEL_NOEXCEPT": "ON" if payload_enabled else "OFF",
         }
         if value := os.environ.get("PAL_NATIVE_NLOHMANN_JSON_DIR"):
             optional["nlohmann_json_DIR"] = str(Path(value).resolve())

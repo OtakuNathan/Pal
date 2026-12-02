@@ -2,6 +2,19 @@
 #ifdef PAL_NATIVE_HTTP
 #include "http_bridge.hpp"
 #include "websocket_bridge.hpp"
+// The legacy Python-envelope marshaler is an explicit exception boundary.
+// Its JSON DOM never crosses into the typed IR or model lane. Isolate its
+// inline JSON ABI from the exception-free value library.
+#ifdef JSON_NOEXCEPTION
+#undef JSON_NOEXCEPTION
+#define NLOHMANN_JSON_NAMESPACE nlohmann::pal_python_envelope
+#define NLOHMANN_JSON_NAMESPACE_BEGIN                                                                                                                          \
+  namespace nlohmann {                                                                                                                                         \
+  inline namespace pal_python_envelope {
+#define NLOHMANN_JSON_NAMESPACE_END                                                                                                                            \
+  }                                                                                                                                                            \
+  }
+#endif
 #include <nlohmann/json.hpp>
 #endif
 #include "pal_native/resident.hpp"

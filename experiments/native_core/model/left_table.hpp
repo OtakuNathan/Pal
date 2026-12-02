@@ -1,37 +1,11 @@
 #pragma once
+#include "pal_native/model_host_values.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include <map>
 #include <set>
 #define SM_DEF "left_phase.inc"
 #include "jacquard/machine.hpp"
 namespace pal::native_v1::model {
-struct LeftKey {
-  std::string endpoint, scope;
-  auto operator<=>(LeftKey const&) const = default;
-};
-struct LeftAccess {
-  LeftKey key;
-  std::uint64_t token = 0;
-};
-enum class LeftCode { ok, invalid, stale, capacity, syntax, schema, limit, exhausted };
-struct LeftReceipt {
-  LeftCode code = LeftCode::ok;
-  std::string_view diagnostic{};
-  std::uint64_t token = 0;
-  std::size_t count = 0;
-  explicit operator bool() const noexcept { return code == LeftCode::ok; }
-};
-enum class LeftChange { replace, append };
-struct LeftUpdate {
-  LeftAccess base;
-  LeftChange change = LeftChange::replace;
-  std::string segment;
-};
-struct LeftSync {
-  LeftAccess base;
-  std::string preamble;
-  std::vector<ir::MessageBatch> batches;
-};
 struct LeftMachine final : jacquard::ModelLeftPhase::Machine<LeftMachine> {
   struct Rules {
     template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, LeftMachine&) const noexcept { return true; }

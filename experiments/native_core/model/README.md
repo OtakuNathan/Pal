@@ -57,10 +57,10 @@ ctest --test-dir <native-build> -R native_model_registry_noexcept_test
 ```
 
 The dedicated no-exception registry driver/test image and the complete four
-shape images with the standalone model host compile consistently with
-`-fno-exceptions`, `JSON_NOEXCEPTION` and strict Portal closure checks.
-The regular Python-linked resident still uses the separate consistent
-exception-enabled ABI mode. A mode bit in the module ABI rejects mixed
+shape images with the standalone and packaged model host compile
+consistently with `-fno-exceptions`, `JSON_NOEXCEPTION` and strict Portal
+closure checks. A regular exception-enabled ABI build remains an explicit
+developer comparison option. A mode bit in the module ABI rejects mixed
 JSON/Portal exception policies before binding the image. No dynamic compilation of user
 text, automatic module discovery, untrusted code loading or live endpoint
 activation occurs.
@@ -343,14 +343,22 @@ long enough to take an immutable batch pin; serialization occurs outside
 that lease. Splices transfer owning chunk pins from the request-local
 candidate rather than returning spans into the cache.
 
-Set `-DPAL_NATIVE_MODEL_NOEXCEPT=ON -DPAL_NATIVE_BUILD_LIVE=OFF` along with
-the normal IR/HTTP dependencies to build the actual shape images, registry,
-IR and standalone model drivers consistently without C++ exceptions and
-with strict Portal checks. `-DPAL_NATIVE_LEASE_CHECKING=ON` verifies Lease
-access at runtime even in Release. The normal resident is not switched to
-this ABI by this change. The generic transport archive may still include
-the older bridge exception boundaries; system-wide allocation exhaustion
-and the Python-facing bridge/build migration remain separate gates.
+Set `-DPAL_NATIVE_MODEL_NOEXCEPT=ON` along with the normal IR/HTTP
+dependencies to build the actual shape images, registry, IR and native model
+host consistently without C++ exceptions and with strict Portal checks.
+This mode also works with `PAL_NATIVE_BUILD_LIVE=ON` and is selected by the
+payload-enabled native wheel build. The Python bridge sees only the typed
+owning DTO port in `libpal_native_model_host`; native FF and Portal invocation
+definitions are isolated in that library and its images. The shared IR JSON
+mode is uniform. Legacy Python HTTP/WS JSON-envelope conversion is confined
+to a separate exception-enabled namespace and never supplies model IR.
+`MODEL_NOEXCEPT_ENABLED` declares the actual mode; the model loader rejects
+images with the incompatible ABI bit before binding. The lower HTTP/WS
+and resident reducer also compile without exceptions.
+`-DPAL_NATIVE_LEASE_CHECKING=ON` verifies Lease access at runtime even in
+Release. CPython conversion exceptions and system-wide STL allocation
+exhaustion remain explicit boundary/audit obligations; no claim of
+recoverable allocation at every dependency is made.
 
 ### Provider-independent token arithmetic
 

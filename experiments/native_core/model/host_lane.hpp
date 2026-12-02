@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/model_host_values.hpp"
 #include "pal_native/model_registry.hpp"
 #include "../execution/owner_cell.hpp"
 #include <portal/extensions/flux_foundry/async.h>
@@ -20,68 +21,6 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model {
-struct HostNumber {
-  std::uint64_t value = 0;
-};
-struct PollKey {
-  HostNumber stream;
-  PollTicket ticket;
-};
-struct HostOpened {
-  HostNumber id;
-  std::uint64_t wire_bytes = 0;
-  int poll_fd = -1;
-};
-struct MountInput {
-  std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
-  std::vector<http::Header> headers;
-  bool direct = false;
-  bool operator==(MountInput const&) const = default;
-};
-struct EndpointIds {
-  std::vector<std::string> values;
-};
-struct MountReply {
-  RegistryStatus status{};
-  http::PoolInitStatus pool{};
-};
-using HostGenerateResult = std::variant<HostOpened, Failure, MountReply>;
-struct HostRequest {
-  std::string endpoint, request;
-  std::uint32_t timeout_ms = 0;
-};
-struct HostGenerate {
-  HostRequest input;
-  std::string response_id;
-  bool stream = false;
-  std::string expected_wire{};
-  std::optional<MountInput> mount{};
-  bool poll = false;
-  std::optional<LeftAccess> left{};
-};
-struct HostAux {
-  HostRequest input;
-  AuxKind kind;
-  CountMode mode = CountMode::generation;
-  std::uint64_t target = 0;
-  std::optional<MountInput> mount;
-  bool poll = false;
-  std::optional<LeftAccess> left;
-};
-using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence>;
-struct HostCompact {
-  HostRequest input;
-  std::uint64_t target = 0;
-};
-enum class HostInitCode { ok, thread, loop, executor };
-struct HostInit {
-  HostInitCode code = HostInitCode::thread;
-  int system = 0;
-  explicit operator bool() const noexcept { return code == HostInitCode::ok; }
-};
-inline Failure host_failure(FailureKind kind, Extent extent = Extent::not_submitted, std::string diagnostic = {}) {
-  return {kind, extent, std::move(diagnostic), {}, nullptr, {}};
-}
 inline Failure portal_failure(portal::async_error error, Extent extent) {
   auto kind =
       error.code == std::errc::operation_canceled || error.code == std::errc::no_such_file_or_directory ? FailureKind::closed : FailureKind::unavailable;

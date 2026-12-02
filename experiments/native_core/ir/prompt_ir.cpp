@@ -1,3 +1,6 @@
+#if defined(PAL_NATIVE_REQUIRE_IR_NOEXCEPT) && defined(__cpp_exceptions)
+#error "Native IR must compile with exceptions disabled"
+#endif
 #include "pal_native/prompt_ir.hpp"
 #include <map>
 #include <set>

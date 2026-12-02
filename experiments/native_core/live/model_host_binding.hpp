@@ -1,9 +1,9 @@
 #pragma once
-#include "../model/host_lane.hpp"
+#include "pal_native/model_host_port.hpp"
 #include <Python.h>
 namespace portal::pal_live {
 class ModelHost {
-  using Lane = ::pal::native_v1::model::ModelHostLane;
+  using Lane = ::pal::native_v1::model::ModelHostPort;
   struct Unlock {
     PyThreadState* state = PyEval_SaveThread();
     ~Unlock() { PyEval_RestoreThread(state); }
