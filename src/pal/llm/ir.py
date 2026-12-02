@@ -263,13 +263,17 @@ class ReplayEnvelope:
             raise TypeError("replay payload must be an object")
         if type(self.payload) is NativeReplayPayload:
             receipt = self.payload.receipt
-            if (self.payload.source or receipt.wire_shape != self.wire_shape
-                    or receipt.endpoint_id != self.endpoint_id or receipt.model_id != self.model_id
-                    or (self.source_payload is not None) != receipt.has_source
-                    or (self.source_payload is not None and (type(self.source_payload) is not NativeReplayPayload
-                        or self.source_payload.receipt is not receipt or not self.source_payload.source))):
-                raise ValueError("native replay receipt identity changed")
-            return
+            exact = (not self.payload.source and receipt.wire_shape == self.wire_shape
+                     and receipt.endpoint_id == self.endpoint_id and receipt.model_id == self.model_id
+                     and (self.source_payload is not None) == receipt.has_source
+                     and (self.source_payload is None or (type(self.source_payload) is NativeReplayPayload
+                         and self.source_payload.receipt is receipt and self.source_payload.source)))
+            if exact:
+                return
+            # An authored replay rebinding/source replacement is an explicit
+            # compatibility transformation. Detach the value, never carry the
+            # original native certification into the new binding. The native
+            # terminal factory rejects a receipt that lost its certificate.
         object.__setattr__(self, "payload", freeze_json_mapping(self.payload))
         if self.source_payload is not None:
             object.__setattr__(self, "source_payload", freeze_json_mapping(self.source_payload))
