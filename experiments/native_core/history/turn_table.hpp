@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #define SM_DEF "turn_publication.inc"
 #include "jacquard/machine.hpp"
 
@@ -45,6 +46,18 @@ struct TableIdRange {
   TableOutcome outcome;
   std::size_t total{};
   std::vector<std::string> ids{};
+};
+struct ConversationKeys {
+  struct Row {
+    std::string turn;
+    std::vector<std::string> messages;
+  };
+  std::vector<Row> rows;
+};
+struct ConversationMembership {
+  TableOutcome outcome;
+  // In request order, one nonempty-turn flag followed by its message flags.
+  std::vector<std::uint8_t> present{};
 };
 struct TableIndex {
   TableOutcome outcome;
@@ -1094,6 +1107,32 @@ public:
     for(auto n = visible_extent(record); n > 0; --n)
       if(visible_at(record, n - 1).message_id == identity) return {{}, true};
     return {{}, false};
+  }
+  [[nodiscard]] ConversationMembership conversation_membership(ConversationKeys const& keys) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    ConversationMembership result{};
+    std::size_t count = keys.rows.size();
+    for(auto const& row : keys.rows) count += row.messages.size();
+    result.present.reserve(count);
+    std::unordered_map<std::string_view, bool> wanted;
+    for(auto const& row : keys.rows) {
+      auto found = current_.index.find(row.turn);
+      auto extent = found == current_.index.end() ? 0 : visible_extent(*found->second);
+      result.present.push_back(extent != 0);
+      if(!extent || row.messages.empty()) {
+        result.present.insert(result.present.end(), row.messages.size(), 0);
+        continue;
+      }
+      wanted.clear();
+      for(auto const& id : row.messages) wanted.emplace(id, false);
+      auto remaining = wanted.size();
+      while(extent && remaining) {
+        auto match = wanted.find(visible_at(*found->second, --extent).message_id);
+        if(match != wanted.end() && !std::exchange(match->second, true)) --remaining;
+      }
+      for(auto const& id : row.messages) result.present.push_back(wanted.find(id)->second);
+    }
+    return result;
   }
   [[nodiscard]] TableRead identity_at(TableNumber position) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};

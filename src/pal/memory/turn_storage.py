@@ -173,7 +173,23 @@ class NativeRecordPublication:
     rollback: object | None = field(repr=False, compare=False, default=None)
 
 
+ConversationKeys = tuple[tuple[str, tuple[str, ...]], ...]
+
+
+def portable_conversation_membership(keys: ConversationKeys, read: Callable[[str], L1TurnIR | None]) -> bytes:
+    present = bytearray()
+    for turn_id, candidates in keys:
+        turn = read(turn_id)
+        messages = turn.messages if turn is not None else ()
+        present.append(bool(messages))
+        if candidates:
+            visible = {message.message_id for message in messages}
+            present.extend(identity in visible for identity in candidates)
+    return bytes(present)
+
+
 class TurnTable(Protocol):
+    def conversation_membership(self, keys: ConversationKeys) -> bytes: ...
     def active_record(self, turn_id: str) -> NativeActiveRead | None: ...
     def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None: ...
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
@@ -422,6 +438,9 @@ class PythonTurnTable:
 
     def identity_at(self, position: int) -> str | None:
         return self._records[position].turn_id if 0 <= position < len(self._records) else None
+
+    def conversation_membership(self, keys: ConversationKeys) -> bytes:
+        return portable_conversation_membership(keys, self.get)
 
     def is_active(self, turn_id: str) -> bool:
         value = self.get(turn_id)

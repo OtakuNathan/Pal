@@ -179,3 +179,65 @@ def test_native_compact_reused_seed_and_whole_right_round(native_module, native_
     else:
         assert root.store.get("R") is before
         assert records._native.lookup("R")[2] == token
+
+
+def test_compact_prunes_only_dead_conversation_timestamps(native_module, native_root, monkeypatch):
+    from pal.memory.contracts import L2Entry
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    if not getattr(native_module, "HISTORY_CONVERSATION_MEMBERSHIP_ENABLED", False):
+        pytest.skip("native conversation membership required")
+    native = root_with_install(native_module, native_root)
+    for root in (HistoryRoot(), native):
+        memory = MemoryService(l1_store=InMemoryL1Store(root.store))
+        memory._history_root = root
+        root.store.append(L1TurnIR("L", (msg(MessageRole.USER, "old", "same"),
+            msg(MessageRole.ASSISTANT, "closed", "a")), state=L1TurnState.SETTLED))
+        root.promote()
+        memory.begin_left_compaction("run", reason="test")
+        root.store.append(L1TurnIR("empty", ()))
+        memory.begin_l1_turn("R", user_message=msg(MessageRole.USER, "right", "u"),
+                             metadata={"conversation_tracking": True})
+        draft = msg(MessageRole.ASSISTANT, "draft", "same", state=MessageState.IN_PROGRESS)
+        with monkeypatch.context() as patch:
+            clock = iter(("first",))
+            patch.setattr("pal.memory.service.utc_now", lambda: next(clock))
+            memory.stream_l1_assistant("R", draft)
+            memory.stream_l1_assistant("R", replace(draft, metadata={"conversation_timestamp": "late"}))
+        memory._conversation_turns.update(("L", "empty", "absent"))
+        memory._conversation_times.update({("L", "same"): "old", ("R", "absent"): "old"})
+        seed = L2Entry(entry_id="seed", kind="summary", scope="session", title="s", summary="s", rendered="s")
+        with monkeypatch.context() as patch:
+            if root is native:
+                # Install can read the new seed. Pruning must never request R or the full table.
+                read = root.store._records.get
+                patch.setattr(root.store._records, "get", lambda identity: forbid() if identity in {"R", "empty"} else read(identity))
+            assert memory.compact_left("run", seed).status == "committed"
+        assert memory._conversation_turns == {"R"}
+        assert memory._conversation_times == {("R", "same"): "first"}
+        assert root.store.message("R", "same").metadata["conversation_timestamp"] == "first"
+
+
+def test_conversation_read_error_preserves_commit_and_timestamp_cache(native_module, native_root, monkeypatch):
+    from pal.memory.contracts import L2Entry
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_storage import L1TurnProtocolError
+
+    root = ready_root(root_with_install(native_module, native_root))
+    memory = MemoryService(l1_store=InMemoryL1Store(root.store))
+    memory._history_root = root
+    memory._conversation_turns.update(("L", "R"))
+    seed = L2Entry(entry_id="seed", kind="summary", scope="session", title="s", summary="s", rendered="s")
+    callbacks = []
+
+    def rejected(keys):
+        raise L1TurnProtocolError("membership receipt refused")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(root.store, "conversation_membership", rejected)
+        outcome = memory.compact_left("run", seed, candidate_id="candidate", after_commit=lambda: callbacks.append(1))
+    assert outcome.status == "committed" and "membership receipt refused" in outcome.detail
+    assert memory.context_epoch == 1 and callbacks == [1] and memory.failed_retirements == [seed]
+    assert memory._conversation_turns == {"L", "R"}
+    assert memory.compact_left("run", seed, candidate_id="candidate").replayed
+    assert memory._conversation_turns == {"R"}

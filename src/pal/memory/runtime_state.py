@@ -87,6 +87,7 @@ def _receipt_from_payload(value: Mapping[str, Any]) -> CompactionReceipt:
 @dataclass(frozen=True)
 class _PreparedMemoryState:
     turns: L1TurnStore
+    conversation_turns: frozenset[str]
     entries: dict[str, L2Entry]
     top_of_mind_refs: tuple[str, ...]
     heat: dict[str, HeatState]
@@ -202,7 +203,9 @@ class MemoryRuntimeStatePort:
             receipts[receipt.op_id] = receipt
         turns = self.service.l1_store.turns.new_like()
         turn_ids: set[str] = set()
-        for raw in list(value.get("l1_turns") or ()):
+        conversation_turns: set[str] = set()
+        original_turns = list(value.get("l1_turns") or ())
+        for raw in original_turns:
             if not isinstance(raw, Mapping):
                 raise ValueError("memory runtime snapshot contains an invalid L1 turn")
             turn = _turn_from_payload(dict(raw))
@@ -212,6 +215,8 @@ class MemoryRuntimeStatePort:
                 )
             turn_ids.add(turn.turn_id)
             turns.append(turn)
+            if turn.metadata.get("conversation_tracking"):
+                conversation_turns.add(turn.turn_id)
         entries: dict[str, L2Entry] = {}
         for raw in list(value.get("l2_entries") or ()):
             if not isinstance(raw, Mapping):
@@ -251,6 +256,7 @@ class MemoryRuntimeStatePort:
             )
         return _PreparedMemoryState(
             turns=turns,
+            conversation_turns=frozenset(conversation_turns),
             entries=entries,
             top_of_mind_refs=top_of_mind_refs,
             heat=heat,
@@ -258,7 +264,7 @@ class MemoryRuntimeStatePort:
             compaction_receipts=receipts,
             background_handoff_ids=frozenset(background_ids),
             history_root=_prepared_history_root(
-                value.get("history_root"), turns, original_turns=list(value.get("l1_turns") or ()),
+                value.get("history_root"), turns, original_turns=original_turns,
             ),
         )
 
@@ -266,8 +272,7 @@ class MemoryRuntimeStatePort:
         # All construction and validation happened in prepare_restore_state.
         # These assignments are the only visible restore boundary.
         self.service.l1_store.turns = prepared.turns
-        self.service._conversation_turns = {turn.turn_id for turn in prepared.turns.turns
-                                            if turn.metadata.get("conversation_tracking")}
+        self.service._conversation_turns = set(prepared.conversation_turns)
         self.service._conversation_times.clear()
         self.service.l2_store.items = prepared.entries
         self.service.l2_store.top_of_mind_refs = list(prepared.top_of_mind_refs)
@@ -301,7 +306,7 @@ class MemoryRuntimeStatePort:
 
 
 def _prepared_history_root(
-    raw: Any, turns: L1TurnStore, *, original_turns: list[Mapping[str, Any]] | None = None,
+    raw: Any, turns: L1TurnStore, *, original_turns: list[Mapping[str, Any]],
 ) -> tuple[str, dict[str, int | str], int] | None:
     """Validate the persisted owner state against the prepared turns (H02).
 
@@ -364,7 +369,7 @@ def _prepared_history_root(
         raise ValueError(
             "memory runtime snapshot history_root abandoned_run is invalid"
         )
-    turn_total = len(turns.turns)
+    turn_total = len(original_turns)
     if counters["turn_count"] > turn_total:
         raise ValueError(
             "memory runtime snapshot history_root cut exceeds the restored turns"
@@ -374,35 +379,34 @@ def _prepared_history_root(
             raise ValueError(
                 "memory runtime snapshot history_root intra cut has no boundary turn"
             )
-        boundary = turns.turns[counters["turn_count"]]
-        original_messages = (original_turns[counters["turn_count"]]["messages"]
-                             if original_turns is not None else boundary.messages)
+        original_messages = original_turns[counters["turn_count"]]["messages"]
         if counters["intra_messages"] > len(original_messages):
             raise ValueError(
                 "memory runtime snapshot history_root intra cut splits "
                 "messages that never existed"
             )
-    if original_turns is not None:
-        # Validate the saved cut against original message positions first,
-        # then translate it by identity after recovery removed draft records.
-        # Repaired LEFT gets a new generation; clean prefixes remain identical.
-        changed_left = False
-        for index, turn in enumerate(turns.turns):
-            frozen = (len(original_turns[index]["messages"]) if index < counters["turn_count"]
-                      else counters["intra_messages"] if index == counters["turn_count"] else 0)
-            if not frozen:
-                continue
-            original_prefix = original_turns[index]["messages"][:frozen]
-            frozen_ids = {message["message_id"] for message in original_prefix}
-            restored_prefix = [message_to_payload(message) for message in turn.messages
-                               if message.message_id in frozen_ids]
-            changed_left = changed_left or restored_prefix != original_prefix
-            if index == counters["turn_count"]:
-                counters["intra_messages"] = len(restored_prefix)
-        if changed_left:
-            raw_generation += 1
-            counters["revision"] += 1
-            cut_id = "recovery-" + uuid4().hex
+    # Validate the saved cut against original message positions first,
+    # then translate it by identity after recovery removed draft records.
+    # Repaired LEFT gets a new generation; clean prefixes remain identical.
+    changed_left = False
+    frozen_count = counters["turn_count"] + bool(counters["intra_messages"])
+    frozen_turns = turns.read_range(0, frozen_count)[1] if frozen_count else ()
+    for index, turn in enumerate(frozen_turns):
+        frozen = (len(original_turns[index]["messages"]) if index < counters["turn_count"]
+                  else counters["intra_messages"])
+        if not frozen:
+            continue
+        original_prefix = original_turns[index]["messages"][:frozen]
+        frozen_ids = {message["message_id"] for message in original_prefix}
+        restored_prefix = [message_to_payload(message) for message in turn.messages
+                           if message.message_id in frozen_ids]
+        changed_left = changed_left or restored_prefix != original_prefix
+        if index == counters["turn_count"]:
+            counters["intra_messages"] = len(restored_prefix)
+    if changed_left:
+        raw_generation += 1
+        counters["revision"] += 1
+        cut_id = "recovery-" + uuid4().hex
     return (
         incarnation,
         {

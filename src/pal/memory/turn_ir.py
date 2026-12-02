@@ -14,7 +14,7 @@ from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, 
 from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.contracts import InterjectionPublishedError
-from pal.memory.turn_storage import ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -476,6 +476,9 @@ class L1TurnStore(EffortHistorySource, LegacyPreambleSource):
 
     def is_active(self, turn_id: str) -> bool:
         return self._records.is_active(str(turn_id or "").strip())
+
+    def conversation_membership(self, keys: ConversationKeys) -> bytes:
+        return self._records.conversation_membership(keys)
 
     def contains_message(self, turn_id: str, identity: str) -> bool:
         return self._records.contains_message(str(turn_id or "").strip(), identity)

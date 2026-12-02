@@ -552,24 +552,23 @@ class MemoryService(RegisteredOpeningOwner):
             # offending identities for any illegal delivery.
             root.mark_ready(run_id, summary_entry, candidate_id=candidate_id)
         outcome = root.commit(run_id)
-        live = {(turn.turn_id, message.message_id) for turn in self.history.turns for message in turn.messages}
-        self._conversation_turns.intersection_update(turn_id for turn_id, _ in live)
-        self._conversation_times = {key: value for key, value in self._conversation_times.items() if key in live}
         if getattr(outcome, "status", "") == "committed":
             # A committed left install changes the context identity exactly
             # like the retired whole-source install did: late candidates
             # captured at the old epoch stay fenced (PLAN §2).
             self.context_epoch = int(self.context_epoch) + 1
-        if after_commit is not None:
-            try:
-                after_commit()
-            except Exception as exc:
-                # F13/I07: a committed generation change is never rolled back
-                # because dependent cleanup failed; the outcome already
-                # records the terminal state.
-                self.failed_retirements.append(summary_entry)
-                outcome = replace(outcome, detail="\n".join(filter(None, (
-                    outcome.detail, "Post-commit cleanup failed:\n" + exception_report(exc)))))
+        failures: list[str] = []
+        for cleanup in (self._prune_conversation_tracking, after_commit):
+            if cleanup is not None:
+                try:
+                    cleanup()
+                except Exception as exc:
+                    failures.append(exception_report(exc))
+        if failures:
+            # F13/I07: retain all diagnostics alongside the committed generation.
+            self.failed_retirements.append(summary_entry)
+            outcome = replace(outcome, detail="\n".join(filter(None, (
+                outcome.detail, "Post-commit cleanup failed:\n" + "\n".join(failures)))))
         return outcome
 
     def capture_compaction(
@@ -889,28 +888,48 @@ class MemoryService(RegisteredOpeningOwner):
                     return continuity.project_standalone(messages)
         return self.l1_store.turns.project_continuity(messages)
 
+    def _prune_conversation_tracking(self) -> None:
+        if not (self._conversation_turns or self._conversation_times):
+            return
+        grouped: dict[str, list[str]] = {turn_id: [] for turn_id in self._conversation_turns}
+        for turn_id, identity in self._conversation_times:
+            grouped.setdefault(turn_id, []).append(identity)
+        keys = tuple((turn_id, tuple(ids)) for turn_id, ids in grouped.items())
+        present = iter(self.l1_store.turns.conversation_membership(keys))
+        live_turns: set[str] = set()
+        live_times: dict[tuple[str, str], str] = {}
+        for turn_id, ids in keys:
+            if next(present) and turn_id in self._conversation_turns:
+                live_turns.add(turn_id)
+            for identity in ids:
+                if next(present):
+                    key = (turn_id, identity)
+                    live_times[key] = self._conversation_times[key]
+        self._conversation_turns, self._conversation_times = live_turns, live_times
+
+    def _conversation_timestamp(self, turn_id: str, message: LLMMessageIR) -> str | None:
+        if turn_id not in self._conversation_turns:
+            return None
+        key = (turn_id, message.message_id)
+        if key not in self._conversation_times:
+            self._conversation_times[key] = message.metadata.get("conversation_timestamp") or utc_now()
+        return self._conversation_times[key]
+
     def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta) -> bool:
         message = delta.source
-        timestamp = ""
-        if turn_id in self._conversation_turns:
-            timestamp = self._conversation_times.setdefault(
-                (turn_id, message.message_id), message.metadata.get("conversation_timestamp") or utc_now())
+        timestamp = self._conversation_timestamp(turn_id, message) or ""
         return self.l1_store.turns.stream_native_delta(turn_id, delta, str(timestamp))
 
     def stream_native_response(self, turn_id: str, message: LLMMessageIR, *, provisional: bool = False) -> bool:
         if message.native_response_pin is None:
             return False
-        timestamp = ""
-        if turn_id in self._conversation_turns:
-            timestamp = self._conversation_times.setdefault(
-                (turn_id, message.message_id), message.metadata.get("conversation_timestamp") or utc_now())
+        timestamp = self._conversation_timestamp(turn_id, message) or ""
         return self.l1_store.turns.stream_native_response(turn_id, message, provisional, str(timestamp))
 
     def stream_l1_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
         """Record a streaming update without materializing an entire turn snapshot."""
-        if turn_id in self._conversation_turns:
-            timestamp = self._conversation_times.setdefault(
-                (turn_id, message.message_id), message.metadata.get("conversation_timestamp") or utc_now())
+        timestamp = self._conversation_timestamp(turn_id, message)
+        if timestamp is not None:
             message = replace(message, metadata={**thaw_json(message.metadata),
                                                "conversation_timestamp": timestamp})
         self.l1_store.turns.stream_assistant(turn_id, message)

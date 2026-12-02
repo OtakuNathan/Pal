@@ -2009,3 +2009,49 @@ def test_legacy_prefix_epoch_follows_compact_cancel_commit_and_restore(native_mo
     with monkeypatch.context() as hot:
         hot.setattr(NativeTurnTable, "get", lambda *_: pytest.fail("retired date prefix read a native record"))
         assert legacy_dated_preamble(native) == ()
+
+
+def test_conversation_membership_includes_visible_draft_and_preserves_owner_error(native_module, table_factory):
+    from concurrent.futures import ThreadPoolExecutor
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+
+    if not getattr(native_module, "HISTORY_CONVERSATION_MEMBERSHIP_ENABLED", False):
+        pytest.skip("native conversation membership required")
+    native = L1TurnStore(table_factory=table_factory)
+    legacy = L1TurnStore(table_factory=lambda: NativeTurnTable(native_module.HistoryTable))
+    message = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("draft"),), message_id="same")
+    query = (("absent", ("same",)), ("empty", ()), ("R", ("same", "gone", "same")))
+    for store in (L1TurnStore(), legacy, native):
+        store.append(L1TurnIR("empty", ()))
+        store.begin("R", user_text="u")
+        store.stream_assistant("R", message)
+        assert store.conversation_membership(query) == bytes((0, 0, 0, 1, 1, 0, 1))
+    with ThreadPoolExecutor(max_workers=1) as pool, pytest.raises(NativeTurnTableError) as error:
+        pool.submit(native.conversation_membership, query).result()
+    assert error.value.code is TableCode.WRONG_OWNER
+
+
+def test_restore_conversation_tracking_keeps_right_records_cold(native_module, table_factory, monkeypatch):
+    from pal.memory.history_owner import native_history_owner_factory
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)),
+                           history_owner_factory=native_history_owner_factory(native_module))
+    memory.begin_l1_turn("right", user_text="input", metadata={"conversation_tracking": True})
+    memory.begin_l1_turn("empty", metadata={"conversation_tracking": True})
+    memory.begin_l1_turn("other", user_text="other")
+    port = MemoryRuntimeStatePort(memory)
+    assert memory.history_root.cut.turn_count == 0
+    snapshot = port.snapshot_state()
+    memory._conversation_times[("right", "old")] = "old"
+
+    def reject_read(*args):
+        pytest.fail("restore read back a published R record")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeTurnTable, "get", reject_read)
+        prepared = port.prepare_restore_state(snapshot)
+        port.install_prepared_state(prepared)
+    assert memory._conversation_turns == {"right", "empty"}
+    assert memory._conversation_times == {}

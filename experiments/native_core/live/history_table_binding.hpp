@@ -102,6 +102,9 @@ public:
   auto contains_message(std::string const& id, std::string const& identity) const {
     return read_owner([&id, &identity](Table const& table) { return table.contains_message(id, identity); });
   }
+  auto conversation_membership(::pal::native_v1::history::ConversationKeys keys) const {
+    return read_owner([&keys](Table const& table) { return table.conversation_membership(keys); });
+  }
   auto identity_at(TableNumber position) const {
     return read_owner([position](Table const& table) { return table.identity_at(position); });
   }

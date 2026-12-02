@@ -780,6 +780,32 @@ template <> struct py_backend::converter<::pal::native_v1::history::RecordRange>
     return ::pal::native_v1::history::RecordRange{start, stop};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::ConversationKeys> {
+  static optional<::pal::native_v1::history::ConversationKeys> from(context_t& ctx, PyObject* rows) {
+    if(!PyTuple_CheckExact(rows)) return {};
+    ::pal::native_v1::history::ConversationKeys keys;
+    keys.rows.reserve(PyTuple_GET_SIZE(rows));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+      auto row = PyTuple_GET_ITEM(rows, i);
+      if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2) return {};
+      auto turn = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 0));
+      auto messages = table_py_detail::route_strings(ctx, PyTuple_GET_ITEM(row, 1));
+      if(!turn || !messages) return {};
+      keys.rows.push_back({std::move(*turn), std::move(*messages)});
+    }
+    return keys;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::ConversationMembership> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::ConversationMembership const& value) {
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(3)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, table_py_detail::number(static_cast<unsigned>(value.outcome.code)));
+    PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, value.outcome));
+    PyTuple_SET_ITEM(out.get(), 2,
+                     history_py_detail::checked(PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.present.data()), value.present.size())));
+    return out.release();
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableIdRange> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableIdRange const& r) {
     py_backend::object_ref out(history_py_detail::checked(PyTuple_New(4)), py_backend::ref_policy::owned);
