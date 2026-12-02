@@ -281,6 +281,21 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                 assert rollback.last_checkpoint_status == "restored", rollback.last_checkpoint_error
                 assert rollback.history.store.sequence > recovered["sequence"]
                 assert rollback.handle.memory_service.history_root.all_turns()
+                if default_profile:
+                    # Restore/rebase alone never exercises newly authored
+                    # Python semantic values. A rollback must remain writable.
+                    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+                    from pal.memory.contracts import L1MessageKind
+                    memory = rollback.handle.memory_service
+                    memory.begin_l1_turn("portable-new-turn", user_text="portable successor")
+                    message = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("portable reply"),),
+                                            semantic_kind=L1MessageKind.ASSISTANT_REPLY)
+                    assert type(message.semantic_kind) is str
+                    memory.stream_l1_assistant("portable-new-turn", message)
+                    memory.settle_l1_turn("portable-new-turn")
+                    assert await rollback.history.checkpoint_async("portable_successor"), rollback.history.last_error
+                    point = rollback.history.store.read()
+                    assert point["modules"]["memory"]["payload"]["l1_turns"][-1]["turn_id"] == "portable-new-turn"
             finally:
                 await rollback.handle.stop_async()
                 rollback.history.store.close()

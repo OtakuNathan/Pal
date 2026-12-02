@@ -57,6 +57,7 @@ class NativeTableBinding(Protocol):
 class NativeTableModule(Protocol):
     HISTORY_PAYLOAD_ENABLED: int
     HISTORY_ROUND_ENABLED: int
+    HISTORY_PROJECTION_FACTS_ENABLED: int
     HistoryTable: Callable[[int], NativeTableBinding]
 
 
@@ -254,4 +255,8 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership") from exc
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
-    return lambda: NativeTurnTable(constructor, projection_facts=getattr(module, "HISTORY_PROJECTION_FACTS_ENABLED", 0) == 1)
+    try:
+        projection_facts = binding.HISTORY_PROJECTION_FACTS_ENABLED == 1
+    except AttributeError:
+        projection_facts = False  # original ABI-v2 declaration
+    return lambda: NativeTurnTable(constructor, projection_facts=projection_facts)

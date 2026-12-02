@@ -168,6 +168,12 @@ class LLMMessageIR:
         object.__setattr__(self, "state", MessageState(self.state))
         object.__setattr__(self, "prompt_region", PromptRegionIR(self.prompt_region))
         object.__setattr__(self, "instruction_scope", InstructionScopeIR(self.instruction_scope))
+        # Domain-specific StrEnum values are accepted at the authoring
+        # boundary, but the durable/LLM IR owns the canonical primitive.
+        # Do not let Python subclasses leak into the strict journal codec.
+        if not isinstance(self.semantic_kind, str):
+            raise TypeError("semantic_kind must be a string")
+        object.__setattr__(self, "semantic_kind", str(self.semantic_kind))
         if self.instruction_scope == InstructionScopeIR.NEXT_USER_MESSAGE and (
                 self.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER} or not self.parts
                 or any(not isinstance(part, TextPartIR) for part in self.parts)):

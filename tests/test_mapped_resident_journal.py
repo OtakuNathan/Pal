@@ -479,3 +479,24 @@ def test_native_async_history_delta_portable_rollback(native_module, tmp_path):
             store.close()
 
     asyncio.run(run())
+
+
+def test_authored_semantic_kind_is_canonical_at_portable_write_boundary(backend, tmp_path):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.memory.contracts import L1MessageKind
+
+    value = snapshot()
+    assert backend.save(value)
+    store = ResidentJournalStore(tmp_path)
+    try:
+        restored = store.read()
+        message = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("portable successor"),),
+                               semantic_kind=L1MessageKind.ASSISTANT_REPLY)
+        payload = message_to_payload(message)
+        assert type(payload["semantic_kind"]) is str
+        restored["modules"]["memory"]["payload"]["l1_turns"][0]["messages"].append(payload)
+        assert store.save(restored)
+        assert store.read()["modules"]["memory"]["payload"]["l1_turns"][0]["messages"][-1] == payload
+    finally:
+        store.close()

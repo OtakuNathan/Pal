@@ -2075,7 +2075,8 @@ class LLMRuntime:
         if snapshot is None:
             snapshot = self.cache_policy_snapshot()
         selection = snapshot.get(str(endpoint.endpoint_id))
-        if selection is None or any(selection.get(key) != str(getattr(endpoint, key) or "") for key in ("model_id", "provider", "wire_shape", "base_url")):
+        expected_identity = (endpoint.model_id, endpoint.provider, endpoint.wire_shape, endpoint.base_url)
+        if selection is None or tuple(selection.get(key) for key in ("model_id", "provider", "wire_shape", "base_url")) != expected_identity:
             raise CacheProfileError("endpoint identity changed after turn cache-policy snapshot")
         policy = dict(selection["policy"])
         validate_cache_policy(ShapeContext(

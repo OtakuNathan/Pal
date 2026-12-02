@@ -63,8 +63,8 @@ class NativeCompositionProfile:
     persistence_reason: str = "python"
 
 
-def _native_flag(module: object, name: str) -> bool:
-    return getattr(module, name, 0) == 1
+def _native_flag(declarations: Mapping[str, object], name: str) -> bool:
+    return declarations.get(name, 0) == 1
 
 
 def select_native_profile(module: object | None, root: Path, environment: Mapping[str, str]) -> NativeCompositionProfile:
@@ -83,32 +83,35 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
     # The declarations are the ABI contract. Missing optional capabilities
     # are selected as compatibility owners before any operation, never as
     # a fallback from a native operation's failure.
+    # Read the module's declared constant table once at this ABI boundary.
+    # Do not probe runtime owners or call dynamically resolved methods.
+    declarations = module.__dict__
     selected: dict[str, bool] = {}
     prefix = True
     for name, feature in _EXECUTION:
-        prefix = prefix and _native_flag(module, feature)
+        prefix = prefix and _native_flag(declarations, feature)
         selected[name] = prefix
-    selected["snapshot"] = selected["snapshot"] and all(_native_flag(module, flag) for flag in (
+    selected["snapshot"] = selected["snapshot"] and all(_native_flag(declarations, flag) for flag in (
         "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", "EXECUTION_SNAPSHOT_REAP_ENABLED",
         "EXECUTION_SNAPSHOT_SWEEP_ENABLED", "EXECUTION_SNAPSHOT_PREVIEW_ENABLED",
     ))
-    selected["http"] = _native_flag(module, "HTTP_ENABLED")
-    selected["websocket"] = _native_flag(module, "WS_ENABLED")
-    selected["history_cut"] = _native_flag(module, "HISTORY_CUT_ENABLED") and _native_flag(module, "HISTORY_RUN_ENABLED")
-    selected["history_payload"] = selected["history_cut"] and all(_native_flag(module, flag) for flag in (
+    selected["http"] = _native_flag(declarations, "HTTP_ENABLED")
+    selected["websocket"] = _native_flag(declarations, "WS_ENABLED")
+    selected["history_cut"] = _native_flag(declarations, "HISTORY_CUT_ENABLED") and _native_flag(declarations, "HISTORY_RUN_ENABLED")
+    selected["history_payload"] = selected["history_cut"] and all(_native_flag(declarations, flag) for flag in (
         "HISTORY_PAYLOAD_ENABLED", "HISTORY_ROUND_ENABLED", "HISTORY_CHECKPOINT_DELTA_ENABLED",
     ))
     # The model host is available independently of endpoint-policy coverage.
     # Normal composition selects a route before operation admission, while
     # explicit pilot selection remains strict and never negotiates a route.
-    model = _native_flag(module, "MODEL_SERVICE_ENABLED")
+    model = _native_flag(declarations, "MODEL_SERVICE_ENABLED")
     selected.update(model=model, projection=model, direct=model, model_auto=model)
 
     from pal.memory.persistence.journal_fence import entry_exists, journal_fence, mapped_present
     with journal_fence(root, write=False) as directory:
         mapped = mapped_present(directory)
         legacy = entry_exists(directory, "resident_checkpoint.json") or entry_exists(directory, "resident_journal.jsonl")
-    journal_available = _native_flag(module, "PERSISTENCE_V2_ENABLED") and _native_flag(module, "PERSISTENCE_ASYNC_ENABLED")
+    journal_available = _native_flag(declarations, "PERSISTENCE_V2_ENABLED") and _native_flag(declarations, "PERSISTENCE_ASYNC_ENABLED")
     selected["persistence"] = journal_available and (mapped or not legacy)
     if legacy and not mapped:
         reason = "legacy_requires_explicit_migration"
