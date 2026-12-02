@@ -530,6 +530,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
     portal::export_read_tool_references(*state->context, module, portal::pal_live::read_tool_references);
     portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
+    portal::export_read_selected_metadata(*state->context, module, portal::pal_live::read_selected_metadata);
     portal::export_read_selected_message(*state->context, module, portal::pal_live::read_selected_message);
     constexpr int payload_enabled = 1;
 #else
@@ -553,6 +554,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_GENERATION_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_EFFORT_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TOOL_SUCCESS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PREAMBLE_BATCH_ENABLED", payload_enabled) != 0 ||

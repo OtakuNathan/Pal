@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, TYPE_CHECKING, overload
 from types import MappingProxyType
+from weakref import ReferenceType
 
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch, InstructionScopeIR, PromptRegionIR, MessageRole
 from pal.memory.context_view import TurnView, projected_messages
@@ -12,6 +13,7 @@ from pal.memory.visibility_values import ContextRecordFacts
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
+    from pal.memory.history_contracts import GenerationEffortReader
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -33,6 +35,43 @@ class NativeActiveSelection:
             PromptRegionIR.ACTIVE_INPUT if message.role == MessageRole.USER and
             (index == 0 or message.semantic_kind in {"user_request", "user_interjection"})
             else PromptRegionIR.ACTIVE_HISTORY)) for index, message in enumerate(visible))
+
+
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class NativeActiveMetadata(Mapping[str, Any]):
+    """Immutable selected metadata with a cold reader for the exact record."""
+    has_effort: bool
+    runtime_sources: bool | None
+    owner: ReferenceType[GenerationEffortReader]
+    _read: Callable[[], Mapping[str, Any]]
+    _value: Mapping[str, Any] | None = field(default=None, init=False)
+
+    def _materialize(self) -> Mapping[str, Any]:
+        if self._value is None:
+            value = self._read()
+            object.__setattr__(self, "_value", value)
+            return value
+        return self._value
+
+    def __contains__(self, key: object) -> bool:
+        if key == "pal_effort_pin":
+            return self.has_effort
+        return key in self._materialize()
+
+    def __getitem__(self, key: str) -> Any:
+        return self._materialize()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._materialize())
+
+    def __len__(self) -> int:
+        return len(self._materialize())
+
+
+def has_runtime_sources(metadata: Mapping[str, Any]) -> bool:
+    if isinstance(metadata, NativeActiveMetadata) and metadata.runtime_sources is not None:
+        return metadata.runtime_sources
+    return any(str(key).startswith("runtime:") for key in metadata.get("prompt_context_state", {}).get("sources", {}))
 
 
 @dataclass(frozen=True, slots=True, eq=False)

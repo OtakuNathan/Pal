@@ -190,6 +190,19 @@ template <> struct py_backend::converter<::pal::native_v1::history::ContextAppen
     return ContextAppend{static_cast<ContextAppendKind>(*kind), std::move(*inputs), expected, std::move(*ns), std::move(*payload), std::move(*timestamp)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::GenerationEffort> {
+  static optional<::pal::native_v1::history::GenerationEffort> from(context_t& ctx, PyObject* row) {
+    using namespace ::pal::native_v1::history;
+    if(!PyTuple_Check(row) || PyTuple_GET_SIZE(row) != 5) return {};
+    auto item = [&](int n) { return PyTuple_GET_ITEM(row, n); };
+    auto route = converter<EffortRoute>::from(ctx, item(0));
+    auto incarnation = converter<std::string>::from(ctx, item(1));
+    auto generation = history_py_detail::integer(item(2));
+    auto levels = table_py_detail::route_strings(ctx, item(3));
+    if(!route || !incarnation || !generation || !levels || !PyBool_Check(item(4))) return {};
+    return GenerationEffort{std::move(*route), std::move(*incarnation), *generation, std::move(*levels), item(4) == Py_True};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::EffortPolicy> {
   static optional<::pal::native_v1::history::EffortPolicy> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1::history;
@@ -653,7 +666,13 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableActiveR
     PyTuple_SET_ITEM(out.get(), 1, diagnostic(ctx, r.outcome));
     PyTuple_SET_ITEM(out.get(), 2, number(r.token.value));
     PyTuple_SET_ITEM(out.get(), 3, number(r.revision));
-    PyTuple_SET_ITEM(out.get(), 4, converter<std::string>::to(ctx, r.metadata));
+    if(auto text = std::get_if<std::string>(&r.metadata)) PyTuple_SET_ITEM(out.get(), 4, history_py_detail::checked(converter<std::string>::to(ctx, *text)));
+    else {
+      auto facts = std::get<::pal::native_v1::history::TableActiveRecord::MetadataFacts>(r.metadata);
+      PyTuple_SET_ITEM(out.get(), 4,
+                       history_py_detail::checked(Py_BuildValue("(OO)", facts.has_effort ? Py_True : Py_False,
+                                                                facts.runtime_sources ? (*facts.runtime_sources ? Py_True : Py_False) : Py_None)));
+    }
     PyTuple_SET_ITEM(out.get(), 5, r.last_role ? PyLong_FromLong(static_cast<int>(*r.last_role)) : Py_NewRef(Py_None));
     PyTuple_SET_ITEM(out.get(), 6, catalog_py_detail::strings_to(ctx, r.raw_ids));
     PyTuple_SET_ITEM(out.get(), 7, catalog_py_detail::strings_to(ctx, r.excludable));

@@ -13,7 +13,8 @@ from pal.llm.compaction_engine import CompactionClockKind, CompactionRunResult
 from pal.llm.compaction_contracts import CompactionService
 from pal.llm.conversions import tool_definition_ir_from_dict
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
-from pal.memory.effort_pin import pinned_think_levels
+from pal.memory.effort_pin import generation_think_levels
+from pal.memory.native_selection import has_runtime_sources
 from pal.shared.tool_protocol import ToolResultIR
 
 LOGGER = logging.getLogger(__name__)
@@ -249,11 +250,11 @@ class CompactionOperation:
             facts = llm_runtime.metadata(preferred_endpoint_id=endpoint_id)
             supports_request_instructions = not facts.supports_turn_scoped_instructions and (
                 facts.supports_request_instructions or facts.supports_response_instructions or facts.supports_suffix_instructions)
-            active = memory_service.active_l1_turn(continuation.turn_id) if continuation is not None else None
-            if active is not None and any(str(key).startswith("runtime:") for key in active.metadata.get("prompt_context_state", {}).get("sources", {})):
+            active = memory_service.active_l1_record(continuation.turn_id) if continuation is not None else None
+            if active is not None and has_runtime_sources(active.metadata):
                 supports_request_instructions = False
-            levels = pinned_think_levels(memory_service, facts.to_payload(), {},
-                                         active_turn=active)
+            levels = generation_think_levels(memory_service, facts.to_payload(), {},
+                                             active_turn=active)
             return replace(shell,
                 tools=tuple(tool_definition_ir_from_dict(tool) for tool in self._build_llm_tool_contracts()),
                 request_instructions=str(shell.metadata.get("runtime_reminder_text") or "").strip() if supports_request_instructions else "",

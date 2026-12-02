@@ -206,6 +206,14 @@ class EffortRoute(NamedTuple):
     endpoints: tuple[str, ...]
 
 
+class GenerationEffort(NamedTuple):
+    route: EffortRoute
+    incarnation: str
+    generation: int
+    allowed: tuple[str, ...]
+    supports_updates: bool
+
+
 class OpeningEffortPolicy(NamedTuple):
     route: EffortRoute
     incarnation: str
@@ -219,6 +227,10 @@ class OpeningEffortPolicy(NamedTuple):
 class EffortHistoryReader(Protocol):
     def latest_pin(self, route: EffortRoute) -> dict[str, Any] | None: ...
     def has_update(self, route: EffortRoute, include_window: bool) -> bool: ...
+
+
+class GenerationEffortReader(EffortHistoryReader, Protocol):
+    def generation_level(self, turn_id: str, token: int, policy: GenerationEffort) -> str | None: ...
 
 
 class EffortHistorySource:

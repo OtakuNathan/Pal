@@ -22,6 +22,13 @@ struct EffortRoute {
     return std::find(endpoints.begin(), endpoints.end(), *e) != endpoints.end();
   }
 };
+struct GenerationEffort {
+  EffortRoute route;
+  std::string incarnation;
+  std::uint64_t generation;
+  std::vector<std::string> levels;
+  bool supports_updates;
+};
 struct EffortPolicy {
   EffortRoute route;
   std::string incarnation;

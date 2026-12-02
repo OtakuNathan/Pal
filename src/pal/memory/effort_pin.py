@@ -6,7 +6,7 @@ from typing import Any, TYPE_CHECKING
 
 from pal.llm.compaction import NATIVE_WINDOW_KEY, is_native_window
 from pal.llm.effort_updates import EFFORT_PIN, EFFORT_UPDATE, binding, binding_matches, can_append, effort_lookup_endpoints
-from pal.memory.history_contracts import EffortHistoryReader, EffortHistorySource, EffortRoute, OpeningEffortPolicy
+from pal.memory.history_contracts import EffortHistoryReader, EffortHistorySource, EffortRoute, GenerationEffort, OpeningEffortPolicy
 from pal.shared.json_values import thaw_json
 
 if TYPE_CHECKING:
@@ -124,6 +124,27 @@ def plan_effort_pin(memory: MemoryServicePort, facts: Mapping[str, Any], desired
         effective = desired
         update = {**route, "effort": desired}
     return {**route, "epoch": epoch, "base": base, "effective": effective}, update
+
+
+def generation_think_levels(memory: MemoryServicePort, facts: Mapping[str, Any], levels: Mapping[str, Any],
+                            *, active_turn: L1TurnIR | NativeActiveTurn | None) -> dict[str, Any]:
+    """Resolve the current record's root for preflight, generation or compact."""
+    from pal.memory.native_selection import NativeActiveMetadata, NativeActiveTurn
+
+    metadata = active_turn.metadata if active_turn is not None else None
+    if (isinstance(active_turn, NativeActiveTurn) and isinstance(metadata, NativeActiveMetadata)
+            and (owner := metadata.owner()) is not None and (query := _owner_query(memory, facts)) is not None
+            and owner is query[0]):
+        allowed = tuple(facts.get("thinking_levels", ()))
+        if all(isinstance(level, str) for level in allowed):
+            root = memory.history_root
+            policy = GenerationEffort(query[1], root.incarnation, root.left_generation, allowed, bool(facts.get("supports_effort_updates")))
+            selected = owner.generation_level(active_turn.turn_id, active_turn.token, policy)
+            result = dict(levels)
+            if selected is not None:
+                result[facts["endpoint_id"]] = selected
+            return result
+    return pinned_think_levels(memory, facts, levels, active_turn=active_turn)
 
 
 def pinned_think_levels(memory: MemoryServicePort, facts: Mapping[str, Any], levels: Mapping[str, Any],

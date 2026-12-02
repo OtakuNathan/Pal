@@ -203,6 +203,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_selected_turn)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_selected_metadata)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_selected_message)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin, ::pal::native_v1::history::TableNumber)
 END_CALLABLE_GROUP
@@ -252,6 +255,12 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_settled)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionBatch, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active_record_facts)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableActiveRecord, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(generation_effort)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableBoundaryRead, const std::string&, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::GenerationEffort)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(active_record)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableActiveRecord, const std::string&, ::pal::native_v1::history::TableNumber)

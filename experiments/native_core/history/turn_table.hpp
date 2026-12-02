@@ -246,7 +246,11 @@ struct TableActiveRecord {
   TableOutcome outcome{};
   TableNumber token{};
   std::uint64_t revision = 0;
-  std::string metadata{};
+  struct MetadataFacts {
+    bool has_effort;
+    std::optional<bool> runtime_sources;
+  };
+  std::variant<std::string, MetadataFacts> metadata{};
   std::optional<ir::Role> last_role{};
   std::vector<std::string> raw_ids{}, excludable{};
   std::vector<std::size_t> result_positions{};
@@ -957,6 +961,35 @@ private:
   }
 
 public:
+  [[nodiscard]] TableBoundaryRead generation_effort(std::string const& id, TableNumber token, GenerationEffort const& policy) const {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome};
+    if(key.token.value != token.value) return {{TableCode::stale, "generation effort record changed"}};
+    auto const& record = current_.index.find(id)->second->turn;
+    if(record.state != TurnState::active) return {{TableCode::unsupported, "generation effort requires an active turn"}};
+    auto const& local = prompt_context::field(record.metadata, "pal_effort_pin");
+    EffortRead prior;
+    if(!policy.route.matches(local)) {
+      prior = find_effort_pin(policy.route);
+      if(!prior.outcome || !prior.pin) return {prior.outcome};
+    }
+    auto const& pin = prior.pin ? *prior.pin : local;
+    auto base = pin.find("base");
+    if(base == pin.end()) return {{TableCode::schema, "missing prior root effort"}};
+    if(!EffortPolicy::contains(policy.levels, *base)) return {};
+    auto epoch = pin.find("epoch");
+    if(epoch != pin.end() && !epoch->is_array() && !epoch->is_object() && !epoch->is_string()) return {{TableCode::schema, "invalid prior effort epoch"}};
+    if(policy.supports_updates && (epoch == pin.end() || !epoch->is_array() || epoch->size() != 2 || (*epoch)[0] != policy.incarnation ||
+                                   !submission_detail::json_equal((*epoch)[1], policy.generation))) {
+      auto retained = has_effort_update(policy.route, true);
+      if(!retained.outcome) return {retained.outcome};
+      if(!retained.seen) {
+        base = pin.find("effective");
+        if(base == pin.end() || !base->is_string()) return {{TableCode::schema, "invalid prior effective effort"}};
+      }
+    }
+    return {{}, *base->get_ptr<std::string const*>()};
+  }
   [[nodiscard]] TableRead latest_effort_pin(EffortRoute const& route) const {
     auto result = find_effort_pin(route);
     return {result.outcome, result.pin ? result.pin->dump() : std::string{}};
@@ -1139,7 +1172,7 @@ public:
       record.prompt_index.reset();
     }
   }
-  [[nodiscard]] TableActiveRecord active_record(std::string const& id, TableNumber token) {
+  [[nodiscard]] TableActiveRecord active_record(std::string const& id, TableNumber token, bool metadata_facts = false) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}};
@@ -1152,7 +1185,23 @@ public:
     TableActiveRecord facts;
     facts.token = token;
     facts.revision = record.selected_raw.value->revision;
-    facts.metadata = record.turn.metadata.dump();
+    if(metadata_facts) {
+      TableActiveRecord::MetadataFacts summary{record.turn.metadata.contains("pal_effort_pin"), false};
+      auto context = record.turn.metadata.find("prompt_context_state");
+      if(context != record.turn.metadata.end()) {
+        if(!context->is_object()) summary.runtime_sources.reset();
+        else if(auto sources = context->find("sources"); sources != context->end()) {
+          if(!sources->is_object()) summary.runtime_sources.reset();
+          else
+            for(auto it = sources->begin(); it != sources->end(); ++it)
+              if(it.key().starts_with("runtime:")) {
+                summary.runtime_sources = true;
+                break;
+              }
+        }
+      }
+      facts.metadata = summary;
+    } else facts.metadata = record.turn.metadata.dump();
     facts.raw = record.selected_raw;
     facts.context = {{}, *record.active_view};
     facts.raw_ids.reserve(visible_extent(record));

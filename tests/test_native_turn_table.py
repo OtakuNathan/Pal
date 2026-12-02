@@ -1744,3 +1744,77 @@ def test_native_opening_refuses_invalid_prior_effort_without_publication(native_
         service.try_publish_opening("new", OpeningInput("input", None, {}, None, None), effort=policy)
     assert refused.value.code == TableCode.SCHEMA
     assert service.history.get("older") == prior and service.history.get("new") is None
+
+
+@pytest.mark.parametrize("case", [
+    "same_epoch", "different_epoch", "retained", "renamed", "other_active_route",
+    "retired", "no_match", "no_updates", "absent", "empty_level",
+])
+def test_generation_effort_matches_portable_without_metadata_read(native_module, table_factory, monkeypatch, case):
+    from pal.llm.effort_updates import EFFORT_PIN, EFFORT_UPDATE
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.effort_pin import generation_think_levels, pinned_think_levels
+    from pal.memory.native_selection import NativeActiveMetadata
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+
+    if not getattr(native_module, "HISTORY_GENERATION_FACTS_ENABLED", False):
+        pytest.skip("owner-local generation metadata required")
+    reference = MemoryService()
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    facts = {"endpoint_id": "current", "model_id": "m", "route_origin": "origin", "wire_shape": "openai_response",
+             "capabilities": {"replay_endpoint_aliases": {"old": "origin"}}, "thinking_levels": ["low", "high", ""],
+             "supports_effort_updates": case != "no_updates"}
+    levels = {"current": "high", "unrelated": "off"}
+    for service in (reference, native):
+        root = service.history_root
+        binding = {"endpoint_id": "old" if case == "renamed" else "current", "model_id": "m", "wire_shape": "openai_response"}
+        pin = {**binding, "base": {"retired": "retired", "empty_level": ""}.get(case, "low"), "effective": "high",
+               "epoch": ["previous", 9] if case in {"different_epoch", "retained", "no_updates"} else [root.incarnation, root.left_generation]}
+        user = LLMMessageIR(MessageRole.USER, (TextPartIR("user"),),
+            metadata={EFFORT_UPDATE: {**binding, "effort": "high"}} if case == "retained" else {})
+        if case == "other_active_route":
+            service.history.append(L1TurnIR("prior", (user,), L1TurnState.SETTLED, metadata={EFFORT_PIN: pin}))
+        if case in {"other_active_route", "no_match"}:
+            pin["model_id"] = "other"
+        service.history.append(L1TurnIR("active", (user,), metadata={} if case == "absent" else {EFFORT_PIN: pin}))
+    active = native.active_l1_record("active")
+    expected = pinned_think_levels(reference, facts, levels, active_turn=reference.active_l1_record("active"))
+    def forbid(*_):
+        pytest.fail("native generation read whole metadata or used the portable pin planner")
+    with monkeypatch.context() as hot:
+        hot.setattr(NativeActiveMetadata, "_materialize", forbid)
+        hot.setattr("pal.memory.effort_pin.pinned_think_levels", forbid)
+        assert generation_think_levels(native, facts, levels, active_turn=active) == expected
+    assert levels == {"current": "high", "unrelated": "off"}
+
+
+def test_active_metadata_freezes_exact_view_and_rejects_stale_generation(native_module, table_factory, monkeypatch):
+    from pal.memory.effort_pin import generation_think_levels
+    from pal.memory.native_selection import NativeActiveMetadata, has_runtime_sources
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    if not getattr(native_module, "HISTORY_GENERATION_FACTS_ENABLED", False):
+        pytest.skip("owner-local generation metadata required")
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    route = {"endpoint_id": "e", "model_id": "m", "wire_shape": "openai_response", "thinking_levels": ["low"]}
+    opening = L1TurnIR.begin("active", user_text="hi", metadata={"custom": {"x": ["y"]},
+        "prompt_context_state": {"sources": {"runtime:dated": "old"}}})
+    memory.history.append(opening)
+    old = memory.active_l1_record("active")
+    memory.history.replace(replace(opening, revision=1, metadata={"custom": "new"}))
+    new = memory.active_l1_record("active")
+    with monkeypatch.context() as hot:
+        hot.setattr(NativeActiveMetadata, "_materialize", lambda *_: pytest.fail("runtime source check read metadata"))
+        assert has_runtime_sources(old.metadata) and not has_runtime_sources(new.metadata)
+        with pytest.raises(NativeTurnTableError) as stale:
+            generation_think_levels(memory, route, {}, active_turn=old)
+        assert stale.value.code == TableCode.STALE
+    reader = old.metadata.owner
+    del memory, stale
+    gc.collect()
+    assert reader() is None, "retained snapshot kept the whole record table alive"
+    assert old.metadata == opening.metadata
+    assert new.metadata == {"custom": "new"}
+    assert old.metadata["custom"]["x"] == ("y",)
+    with pytest.raises(TypeError):
+        old.metadata["custom"]["x"] = "mutated"

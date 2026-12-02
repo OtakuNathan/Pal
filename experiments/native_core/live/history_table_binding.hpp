@@ -10,6 +10,12 @@ inline ::pal::native_v1::history::TableRead read_selected_turn(::pal::native_v1:
   if(!pin.value) return {{::pal::native_v1::history::TableCode::invalid, "empty selected turn pin"}, {}};
   return ::pal::native_v1::history::encode_turn(*pin.value);
 }
+inline ::pal::native_v1::history::TableRead read_selected_metadata(::pal::native_v1::history::TableSelectionPin pin) {
+  using namespace ::pal::native_v1::history;
+  if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
+  if(!pin.value) return {{TableCode::invalid, "empty selected turn pin"}, {}};
+  return {{}, pin.value->metadata.dump()};
+}
 inline ::pal::native_v1::history::TableRead read_selected_message(::pal::native_v1::history::TableSelectionPin pin,
                                                                   ::pal::native_v1::history::TableNumber position) {
   using namespace ::pal::native_v1::history;
@@ -108,6 +114,12 @@ public:
   }
   ::pal::native_v1::history::TableProjectionWithFacts project_settled_with_facts(std::string const& id, TableNumber token) {
     return {project_settled(id, token)};
+  }
+  auto active_record_facts(std::string const& id, TableNumber token) {
+    return write_owner([&](Table& table) { return table.active_record(id, token, true); });
+  }
+  auto generation_effort(std::string const& id, TableNumber token, ::pal::native_v1::history::GenerationEffort policy) const {
+    return read_owner([&](Table const& table) { return table.generation_effort(id, token, policy); });
   }
   auto active_record(std::string const& id, TableNumber token) {
     return write_owner([&id, token](Table& table) { return table.active_record(id, token); });

@@ -67,7 +67,7 @@ from pal.llm.ir import (
 from pal.memory.compact import memory_candidates_from_compact_result, compact_normalization_diagnostics
 from pal.memory.contracts import L1MessageKind, MemoryPackRequest, OpeningInput, RegisteredOpeningBody, RegisteredOpeningOwner
 from pal.memory.prompt_context import legacy_dated_preamble
-from pal.memory.effort_pin import opening_effort_policy, plan_effort_pin, pinned_think_levels
+from pal.memory.effort_pin import generation_think_levels, opening_effort_policy, plan_effort_pin
 from pal.llm.effort_updates import EFFORT_PIN
 from pal.shared import (
     GuardAction,
@@ -1413,7 +1413,7 @@ class TurnExecutor:
         commit_scoped_instruction: bool = False,
     ) -> LLMRequestIR:
         from pal.shared import PromptAssemblyContext
-        from pal.memory.native_selection import NativeActiveTurn, NativeSettledHistory
+        from pal.memory.native_selection import NativeActiveTurn, NativeSettledHistory, has_runtime_sources
 
         if tools is not None and tool_definitions is not None:
             raise ValueError("provide one tool contract source")
@@ -1463,7 +1463,7 @@ class TurnExecutor:
             metadata["active_l1_owns_primary_input"] = True
             if (logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"
                     and EFFORT_PIN in active_turn.metadata):
-                snapshot_think_levels = pinned_think_levels(
+                snapshot_think_levels = generation_think_levels(
                     memory_service, metadata["llm_capabilities"], snapshot_think_levels,
                     active_turn=active_turn)
                 metadata["think_levels"] = snapshot_think_levels
@@ -1551,10 +1551,8 @@ class TurnExecutor:
             or facts.get("supports_interaction_instructions"))
         reminder_text = str(prompt.metadata.get("runtime_reminder_text") or "").strip()
         # A restored active legacy turn keeps its original delivery policy.
-        if active_turn is not None:
-            sources = active_turn.metadata.get("prompt_context_state", {}).get("sources", {})
-            if any(str(key).startswith("runtime:") for key in sources):
-                request_instructions = turn_scoped = False
+        if active_turn is not None and has_runtime_sources(active_turn.metadata):
+            request_instructions = turn_scoped = False
         candidates = list(prompt.metadata["context_candidates"])
         if request_instructions or turn_scoped:
             candidates = [c for c in candidates if not str(c.get("key", "")).startswith("runtime:")]

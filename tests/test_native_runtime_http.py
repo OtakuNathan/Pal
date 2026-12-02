@@ -601,6 +601,17 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             return result
         monkeypatch.setattr(NativeIRPin, "read_accepted_output", present)
     effort_openings = []
+    generation_levels = []
+    if getattr(native_module, "HISTORY_GENERATION_FACTS_ENABLED", False):
+        from pal.memory import native_turn_storage
+        from pal.memory.native_selection import NativeActiveMetadata
+        read_level = native_turn_storage._NativeEffortReader.generation_level
+        def observe_level(*args):
+            level = read_level(*args)
+            generation_levels.append(level)
+            return level
+        monkeypatch.setattr(native_turn_storage._NativeEffortReader, "generation_level", observe_level)
+        monkeypatch.setattr(NativeActiveMetadata, "_materialize", lambda *_: pytest.fail("ordinary SSE requested whole active metadata"))
     if getattr(native_module, "HISTORY_EFFORT_ENABLED", False):
         publish_opening = MemoryService.try_publish_opening
         def observe_opening(service, turn, opening, *, effort=None):
@@ -618,6 +629,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     if getattr(native_module, "HISTORY_EFFORT_ENABLED", False):
         assert len({identity for identity, _ in effort_openings}) == 2
         assert [desired for _, desired in effort_openings] == ["off", "off"]
+    if getattr(native_module, "HISTORY_GENERATION_FACTS_ENABLED", False):
+        assert generation_levels == ["off"] * 4
     assert len(wire) == 2
     if getattr(native_module, "HISTORY_SUBMISSION_ENABLED", False):
         assert submitted and any(submitted), "ordinary transport admission must hold a native proof"
