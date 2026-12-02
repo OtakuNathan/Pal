@@ -1424,3 +1424,50 @@ SSE local resident CPU fell 56.5%, while the explicitly synthetic stub
 remains slower and larger under native composition. These are paired
 measurements of this release, not a universal speedup or a claim that all
 remaining Python hot paths have already been removed.
+
+## Exact native frozen compact span proof — `accf6114`
+
+The resident turn table owns a detached, immutable submission-span proof.
+Capture reads only the frozen prefix, not the mutable R tail. Subsequent
+native validation compares the owner, cut and diagnostic stamp and
+reuses the exact sealed span identity; an altered active boundary only
+requires comparing its frozen prefix. The structural comparison retains
+JSON representation and order, metadata and instruction scope. The
+portable reference also includes instruction scope in its stamp. Reset
+and retirement release the proof. Tests reject forged coordinates and
+metadata/scope changes and accept legal R growth without Python history
+reads on native validation.
+
+- Exact Release and minimal builds, 41/41 CTest, 125 focused tests,
+  architecture 21 tests, mypy 102 source files, formal inventory, and
+  actual TLC compact-run (7), history-cut (4), and history-round (4)
+  including expected mutant counterexamples passed.
+- Full private matrix: core-a 2,991/2 skipped; core-b 2,790/11 skipped;
+  bunshin-a 1,833/44 skipped; bunshin-b 1,624/52 skipped. Total 9,238
+  passed, 109 skipped. Exact installed wheel: 236 passed, 1 skipped;
+  both cross-backend checkpoint restart sequences settled three turns.
+- Native table driver under Memcheck: 325,718 allocations and frees,
+  zero remaining bytes and zero errors. Four frozen-span cases and the
+  real authored tool-context round passed together on the exact wheel
+  under Memcheck. Process totals: 2,664 B definite, 0 B indirect,
+  1,264 B possible, 23 error contexts, exit 99. Definite stacks:
+  Pydantic Core 240 B, cryptography Rust extension 2,360 B, glibc loader
+  scope 64 B (not independently isolated). No native lost allocation
+  or invalid access observed in this workload; no new suppression and
+  no whole-process leak-free claim.
+- Release extension .text 2,775,352 -> 2,790,776 B; .rodata
+  68,904 -> 69,288 B; no I-cache claim.
+
+Exact installed CPU-affined local validation benchmark: 128 settled
+turns, 4 KiB of text per turn, 150 validations/sample, five alternating
+samples, same verdict on each backend. The portable side rehashes the
+frozen span, the native side validates the bound proof.
+
+| Case | Portable CPU median | Native CPU median | Local speedup |
+|---|---:|---:|---:|
+| Settled span | 173.052 ms | 0.390 ms | 444x |
+| Grown active boundary | 638.143 ms | 2.600 ms | 245x |
+
+These timings are for repeated proof validation, not whole compact or
+turn latency. The initial cold capture and physical install remain
+separate costs.
