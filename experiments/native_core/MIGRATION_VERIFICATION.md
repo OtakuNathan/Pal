@@ -1590,3 +1590,37 @@ changes. Every wake still reaches the observer.
   restarts. The integrated Memcheck process passed both functional cases
   and exited 99 with 2,664 B definite, zero indirect and 1,264 B
   possible across 23 error contexts.
+
+## Resident control observations — `22e48e0a`
+
+Status, background admission, maintenance, effects drain, active turn
+identity and exact exclusive lease checks now read the FF resident's
+immutable publication. The capability is selected before admission.
+The parity test compares idle, queued, running, finalizing, temporary
+turn and barrier observations against the public snapshot and forbids
+its construction in the new query paths. Malformed probe tags and
+noncanonical or stale lease references are covered.
+
+- The four full batches passed 3,142/1 skipped, 2,655/12 skipped,
+  1,833/44 skipped and 1,624/52 skipped (9,254/109). The release and
+  minimal builds passed, with 41/41 CTest, 21 architectural checks,
+  and a successful 102-file mypy check. The installed wheel passed 59
+  targeted tests and both three-turn cross-backend restarts. Jacquard
+  regeneration and 11 actual resident/turn TLC cases passed, including
+  expected mutant counterexamples.
+- In an installed, CPU-affined microbenchmark with 16 held barriers,
+  seven alternating samples of 25,000 reads gave median thread CPU
+  of 1.538 to 0.103 microseconds for maintenance and 2.549 to
+  0.630 microseconds for the full control status. Each comparison
+  checked equal values before timing.
+- Without suppressions the C++ resident driver freed all 355 allocations
+  and reported zero errors. The installed control test and real host
+  tool round both passed in a single Memcheck process, with 2,600 B
+  definite, zero indirect, 8,928 B possible and 22 contexts (exit 99).
+- Fresh native and portable processes each completed two private loopback
+  SSE turns, shut down and restored both settled turns from checkpoint.
+  Without suppressions, native reported 240 B definite, zero indirect and
+  1,216 B possible in three error contexts. Each definite allocation
+  stack passed through pydantic_core. The portable process reported
+  2,600 B definite, zero indirect and 9,008 B possible in 22 contexts.
+  Both process-level Memcheck runs exited 99.
