@@ -3,6 +3,7 @@
 #endif
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/json_tokens.hpp"
+#include "pal_native/json_values.hpp"
 #include <map>
 #include <set>
 #include <algorithm>
@@ -509,6 +510,116 @@ Result<Json> encode_message(Message const& m) {
             {"replay", std::move(replay)},       {"metadata", m.metadata}};
   if(m.instruction_scope != Scope::persistent) v["instruction_scope"] = *name(m.instruction_scope, Scope_names);
   return v;
+}
+Result<AssistantDeltaRef> NativeValues::seal_assistant_delta(AssistantDelta delta) {
+  auto checked = std::visit(
+      [](auto const& value) -> Status {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr(std::is_same_v<T, Text> || std::is_same_v<T, Reasoning>) {
+          IR_REQUIRE(valid_utf8(value.text), "invalid assistant delta UTF-8");
+        } else if constexpr(std::is_same_v<T, ToolCall>) {
+          IR_STATUS(identifier(value.call_id));
+          IR_STATUS(identifier(value.name));
+          IR_REQUIRE(valid_utf8(value.call_id) && valid_utf8(value.name), "invalid assistant call identity UTF-8");
+          IR_STATUS(object(value.arguments));
+          IR_STATUS(validate_wire_json(value.arguments));
+        } else if constexpr(std::is_same_v<T, AssistantItemCommit>) {
+          IR_STATUS(identifier(value.item_id));
+          IR_REQUIRE(valid_utf8(value.item_id), "invalid assistant item identity UTF-8");
+          IR_REQUIRE(value.kind == AssistantItemKind::message || value.kind == AssistantItemKind::reasoning || value.kind == AssistantItemKind::tool_call ||
+                         value.kind == AssistantItemKind::unknown,
+                     "invalid assistant item kind");
+          IR_REQUIRE((value.kind == AssistantItemKind::tool_call) == bool(value.tool_call_id), "invalid assistant commitment call identity");
+          if(value.tool_call_id) {
+            IR_STATUS(identifier(*value.tool_call_id));
+            IR_REQUIRE(valid_utf8(*value.tool_call_id), "invalid assistant commitment identity UTF-8");
+          }
+        }
+        return {};
+      },
+      delta);
+  if(checked) return *checked;
+  return AssistantDeltaRef(std::make_shared<const AssistantDelta>(std::move(delta)));
+}
+Result<AssistantPreviewRef> NativeValues::append_assistant_preview(AssistantPreviewRef previous, AssistantDeltaRef delta) {
+  if(!delta) return Error{ErrorKind::schema, "missing assistant delta"};
+  AssistantPreview value = previous ? *previous : AssistantPreview{};
+  if(value.sequence == std::numeric_limits<std::uint64_t>::max() || value.part_count == std::numeric_limits<std::size_t>::max())
+    return Error{ErrorKind::limit, "assistant preview exhausted"};
+  ++value.sequence;
+  std::visit(
+      [&](auto const& item) {
+        using T = std::decay_t<decltype(item)>;
+        if constexpr(std::is_same_v<T, Text>) {
+          if(value.last != PreviewPartKind::text) ++value.part_count;
+          value.last = PreviewPartKind::text;
+        } else if constexpr(std::is_same_v<T, Reasoning>) {
+          if(value.last != PreviewPartKind::reasoning || value.last_redacted != item.redacted) ++value.part_count;
+          value.last = PreviewPartKind::reasoning;
+          value.last_redacted = item.redacted;
+        } else if constexpr(std::is_same_v<T, ToolCall>) {
+          ++value.part_count;
+          value.last = PreviewPartKind::tool;
+          value.has_tool_calls = true;
+        }
+      },
+      *delta);
+  auto node = std::make_shared<const AssistantPreviewNode>(AssistantPreviewNode{1, std::move(delta), {}, {}});
+  while(!value.roots.empty() && value.roots.back()->count == node->count) {
+    if(node->count > std::numeric_limits<std::size_t>::max() / 2) return Error{ErrorKind::limit, "assistant preview extent exhausted"};
+    auto left = std::move(value.roots.back());
+    value.roots.pop_back();
+    auto size = node->count * 2;
+    node = std::make_shared<const AssistantPreviewNode>(AssistantPreviewNode{size, {}, std::move(left), std::move(node)});
+  }
+  value.roots.push_back(std::move(node));
+  return AssistantPreviewRef(std::make_shared<const AssistantPreview>(std::move(value)));
+}
+
+Result<Json> encode_assistant_preview_parts(AssistantPreviewRef preview) {
+  if(!preview) return Error{ErrorKind::schema, "missing assistant preview"};
+  Message message;
+  message.role = Role::assistant;
+  message.message_id = "preview";
+  message.state = State::in_progress;
+  message.parts.reserve(preview->part_count);
+  // Local immutable tree traversal; no reference escapes the pinned value.
+  for(auto const& root : preview->roots) {
+    std::vector<std::shared_ptr<const AssistantPreviewNode>> stack{root};
+    while(!stack.empty()) {
+      auto node = std::move(stack.back());
+      stack.pop_back();
+      if(!node->delta) {
+        if(!node->left || !node->right) return Error{ErrorKind::schema, "invalid assistant preview tree"};
+        stack.push_back(node->right);
+        stack.push_back(node->left);
+        continue;
+      }
+      std::visit(
+          [&](auto const& value) {
+            using T = std::decay_t<decltype(value)>;
+            if constexpr(std::is_same_v<T, Text>) {
+              if(!message.parts.empty())
+                if(auto* prior = std::get_if<Text>(&message.parts.back())) {
+                  prior->text.append(value.text);
+                  return;
+                }
+              message.parts.emplace_back(value);
+            } else if constexpr(std::is_same_v<T, Reasoning>) {
+              if(!message.parts.empty())
+                if(auto* prior = std::get_if<Reasoning>(&message.parts.back()); prior && prior->redacted == value.redacted) {
+                  prior->text.append(value.text);
+                  return;
+                }
+              message.parts.emplace_back(value);
+            } else if constexpr(std::is_same_v<T, ToolCall>) message.parts.emplace_back(value);
+          },
+          *node->delta);
+    }
+  }
+  if(message.parts.size() != preview->part_count) return Error{ErrorKind::schema, "assistant preview extent changed"};
+  IR_TRY(encoded, encode_message(message));
+  return std::move(encoded.at("parts"));
 }
 Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
   for(auto const& m : values) IR_STATUS(validate_message(m));

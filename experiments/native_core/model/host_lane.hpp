@@ -61,6 +61,9 @@ class HostStreams {
     HostStreamMachine phase;
     StreamId lower{0};
     bool poll = false;
+    ir::AssistantPreviewRef preview{};
+    std::map<std::string, ir::AssistantDeltaRef, std::less<>> calls;
+    std::map<std::string, ItemKind, std::less<>> items;
   };
   std::map<std::uint64_t, Entry> entries_;
   std::uint64_t next_ = 1;
@@ -104,9 +107,47 @@ public:
       return host_failure(FailureKind::unavailable, Extent::unknown, "native model pull already active");
     return HostStreamAccess{entry.service, entry.lower, entry.poll};
   }
-  void pull_joined(HostNumber number) noexcept {
+  HostObservation pull_joined(HostNumber number, Observation value) noexcept {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>()) host_invariant("native model pull join invariant");
+    auto& entry = found->second;
+    auto invalid = [](std::string_view reason) { return HostObservation(host_failure(FailureKind::protocol, Extent::submitted, std::string(reason))); };
+    std::optional<ir::AssistantDelta> delta;
+    if(auto* text = std::get_if<TextDelta>(&value)) delta.emplace(ir::Text{text->text});
+    else if(auto* reasoning = std::get_if<ReasoningDelta>(&value)) delta.emplace(ir::Reasoning{reasoning->text, reasoning->redacted});
+    else if(auto* tool = std::get_if<ToolDelta>(&value)) {
+      auto existing = entry.calls.find(tool->call.call_id);
+      if(existing != entry.calls.end()) {
+        auto const& prior = std::get<ir::ToolCall>(*existing->second);
+        if(prior.name != tool->call.name || !budget::python_equal(prior.arguments, tool->call.arguments))
+          return invalid("native tool call changed after observation");
+        return HostObservation(Activity{});
+      }
+      delta.emplace(tool->call);
+    } else if(auto* item = std::get_if<ItemCommitted>(&value)) {
+      auto existing = entry.items.find(item->item_id);
+      if(existing != entry.items.end()) {
+        if(existing->second != item->kind) return invalid("native item changed kind");
+        return HostObservation(Activity{});
+      }
+      if(item->kind == ItemKind::tool_call && (!item->tool_call_id || !entry.calls.contains(*item->tool_call_id)))
+        return invalid("native tool item missing typed call");
+      static_assert(static_cast<int>(ItemKind::message) == static_cast<int>(ir::AssistantItemKind::message) &&
+                    static_cast<int>(ItemKind::reasoning) == static_cast<int>(ir::AssistantItemKind::reasoning) &&
+                    static_cast<int>(ItemKind::tool_call) == static_cast<int>(ir::AssistantItemKind::tool_call) &&
+                    static_cast<int>(ItemKind::unknown) == static_cast<int>(ir::AssistantItemKind::unknown));
+      delta.emplace(ir::AssistantItemCommit{item->item_id, static_cast<ir::AssistantItemKind>(item->kind), item->tool_call_id});
+    }
+    if(!delta) return HostObservation(std::move(value));
+    auto sealed = ir::NativeValues::seal_assistant_delta(std::move(*delta));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid(error->diagnostic);
+    auto pin = std::move(std::get<ir::AssistantDeltaRef>(sealed));
+    auto appended = ir::NativeValues::append_assistant_preview(entry.preview, pin);
+    if(auto* error = std::get_if<ir::Error>(&appended)) return invalid(error->diagnostic);
+    if(auto* tool = std::get_if<ToolDelta>(&value)) entry.calls.emplace(tool->call.call_id, pin);
+    else if(auto* item = std::get_if<ItemCommitted>(&value)) entry.items.emplace(item->item_id, item->kind);
+    entry.preview = std::move(std::get<ir::AssistantPreviewRef>(appended));
+    return HostObservation(std::move(value), std::move(pin), entry.preview);
   }
   bool pulling(HostNumber number) const noexcept {
     auto found = entries_.find(number.value);
@@ -502,19 +543,19 @@ public:
   template <class Done> void next(HostNumber number, Done done, bool poll = false) {
     auto found = streams_.write([number, poll](HostStreams& streams) { return streams.begin_pull(number, poll); });
     if(auto* failure = std::get_if<Failure>(&found)) {
-      done(Observation(std::move(*failure)));
+      done(HostObservation(std::move(*failure)));
       return;
     }
     auto entry = std::move(std::get<HostStreamAccess>(found));
     invoke(entry.service.next({entry.lower}), Extent::unknown, [this, number, done = std::move(done)](Observation value) mutable noexcept {
-      streams_.write([number](HostStreams& streams) { streams.pull_joined(number); });
+      auto joined = streams_.write([number, value = std::move(value)](HostStreams& streams) mutable { return streams.pull_joined(number, std::move(value)); });
       auto waiter = drain_waiter_.write([number](auto& slot) -> std::optional<DrainWaiter> {
         if(!slot || slot->number.value != number.value) return {};
         auto result = std::move(slot);
         slot.reset();
         return result;
       });
-      done(std::move(value));
+      done(std::move(joined));
       if(waiter) defer(std::move(waiter->resume));
     });
   }
@@ -692,7 +733,8 @@ public:
     if(!channel->admit(ticket)) host_invariant("native model poll credit changed");
     Task task{[this, channel, number, ticket]() mutable noexcept {
       state_->collect();
-      state_->next(number, [channel = std::move(channel), ticket](Observation value) mutable noexcept { channel->complete(ticket, std::move(value)); }, true);
+      state_->next(
+          number, [channel = std::move(channel), ticket](HostObservation value) mutable noexcept { channel->complete(ticket, std::move(value)); }, true);
     }};
     if(ff_->try_dispatch_batch(&task, 1) != 1) {
       if(!channel->refuse(ticket)) host_invariant("native model poll refusal credit changed");
@@ -795,7 +837,7 @@ public:
     return open_stream<HostAuxResult>(std::move(value),
                                       [](ModelHostState& state, HostAux input, auto done) { state.prepare_aux(std::move(input), std::move(done)); });
   }
-  HOST_OPERATION(next, HostNumber, Observation, unknown)
+  HOST_OPERATION(next, HostNumber, HostObservation, unknown)
   HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)
   HOST_OPERATION(close, HostNumber, CloseResult, unknown)
   HOST_OPERATION(count, HostRequest, CountResult, not_submitted)

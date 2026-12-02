@@ -5,7 +5,7 @@ from dataclasses import replace
 from enum import IntEnum
 from typing import TYPE_CHECKING, Callable, Protocol, Mapping
 
-from pal.llm.ir import LLMMessageIR, MessageRole, NativeHistoryBatch
+from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
@@ -64,6 +64,8 @@ class TurnTable(Protocol):
     def ids(self) -> tuple[str, ...]: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation: ...
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool: ...
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool: ...
     def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None: ...
     def has_open_round(self, turn_id: str) -> bool: ...
     def message(self, turn_id: str, message_id: str) -> LLMMessageIR | None: ...
@@ -252,6 +254,12 @@ class PythonTurnTable:
             return current.snapshot()
         position = self._positions.get(turn_id)
         return self._records[position] if position is not None else None
+
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
+        return False
+
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool:
+        return False
 
     def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
         current = self._rounds.get(turn_id)

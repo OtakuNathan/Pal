@@ -25,14 +25,14 @@ int main() {
       check(channel->preview().status.code == m::PollCode::wrong_owner);
       check(channel->take(ticket).status.code == m::PollCode::wrong_owner);
       ready.acquire();
-      channel->complete(ticket, m::Activity{200, {}});
+      channel->complete(ticket, m::HostObservation(m::Activity{200, {}}));
     });
     ready.release();
     pollfd descriptor{opened.fd, POLLIN, 0};
     check(::poll(&descriptor, 1, 1000) == 1 && (descriptor.revents & POLLIN));
     auto joined = channel->take(admitted.ticket);
     check(bool(joined.status) && joined.value.has_value());
-    check(std::get<m::Activity>(*joined.value).http_status == 200);
+    check(std::get<m::Activity>(joined.value->value).http_status == 200);
     check(channel->take(admitted.ticket).status.code == m::PollCode::stale);
     producer.join();
     descriptor.revents = 0;
@@ -43,7 +43,7 @@ int main() {
   auto lost = std::make_shared<m::AsyncObservation>();
   auto admission = lost->preview();
   check(lost->admit(admission.ticket));
-  std::thread producer([lost, ticket = admission.ticket] { lost->complete(ticket, m::Cancelled{}); });
+  std::thread producer([lost, ticket = admission.ticket] { lost->complete(ticket, m::HostObservation(m::Cancelled{})); });
   producer.join();
   check(lost->after_producer_join() == m::PollRetire::abandoned);
   check(lost->preview().status.code == m::PollCode::unavailable);

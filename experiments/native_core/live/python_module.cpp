@@ -167,7 +167,53 @@ void free_module(void* raw) {
   auto* state = static_cast<ModuleState*>(PyModule_GetState(static_cast<PyObject*>(raw)));
   if(state) delete std::exchange(state->context, nullptr);
 }
-PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_native_resident", nullptr, sizeof(ModuleState), nullptr, nullptr, traverse, nullptr, free_module};
+// Only the explicitly sealed, immutable IR pin kinds may leave an fd
+// capability result. A generic capsule is not detached value authority.
+PyObject* verify_ir_pin(PyObject*, PyObject* args) {
+  PyObject* value = nullptr;
+  int kind = 0;
+  if(!PyArg_ParseTuple(args, "Oi", &value, &kind)) return nullptr;
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  if(kind == 1 && PyCapsule_IsValid(value, portal::native_response_py_detail::capsule_name)) {
+    using namespace portal::native_response_py_detail;
+    auto* pin = static_cast<Response*>(PyCapsule_GetPointer(value, capsule_name));
+    return PyBool_FromLong(pin && bool(*pin));
+  }
+  if(kind == 2 && PyCapsule_IsValid(value, portal::native_delta_py_detail::capsule_name)) {
+    using namespace portal::native_delta_py_detail;
+    auto* pin = static_cast<Delta*>(PyCapsule_GetPointer(value, capsule_name));
+    return PyBool_FromLong(pin && bool(*pin));
+  }
+  if(kind == 3 && PyCapsule_IsValid(value, portal::native_preview_py_detail::capsule_name)) {
+    using namespace portal::native_preview_py_detail;
+    auto* pin = static_cast<Preview*>(PyCapsule_GetPointer(value, capsule_name));
+    return PyBool_FromLong(pin && bool(*pin));
+  }
+#endif
+  return PyBool_FromLong(0);
+}
+PyObject* read_preview_parts(PyObject*, PyObject* value) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  using namespace portal::native_preview_py_detail;
+  using namespace ::pal::native_v1::ir;
+  if(PyCapsule_IsValid(value, capsule_name)) {
+    auto* pin = static_cast<Preview*>(PyCapsule_GetPointer(value, capsule_name));
+    if(pin && *pin) {
+      auto result = encode_assistant_preview_parts(*pin);
+      if(auto* err = std::get_if<Error>(&result)) {
+        auto diagnostic = std::string(err->diagnostic);
+        return Py_BuildValue("(iss)", 1, diagnostic.c_str(), "");
+      }
+      auto encoded = std::get<Json>(result).dump();
+      return Py_BuildValue("(iss)", 0, "", encoded.c_str());
+    }
+  }
+#endif
+  return Py_BuildValue("(iss)", 1, "invalid assistant preview pin", "");
+}
+PyMethodDef module_methods[] = {
+    {"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr}, {"read_preview_parts", read_preview_parts, METH_O, nullptr}, {nullptr, nullptr, 0, nullptr}};
+PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_native_resident", nullptr, sizeof(ModuleState), module_methods, nullptr, traverse, nullptr, free_module};
 } // namespace
 
 PyMODINIT_FUNC PyInit__pal_native_resident() {
@@ -232,6 +278,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_SUBMISSION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ACTIVE_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RIGHT_PIN_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_RESPONSE_PIN_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_RESPONSE_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_DELTA_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CHECKPOINT_DELTA_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 ||

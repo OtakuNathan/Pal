@@ -229,6 +229,12 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(read_round)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRoundRead, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stream_delta)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&, std::string, ::pal::native_v1::history::TableNumber, ::pal::native_v1::ir::AssistantDeltaRef, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stream_response)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&, ::pal::native_v1::ir::ResponseRef, bool, std::string)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(stream_assistant)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP
@@ -602,7 +608,7 @@ BEGIN_CLASS(pal_live, ModelHost)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::PollStatus, ::pal::native_v1::model::HostNumber)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(next)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::model::Observation, ::pal::native_v1::model::HostNumber)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostObservation, ::pal::native_v1::model::HostNumber)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(cancel)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::CancelResult, ::pal::native_v1::model::HostNumber)

@@ -337,3 +337,16 @@ segment and reuses fingerprint/replay/size facts by actual pin identity.
 A compatibility reader can materialize the exact original active view
 with its local metadata. Native projection does not retire the existing
 Python active prompt-context authoring or IR write operations.
+
+### Direct native assistant writes
+
+The typed response and delta ports consume core-sealed values from the
+model host. Terminal writes preserve the accepted message, applying only
+the history owner's semantic kind, timestamp and provisional-tool state.
+A native delta appends text/reasoning into the current draft, coalesces
+adjacent compatible parts, indexes call/item identities and increments the
+existing round/record revisions. Old snapshots remain immutable. Starting
+or changing response identity requires sequence one; subsequent deltas
+must match the current draft and consecutive sequence, and cannot follow a
+terminal replacement. Native refusal is not retried via a JSON write.
+Deferred preview remains non-publishing until the accepted terminal arrives.

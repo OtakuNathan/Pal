@@ -21,7 +21,7 @@ m::HostNumber opened(m::ModelHostLane& host, std::string request, std::string id
 }
 ir::Json finish(m::ModelHostLane& host, m::HostNumber id) {
   for(unsigned i = 0; i < 1000; ++i) {
-    auto value = host.next(id);
+    auto value = host.next(id).value;
     if(auto* complete = std::get_if<m::Completed>(&value)) {
       auto encoded = ir::encode_response(*complete->response);
       check(std::holds_alternative<ir::Json>(encoded));
@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
     check(prior.value != current.value);
     result.push_back(finish(host, prior));
     result.push_back(finish(host, current));
-    check(std::holds_alternative<m::Failure>(host.next(prior)));
+    check(std::holds_alternative<m::Failure>(host.next(prior).value));
     check(bool(host.shutdown()));
     check(host.mount(mount(argv[1], argv[3])).status.code == m::RegistryCode::closed);
   }

@@ -167,10 +167,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Rememb
     using namespace model_host_py_detail;
     if(!tuple(value, 3)) return {};
     auto input = converter<m::budget::Input>::from(ctx, PyTuple_GET_ITEM(value, 0));
-    auto response = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto tokens = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
-    if(!input || !response || !tokens) return {};
-    return m::budget::Remember{std::move(*input), std::move(*response), *tokens};
+    if(!input || !tokens) return {};
+    auto* source = PyTuple_GET_ITEM(value, 1);
+    if(PyUnicode_Check(source)) {
+      auto response = converter<std::string>::from(ctx, source);
+      if(!response) return {};
+      return m::budget::Remember{std::move(*input), std::move(*response), *tokens};
+    }
+    auto pin = converter<ir::ResponseRef>::from(ctx, source);
+    if(!pin) return {};
+    return m::budget::Remember{std::move(*input), {}, *tokens, std::move(*pin)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Reply> {
@@ -300,8 +307,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostAuxResult>
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };
-template <> struct py_backend::converter<::pal::native_v1::model::Observation> {
-  static PyObject* to(context_t& ctx, ::pal::native_v1::model::Observation const& value) {
+template <> struct py_backend::converter<::pal::native_v1::model::HostObservation> {
+  static PyObject* delta_tag(context_t& ctx, int tag, ::pal::native_v1::model::HostObservation const& value, PyObject* view) {
+    using namespace model_host_py_detail;
+    py_backend::object_ref owned(history_py_detail::checked(view), py_backend::ref_policy::owned);
+    if(!value.delta || !value.preview)
+      return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "missing assistant preview receipt")));
+    return tagged(tag, history_py_detail::checked(Py_BuildValue("(NNNNNO)", owned.release(), converter<ir::AssistantDeltaRef>::to(ctx, value.delta),
+                                                                converter<ir::AssistantPreviewRef>::to(ctx, value.preview), number(value.preview->sequence),
+                                                                number(value.preview->part_count), value.preview->has_tool_calls ? Py_True : Py_False)));
+  }
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostObservation const& value) {
     using namespace model_host_py_detail;
     return std::visit(
         [&](auto const& item) -> PyObject* {
@@ -312,27 +328,28 @@ template <> struct py_backend::converter<::pal::native_v1::model::Observation> {
             for(std::size_t i = 0; i < item.headers.size(); ++i)
               PyTuple_SET_ITEM(headers.get(), i, history_py_detail::checked(Py_BuildValue("(NN)", bytes(item.headers[i].name), bytes(item.headers[i].value))));
             return tagged(0, history_py_detail::checked(Py_BuildValue("(NN)", number(*item.http_status), headers.release())));
-          } else if constexpr(std::is_same_v<T, m::TextDelta>) return tagged(1, text(ctx, item.text));
+          } else if constexpr(std::is_same_v<T, m::TextDelta>) return delta_tag(ctx, 10, value, text(ctx, item.text));
           else if constexpr(std::is_same_v<T, m::ReasoningDelta>)
-            return tagged(2, history_py_detail::checked(Py_BuildValue("(NO)", text(ctx, item.text), item.redacted ? Py_True : Py_False)));
+            return delta_tag(ctx, 11, value, history_py_detail::checked(Py_BuildValue("(NO)", text(ctx, item.text), item.redacted ? Py_True : Py_False)));
           else if constexpr(std::is_same_v<T, m::ToolDelta>) {
             ir::Json call = {{"call_id", item.call.call_id}, {"name", item.call.name}, {"arguments", item.call.arguments}};
-            return tagged(3, text(ctx, call.dump()));
+            return delta_tag(ctx, 12, value, text(ctx, call.dump()));
           } else if constexpr(std::is_same_v<T, m::ItemCommitted>) {
             auto* call = item.tool_call_id ? text(ctx, *item.tool_call_id) : Py_NewRef(Py_None);
-            return tagged(4, history_py_detail::checked(Py_BuildValue("(NiN)", text(ctx, item.item_id), static_cast<int>(item.kind), call)));
+            return delta_tag(ctx, 13, value, history_py_detail::checked(Py_BuildValue("(NiN)", text(ctx, item.item_id), static_cast<int>(item.kind), call)));
           } else if constexpr(std::is_same_v<T, m::Completed>) {
             if(!item.response) return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted)));
             auto encoded = ir::encode_response(*item.response);
             if(auto* error = std::get_if<ir::Error>(&encoded)) return tagged(7, failure(ctx, encode_failure(*error)));
-            return tagged(5, text(ctx, std::get<ir::Json>(encoded).dump()));
+            return tagged(5, history_py_detail::checked(
+                                 Py_BuildValue("(NN)", text(ctx, std::get<ir::Json>(encoded).dump()), converter<ir::ResponseRef>::to(ctx, item.response))));
           } else if constexpr(std::is_same_v<T, m::Cancelled>) return tagged(6, Py_NewRef(Py_None));
           else if constexpr(std::is_same_v<T, m::Counted>) return tagged(8, number(item.input_tokens));
           else if constexpr(std::is_same_v<T, m::CompactionProposal>)
             return tagged(9, text(ctx, ir::Json{{"output", item.output}, {"usage", item.usage}, {"diagnostics", item.diagnostics}}.dump()));
           else return tagged(7, failure(ctx, item));
         },
-        value);
+        value.value);
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::PollKey> {
@@ -359,7 +376,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::PollAdmission>
 template <> struct py_backend::converter<::pal::native_v1::model::PollTaken> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::PollTaken const& value) {
     using namespace model_host_py_detail;
-    auto* item = value.value ? converter<m::Observation>::to(ctx, *value.value) : Py_NewRef(Py_None);
+    auto* item = value.value ? converter<m::HostObservation>::to(ctx, *value.value) : Py_NewRef(Py_None);
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<m::PollStatus>::to(ctx, value.status), item));
   }
 };

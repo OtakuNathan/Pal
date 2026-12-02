@@ -7,7 +7,7 @@ from functools import partial
 from typing import Callable, Protocol, cast
 from weakref import WeakValueDictionary
 
-from pal.llm.ir import LLMMessageIR, NativeHistoryBatch, NativeHistoryFacts
+from pal.llm.ir import LLMMessageIR, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
 from pal.memory.turn_storage import L1TurnProtocolError, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
@@ -67,6 +67,8 @@ class NativeTableBinding(Protocol):
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
     def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
+    def stream_delta(self, turn_id: str, message_id: str, sequence: int, pin: object, timestamp: str) -> tuple[int, str, int]: ...
+    def stream_response(self, turn_id: str, pin: object, provisional: bool, timestamp: str) -> tuple[int, str, int]: ...
     def stream_assistant(self, turn_id: str, payload: str) -> tuple[int, str, int]: ...
     def prepare(self, kind: int, payloads: tuple[str, ...]) -> tuple[int, str, int, tuple[int, ...]]: ...
     def publish(self, ticket: int) -> tuple[int, str]: ...
@@ -83,6 +85,8 @@ class NativeTableModule(Protocol):
     HistoryTable: Callable[[int], NativeTableBinding]
     HISTORY_SUBMISSION_ENABLED: int
     read_submission: Callable[[object], tuple[int, str, str]]
+    HISTORY_RESPONSE_PIN_ENABLED: int
+    HISTORY_DELTA_PIN_ENABLED: int
     HISTORY_ACTIVE_PROJECTION_ENABLED: int
     HISTORY_SELECTION_ENABLED: int
     read_selected_turn: Callable[[object], tuple[int, str, str]]
@@ -146,7 +150,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -155,6 +159,8 @@ class NativeTurnTable:
         self._submission = submission
         self._selection = selection
         self._active_projection = active_projection
+        self._response_pin = response_pin
+        self._delta_pin = delta_pin
         self._selected_cache: tuple[str, int, NativeSettledHistory] | None = None
         self._cached_preamble: tuple[str, int, PreamblePin] | None = None
         self._views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
@@ -387,6 +393,25 @@ class NativeTurnTable:
             self._message_views[token] = message
         return message
 
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
+        if not self._delta_pin:
+            return False
+        code, diagnostic, token = self._native.stream_delta(turn_id, delta.source.message_id, delta.sequence, delta.pin.handle, timestamp)
+        _check("stream_delta", code, diagnostic)
+        if token <= 0:
+            raise L1TurnProtocolError("invalid native delta stream token")
+        return True
+
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool:
+        pin = message.native_response_pin
+        if not self._response_pin or pin is None:
+            return False
+        code, diagnostic, token = self._native.stream_response(turn_id, pin.handle, provisional, timestamp)
+        _check("stream_response", code, diagnostic)
+        if token <= 0:
+            raise L1TurnProtocolError("invalid native response stream token")
+        return True
+
     def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
         payload = json.dumps(message_to_payload(message), separators=(",", ":"), allow_nan=False)
         if message_from_payload(json.loads(payload)) != message:
@@ -490,5 +515,13 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         active_projection = binding.HISTORY_ACTIVE_PROJECTION_ENABLED == 1
     except AttributeError:
         active_projection = False
+    try:
+        response_pin = binding.HISTORY_RESPONSE_PIN_ENABLED == 1
+    except AttributeError:
+        response_pin = False
+    try:
+        delta_pin = binding.HISTORY_DELTA_PIN_ENABLED == 1
+    except AttributeError:
+        delta_pin = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin)

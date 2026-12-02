@@ -26,6 +26,10 @@ struct RoundDraft {
   std::set<std::string, std::less<>> calls;
   ir::Message message;
   mutable ir::MessageBatch snapshot;
+  // Derived inventory for append-only native fragments of this exact draft.
+  std::uint64_t delta_sequence = 0;
+  std::set<std::string, std::less<>> delta_calls{};
+  std::set<std::string, std::less<>> delta_items{};
 };
 struct RoundWire {
   std::uint64_t base_token, revision, prefix_count;

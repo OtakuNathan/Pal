@@ -766,11 +766,16 @@ class ShapeEndpointInvoker:
                         and response.finish_reason not in {LLMFinishReason.ERROR, LLMFinishReason.CONTENT_FILTER}):
                     from pal.llm.replay_acceptance import bind_accepted_replay
 
-                    response = replace(response, message=bind_accepted_replay(
+                    message = bind_accepted_replay(
                         response.message,
                         materialize_replay(response.message.replay or (capture.replay if capture is not None else None), response.tool_calls),
                         provider_id=str(endpoint.provider),
-                    ))
+                    )
+                    # An equivalent acceptance keeps the exact native
+                    # message pin. Actual authored transformations lose it.
+                    if response.message.native_response_pin is not None and message == response.message:
+                        message = response.message
+                    response = replace(response, message=message)
                 last = replace(update, response=response)
                 yield last
             if last is None or (not last.response.message.parts and last.response.finish_reason not in {LLMFinishReason.LENGTH, LLMFinishReason.ERROR}):

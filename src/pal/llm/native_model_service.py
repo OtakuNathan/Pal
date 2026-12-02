@@ -14,8 +14,9 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Protocol, cast
 
-from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativeRightMessages
-from pal.llm.serde import message_from_payload, message_to_payload, request_to_payload, response_from_payload
+from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativePreviewReceipt, NativeRightMessages
+from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_to_payload, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
 
@@ -212,17 +213,23 @@ class NativeActivity:
 @dataclass(frozen=True, slots=True)
 class NativeText:
     text: str
+    pin: NativeIRPin | None = field(default=None, compare=False, repr=False)
+    preview: NativePreviewReceipt | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
 class NativeReasoning:
     text: str
     redacted: bool
+    pin: NativeIRPin | None = field(default=None, compare=False, repr=False)
+    preview: NativePreviewReceipt | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
 class NativeTool:
     call: ToolCallIR
+    pin: NativeIRPin | None = field(default=None, compare=False, repr=False)
+    preview: NativePreviewReceipt | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +237,8 @@ class NativeItem:
     item_id: str
     kind: int
     tool_call_id: str | None
+    pin: NativeIRPin | None = field(default=None, compare=False, repr=False)
+    preview: NativePreviewReceipt | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +249,16 @@ class NativeComplete:
 @dataclass(frozen=True, slots=True)
 class NativeCancelled:
     pass
+
+
+def read_native_preview(pin: NativeIRPin) -> tuple[ContentPartIR, ...]:
+    import _pal_native_resident
+    if pin.kind is not NativeIRPinKind.ASSISTANT_PREVIEW:
+        raise LLMTransportError("invalid native preview kind")
+    code, diagnostic, payload = _pal_native_resident.read_preview_parts(pin.handle)
+    if code != 0:
+        raise LLMTransportError(f"native preview read refused: {diagnostic}")
+    return tuple(part_from_payload(part) for part in json.loads(payload))
 
 
 NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeCompactionProposal
@@ -262,7 +281,7 @@ class NativeModelBinding(Protocol):
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
-    def remember_budget(self, value: tuple[BudgetValue, str, int]) -> BudgetReceiptValue: ...
+    def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
     def begin_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
@@ -440,8 +459,11 @@ class NativeModelHost:
                         response: LLMMessageIR, tokens: int) -> None:
         if not 0 <= tokens <= 0xFFFFFFFFFFFFFFFF:
             raise NativeBudgetError(BudgetCode.LIMIT, "native usage boundary token range")
-        payload = json.dumps(message_to_payload(response), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        self._budget_receipt(self._require().remember_budget((self._budget_value(endpoint, scope, boundary, request), payload, tokens)))
+        pin = response.native_response_pin
+        value = pin.handle if pin is not None else None
+        if value is None:
+            value = json.dumps(message_to_payload(response), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        self._budget_receipt(self._require().remember_budget((self._budget_value(endpoint, scope, boundary, request), value, tokens)))
 
     def forget_left(self, token: NativeLeftToken) -> None:
         code, diagnostic, _, _ = self._require().forget_left(token.access)
@@ -511,7 +533,26 @@ class NativeModelHost:
             return NativeTool(ToolCallIR(call["call_id"], call["name"], call["arguments"]))
         if kind == 4:
             return NativeItem(*payload)
+        if kind in (10, 11, 12, 13):
+            view, raw_pin, raw_preview, sequence, count, has_tools = payload
+            pin = NativeIRPin(NativeIRPinKind.ASSISTANT_DELTA, raw_pin)
+            preview = NativePreviewReceipt(NativeIRPin(NativeIRPinKind.ASSISTANT_PREVIEW, raw_preview), sequence, count, has_tools)
+            if kind == 10:
+                return NativeText(view, pin, preview)
+            if kind == 11:
+                return NativeReasoning(*view, pin, preview)
+            if kind == 12:
+                call = json.loads(view)
+                return NativeTool(ToolCallIR(call["call_id"], call["name"], call["arguments"]), pin, preview)
+            return NativeItem(*view, pin, preview)
         if kind == 5:
+            if isinstance(payload, tuple):
+                raw, pin = payload
+                response = response_from_payload(json.loads(raw))
+                if pin is None:
+                    raise LLMTransportError("native terminal has no response pin")
+                object.__setattr__(response.message, "native_response_pin", NativeIRPin(NativeIRPinKind.RESPONSE, pin))
+                return NativeComplete(response)
             return NativeComplete(response_from_payload(json.loads(payload)))
         if kind == 6:
             return NativeCancelled()

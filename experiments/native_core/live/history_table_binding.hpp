@@ -128,6 +128,16 @@ public:
   auto read_round(std::string const& id, TableNumber token) const {
     return read_owner([&id, token](Table const& table) { return table.read_round(id, token); });
   }
+  auto stream_delta(std::string const& id, std::string message_id, TableNumber sequence, ::pal::native_v1::ir::AssistantDeltaRef delta, std::string timestamp) {
+    return write_owner([&id, message_id = std::move(message_id), sequence, delta = std::move(delta), timestamp = std::move(timestamp)](Table& table) mutable {
+      return table.stream_delta(id, std::move(message_id), sequence, std::move(delta), std::move(timestamp));
+    });
+  }
+  auto stream_response(std::string const& id, ::pal::native_v1::ir::ResponseRef response, bool provisional, std::string timestamp) {
+    return write_owner([&id, response = std::move(response), provisional, timestamp = std::move(timestamp)](Table& table) mutable {
+      return table.stream_response(id, std::move(response), provisional, std::move(timestamp));
+    });
+  }
   auto stream_assistant(std::string const& id, std::string const& payload) {
     return write_owner([&id, &payload](Table& table) { return table.stream_assistant(id, payload); });
   }

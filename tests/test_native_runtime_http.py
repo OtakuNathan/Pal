@@ -318,7 +318,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
 def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch, provider, expected_native):
     from pal.llm.native_model_service import NativeModelHost
     from pal.llm.shapes.openai_completion import OpenAICompletionCodec
-    from pal.llm.ir import NativeProjectedMessages, NativeRightMessages
+    from pal.llm.ir import NativeProjectedMessages, NativeRightMessages, NativePreviewParts
     from pal.memory.native_selection import NativeSelectedTurn
     from pal.memory.native_turn_storage import NativeTurnTable
     from pal.memory.turn_ir import L1TurnState
@@ -328,6 +328,40 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     selected_requests, selected_reads, settled_reads = [], [], []
     right_reads, right_budgets, right_sends = [], [], []
     submitted, submission_reads, accepted_proofs = [], [], []
+    native_writes, legacy_writes, budget_writes, preview_reads, preview_updates = [], [], [], [], []
+    old_native_write = NativeTurnTable.stream_native_response
+    old_legacy_write = NativeTurnTable.stream_assistant
+    old_remember = NativeModelHost.remember_budget
+    old_preview_read = NativePreviewParts._materialize
+    old_preview_update = TurnExecutor._preview_ir_stream_update
+
+    def write_native(table, turn_id, message, provisional, timestamp):
+        accepted = old_native_write(table, turn_id, message, provisional, timestamp)
+        native_writes.append((accepted, message.native_response_pin, provisional))
+        return accepted
+
+    def write_legacy(table, turn_id, message):
+        legacy_writes.append(message.message_id)
+        return old_legacy_write(table, turn_id, message)
+
+    def remember(host, endpoint, scope, boundary, request, response, *args, **kwargs):
+        budget_writes.append(response.native_response_pin)
+        return old_remember(host, endpoint, scope, boundary, request, response, *args, **kwargs)
+
+    def read_preview(parts):
+        preview_reads.append(parts.receipt.sequence)
+        return old_preview_read(parts)
+
+    async def preview_update(executor, continuation, update):
+        if isinstance(update.response.message.parts, NativePreviewParts):
+            preview_updates.append(update)
+        return await old_preview_update(executor, continuation, update)
+
+    monkeypatch.setattr(NativeTurnTable, "stream_native_response", write_native)
+    monkeypatch.setattr(NativeTurnTable, "stream_assistant", write_legacy)
+    monkeypatch.setattr(NativeModelHost, "remember_budget", remember)
+    monkeypatch.setattr(NativePreviewParts, "_materialize", read_preview)
+    monkeypatch.setattr(TurnExecutor, "_preview_ir_stream_update", preview_update)
     old_prepare = HistoryRoot.prepare_submission
     old_commit = HistoryRoot.commit_submission
     old_measure = NativeModelHost.measure_budget
@@ -447,6 +481,44 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         assert "second offline native HTTP test" in serialized_history
         assert len(native_calls) == 2 and all(poll and left is not None for poll, left in native_calls)
         assert not python_encodes  # no Python wire proof or second codec
+        if getattr(native_module, "HISTORY_RESPONSE_PIN_ENABLED", False):
+            assert len(native_writes) == 2 and all(ok and pin is not None and not provisional for ok, pin, provisional in native_writes)
+            assert not legacy_writes
+            assert budget_writes == [pin for _, pin, _ in native_writes]
+            assert len(preview_updates) == 4 and not preview_reads
+            assert all(not update.response.message.parts.materialized for update in preview_updates)
+            # The pins are detached immutable values: they remain readable and
+            # usable after both model streams and their runtime have joined.
+            from dataclasses import replace
+            from pal.foundation.fd_lease import FdLeaseInvariantError, _require_detached_value
+            from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+            from pal.llm.serde import message_to_payload
+            from pal.memory.native_turn_storage import native_turn_table_factory
+            from pal.memory.turn_ir import L1TurnStore
+            assert [update.native_delta.sequence for update in preview_updates] == [1, 2, 1, 2]
+            assert [update.response.text for update in preview_updates] == ["native curl ", "native curl response"] * 2
+            for offset in (0, 2):
+                direct = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+                portable = L1TurnStore()
+                portable.append(direct.begin("parity", user_text="fixed"))
+                for update in preview_updates[offset:offset + 2]:
+                    delta = update.native_delta
+                    assert delta is not None
+                    _require_detached_value(delta.pin)
+                    with pytest.raises(FdLeaseInvariantError):
+                        _require_detached_value(delta.pin.handle)
+                    with pytest.raises(ValueError, match="invalid detached"):
+                        NativeIRPin(NativeIRPinKind.RESPONSE, delta.pin.handle)
+                    assert direct.stream_native_delta("parity", delta, "stamp")
+                    msg = replace(update.response.message, parts=tuple(update.response.message.parts),
+                                  semantic_kind="assistant_reply", metadata={
+                                      **update.response.message.metadata, "conversation_timestamp": "stamp"})
+                    portable.stream_assistant("parity", msg)
+                    one, two = direct.get("parity"), portable.get("parity")
+                    assert one.revision == two.revision
+                    assert [message_to_payload(m) for m in one.messages] == [message_to_payload(m) for m in two.messages]
+                    altered = replace(update, response=replace(update.response, message=msg))
+                    assert altered.native_delta is None
         if getattr(native_module, "HISTORY_ACTIVE_PROJECTION_ENABLED", False):
             assert right_budgets and all(len(value) == 8 for _, value in right_budgets)
             assert len(right_sends) == 2 and all(len(value) == 4 for _, value in right_sends)

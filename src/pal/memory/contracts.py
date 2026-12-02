@@ -12,7 +12,7 @@ from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 if False:  # pragma: no cover - typing-only names without runtime import cycles
-    from pal.llm.ir import LLMMessageIR, LLMRequestIR
+    from pal.llm.ir import LLMMessageIR, NativeAssistantDelta, LLMRequestIR
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
     from pal.memory.history_contracts import LeftSnapshot
     from pal.memory.turn_ir import L1TurnIR
@@ -408,6 +408,12 @@ class MemoryServicePort(Protocol):
         ...
 
     def contains_l1_message(self, turn_id: str, message_id: str) -> bool:
+        ...
+
+    def stream_native_delta(self, turn_id: str, delta: "NativeAssistantDelta") -> bool:
+        ...
+
+    def stream_native_response(self, turn_id: str, message: "LLMMessageIR", *, provisional: bool = False) -> bool:
         ...
 
     def stream_l1_assistant(self, turn_id: str, message: "LLMMessageIR") -> None:

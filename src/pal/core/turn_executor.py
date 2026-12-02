@@ -1270,9 +1270,9 @@ class TurnExecutor:
             )
         else:
             message = update.response.message
-            if message.tool_calls:
-                message = replace(message, state=MessageState.IN_PROGRESS)
-            self._upsert_l1_assistant(continuation, message)
+            native_delta = update.native_delta
+            if native_delta is None or not self.memory.current.stream_native_delta(str(continuation.turn_id), native_delta):
+                self._upsert_l1_assistant(continuation, message, provisional=bool(message.tool_calls))
         channel_update: ChannelStreamUpdate | None = None
         if update.delta_kind == LLMResponseDeltaKind.TEXT and update.text_delta:
             channel_update = ChannelStreamUpdate(
@@ -1883,8 +1883,15 @@ class TurnExecutor:
         self,
         continuation: Any,
         message: LLMMessageIR,
+        *,
+        provisional: bool = False,
     ) -> None:
         memory_service = self.memory.current
+        if message.native_response_pin is not None and memory_service.stream_native_response(
+                str(continuation.turn_id), message, provisional=provisional):
+            return
+        if provisional and message.tool_calls:
+            message = replace(message, state=MessageState.IN_PROGRESS)
         if not message.semantic_kind:
             message = replace(
                 message,

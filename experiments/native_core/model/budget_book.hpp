@@ -6,6 +6,7 @@
 #include <openssl/sha.h>
 #include <array>
 #include <map>
+#include <span>
 
 namespace pal::native_v1::model::budget {
 inline Reply reply_error(ir::Error error) noexcept {
@@ -55,7 +56,7 @@ struct SegmentFacts {
 // facts after the current recipe has been replaced. It never retains a
 // mutable reference or the original message payload.
 using Segment = std::shared_ptr<const SegmentFacts>;
-inline ir::Result<Segment> segment_facts(std::vector<ir::Message> const& messages) {
+inline ir::Result<Segment> segment_facts(std::span<ir::Message const> messages) {
   SegmentFacts candidate;
   candidate.facts.reserve(messages.size());
   for(std::size_t i = 0; i < messages.size(); ++i) {
@@ -387,13 +388,18 @@ public:
     auto prepared = prepare(std::move(input.input));
     if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
     auto value = std::move(std::get<0>(prepared));
-    auto parsed = ir::parse_json(input.response);
-    if(auto* error = std::get_if<ir::Error>(&parsed)) return reply_error(*error);
-    auto message = ir::decode_message(std::move(std::get<0>(parsed)));
-    if(auto* error = std::get_if<ir::Error>(&message)) return reply_error(*error);
-    std::vector<ir::Message> messages;
-    messages.push_back(std::move(std::get<0>(message)));
-    auto facts = segment_facts(messages);
+    std::optional<ir::Message> legacy;
+    if(!input.response_pin) {
+      auto parsed = ir::parse_json(input.response);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return reply_error(*error);
+      auto message = ir::decode_message(std::move(std::get<0>(parsed)));
+      if(auto* error = std::get_if<ir::Error>(&message)) return reply_error(*error);
+      legacy.emplace(std::move(std::get<0>(message)));
+    }
+    // A native terminal is already a sealed semantic value. The usage
+    // boundary consumes it directly and does not cross the JSON edge.
+    auto const& message = input.response_pin ? input.response_pin->message : *legacy;
+    auto facts = segment_facts(std::span<ir::Message const>(&message, 1));
     if(auto* error = std::get_if<ir::Error>(&facts)) return reply_error(*error);
     if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return reply_error(*error);
     Boundary boundary{std::move(value.sequence),           value.request->tools, value.request->policy.reasoning_context,

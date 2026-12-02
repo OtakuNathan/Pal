@@ -10,6 +10,7 @@ from uuid import uuid4
 if TYPE_CHECKING:
     from pal.llm.contracts import LLMGenerationResult
 
+from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.shared.enums import LLMFinishReason
 from pal.shared.json_values import freeze_json_mapping
 from pal.shared.tool_protocol import (
@@ -125,6 +126,67 @@ ContentPartIR: TypeAlias = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class NativePreviewReceipt:
+    pin: NativeIRPin
+    sequence: int
+    part_count: int
+    has_tool_calls: bool
+
+    def __post_init__(self) -> None:
+        if (self.pin.kind is not NativeIRPinKind.ASSISTANT_PREVIEW
+                or type(self.sequence) is not int or self.sequence <= 0
+                or type(self.part_count) is not int or self.part_count < 0
+                or type(self.has_tool_calls) is not bool):
+            raise ValueError("invalid native assistant preview receipt")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativePreviewParts(Sequence[ContentPartIR]):
+    """Immutable native preview; only a compatibility consumer reads parts."""
+
+    receipt: NativePreviewReceipt
+    _read: Callable[[NativeIRPin], tuple[ContentPartIR, ...]] = field(repr=False)
+    _parts: tuple[ContentPartIR, ...] | None = field(default=None, init=False, repr=False)
+
+    @property
+    def materialized(self) -> bool:
+        return self._parts is not None
+
+    def _materialize(self) -> tuple[ContentPartIR, ...]:
+        if self._parts is None:
+            parts = self._read(self.receipt.pin)
+            if (len(parts) != self.receipt.part_count
+                    or any(isinstance(part, _ToolCallIR) for part in parts) != self.receipt.has_tool_calls):
+                raise RuntimeError("native preview facts changed")
+            object.__setattr__(self, "_parts", parts)
+            return parts
+        return self._parts
+
+    def __len__(self) -> int:
+        return self.receipt.part_count
+
+    @overload
+    def __getitem__(self, index: int) -> ContentPartIR: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[ContentPartIR, ...]: ...
+    def __getitem__(self, index: int | slice) -> ContentPartIR | tuple[ContentPartIR, ...]:
+        return self._materialize()[index]
+
+    def __iter__(self) -> Iterator[ContentPartIR]:
+        return iter(self._materialize())
+
+    def __eq__(self, other: object) -> bool:
+        if other is self:
+            return True
+        if isinstance(other, Sequence):
+            return tuple(self) == tuple(other)
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"NativePreviewParts(sequence={self.receipt.sequence}, parts={len(self)})"
+
+
 @dataclass(frozen=True)
 class ReplayEnvelope:
     wire_shape: WireShape
@@ -156,7 +218,7 @@ class ReplayEnvelope:
 @dataclass(frozen=True)
 class LLMMessageIR:
     role: MessageRole
-    parts: tuple[ContentPartIR, ...] = ()
+    parts: tuple[ContentPartIR, ...] | NativePreviewParts = ()
     message_id: str = field(default_factory=lambda: str(uuid4()))
     state: MessageState = MessageState.COMPLETE
     semantic_kind: str = ""
@@ -164,6 +226,9 @@ class LLMMessageIR:
     replay: ReplayEnvelope | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
     instruction_scope: InstructionScopeIR = InstructionScopeIR.PERSISTENT
+    # Owner-issued native response provenance. init=False deliberately
+    # strips the pin from dataclasses.replace (any authored transformation).
+    native_response_pin: NativeIRPin | None = field(default=None, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "role", MessageRole(self.role))
@@ -182,8 +247,12 @@ class LLMMessageIR:
             raise ValueError("turn-scoped instructions must be nonempty system/developer text")
         if not str(self.message_id or "").strip():
             raise ValueError("message_id must be non-empty")
-        object.__setattr__(self, "parts", tuple(self.parts))
         object.__setattr__(self, "metadata", freeze_json_mapping(self.metadata))
+        if (type(self.parts) is NativePreviewParts and self.role == MessageRole.ASSISTANT
+                and self.state == MessageState.IN_PROGRESS and self.replay is None
+                and self.instruction_scope == InstructionScopeIR.PERSISTENT):
+            return
+        object.__setattr__(self, "parts", tuple(self.parts))
         for part in self.parts:
             if isinstance(part, ReasoningPartIR) and self.role != MessageRole.ASSISTANT:
                 raise ValueError("reasoning is only valid on assistant messages")
@@ -644,6 +713,19 @@ class LLMResponseIR:
         return self.message.tool_calls
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeAssistantDelta:
+    """One exact native observation of a cumulative compatibility preview."""
+
+    pin: NativeIRPin
+    sequence: int
+    source: LLMMessageIR = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if self.pin.kind is not NativeIRPinKind.ASSISTANT_DELTA or self.sequence <= 0:
+            raise ValueError("invalid native assistant delta receipt")
+
+
 @dataclass(frozen=True)
 class LLMResponseUpdate:
     # A terminal update owns request-local execution facts.
@@ -654,8 +736,11 @@ class LLMResponseUpdate:
     item_id: str = ""
     item_kind: LLMResponseItemKind | None = None
     completion: LLMGenerationResult | None = None
+    native_delta: NativeAssistantDelta | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.native_delta is not None and self.native_delta.source is not self.response.message:
+            object.__setattr__(self, "native_delta", None)
         object.__setattr__(
             self,
             "delta_kind",

@@ -561,3 +561,17 @@ Direct route admission consumes detached active facts; explicit legacy
 codecs, hooks and diagnostics may materialize it on demand. The ordinary
 default two-turn SSE test asserts that both budget and generation take
 the native R pin and perform no active projection materialization.
+
+### Native joined assistant preview and response pins
+
+The host-only receipt wraps the existing shape observation without changing
+the independently loaded shape ABI. A joined semantic observation seals its
+typed delta and appends a shared immutable balanced preview prefix on the
+FF owner. Count/finish facts and the current delta support a cold observable
+parts reader without accumulating Python text snapshots. A terminal keeps
+the core-owned response pin alongside the compatibility result; the exact
+untransformed accepted response can enter L1 and the budget book without
+another JSON encode/decode. The FD boundary permits only these specifically
+verified detached IR capsule kinds, not generic capsules or borrowable
+stream state. Old explicit portable observations and authored
+transformations keep their compatibility paths.

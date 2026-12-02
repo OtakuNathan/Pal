@@ -74,7 +74,7 @@ from pal.memory.turn_ir import (
 from pal.llm.ir import (
     ArtifactRefPartIR,
     InstructionScopeIR,
-    LLMMessageIR,
+    LLMMessageIR, NativeAssistantDelta,
     LLMRequestIR,
     MessageRole,
     TextPartIR,
@@ -820,6 +820,23 @@ class MemoryService:
                 if continuity is not None:
                     return continuity.project_standalone(messages)
         return self.l1_store.turns.project_continuity(messages)
+
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta) -> bool:
+        message = delta.source
+        timestamp = ""
+        if turn_id in self._conversation_turns:
+            timestamp = self._conversation_times.setdefault(
+                (turn_id, message.message_id), message.metadata.get("conversation_timestamp") or utc_now())
+        return self.l1_store.turns.stream_native_delta(turn_id, delta, str(timestamp))
+
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, *, provisional: bool = False) -> bool:
+        if message.native_response_pin is None:
+            return False
+        timestamp = ""
+        if turn_id in self._conversation_turns:
+            timestamp = self._conversation_times.setdefault(
+                (turn_id, message.message_id), message.metadata.get("conversation_timestamp") or utc_now())
+        return self.l1_store.turns.stream_native_response(turn_id, message, provisional, str(timestamp))
 
     def stream_l1_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
         """Record a streaming update without materializing an entire turn snapshot."""

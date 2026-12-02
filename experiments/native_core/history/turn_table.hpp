@@ -567,6 +567,38 @@ class TurnTable final {
     if(record.phase.open() != record.draft.has_value()) return {TableCode::invalid, "incoherent streaming round"};
     return {};
   }
+  static void append_delta(ir::Message& message, ir::AssistantDelta const& delta) {
+    std::visit(
+        [&](auto const& value) {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr(std::is_same_v<T, ir::Text>) {
+            if(!message.parts.empty())
+              if(auto* previous = std::get_if<ir::Text>(&message.parts.back())) {
+                previous->text.append(value.text);
+                return;
+              }
+            message.parts.emplace_back(value);
+          } else if constexpr(std::is_same_v<T, ir::Reasoning>) {
+            if(!message.parts.empty())
+              if(auto* previous = std::get_if<ir::Reasoning>(&message.parts.back()); previous && previous->redacted == value.redacted) {
+                previous->text.append(value.text);
+                return;
+              }
+            message.parts.emplace_back(value);
+          } else if constexpr(std::is_same_v<T, ir::ToolCall>) {
+            message.parts.emplace_back(value);
+            message.semantic_kind = "assistant_tool_call";
+          } else {
+            constexpr std::array<std::string_view, 4> kinds{"message", "reasoning", "tool_call", "unknown"};
+            message.metadata.at("committed_items").push_back({{"item_id", value.item_id}, {"item_kind", kinds[static_cast<unsigned>(value.kind)]}});
+          }
+        },
+        delta);
+  }
+  static void index_delta(RoundDraft& round, ir::AssistantDelta const& delta) {
+    if(auto* call = std::get_if<ir::ToolCall>(&delta)) round.delta_calls.insert(call->call_id);
+    else if(auto* item = std::get_if<ir::AssistantItemCommit>(&delta)) round.delta_items.insert(item->item_id);
+  }
   [[nodiscard]] TableLookup accept_fragment(Record& record, ir::Message message) {
     if(record.draft && record.draft->message.message_id == message.message_id) {
       auto& round = *record.draft;
@@ -575,6 +607,9 @@ class TurnTable final {
       if(round.revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}, {}};
       if(!record.phase.dispatch<RoundMachine::Event::Update>()) return {{TableCode::invalid, "illegal round update"}, {}};
       round.message = std::move(message);
+      round.delta_sequence = 0;
+      round.delta_calls.clear();
+      round.delta_items.clear();
       ++round.revision;
       round.snapshot = {};
     } else {
@@ -1066,6 +1101,74 @@ public:
     if(!admitted) return {admitted, {}};
     if(!value || value->size() != 1) return {{TableCode::schema, "stream requires one sealed message"}, {}};
     return accept_fragment(record, value->front());
+  }
+  [[nodiscard]] TableLookup stream_delta(std::string const& id, std::string message_id, TableNumber sequence, ir::AssistantDeltaRef delta,
+                                         std::string timestamp) {
+    auto key = lookup(id);
+    if(!key.outcome) return key;
+    auto& record = *current_.index.find(id)->second;
+    auto admitted = fragment_admission(record);
+    if(!admitted) return {admitted, {}};
+    if(!delta || message_id.find_first_not_of(" \t\n\r\v\f") == message_id.npos || message_id.find('\0') != message_id.npos || !sequence.value)
+      return {{TableCode::schema, "invalid assistant delta identity"}, {}};
+    auto same = record.draft && record.draft->message.message_id == message_id;
+    if(!same) {
+      if(sequence.value != 1) return {{TableCode::stale, "first assistant delta sequence changed"}, {}};
+      ir::Message message;
+      message.role = ir::Role::assistant;
+      message.message_id = std::move(message_id);
+      message.semantic_kind = "assistant_reply";
+      message.state = ir::State::in_progress;
+      message.metadata["committed_items"] = ir::Json::array();
+      if(!timestamp.empty()) message.metadata["conversation_timestamp"] = timestamp;
+      // An item commitment for a tool cannot be the first fragment.
+      if(auto* item = std::get_if<ir::AssistantItemCommit>(&*delta); item && item->tool_call_id)
+        return {{TableCode::schema, "assistant item has no observed call"}, {}};
+      append_delta(message, *delta);
+      auto receipt = accept_fragment(record, std::move(message));
+      if(!receipt.outcome) return receipt;
+      auto& round = *record.draft;
+      index_delta(round, *delta);
+      round.delta_sequence = sequence.value;
+      return receipt;
+    }
+    auto& round = *record.draft;
+    if(!round.delta_sequence || round.delta_sequence == std::numeric_limits<std::uint64_t>::max() || sequence.value != round.delta_sequence + 1 ||
+       round.message.state != ir::State::in_progress)
+      return {{TableCode::stale, "assistant delta sequence changed"}, {}};
+    if(round.revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}, {}};
+    auto old_timestamp = round.message.metadata.find("conversation_timestamp");
+    if((timestamp.empty() && old_timestamp != round.message.metadata.end()) ||
+       (!timestamp.empty() && (old_timestamp == round.message.metadata.end() || *old_timestamp != timestamp)))
+      return {{TableCode::stale, "assistant delta timestamp changed"}, {}};
+    if(auto* call = std::get_if<ir::ToolCall>(&*delta); call && (round.calls.contains(call->call_id) || round.delta_calls.contains(call->call_id)))
+      return {{TableCode::schema, "duplicate assistant delta call"}, {}};
+    if(auto* item = std::get_if<ir::AssistantItemCommit>(&*delta);
+       item && (round.delta_items.contains(item->item_id) || (item->tool_call_id && !round.delta_calls.contains(*item->tool_call_id))))
+      return {{TableCode::schema, "invalid assistant delta item commitment"}, {}};
+    if(!record.phase.dispatch<RoundMachine::Event::Update>()) return {{TableCode::invalid, "illegal round update"}, {}};
+    append_delta(round.message, *delta);
+    index_delta(round, *delta);
+    round.delta_sequence = sequence.value;
+    ++round.revision;
+    round.snapshot = {};
+    ++epoch_;
+    record.token = next_token_++;
+    return {{}, {record.token}};
+  }
+  [[nodiscard]] TableLookup stream_response(std::string const& id, ir::ResponseRef response, bool provisional, std::string timestamp) {
+    auto key = lookup(id);
+    if(!key.outcome) return key;
+    auto& record = *current_.index.find(id)->second;
+    auto admitted = fragment_admission(record);
+    if(!admitted) return {admitted, {}};
+    if(!response || response->message.role != ir::Role::assistant) return {{TableCode::schema, "stream requires sealed assistant response"}, {}};
+    auto value = response->message;
+    auto has_calls = std::any_of(value.parts.begin(), value.parts.end(), [](ir::Part const& part) { return std::holds_alternative<ir::ToolCall>(part); });
+    if(value.semantic_kind.empty()) value.semantic_kind = has_calls ? "assistant_tool_call" : "assistant_reply";
+    if(provisional && has_calls) value.state = ir::State::in_progress;
+    if(!timestamp.empty()) value.metadata["conversation_timestamp"] = std::move(timestamp);
+    return accept_fragment(record, std::move(value));
   }
   [[nodiscard]] TablePrepared prepare(TableChange kind, TurnInputs inputs) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}, {}};

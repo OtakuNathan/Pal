@@ -1,6 +1,7 @@
 #include "turn_table.hpp"
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include <cstdlib>
+#include <chrono>
 #include <iostream>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
 #error "Turn table driver must compile with exceptions disabled"
@@ -32,7 +33,132 @@ std::string fragment(std::string id, std::string text, ir::Role role = ir::Role:
   message.parts.emplace_back(ir::Text{std::move(text)});
   return std::get<ir::Json>(ir::encode_message(message)).dump();
 }
-int main() {
+ir::AssistantDeltaRef delta_pin(ir::AssistantDelta value) {
+  auto result = ir::NativeValues::seal_assistant_delta(std::move(value));
+  check(std::holds_alternative<ir::AssistantDeltaRef>(result));
+  return std::get<ir::AssistantDeltaRef>(std::move(result));
+}
+void delta_round_parity() {
+  TurnTable direct, legacy;
+  for(auto* table : {&direct, &legacy}) {
+    auto prepared = table->prepare(TableChange::append, {{turn("t", "active", 0, "prefix")}});
+    check(bool(prepared.outcome) && bool(table->publish(prepared.ticket)));
+  }
+  ir::Message expected;
+  expected.role = ir::Role::assistant;
+  expected.message_id = "preview-id";
+  expected.state = ir::State::in_progress;
+  expected.semantic_kind = "assistant_reply";
+  expected.metadata["committed_items"] = ir::Json::array();
+  expected.metadata["conversation_timestamp"] = "stamp";
+  check(std::holds_alternative<ir::Error>(ir::NativeValues::seal_assistant_delta(ir::Text{std::string(1, char(0xff))})));
+  check(std::holds_alternative<ir::Error>(
+      ir::NativeValues::seal_assistant_delta(ir::ToolCall{"call", "read", {{"number", std::numeric_limits<double>::infinity()}}})));
+  auto text = delta_pin(ir::Text{"hello"});
+  auto reasoning = delta_pin(ir::Reasoning{"think", false});
+  auto redacted = delta_pin(ir::Reasoning{"redacted", true});
+  auto call = delta_pin(ir::ToolCall{"call", "read", {{"name", "v"}}});
+  auto committed = delta_pin(ir::AssistantItemCommit{"item", ir::AssistantItemKind::tool_call, "call"});
+  auto step = [&](std::uint64_t seq, ir::AssistantDeltaRef delta) {
+    auto one = direct.stream_delta("t", "preview-id", {seq}, delta, "stamp");
+    check(bool(one.outcome));
+    auto two = legacy.stream_assistant("t", std::get<ir::Json>(ir::encode_message(expected)).dump());
+    check(bool(two.outcome));
+    check(direct.read("t", one.token).payload == legacy.read("t", two.token).payload);
+    return one.token;
+  };
+  check(direct.stream_delta("t", "preview-id", {2}, text, "stamp").outcome.code == TableCode::stale);
+  check(direct.stream_delta("t", "preview-id", {1}, committed, "stamp").outcome.code == TableCode::schema);
+  expected.parts.emplace_back(ir::Text{"hello"});
+  auto first = step(1, text);
+  auto old = std::get<ir::MessageBatch>(direct.read_messages("t", first));
+  check(direct.stream_delta("t", "preview-id", {1}, text, "stamp").outcome.code == TableCode::stale);
+  check(direct.stream_delta("t", "preview-id", {2}, text, "wrong").outcome.code == TableCode::stale);
+  check(direct.lookup("t").token.value == first.value);
+  std::get<ir::Text>(expected.parts.back()).text += "hello";
+  step(2, text);
+  expected.parts.emplace_back(ir::Reasoning{"think", false});
+  step(3, reasoning);
+  std::get<ir::Reasoning>(expected.parts.back()).text += "think";
+  step(4, reasoning);
+  expected.parts.emplace_back(ir::Reasoning{"redacted", true});
+  step(5, redacted);
+  expected.parts.emplace_back(std::get<ir::ToolCall>(*call));
+  expected.semantic_kind = "assistant_tool_call";
+  step(6, call);
+  check(direct.stream_delta("t", "preview-id", {7}, call, "stamp").outcome.code == TableCode::schema);
+  expected.metadata["committed_items"].push_back({{"item_id", "item"}, {"item_kind", "tool_call"}});
+  auto last = step(7, committed);
+  check(direct.stream_delta("t", "preview-id", {8}, committed, "stamp").outcome.code == TableCode::schema);
+  check(direct.lookup("t").token.value == last.value);
+  std::thread foreign([&] { check(direct.stream_delta("t", "preview-id", {8}, text, "stamp").outcome.code == TableCode::wrong_owner); });
+  foreign.join();
+  ir::AssistantPreviewRef preview, first_preview;
+  for(auto const& delta : {text, text, reasoning, reasoning, redacted, call, committed}) {
+    preview = std::get<ir::AssistantPreviewRef>(ir::NativeValues::append_assistant_preview(preview, delta));
+    if(!first_preview) first_preview = preview;
+  }
+  check(preview->sequence == 7 && preview->part_count == 4 && preview->has_tool_calls);
+  check(std::get<ir::Json>(ir::encode_assistant_preview_parts(preview)) == std::get<ir::Json>(ir::encode_message(expected))["parts"]);
+  check(std::get<ir::Json>(ir::encode_assistant_preview_parts(first_preview))[0]["text"] == "hello");
+  check(first_preview->sequence == 1 && std::get<ir::Text>(old->back().parts[0]).text == "hello");
+  ir::Response response;
+  response.message = expected;
+  response.message.state = ir::State::complete;
+  response.finish_reason = ir::Finish::tool_calls;
+  auto pinned = std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(response)));
+  auto final = direct.stream_response("t", pinned, true, "stamp");
+  auto old_final = legacy.stream_assistant("t", std::get<ir::Json>(ir::encode_message(expected)).dump());
+  check(bool(final.outcome) && bool(old_final.outcome));
+  check(direct.read("t", final.token).payload == legacy.read("t", old_final.token).payload);
+  check(pinned->message.state == ir::State::complete);
+  check(direct.stream_delta("t", "preview-id", {8}, text, "stamp").outcome.code == TableCode::stale);
+  auto long_delta = delta_pin(ir::Text{"x"});
+  ir::AssistantPreviewRef long_preview;
+  for(std::uint64_t i = 1; i <= 65536; ++i)
+    long_preview = std::get<ir::AssistantPreviewRef>(ir::NativeValues::append_assistant_preview(long_preview, long_delta));
+  check(long_preview->roots.size() == 1 && long_preview->part_count == 1);
+  check(std::get<ir::Json>(ir::encode_assistant_preview_parts(long_preview))[0]["text"] == std::string(65536, 'x'));
+}
+void delta_benchmark() {
+  using Clock = std::chrono::steady_clock;
+  for(unsigned count : {256, 1024}) {
+    auto pin = delta_pin(ir::Text{std::string(64, 'x')});
+    std::vector<std::string> cumulative;
+    cumulative.reserve(count);
+    ir::Message message;
+    message.role = ir::Role::assistant;
+    message.state = ir::State::in_progress;
+    message.message_id = "stream";
+    message.semantic_kind = "assistant_reply";
+    message.metadata["committed_items"] = ir::Json::array();
+    message.parts.emplace_back(ir::Text{""});
+    for(unsigned i = 0; i < count; ++i) {
+      std::get<ir::Text>(message.parts.front()).text += std::get<ir::Text>(*pin).text;
+      cumulative.push_back(std::get<ir::Json>(ir::encode_message(message)).dump());
+    }
+    TurnTable direct, legacy;
+    for(auto* table : {&direct, &legacy}) {
+      auto prepared = table->prepare(TableChange::append, {{turn("t")}});
+      check(bool(prepared.outcome) && bool(table->publish(prepared.ticket)));
+    }
+    auto start = Clock::now();
+    for(unsigned i = 0; i < count; ++i) check(bool(direct.stream_delta("t", "stream", {i + 1}, pin, "").outcome));
+    auto middle = Clock::now();
+    for(auto const& payload : cumulative) check(bool(legacy.stream_assistant("t", payload).outcome));
+    auto end = Clock::now();
+    check(direct.read("t", direct.lookup("t").token).payload == legacy.read("t", legacy.lookup("t").token).payload);
+    std::cout << count << " x 64 bytes: typed append " << std::chrono::duration<double, std::milli>(middle - start).count() << " ms; cumulative JSON "
+              << std::chrono::duration<double, std::milli>(end - middle).count() << " ms\n";
+  }
+}
+int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--benchmark-deltas") {
+    delta_benchmark();
+    return 0;
+  }
+  delta_round_parity();
+
   TurnTable table;
   auto a = table.prepare(TableChange::append, {{turn("L", "settled", 0, "original")}});
   check(bool(a.outcome) && a.tokens.size() == 1);

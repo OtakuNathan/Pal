@@ -50,9 +50,17 @@ struct PollAdmission {
   PollStatus status{};
   PollTicket ticket{};
 };
+// Host-only receipt: the independently loaded shape ABI stays unchanged.
+struct HostObservation {
+  Observation value;
+  ir::AssistantDeltaRef delta{};
+  ir::AssistantPreviewRef preview{};
+  HostObservation(Observation v, ir::AssistantDeltaRef d = {}, ir::AssistantPreviewRef p = {}) noexcept
+      : value(std::move(v)), delta(std::move(d)), preview(std::move(p)) {}
+};
 struct PollTaken {
   PollStatus status{};
-  std::optional<Observation> value{};
+  std::optional<HostObservation> value{};
 };
 namespace budget {
 enum class Code { ok, invalid, syntax, schema, limit, closed, capacity, effort_binding, window_schema, window_origin, opaque_binding, replay_payload };
@@ -77,6 +85,7 @@ struct Remember {
   Input input;
   std::string response;
   std::uint64_t tokens = 0;
+  ir::ResponseRef response_pin{};
 };
 }
 struct HostNumber {

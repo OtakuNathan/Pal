@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 
 from pal.llm.ir import (
-    LLMMessageIR, NativeHistoryBatch,
+    LLMMessageIR, NativeAssistantDelta, NativeHistoryBatch,
     MessageRole,
     MessageState,
     TextPartIR,
@@ -480,6 +480,20 @@ class L1TurnStore:
             raise L1TurnProtocolError(f"unknown L1 turn: {turn_id}")
         turn._require_active()
         return turn
+
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
+        key = str(turn_id or "").strip()
+        accepted = self._records.stream_native_delta(key, delta, timestamp)
+        if accepted:
+            self._invalidate_view()
+        return accepted
+
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool:
+        key = str(turn_id or "").strip()
+        accepted = self._records.stream_native_response(key, message, provisional, timestamp)
+        if accepted:
+            self._invalidate_view()
+        return accepted
 
     def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
         key = str(turn_id or "").strip()

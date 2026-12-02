@@ -121,6 +121,34 @@ public:
   friend bool operator==(Ref const&, Ref const&) = default;
 };
 using MessageBatch = Ref<std::vector<Message>>;
+// Provider-neutral semantic assistant fragments. These are immutable
+// detached values, not transport state or execution authority.
+enum class AssistantItemKind { message, reasoning, tool_call, unknown };
+struct AssistantItemCommit {
+  std::string item_id;
+  AssistantItemKind kind;
+  std::optional<std::string> tool_call_id;
+};
+using AssistantDelta = std::variant<Text, Reasoning, ToolCall, AssistantItemCommit>;
+using AssistantDeltaRef = Ref<AssistantDelta>;
+// Persistent immutable preview prefix. Binary carry merges leaves into a
+// balanced tree, so one receipt pins O(log n) roots, not a cumulative copy
+// of text or an unbounded recursively destroyed linked chain.
+struct AssistantPreviewNode {
+  std::size_t count;
+  AssistantDeltaRef delta;
+  std::shared_ptr<const AssistantPreviewNode> left, right;
+};
+enum class PreviewPartKind { none, text, reasoning, tool };
+struct AssistantPreview {
+  std::vector<std::shared_ptr<const AssistantPreviewNode>> roots;
+  std::uint64_t sequence = 0;
+  std::size_t part_count = 0;
+  bool has_tool_calls = false;
+  PreviewPartKind last = PreviewPartKind::none;
+  bool last_redacted = false;
+};
+using AssistantPreviewRef = Ref<AssistantPreview>;
 // Derived, immutable projection view from the history owner. The stamp
 // identifies the owner's cut; object identity, not a caller-supplied stamp,
 // is the proof that already encoded wire bytes still belong to this value.
@@ -204,6 +232,8 @@ public:
   [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
   [[nodiscard]] static Result<RequestRef> seal_request(Request);
   [[nodiscard]] static Result<ResponseRef> seal_response(Response);
+  [[nodiscard]] static Result<AssistantDeltaRef> seal_assistant_delta(AssistantDelta);
+  [[nodiscard]] static Result<AssistantPreviewRef> append_assistant_preview(AssistantPreviewRef, AssistantDeltaRef);
 };
 
 // Canonical native boundary (not a replacement for the permissive legacy
@@ -221,4 +251,5 @@ public:
 [[nodiscard]] Result<Json> encode_request(Request const&);
 [[nodiscard]] Result<ResponseRef> decode_response(Json);
 [[nodiscard]] Result<Json> encode_response(Response const&);
+[[nodiscard]] Result<Json> encode_assistant_preview_parts(AssistantPreviewRef);
 } // namespace pal::native_v1::ir

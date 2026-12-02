@@ -516,3 +516,28 @@ response acceptance boundary, model-specific policies, compact candidate
 business values and resident management/initialization must be moved
 under their native contracts. Sidecar RPC, decorated tool Facades and
 authored extension behavior remain fixed interfaces.
+
+## Follow-up: typed response acceptance and streaming IR append
+
+The native model host now returns detached, core-sealed response, assistant
+delta and immutable preview pins. A native terminal accepted without an
+authored semantic transformation goes directly to the history round owner
+and usage-boundary book. History derives the semantic kind, conversation
+timestamp and provisional tool-call state at its owner. No Python-generated
+assistant JSON is sent back for those native effects.
+
+For streamed previews, the host's FF-owned joined pull appends each typed
+observation to immutable balanced segments. A receipt pins its exact
+preview without copying cumulative text; its part count, sequence and tool
+presence travel as detached facts. Python provides the channel-facing delta
+and an on-demand compatibility reader, not a growing parts accumulator.
+When the existing nondeferred path publishes previews, the table appends to
+its owner-local draft using the existing generated Update transition.
+Sequence, duplicate identity, timestamp, closed-turn and terminal guards
+remain separate runtime obligations. The default deferred path still
+publishes only after acceptance, never on provider preview.
+
+The Python terminal compatibility view, accepted-replay transform for
+extension policies, tool-call Facade arguments, channel presentation, tool
+result/message mutation, and remaining turn-executor business ownership are
+still explicit boundaries. No new state machine or shape ABI was introduced.

@@ -19,13 +19,13 @@ from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
     ContentPartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
-    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeRightMessages,
+    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
     FailureKind, NativeActivity, NativeAuxKind, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
     NativeFailure, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
-    NativeReasoning, NativeText, NativeTool, SubmissionExtent,
+    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview,
 )
 from pal.llm.shapes.base import EncodedRequest
 from pal.llm.serde import message_to_payload
@@ -712,14 +712,26 @@ def iterate_native_model(
     committed: dict[str, LLMResponseItemKind] = {}
     calls: dict[str, ToolCallIR] = {}
     accepted = False
-    def preview() -> LLMResponseIR:
+    delta_sequence = 0
+    def preview(receipt: NativePreviewReceipt | None) -> LLMResponseIR:
+        view = NativePreviewParts(receipt, read_native_preview) if receipt is not None else tuple(parts)
         return LLMResponseIR(LLMMessageIR(
-            MessageRole.ASSISTANT, tuple(parts), message_id=response_id,
+            MessageRole.ASSISTANT, view, message_id=response_id,
             state=MessageState.IN_PROGRESS, metadata={"committed_items": [
                 {"item_id": item_id, "item_kind": kind.value}
                 for item_id, kind in committed.items()
             ]},
         ), LLMFinishReason.TOOL_CALLS if calls else LLMFinishReason.STOP)
+
+    def preview_update(kind: LLMResponseDeltaKind, value: NativeText | NativeReasoning | NativeTool | NativeItem,
+                       **fields: Any) -> LLMResponseUpdate:
+        nonlocal delta_sequence
+        delta_sequence += 1
+        if value.preview is not None and value.preview.sequence != delta_sequence:
+            raise LLMProviderStartedError("native preview sequence changed")
+        response = preview(value.preview)
+        delta = NativeAssistantDelta(value.pin, delta_sequence, response.message) if value.pin is not None else None
+        return LLMResponseUpdate(response, kind, native_delta=delta, **fields)
 
     try:
         if control is not None:
@@ -745,17 +757,19 @@ def iterate_native_model(
                 elif control is not None and accepted:
                     control.touch_network()
             elif isinstance(value, NativeText):
-                if parts and isinstance(parts[-1], TextPartIR):
-                    parts[-1] = TextPartIR(parts[-1].text + value.text)
-                else:
-                    parts.append(TextPartIR(value.text))
-                yield LLMResponseUpdate(preview(), LLMResponseDeltaKind.TEXT, text_delta=value.text)
+                if value.preview is None:
+                    if parts and isinstance(parts[-1], TextPartIR):
+                        parts[-1] = TextPartIR(parts[-1].text + value.text)
+                    else:
+                        parts.append(TextPartIR(value.text))
+                yield preview_update(LLMResponseDeltaKind.TEXT, value, text_delta=value.text)
             elif isinstance(value, NativeReasoning):
-                if parts and isinstance(parts[-1], ReasoningPartIR) and parts[-1].redacted == value.redacted:
-                    parts[-1] = ReasoningPartIR(parts[-1].text + value.text, value.redacted)
-                else:
-                    parts.append(ReasoningPartIR(value.text, value.redacted))
-                yield LLMResponseUpdate(preview(), LLMResponseDeltaKind.REASONING, text_delta=value.text)
+                if value.preview is None:
+                    if parts and isinstance(parts[-1], ReasoningPartIR) and parts[-1].redacted == value.redacted:
+                        parts[-1] = ReasoningPartIR(parts[-1].text + value.text, value.redacted)
+                    else:
+                        parts.append(ReasoningPartIR(value.text, value.redacted))
+                yield preview_update(LLMResponseDeltaKind.REASONING, value, text_delta=value.text)
             elif isinstance(value, NativeTool):
                 previous = calls.get(value.call.call_id)
                 if previous is not None:
@@ -763,8 +777,9 @@ def iterate_native_model(
                         raise LLMProviderStartedError("native tool call changed after observation")
                     continue
                 calls[value.call.call_id] = value.call
-                parts.append(value.call)
-                yield LLMResponseUpdate(preview(), LLMResponseDeltaKind.TOOL_CALL, tool_call=value.call)
+                if value.preview is None:
+                    parts.append(value.call)
+                yield preview_update(LLMResponseDeltaKind.TOOL_CALL, value, tool_call=value.call)
             elif isinstance(value, NativeItem):
                 kind = _ITEM_KINDS[value.kind]
                 previous_kind = committed.get(value.item_id)
@@ -776,8 +791,8 @@ def iterate_native_model(
                 if kind == LLMResponseItemKind.TOOL_CALL and call is None:
                     raise LLMProviderStartedError("native tool item missing typed call")
                 committed[value.item_id] = kind
-                yield LLMResponseUpdate(preview(), LLMResponseDeltaKind.ITEM_COMMITTED,
-                                        item_id=value.item_id, item_kind=kind, tool_call=call)
+                yield preview_update(LLMResponseDeltaKind.ITEM_COMMITTED, value,
+                                     item_id=value.item_id, item_kind=kind, tool_call=call)
             elif isinstance(value, NativeComplete):
                 yield LLMResponseUpdate(value.response, LLMResponseDeltaKind.STATE)
                 return
