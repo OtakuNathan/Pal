@@ -1859,3 +1859,6 @@ contract. Forced finalization uses the sealed answer classification.
   per read and a 229,388-byte Unicode argument took 390.22/93.15 µs.
   Both paths returned equal values. These measurements isolate argument
   extraction before the tool runs.
+- The two real follow-up cases and four shape cases also passed under
+  unsuppressed Memcheck. The integrated process reported 2,664 bytes
+  definite, zero indirect and 1,264 possible (exit 99).
