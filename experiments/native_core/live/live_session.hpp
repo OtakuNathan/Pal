@@ -45,6 +45,10 @@ public:
   bool withdraw_control_claim(std::string const& reference);
   std::string release_reset(std::string const& reference, bool committed);
   std::uint64_t admission_revision() const noexcept;
+  ControlFacts control_facts() const noexcept;
+  bool control_probe(ControlProbe) const noexcept;
+  ActiveOwnerValue active_owner() const;
+  bool control_matches(std::string const& reference, std::string const& kind) const noexcept;
   View snapshot_value() const;
   std::string snapshot_json() const;
   std::string drain_json();

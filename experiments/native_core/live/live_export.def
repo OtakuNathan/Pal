@@ -56,6 +56,18 @@ BEGIN_CLASS(pal_live, LiveSession)
     BEGIN_MEMBER_CALLABLE_GROUP(admission_revision)
         DECL_MEMBER_FUNCTION(::pal::native_v1::live::AdmissionRevision)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(control_status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::ControlFacts)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active_owner)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::live::ActiveOwnerValue)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(control_probe)
+        DECL_MEMBER_FUNCTION(bool, ::pal::native_v1::live::ControlProbe)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(control_matches)
+        DECL_MEMBER_FUNCTION(bool, const std::string&, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(snapshot_value)
         DECL_MEMBER_FUNCTION(::pal::native_v1::View)
     END_MEMBER_CALLABLE_GROUP

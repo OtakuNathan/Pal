@@ -246,6 +246,37 @@ Admission admission(View const& view, TurnKind kind) {
   return Admission::eligible;
 }
 
+namespace {
+struct PublishedView {
+  View view;
+  ControlFacts control;
+};
+ControlFacts control_facts_for(View const& v) {
+  auto phase = observed_phase(v.phase);
+  bool main = phase != ObservedPhase::idle, side = v.temporary_hold.has_value();
+  ControlFacts result;
+  result.active_turns = std::size_t(main) + std::size_t(side);
+  result.queued_inputs = v.pending_users;
+  for(auto const& barrier : v.barriers) {
+    result.quiescing |= barrier.starts_with("quiescing");
+    result.memory_maintenance |= barrier == "memory_maintenance";
+  }
+  result.compaction_active = v.compaction_active;
+  result.background_eligible = admission(v, TurnKind::background) == Admission::eligible;
+  result.effects_drained = !main && !v.owner_work_active && !side;
+  if(result.quiescing) result.activity = ControlActivity::quiescing;
+  else if(result.memory_maintenance) result.activity = ControlActivity::maintenance;
+  else if(phase == ObservedPhase::finalizing) result.activity = ControlActivity::finalizing;
+  else if(main) result.activity = ControlActivity::running;
+  else if(side) result.activity = ControlActivity::side_turn;
+  else if(v.pending_users) result.activity = ControlActivity::queued;
+  if(main) result.busy = ControlBusy::main_turn;
+  else if(side) result.busy = ControlBusy::side_turn;
+  else if(v.pending_users) result.busy = ControlBusy::queued;
+  else if(!v.barriers.empty() || v.other_work) result.busy = ControlBusy::maintenance;
+  return result;
+}
+}
 class Resident::State {
   // The resident itself has one unique lifetime owner. External effect
   // callbacks may outlive a rejected/stale operation, so they pin this
@@ -493,12 +524,27 @@ public:
 
   std::uint64_t admission_revision() const noexcept {
     auto held = view_.load(std::memory_order_acquire);
-    return held ? held->admission_revision : 0;
+    return held ? held->view.admission_revision : 0;
   }
 
   View view() const {
     auto const held = view_.load(std::memory_order_acquire);
-    return held ? *held : View{};
+    return held ? held->view : View{};
+  }
+  ControlFacts control_facts() const noexcept {
+    auto held = view_.load(std::memory_order_acquire);
+    return held ? held->control : ControlFacts{};
+  }
+  std::optional<Lease> active_owner() const {
+    auto held = view_.load(std::memory_order_acquire);
+    if(!held) return {};
+    if(auto* running = std::get_if<Running>(&held->view.phase)) return running->owner;
+    if(auto* finishing = std::get_if<Finalizing>(&held->view.phase)) return finishing->owner;
+    return {};
+  }
+  std::optional<ControlLease> control_hold() const noexcept {
+    auto held = view_.load(std::memory_order_acquire);
+    return held ? held->view.control_hold : std::nullopt;
   }
 
   // Idempotent quiescence: stop ingress, finish or abort the owned turn, join the
@@ -647,7 +693,7 @@ private:
   // spans both FF arrival and staged queues and the active lease.
   std::mutex user_identity_mutex_;
   std::set<std::string> user_identities_;
-  std::atomic<std::shared_ptr<View const>> view_{};
+  std::atomic<std::shared_ptr<PublishedView const>> view_{};
   // Deadline identity registration is separate from turn admission. The
   // registry owns an accepted timer until its only receipt is emitted.
   std::mutex timer_mutex_;
@@ -905,9 +951,10 @@ private:
   void publish_view() {
     auto next = current_view();
     auto previous = view_.load(std::memory_order_acquire);
-    if(!previous || !same_view(*previous, next)) {
-      next.admission_revision = previous ? previous->admission_revision + 1 : 1;
-      view_.store(std::make_shared<View const>(std::move(next)), std::memory_order_release);
+    if(!previous || !same_view(previous->view, next)) {
+      next.admission_revision = previous ? previous->view.admission_revision + 1 : 1;
+      auto control = control_facts_for(next);
+      view_.store(std::make_shared<PublishedView const>(PublishedView{std::move(next), control}), std::memory_order_release);
     }
     observer_.view_changed();
   }
@@ -2214,6 +2261,9 @@ Enqueue Resident::schedule_timer(TimerOffer offer) { return state_->schedule_tim
 bool Resident::cancel_timer(std::uint64_t identity) { return state_->cancel_timer(identity); }
 
 std::uint64_t Resident::admission_revision() const noexcept { return state_->admission_revision(); }
+ControlFacts Resident::control_facts() const noexcept { return state_->control_facts(); }
+std::optional<Lease> Resident::active_owner() const { return state_->active_owner(); }
+std::optional<ControlLease> Resident::control_hold() const noexcept { return state_->control_hold(); }
 View Resident::snapshot() const { return state_->view(); }
 
 void Resident::request_stop() { state_->request_stop(); }

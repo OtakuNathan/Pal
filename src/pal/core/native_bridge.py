@@ -18,7 +18,8 @@ from pal.control.runtime_contracts import (
 from pal.foundation.diagnostics import exception_report
 from pal.foundation import EventEnvelope
 from pal.core.native_event_owner import NativeEventOwner, OwnerEventBatch
-from pal.core.native_control_admission import NativeControlAdmission, NativeControlTransport
+from pal.core.native_control_admission import NativeControlAdmission, NativeControlLease, NativeControlTransport
+from pal.core.native_control_view import Activity, Busy, ControlProbe, ControlStatus, legacy_probe
 from pal.core.native_timers import NativeTimerScheduler, NativeTimerTransport
 from pal.core.native_backend import load_native_extension
 from pal.core.native_effect_values import Receipt, effect_receipt, fault_receipt, owner_receipt
@@ -63,6 +64,10 @@ class NativeTransport(NativeTimerTransport, NativeControlTransport, Protocol):
     def set_serving(self, enabled: bool) -> str: ...
     def snapshot_json(self) -> str: ...
     def admission_revision(self) -> int: ...
+    def control_status(self) -> tuple[int, int, bool, bool, int, int]: ...
+    def control_probe(self, probe: int) -> bool: ...
+    def control_matches(self, reference: str, kind: str) -> bool: ...
+    def active_owner(self) -> dict[str, Any] | None: ...
     def snapshot_value(self) -> dict[str, Any]: ...
     def drain_json(self) -> str: ...
     def drain_values(self) -> list[dict[str, Any]]: ...
@@ -116,6 +121,7 @@ class NativeResidentBridge:
         self.module_registry = module_registry
         self.on_changed = on_changed
         self._view_listeners: set[Callable[[], None]] = set()
+        self._typed_control = False
         self._typed_view = False
         self._typed_effects = False
         self._typed_notices = False
@@ -125,6 +131,7 @@ class NativeResidentBridge:
             transport = module.LiveSession(queued_users, queued_events, event_owner is not None, not transient)
             # Select the declared ABI before any work is transferred.
             declarations = module.__dict__
+            self._typed_control = declarations.get("RESIDENT_CONTROL_FACTS_ENABLED", 0) == 1
             self._typed_view = declarations.get("RESIDENT_VIEW_ENABLED", 0) == 1
             self._typed_effects = declarations.get("EFFECT_VALUES_ENABLED", 0) == 1
             self._typed_notices = declarations.get("NOTICE_VALUES_ENABLED", 0) == 1
@@ -155,6 +162,26 @@ class NativeResidentBridge:
         if not isinstance(value, dict):
             raise ValueError("native snapshot is not an object")
         return value
+
+    def control_status(self) -> ControlStatus:
+        if self._typed_control:
+            active, queued, quiescing, maintenance, activity, busy = self.transport.control_status()
+            return ControlStatus(active, queued, quiescing, maintenance, Activity(activity), Busy(busy))
+        return ControlStatus.from_legacy(self.snapshot())
+
+    def control_probe(self, probe: ControlProbe) -> bool:
+        if self._typed_control:
+            return self.transport.control_probe(int(probe))
+        return legacy_probe(self.snapshot(), probe)
+
+    def control_matches(self, lease: NativeControlLease) -> bool:
+        if self._typed_control:
+            return self.transport.control_matches(lease.reference, lease.kind)
+        return bool(self.snapshot()["control_hold"] == {"reference": lease.reference, "kind": lease.kind})
+
+    def active_owner(self) -> NativeLease | None:
+        owner = self.transport.active_owner() if self._typed_control else self.snapshot()["owner"]
+        return NativeLease.decode(owner) if owner is not None else None
 
     def subscribe_view(self, listener: Callable[[], None]) -> Callable[[], None]:
         self._view_listeners.add(listener)

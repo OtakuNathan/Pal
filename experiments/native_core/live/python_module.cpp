@@ -78,6 +78,10 @@ public:
   bool withdraw_control_claim(std::string const& ref) { return session_.withdraw_control_claim(ref); }
   std::string release_reset(std::string const& ref, bool committed) { return session_.release_reset(ref, committed); }
   ::pal::native_v1::live::AdmissionRevision admission_revision() const noexcept { return {session_.admission_revision()}; }
+  ::pal::native_v1::ControlFacts control_status() const noexcept { return session_.control_facts(); }
+  ::pal::native_v1::live::ActiveOwnerValue active_owner() const { return session_.active_owner(); }
+  bool control_probe(::pal::native_v1::live::ControlProbe query) const noexcept { return session_.control_probe(query); }
+  bool control_matches(std::string const& reference, std::string const& kind) const noexcept { return session_.control_matches(reference, kind); }
   ::pal::native_v1::View snapshot_value() const { return session_.snapshot_value(); }
   std::string snapshot_json() const { return session_.snapshot_json(); }
   std::string drain_json() { return session_.drain_json(); }
@@ -411,9 +415,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EFFECT_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_VIEW_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "NOTICE_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "OWNER_VALUES_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "EFFECT_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_CONTROL_FACTS_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_VIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "NOTICE_VALUES_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "OWNER_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }

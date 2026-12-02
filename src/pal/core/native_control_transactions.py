@@ -121,7 +121,7 @@ class NativeControlTransactions:
             self._changed.set()
 
     def is_current(self, lease: NativeControlLease) -> bool:
-        return bool(self.bridge.snapshot()["control_hold"] == {"reference": lease.reference, "kind": lease.kind})
+        return self.bridge.control_matches(lease)
 
     async def idle_operation(self, operation: Callable[[], T]) -> T:
         decision = await self.bridge.controls.claim("idle_operation")

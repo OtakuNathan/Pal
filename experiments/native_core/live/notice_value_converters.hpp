@@ -253,6 +253,26 @@ inline PyObject* notice(NoticeValue const& value) {
 template <> struct py_backend::converter<::pal::native_v1::live::AdmissionRevision> {
   static PyObject* to(context_t&, ::pal::native_v1::live::AdmissionRevision r) { return notice_py_detail::number(r.value); }
 };
+template <> struct py_backend::converter<::pal::native_v1::live::ControlProbe> {
+  static optional<::pal::native_v1::live::ControlProbe> from(context_t&, PyObject* raw) {
+    using Probe = ::pal::native_v1::live::ControlProbe;
+    auto tag = history_py_detail::integer(raw);
+    if(!tag || *tag > static_cast<unsigned>(Probe::effects_drained)) return {};
+    return static_cast<Probe>(*tag);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::live::ActiveOwnerValue> {
+  static PyObject* to(context_t&, ::pal::native_v1::live::ActiveOwnerValue const& value) {
+    return value.owner ? notice_py_detail::owner(*value.owner) : Py_NewRef(Py_None);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::ControlFacts> {
+  static PyObject* to(context_t&, ::pal::native_v1::ControlFacts const& f) {
+    return history_py_detail::checked(Py_BuildValue("(KKOOii)", static_cast<unsigned long long>(f.active_turns),
+                                                    static_cast<unsigned long long>(f.queued_inputs), f.quiescing ? Py_True : Py_False,
+                                                    f.memory_maintenance ? Py_True : Py_False, static_cast<int>(f.activity), static_cast<int>(f.busy)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::View> {
   static PyObject* to(context_t&, ::pal::native_v1::View const& view) {
     using namespace notice_py_detail;

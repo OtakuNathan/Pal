@@ -925,6 +925,32 @@ std::string LiveSession::release_reset(std::string const& reference, bool commit
   } catch(std::invalid_argument const&) { return "invalid"; }
 }
 std::uint64_t LiveSession::admission_revision() const noexcept { return state_->resident().admission_revision(); }
+ControlFacts LiveSession::control_facts() const noexcept { return state_->resident().control_facts(); }
+ActiveOwnerValue LiveSession::active_owner() const { return {state_->resident().active_owner()}; }
+bool LiveSession::control_matches(std::string const& reference, std::string const& kind) const noexcept {
+  auto hold = state_->resident().control_hold();
+  if(!hold || reference.empty() || reference.front() == '0') return false;
+  std::uint64_t id{};
+  auto end = reference.data() + reference.size();
+  auto parsed = std::from_chars(reference.data(), end, id);
+  return parsed.ec == std::errc{} && parsed.ptr == end && hold->reference == id && name(hold->kind) == kind;
+}
+bool LiveSession::control_probe(ControlProbe query) const noexcept {
+  auto facts = control_facts();
+  switch(query) {
+  case ControlProbe::memory_maintenance:
+    return facts.memory_maintenance;
+  case ControlProbe::queued_inputs:
+    return facts.queued_inputs != 0;
+  case ControlProbe::compaction_active:
+    return facts.compaction_active;
+  case ControlProbe::background_eligible:
+    return facts.background_eligible;
+  case ControlProbe::effects_drained:
+    return facts.effects_drained;
+  }
+  std::terminate();
+}
 View LiveSession::snapshot_value() const { return state_->resident().snapshot(); }
 std::string LiveSession::snapshot_json() const {
   auto view = state_->resident().snapshot();

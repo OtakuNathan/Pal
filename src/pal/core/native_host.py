@@ -26,7 +26,8 @@ from pal.core.memory_maintenance import SLEEP_REPLY
 from pal.core.module_lifecycle import ModuleLifecycle
 from pal.core.module_registry import ModuleHandle
 from pal.core.native_backend import load_native_extension
-from pal.core.native_bridge import NativeLease, NativeResidentBridge
+from pal.core.native_bridge import NativeResidentBridge
+from pal.core.native_control_view import ControlProbe
 from pal.core.native_btw import NativeBtwSession
 from pal.core.native_control_admission import NativeControlLease
 from pal.core.native_control_transactions import NativeContextChange, NativeControlTransactions
@@ -164,7 +165,7 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         # The raw user reference is already counted by native admission, so
         # a maintenance claim cannot slip between this check and transfer.
         channel = self._channel()
-        if self.control_runtime.snapshot().memory_maintenance:
+        if self.bridge.control_probe(ControlProbe.MEMORY_MAINTENANCE):
             if channel is not None:
                 channel.queue_reply(self._delivery_binding_for_envelope(envelope), SLEEP_REPLY)
             return None
@@ -180,7 +181,7 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         result = self.effects.post_user(self.bridge, envelope)
         # A notice follows a successful native queue transfer, never a claim
         # that the input has already entered the canonical conversation.
-        if result == "queued" and self.bridge.snapshot()["compaction_active"]:
+        if result == "queued" and self.bridge.control_probe(ControlProbe.COMPACTION_ACTIVE):
             channel = self._channel()
             if channel is not None:
                 try:
@@ -196,7 +197,7 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         if event is not None and event.event_kind == EventKind.USER_MESSAGE and event.source_kind == SourceKind.CHANNEL:
             self.state.compaction_user_turn_count += 1
         binding = turn.delivery_binding
-        if binding is not None and not self.bridge.snapshot()["pending_users"]:
+        if binding is not None and not self.bridge.control_probe(ControlProbe.QUEUED_INPUTS):
             await self.control_runtime.notify("core.turn.settled", {
                 "turn_id": turn.turn_id, "event_kind": event.event_kind if event else "",
                 "source_kind": event.source_kind if event else "",
@@ -211,8 +212,8 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         return ctx
 
     def active_main_turn_context(self) -> ExternalTurnContext | None:
-        owner = self.bridge.snapshot()["owner"]
-        return self.effects.context_for_turn(owner["turn"]) if owner is not None else None
+        owner = self.bridge.active_owner()
+        return self.effects.context_for_turn(owner.turn) if owner is not None else None
 
     def snapshot_turn_settings(self) -> dict[str, Any]:
         settings = self.context.require_port(LLM_RUNTIME).snapshot_turn_settings().to_payload()
@@ -230,7 +231,7 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
             detached_modules=sorted(self.state.detached_modules), scheduler=view)
 
     async def handle_control_action_async(self, action: ControlAction, *, require_provider: bool = False) -> bool | None:
-        sleeping = self.control_runtime.snapshot().memory_maintenance
+        sleeping = self.bridge.control_probe(ControlProbe.MEMORY_MAINTENANCE)
         spec = self.context.control_action_registry.resolve(action.action_kind)
         if sleeping and action.delivery is None and (spec is None or not spec.allow_during_maintenance):
             await self._reply_to_route_async(action.route, SLEEP_REPLY)
@@ -241,33 +242,16 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         return await self._handle_admitted_control_action_async(action, require_provider=require_provider)
 
     async def _handle_show_status_async(self, action: ControlAction) -> None:
-        view = self.bridge.snapshot()
-        status = self.control_runtime.snapshot()
-        if status.quiescing:
-            activity = "quiescing (preparing to stop)"
-        elif status.memory_maintenance:
-            activity = "memory_maintenance (sleeping)"
-        elif view["phase"] == "finalizing":
-            activity = "finalizing (finishing a turn)"
-        elif view["phase"] == "running":
-            activity = "in_turn (processing a turn)"
-        elif view["temporary_hold"] is not None:
-            activity = "in_turn (processing a side question)"
-        elif status.queued_inputs:
-            activity = "queued (waiting to start a turn)"
-        else:
-            activity = "idle"
-        await self._deliver_resident_status_async(action, activity, status.active_turns, status.queued_inputs)
+        status = self.bridge.control_status()
+        await self._deliver_resident_status_async(action, status.activity_text, status.active_turns, status.queued_inputs)
 
     async def _handle_interrupt_turn_async(self, action: ControlAction) -> None:
         if action.route is None:
             return
-        view = self.bridge.snapshot()
-        owner = view["owner"]
-        if owner is None:
+        lease = self.bridge.active_owner()
+        if lease is None:
             message = "No active turn to interrupt."
         else:
-            lease = NativeLease.decode(owner)
             result = self.bridge.interrupt(lease)
             if result == "queued":
                 self.context.require_port(MEMORY).interrupt_compaction_for_turn(lease.turn)
@@ -386,8 +370,7 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         try:
             while True:
                 changed.clear()
-                view = self.bridge.snapshot()
-                if view["phase"] == "idle" and not view["owner_work_active"] and view["temporary_hold"] is None:
+                if self.bridge.control_probe(ControlProbe.EFFECTS_DRAINED):
                     return
                 await changed.wait()
         finally:
@@ -451,7 +434,7 @@ class NativeCoreControlRuntime(ResidentControlRuntimeBusiness):
         return await self.transactions.idle_operation(operation)
 
     def can_start_background_turn(self, *, kind: ResidentTurnKind = ResidentTurnKind.BACKGROUND) -> bool:
-        return bool(self._core.bridge.snapshot()["background_admission"] == "eligible")
+        return self._core.bridge.control_probe(ControlProbe.BACKGROUND_ELIGIBLE)
 
     def delivery_binding_for_turn(self, turn_id: str | None) -> TurnDeliveryBinding | None:
         return self._core.effects.delivery_binding_for_turn(turn_id)
@@ -485,25 +468,14 @@ class NativeCoreControlRuntime(ResidentControlRuntimeBusiness):
         return await self.transactions.leave_memory_maintenance_async(token)
 
     def snapshot(self) -> ControlRuntimeSnapshot:
-        view = self._core.bridge.snapshot()
-        holds = view["barriers"]
-        return ControlRuntimeSnapshot(active_turns=int(view["phase"] != "idle") + int(view["temporary_hold"] is not None),
-            queued_inputs=int(view["pending_users"]), quiescing=any(name.startswith("quiescing") for name in holds),
-            memory_maintenance="memory_maintenance" in holds, prompt_log_enabled=self._core.state.prompt_log_enabled,
+        status = self._core.bridge.control_status()
+        return ControlRuntimeSnapshot(active_turns=status.active_turns, queued_inputs=status.queued_inputs,
+            quiescing=status.quiescing, memory_maintenance=status.memory_maintenance, prompt_log_enabled=self._core.state.prompt_log_enabled,
             memory_maintenance_component=self.transactions.maintenance_component,
             memory_maintenance_token=self.transactions.maintenance_token)
 
     def busy_reason(self) -> str:
-        view = self._core.bridge.snapshot()
-        if view["phase"] != "idle":
-            return "a turn is active or finishing"
-        if view["temporary_hold"] is not None:
-            return "a side question is active or finishing"
-        if view["pending_users"]:
-            return "earlier messages are waiting"
-        if view["barriers"] or view["other_work"]:
-            return "compaction or maintenance is in progress"
-        return ""
+        return self._core.bridge.control_status().busy_reason
 
     async def begin_context_change(self, trigger: str, *, claim: Callable[[], None] | None = None,
                                    max_attempts: int | None = None) -> NativeContextChange:

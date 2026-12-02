@@ -4,6 +4,10 @@
 #include <vector>
 
 namespace pal::native_v1::live {
+enum class ControlProbe { memory_maintenance, queued_inputs, compaction_active, background_eligible, effects_drained };
+struct ActiveOwnerValue {
+  std::optional<Lease> owner;
+};
 struct AdmissionRevision {
   std::uint64_t value;
 };

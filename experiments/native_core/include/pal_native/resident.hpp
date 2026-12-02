@@ -18,6 +18,14 @@ struct Finalizing {
   Lease owner;
 };
 using Phase = std::variant<Idle, Running, Finalizing>;
+enum class ControlActivity { idle, queued, side_turn, running, finalizing, maintenance, quiescing };
+enum class ControlBusy { none, main_turn, side_turn, queued, maintenance };
+struct ControlFacts {
+  std::size_t active_turns{}, queued_inputs{};
+  bool quiescing{}, memory_maintenance{}, compaction_active{}, background_eligible{true}, effects_drained{true};
+  ControlActivity activity{ControlActivity::idle};
+  ControlBusy busy{ControlBusy::none};
+};
 struct View {
   Phase phase;
   std::set<std::string> barriers;
@@ -326,6 +334,9 @@ public:
   Enqueue schedule_timer(TimerOffer);
   bool cancel_timer(std::uint64_t identity);
   std::uint64_t admission_revision() const noexcept;
+  ControlFacts control_facts() const noexcept;
+  std::optional<Lease> active_owner() const;
+  std::optional<ControlLease> control_hold() const noexcept;
   View snapshot() const; // coherent value; never a live view or authority
   // Quiesce ingress and wake the native loop without waiting for effects.
   // The business owner must keep servicing outstanding effects until stopped.
