@@ -554,3 +554,49 @@ def test_native_submission_proof_compares_every_ir_part(submission_roots):
             assert len(proof.messages) == 3
             root.store.replace(replace(turn, revision=1, messages=messages))
             assert root.commit_submission(proof, ids) == (messages == original)
+
+
+def test_native_submission_generated_histories(submission_roots):
+    import random
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+
+    r = random.Random(20261202)
+    for trial in range(1_000):
+        turns = []
+        for i in range(r.randrange(1, 6)):
+            state = r.choice([L1TurnState.SETTLED, L1TurnState.INTERRUPTED, L1TurnState.ABORTED, L1TurnState.ACTIVE])
+            messages = []
+            for j in range(r.randrange(0, 6)):
+                key = f"{trial}:{i}:{j}"
+                kind = r.randrange(4)
+                if kind == 0:
+                    call = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR(key, "local", {"x": j}),),
+                                        message_id=key + ":c")
+                    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR(key, "local", "ok"),),
+                                          message_id=key + ":r")
+                    messages.extend((call, result) if r.randrange(2) else (result, call))
+                else:
+                    role = r.choice([MessageRole.USER, MessageRole.ASSISTANT, MessageRole.DEVELOPER])
+                    states = [MessageState.COMPLETE] * 3 + [MessageState.INCOMPLETE]
+                    if state == L1TurnState.ACTIVE:
+                        states.append(MessageState.IN_PROGRESS)
+                    messages.append(LLMMessageIR(role, (TextPartIR(key),), message_id=key,
+                        state=r.choice(states), semantic_kind="pal_prompt_context" if kind == 1 else ""))
+            if state == L1TurnState.ACTIVE and r.randrange(2):
+                key = f"{trial}:{i}:pending"
+                messages.append(LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR(key, "local", {}),), message_id=key))
+            turns.append(L1TurnIR(f"{trial}:{i}", tuple(messages), state))
+        portable, native = submission_roots(turns)
+        all_ids = tuple(m.message_id for turn in turns for m in turn.messages)
+        for step in range(4):
+            ids = tuple(identity for identity in all_ids if r.randrange(4))
+            p, n = portable.prepare_submission(ids), native.prepare_submission(ids)
+            assert (p.target, p.required_ids, p.messages) == (n.target, n.required_ids, tuple(n.messages)), (trial, step)
+            assert portable.commit_submission(p, ids) == native.commit_submission(n, ids), (trial, step)
+            assert (portable.cut.turn_count, portable.cut.intra_messages) == (
+                native.cut.turn_count, native.cut.intra_messages), (trial, step)
+            for active in (False, True):
+                assert portable.promotable_turn_count(include_active=active) == native.promotable_turn_count(
+                    include_active=active), (trial, step)
