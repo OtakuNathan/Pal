@@ -554,6 +554,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_COMPACT_REFERENCES_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CONVERSATION_MEMBERSHIP_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_LEGACY_PREAMBLE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SCOPED_PROMPT_ENABLED", payload_enabled) != 0 ||

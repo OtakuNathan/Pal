@@ -241,3 +241,78 @@ def test_conversation_read_error_preserves_commit_and_timestamp_cache(native_mod
     assert memory._conversation_turns == {"L", "R"}
     assert memory.compact_left("run", seed, candidate_id="candidate").replayed
     assert memory._conversation_turns == {"R"}
+
+
+def test_compact_reference_reads_match_portable_across_seed_and_drafts(native_module, native_root, monkeypatch):
+    from pal.core.artifact_lease import live_artifact_ids
+    from pal.core.compaction_operation import current_l1_result_ids
+    from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR
+    from pal.shared.tool_protocol import ToolResultIR, new_tool_call
+
+    if not getattr(native_module, "HISTORY_COMPACT_REFERENCES_ENABLED", False):
+        pytest.skip("native compact reference reads required")
+
+    def closed(identity, artifact):
+        return L1TurnIR(identity, (
+            LLMMessageIR(MessageRole.USER, (ArtifactRefPartIR(artifact),), message_id="u"),
+            LLMMessageIR(MessageRole.ASSISTANT, (new_tool_call(identity, "tool"),), message_id="a"),
+            LLMMessageIR(MessageRole.TOOL, (ToolResultIR(call_id=identity, name="tool", content="result", ok=False),),
+                         message_id="result"),
+        ), L1TurnState.SETTLED, metadata={"prompt_context_state": {"excluded": ["result"]},
+                                         "compact_retained_result_refs": ("shared", identity)})
+
+    native = root_with_install(native_module, native_root)
+    for root in (HistoryRoot(), native):
+        root.store.append(closed("left", " retired "))
+        root.promote()
+        root.begin_compact("run", reason="test")
+        root.store.append(closed("right", "\u3000live\u0085"))
+        root.store.begin("stream", user_message=LLMMessageIR(MessageRole.USER, (
+            ArtifactRefPartIR(" unavailable:missing "), ArtifactRefPartIR("active")), message_id="hidden"))
+        draft = msg(MessageRole.ASSISTANT, "streaming", "draft")
+        root.store.stream_assistant("stream", draft)
+
+        def references():
+            with monkeypatch.context() as patch:
+                if root is native:
+                    patch.setattr(type(root.store), "turns", property(forbid))
+                    patch.setattr(root.store._records, "get", forbid)
+                return current_l1_result_ids(root.store), set(live_artifact_ids(root.store))
+
+        assert references() == (("left", "shared", "right"), {"retired", "live", "active"})
+        active = root.store.get("stream")
+        root.store.replace(replace(active, revision=active.revision + 1,
+                                   messages=(replace(active.messages[0], parts=(ArtifactRefPartIR("updated"),)), draft)))
+        assert references()[1] == {"retired", "live", "updated"}
+        candidate = _Candidate("summary")
+        candidate.payload["retained_result_refs"] = ["shared", "from-seed", "shared"]
+        root.mark_ready("run", candidate, candidate_id="summary")
+        assert root.commit("run").status == "committed"
+        assert references() == (("shared", "from-seed", "right"), {"live", "updated"})
+
+
+def test_compact_result_legacy_fields_preserve_python_order_and_errors(native_module, native_root, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from pal.core.compaction_operation import current_l1_result_ids
+    from pal.memory.native_turn_storage import NativeTurnTableError, TableCode
+
+    if not getattr(native_module, "HISTORY_COMPACT_REFERENCES_ENABLED", False):
+        pytest.skip("native compact reference reads required")
+    stores = (HistoryRoot().store, native_root().store)
+    fields = (("a",), "界a", (True, 1, None, {"inner": ["x"]}, ("y",)),
+              {"obsolete": False}, ("1", "obsolete", "z", "界"), False)
+    for store in stores:
+        for i, field in enumerate(fields):
+            store.append(L1TurnIR(str(i), (), metadata={"compact_retained_result_refs": field}))
+    expected = current_l1_result_ids(stores[0])
+    assert expected == ("a", "界", "True", "1", "None", "{'inner': ('x',)}", "('y',)", "obsolete", "z")
+    with monkeypatch.context() as patch:
+        patch.setattr(stores[1]._records, "get", forbid)
+        assert current_l1_result_ids(stores[1]) == expected
+        with ThreadPoolExecutor(max_workers=1) as pool, pytest.raises(NativeTurnTableError) as error:
+            pool.submit(current_l1_result_ids, stores[1]).result()
+        assert error.value.code is TableCode.WRONG_OWNER
+    for store in stores:
+        store.append(L1TurnIR("invalid", (), metadata={"compact_retained_result_refs": 2}))
+        with pytest.raises(TypeError, match="iterable"):
+            current_l1_result_ids(store)

@@ -238,6 +238,15 @@ class EffortHistorySource:
     effort_reader: EffortHistoryReader | None = None
 
 
+class CompactReferenceReader(Protocol):
+    def result_ids(self) -> tuple[str, ...]: ...
+    def artifact_ids(self) -> tuple[str, ...]: ...
+
+
+class CompactReferenceSource:
+    compact_references: CompactReferenceReader | None = None
+
+
 class HistoryReadPort(Protocol):
     def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None: ...
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...

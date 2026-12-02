@@ -780,6 +780,24 @@ template <> struct py_backend::converter<::pal::native_v1::history::RecordRange>
     return ::pal::native_v1::history::RecordRange{start, stop};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::CompactReferences> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::CompactReferences const& r) {
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(4)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, table_py_detail::number(static_cast<unsigned>(r.outcome.code)));
+    PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, catalog_py_detail::strings_to(ctx, r.ids));
+    py_backend::object_ref fields(history_py_detail::checked(PyTuple_New(r.legacy.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < r.legacy.size(); ++i) {
+      auto const& field = r.legacy[i];
+      py_backend::object_ref row(history_py_detail::checked(PyTuple_New(2)), py_backend::ref_policy::owned);
+      PyTuple_SET_ITEM(row.get(), 0, table_py_detail::number(field.offset));
+      PyTuple_SET_ITEM(row.get(), 1, history_py_detail::checked(converter<std::string>::to(ctx, field.json)));
+      PyTuple_SET_ITEM(fields.get(), i, row.release());
+    }
+    PyTuple_SET_ITEM(out.get(), 3, fields.release());
+    return out.release();
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::ConversationKeys> {
   static optional<::pal::native_v1::history::ConversationKeys> from(context_t& ctx, PyObject* rows) {
     if(!PyTuple_CheckExact(rows)) return {};

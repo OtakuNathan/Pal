@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pal.memory.contracts import OpeningInput
-from pal.memory.history_contracts import EffortHistorySource, EffortRoute, GenerationEffort, OpeningEffortPolicy
+from pal.memory.history_contracts import CompactReferenceSource, EffortHistorySource, EffortRoute, GenerationEffort, OpeningEffortPolicy
 
 import json
 from pathlib import Path
@@ -70,7 +70,12 @@ ActiveRecordWire = tuple[
     tuple[tuple[str, int], ...], tuple[tuple[str, int], ...], object | None]
 
 
+CompactReferenceWire = tuple[int, str, tuple[str, ...], tuple[tuple[int, str], ...]]
+
+
 class NativeTableBinding(Protocol):
+    def compact_result_ids(self) -> CompactReferenceWire: ...
+    def compact_artifact_ids(self) -> CompactReferenceWire: ...
     def conversation_membership(self, keys: ConversationKeys) -> tuple[int, str, bytes]: ...
     def latest_effort_pin(self, route: EffortRoute) -> tuple[int, str, str]: ...
     def has_effort_update(self, route: EffortRoute, include_window: bool) -> tuple[int, str, bool]: ...
@@ -144,6 +149,7 @@ class NativeTableModule(Protocol):
     HISTORY_GENERATION_FACTS_ENABLED: int
     HISTORY_LEGACY_PREAMBLE_ENABLED: int
     HISTORY_CONVERSATION_MEMBERSHIP_ENABLED: int
+    HISTORY_COMPACT_REFERENCES_ENABLED: int
     HISTORY_SCOPED_PROMPT_ENABLED: int
     read_selected_metadata: Callable[[object], tuple[int, str, str]]
     HISTORY_PREAMBLE_BATCH_ENABLED: int
@@ -234,6 +240,35 @@ def _selected_metadata(read: Callable[[object], tuple[int, str, str]], pin: obje
     return freeze_json_mapping(json.loads(payload))
 
 
+class _NativeCompactReferences:
+    def __init__(self, table: NativeTableBinding) -> None:
+        self.table = table
+
+    def result_ids(self) -> tuple[str, ...]:
+        code, detail, ids, legacy = self.table.compact_result_ids()
+        _check("compact result references", code, detail)
+        if not legacy:
+            return ids
+        merged: list[str] = []
+        start = 0
+        for offset, field in legacy:
+            if not start <= offset <= len(ids):
+                raise L1TurnProtocolError("invalid retained result reference offset")
+            merged.extend(ids[start:offset])
+            refs = freeze_json_mapping({"refs": json.loads(field)})["refs"]
+            merged.extend(str(ref) for ref in refs)
+            start = offset
+        merged.extend(ids[start:])
+        return tuple(dict.fromkeys(merged))
+
+    def artifact_ids(self) -> tuple[str, ...]:
+        code, detail, ids, legacy = self.table.compact_artifact_ids()
+        _check("compact artifact references", code, detail)
+        if legacy:
+            raise L1TurnProtocolError("unexpected legacy result field in artifact references")
+        return ids
+
+
 class _NativeEffortReader:
     def __init__(self, table: NativeTableBinding) -> None:
         self.table = table
@@ -262,13 +297,15 @@ def _read_legacy_prefix(table: NativeTableBinding, incarnation: str, generation:
     return LegacyPrefixReceipt(token, payload)
 
 
-class NativeTurnTable(EffortHistorySource, LegacyPreambleSource):
+class NativeTurnTable(CompactReferenceSource, EffortHistorySource, LegacyPreambleSource):
     """No owning Python copy of native history; weak views preserve identity
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, conversation_membership: bool = False, projection_facts: bool = False, tool_success: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, compact_references: bool = False, conversation_membership: bool = False, projection_facts: bool = False, tool_success: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
+        if compact_references:
+            self.compact_references = _NativeCompactReferences(self._native)
         self._conversation_membership = conversation_membership
         if legacy_preamble:
             self.read_legacy_prefix = partial(_read_legacy_prefix, self._native)
@@ -1084,6 +1121,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         generation_facts = False
     metadata_reader = binding.read_selected_metadata if generation_facts else None
     try:
+        compact_references = binding.HISTORY_COMPACT_REFERENCES_ENABLED == 1
+    except AttributeError:
+        compact_references = False
+    try:
         conversation_membership = binding.HISTORY_CONVERSATION_MEMBERSHIP_ENABLED == 1
     except AttributeError:
         conversation_membership = False
@@ -1194,5 +1235,5 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         preamble_batch = binding.HISTORY_PREAMBLE_BATCH_ENABLED == 1
     except AttributeError:
         preamble_batch = False
-    return lambda: NativeTurnTable(constructor, conversation_membership=conversation_membership, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, tool_success=tool_success, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
+    return lambda: NativeTurnTable(constructor, compact_references=compact_references, conversation_membership=conversation_membership, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, tool_success=tool_success, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
                                    preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read)

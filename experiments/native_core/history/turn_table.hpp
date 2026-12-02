@@ -2,6 +2,7 @@
 #include "visibility.hpp"
 #include "effort.hpp"
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/utf8_whitespace.hpp"
 #include "round_phase.hpp"
 #include "submission.hpp"
 #include "interjection.hpp"
@@ -46,6 +47,15 @@ struct TableIdRange {
   TableOutcome outcome;
   std::size_t total{};
   std::vector<std::string> ids{};
+};
+struct CompactReferences {
+  TableOutcome outcome{};
+  std::vector<std::string> ids{};
+  struct LegacyField {
+    std::size_t offset;
+    std::string json;
+  };
+  std::vector<LegacyField> legacy{};
 };
 struct ConversationKeys {
   struct Row {
@@ -518,6 +528,11 @@ class TurnTable final {
     std::uint64_t selected_token = 0;
     submission_detail::ProtocolIndex protocol{};
     bool has_effort_window = false, has_effort_update = false;
+    struct PartPosition {
+      std::size_t message, part;
+    };
+    std::vector<PartPosition> settled_references{};
+    bool has_retained_results = false;
     bool legacy_candidate = false, legacy_canonical = false;
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
@@ -750,12 +765,17 @@ class TurnTable final {
   static void index_record(Record& record) {
     auto const& turn = record.turn;
     std::map<std::string_view, std::string_view, std::less<>> calls;
-    for(auto const& message : *turn.messages) {
+    record.has_retained_results = turn.metadata.contains("compact_retained_result_refs");
+    for(std::size_t m = 0; m < turn.messages->size(); ++m) {
+      auto const& message = (*turn.messages)[m];
       if(turn.state != TurnState::active) {
         record.has_effort_window |= message.replay && message.replay->payload.contains("_pal_compaction");
         record.has_effort_update |= message.metadata.contains("pal_effort_update");
       }
-      for(auto const& part : message.parts) {
+      for(std::size_t p = 0; p < message.parts.size(); ++p) {
+        auto const& part = message.parts[p];
+        if(turn.state != TurnState::active && (std::holds_alternative<ir::ToolResult>(part) || std::holds_alternative<ir::ArtifactRef>(part)))
+          record.settled_references.push_back({m, p});
         if(auto* call = std::get_if<ir::ToolCall>(&part)) {
           std::string_view alias = trim_alias(call->name);
           if(alias == "call_tool") {
@@ -1107,6 +1127,47 @@ public:
     for(auto n = visible_extent(record); n > 0; --n)
       if(visible_at(record, n - 1).message_id == identity) return {{}, true};
     return {{}, false};
+  }
+  template <class Part> [[nodiscard]] CompactReferences compact_references() const {
+    static_assert(std::is_same_v<Part, ir::ToolResult> || std::is_same_v<Part, ir::ArtifactRef>);
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    CompactReferences result;
+    // Views live only during this synchronous read of the owned record nodes.
+    std::set<std::string_view> seen;
+    auto append = [&](std::string_view id) {
+      if(seen.insert(id).second) result.ids.emplace_back(id);
+    };
+    auto visit = [&](ir::Part const& part) {
+      if(auto* ref = std::get_if<Part>(&part)) {
+        if constexpr(std::is_same_v<Part, ir::ToolResult>) append(ref->call_id);
+        else {
+          auto [start, size] = utf8::trim_extent(ref->artifact_id);
+          auto id = std::string_view(ref->artifact_id).substr(start, size);
+          if(!id.empty() && !id.starts_with("unavailable:")) append(id);
+        }
+      }
+    };
+    for(auto const& record : current_.records) {
+      if(record.turn.state == TurnState::active) {
+        visit_visible(record, [&](ir::Message const& message, std::size_t) {
+          for(auto const& part : message.parts) visit(part);
+        });
+      } else {
+        for(auto pos : record.settled_references) visit((*record.turn.messages)[pos.message].parts[pos.part]);
+      }
+      if constexpr(std::is_same_v<Part, ir::ToolResult>) {
+        if(!record.has_retained_results) continue;
+        auto const& refs = *record.turn.metadata.find("compact_retained_result_refs");
+        if(!visibility::truthy(refs)) continue;
+        if(refs.is_array() && std::all_of(refs.begin(), refs.end(), [](auto const& ref) { return ref.is_string(); })) {
+          for(auto const& ref : refs) append(ref.template get_ref<std::string const&>());
+        } else {
+          // Older metadata used Python iteration and str() over frozen JSON.
+          result.legacy.push_back({result.ids.size(), refs.dump()});
+        }
+      }
+    }
+    return result;
   }
   [[nodiscard]] ConversationMembership conversation_membership(ConversationKeys const& keys) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};

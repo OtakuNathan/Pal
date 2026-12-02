@@ -102,6 +102,12 @@ public:
   auto contains_message(std::string const& id, std::string const& identity) const {
     return read_owner([&id, &identity](Table const& table) { return table.contains_message(id, identity); });
   }
+  auto compact_result_ids() const {
+    return read_owner([](Table const& table) { return table.compact_references<::pal::native_v1::ir::ToolResult>(); });
+  }
+  auto compact_artifact_ids() const {
+    return read_owner([](Table const& table) { return table.compact_references<::pal::native_v1::ir::ArtifactRef>(); });
+  }
   auto conversation_membership(::pal::native_v1::history::ConversationKeys keys) const {
     return read_owner([&keys](Table const& table) { return table.conversation_membership(keys); });
   }

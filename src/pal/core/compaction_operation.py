@@ -12,12 +12,33 @@ from pal.foundation.diagnostics import exception_report
 from pal.llm.compaction_engine import CompactionClockKind, CompactionRunResult
 from pal.llm.compaction_contracts import CompactionService
 from pal.llm.conversions import tool_definition_ir_from_dict
+from pal.memory.history_contracts import CompactReferenceSource, HistoryReadPort
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.effort_pin import generation_think_levels
 from pal.memory.native_selection import has_runtime_sources
 from pal.shared.tool_protocol import ToolResultIR
 
 LOGGER = logging.getLogger(__name__)
+
+
+def current_l1_result_ids(history: HistoryReadPort | None) -> tuple[str, ...]:
+    if history is None:
+        return ()
+    if isinstance(history, CompactReferenceSource) and history.compact_references is not None:
+        return history.compact_references.result_ids()
+    ids: list[str] = []
+    for turn in history.turns or ():
+        for message in turn.messages:
+            for part in message.parts:
+                if isinstance(part, ToolResultIR):
+                    ids.append(part.call_id)
+        # Successor segments keep logical references for results the
+        # compaction carried forward: they are not removable (F25).
+        for ref in dict(turn.metadata or {}).get(
+            "compact_retained_result_refs", ()
+        ) or ():
+            ids.append(str(ref))
+    return tuple(dict.fromkeys(ids))
 
 
 class CompactionOperation:
@@ -118,23 +139,7 @@ class CompactionOperation:
         execution_runtime = self.context.execution_runtime
         execution_runtime.bind_result_history(memory_service)
 
-        def current_l1_result_ids() -> tuple[str, ...]:
-            turns = memory_service.history.turns if memory_service is not None else ()
-            ids: list[str] = []
-            for turn in list(turns or ()):
-                for message in turn.messages:
-                    for part in message.parts:
-                        if isinstance(part, ToolResultIR):
-                            ids.append(part.call_id)
-                # Successor segments keep logical references for results the
-                # compaction carried forward: they are not removable (F25).
-                for ref in dict(turn.metadata or {}).get(
-                    "compact_retained_result_refs", ()
-                ) or ():
-                    ids.append(str(ref))
-            return tuple(dict.fromkeys(ids))
-
-        result_ids_before_compact = current_l1_result_ids()
+        result_ids_before_compact = current_l1_result_ids(memory_service.history if memory_service is not None else None)
         plan = llm_runtime.plan_compaction(preferred_endpoint_id, force_semantic=force_semantic)
         strategy = plan.strategy
         metadata["compaction_strategy"] = strategy
@@ -144,7 +149,7 @@ class CompactionOperation:
         after_compact = None
         if result_ids_before_compact:
             def retire_compacted_l1_results() -> None:
-                remaining_ids = set(current_l1_result_ids())
+                remaining_ids = set(current_l1_result_ids(memory_service.history if memory_service is not None else None))
                 removed = tuple(
                     result_id
                     for result_id in result_ids_before_compact

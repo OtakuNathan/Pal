@@ -469,22 +469,13 @@ class TurnExecutor:
         # restart still finds the owner-scoped content and never treats a
         # live handle as a new resource to request or delete.
         try:
-            from pal.core.artifact_lease import (
-                artifact_ids_from_l1_turns,
-                touch_artifacts,
-            )
+            from pal.core.artifact_lease import live_artifact_ids, touch_artifacts
 
-            turns = memory_service.history.turns
-            if turns:
-                live_ids = artifact_ids_from_l1_turns(list(turns or ()))
-                if live_ids:
-                    touch_artifacts(
-                        self.context,
-                        live_ids,
-                        str(self.state.resident_execution_lifetime_id or ""),
-                    )
+            live_ids = live_artifact_ids(memory_service.history)
+            if live_ids:
+                touch_artifacts(self.context, live_ids, str(self.state.resident_execution_lifetime_id or ""))
         except Exception:
-            pass
+            LOGGER.exception("Unable to refresh artifact leases after compact")
         return EffectResult(status=RuntimeStatus.OK, payload=compact_result)
 
     @_dispatch_effect.register(LLMRequestEffect)

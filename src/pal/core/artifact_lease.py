@@ -8,7 +8,13 @@ references only — artifact bytes are never copied into the staging file.
 """
 from __future__ import annotations
 
-from typing import Any, Iterable
+import logging
+from typing import Any, Collection, Iterable
+
+from pal.memory.history_contracts import CompactReferenceSource, HistoryReadPort
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _collect_ids(node: Any, out: set[str]) -> None:
@@ -40,6 +46,12 @@ def artifact_ids_from_l1_turns(turns: Iterable[Any]) -> set[str]:
     return ids
 
 
+def live_artifact_ids(history: HistoryReadPort) -> Collection[str]:
+    if isinstance(history, CompactReferenceSource) and history.compact_references is not None:
+        return history.compact_references.artifact_ids()
+    return artifact_ids_from_l1_turns(history.turns)
+
+
 def touch_artifacts(context: Any, artifact_ids: Iterable[str], scope_key: str) -> int:
     """Refresh the hot TTL of each referenced artifact (the lease).
 
@@ -62,11 +74,12 @@ def touch_artifacts(context: Any, artifact_ids: Iterable[str], scope_key: str) -
             select(artifact_id, scope)
             touched += 1
         except Exception:
-            continue
+            LOGGER.exception("Unable to refresh lease for artifact %s", artifact_id)
     return touched
 
 
 __all__ = [
     "artifact_ids_from_l1_turns",
+    "live_artifact_ids",
     "touch_artifacts",
 ]

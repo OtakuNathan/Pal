@@ -226,6 +226,12 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(contains_message)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(compact_result_ids)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::CompactReferences)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(compact_artifact_ids)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::CompactReferences)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(conversation_membership)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::ConversationMembership, ::pal::native_v1::history::ConversationKeys)
     END_MEMBER_CALLABLE_GROUP

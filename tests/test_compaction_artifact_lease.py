@@ -138,3 +138,19 @@ def test_r08_seed_referenced_artifact_survives_cleanup_and_restart():
             ]
             assert len(records) == 1  # not re-registered as a new resource
     asyncio.run(scenario())
+
+
+def test_failed_artifact_refresh_keeps_diagnostic_and_refreshes_other_ids(caplog):
+    from pal.core.artifact_lease import touch_artifacts
+
+    received = []
+
+    def select(identity, scope):
+        if identity == "a":
+            raise RuntimeError("selection refused")
+        received.append((identity, scope))
+
+    context = SimpleNamespace(port_registry={"artifact:artifact": SimpleNamespace(select=select)})
+    assert touch_artifacts(context, ("a", "b"), SCOPE) == 1
+    assert received == [("b", SCOPE)]
+    assert "artifact a" in caplog.text and "selection refused" in caplog.text
