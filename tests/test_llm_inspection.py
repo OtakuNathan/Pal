@@ -134,7 +134,7 @@ def test_only_new_parameterless_tool_is_exposed_and_old_aliases_are_withdrawn(ru
         names = {name for name, record in generation.search_records.items() if record['module_id'] == 'llm'}
         assert names == {'inspect_llm'}
         recovery = select_failure_descriptors(core.context, SimpleNamespace(subsystem='llm'))
-        assert {item.name for item in recovery} == {'read_tool', 'inspect_llm'}
+        assert {item.name for item in recovery} == {'man_tool', 'inspect_llm'}
         assert not names.intersection(generation.direct_aliases)
         contract = generation.search_records['inspect_llm']['input_contract']
         assert not contract.get('properties') and not contract.get('required')
@@ -144,7 +144,7 @@ def test_only_new_parameterless_tool_is_exposed_and_old_aliases_are_withdrawn(ru
         assert result.output['endpoints'][0]['label'] == 'primary (active)'
         for alias in ('list_llm_endpoints', 'inspect_active_llm', 'inspect_llm_endpoint'):
             assert generation.record_for_alias(alias) is None
-            assert not execution.execute_tool(new_tool_call(name='read_tool', args={'name': alias})).ok
+            assert not execution.execute_tool(new_tool_call(name='man_tool', args={'name': alias})).ok
             assert not execution.execute_tool(new_tool_call(name='call_tool', args={'name': alias, 'args': {}})).ok
             search = execution._search_generation(generation, {'query': alias})
             assert alias not in {hit['alias'] for hit in search['hits']}

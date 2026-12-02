@@ -54,7 +54,7 @@ and cross-check the checkout, installed interpreter/packages, runtime root, and 
 | New plugin or manifest | discovered by `rescan_plugins`, then attached/enabled per the enabled state; do not repeat activation already done by the installer |
 | Single endpoint connection | `manage_channel_endpoint(operation="restart")`; do not re-import provider code |
 | LLM endpoint configuration | after `pal llm` / `pal setup --llm`, load via `/refresh_llm_endpoint`, affecting future turns |
-| Identity refreshable fields | `pal identity refresh` after authorized edits to durable config; system name/core policy remain startup-pinned |
+| Identity refreshable fields | `pal identity refresh` after authorized edits to durable config; model-facing identity and persona remain pinned until a committed compact epoch |
 | Memory backend/index | resident owner controls of `pal memory`; embedding-space changes use plan/migrate |
 | Resident/shared implementation | after updating and verifying the actual installed source, the operator/external supervisor restarts the host |
 

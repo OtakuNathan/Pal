@@ -83,7 +83,7 @@ async def run_case(llm, values, fx, case, repetition):
         'This is an isolated tool-discovery evaluation. First issue exactly one search_tools call '
         'for the task; do not set top_k or limit. After receiving results, issue exactly one '
         'business tool call with the arguments needed for the task. Business effects are simulated. '
-        'Do not call read_tool or search a second time in this first-attempt evaluation.\n'
+        'Do not call man_tool or search a second time in this first-attempt evaluation.\n'
         + TOOL_ROUTING_DEVELOPER_GUIDANCE}),
         message_ir_from_dict({'role': 'user', 'content': prompt})]
 

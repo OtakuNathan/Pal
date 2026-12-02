@@ -127,7 +127,7 @@ Notes:
 - every LLM-facing tool has one generation-wide unique alias; direct tools and
   explicit `native_function` opt-ins expose complete schemas in the tool window.
   Other indirect tools are discovered with `search_tools`, inspected with
-  `read_tool` when contract information is missing, and invoked through `call_tool`
+  `man_tool` when contract information is missing, and invoked through `call_tool`
 - Pal-owned tools bind strict Pydantic v2 input/output models, `ToolGuidance`,
   machine execution semantics, examples, and the handler in one immutable
   registry record. Provider descriptions and search documents are compiled
@@ -226,3 +226,26 @@ prompt visibility, result delivery and retirement. First-party implementations
 upgrade together; consumers call declared methods without signature filtering or
 optional-method fallbacks. The base runtime supplies the ordinary behavior, while
 execution extensions override their owned session and evidence operations.
+
+### Frozen model face and progressive exposure
+
+Bootstrap captures the model-facing direct schemas/descriptions as an
+immutable process value (`FrozenToolSurface`). The resident native profile
+selects its C++ guard when `FROZEN_TOOL_SURFACE_ENABLED` is declared. Later
+registry generations may add indirect routes or compatibly replace already
+exposed direct routes, but a new or incompatible direct contract refuses before
+publication. Withdrawals revoke actual call authority immediately; the frozen
+schema does not itself grant permission. Scoped role/failure projections remain
+explicit separate surfaces. `man_tool` is the model-facing exact-alias manual
+entrypoint (formerly `read_tool`); the internal catalog read operation is
+unchanged. The model sees no second compatibility tool schema.
+
+Declared next-tool relations remain available to explicit manual inspection.
+The ordinary model surface does not passively advertise them; after the first
+successful committed L1 result, the result contains a small unbound signature
+and use condition. Actual result-specific affordances retain their existing
+validation and are not suppressed by this notebook. History compaction removes
+success evidence with its corresponding retained records; no L1 query scan is
+needed. Failure facts retain the explicitly authored public cause and typed
+numeric process return code independently of ordinary successful-output
+budget; private structured diagnostics never become public by inference.

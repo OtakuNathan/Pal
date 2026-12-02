@@ -1183,7 +1183,7 @@ class ArtifactManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(expected, {hit["alias"] for hit in search.structured["hits"]})
 
         read_tool = await core.context.execution_runtime.execute_tool_async(
-            new_tool_call(name="read_tool", args={"name": "inspect_artifact_info"}),
+            new_tool_call(name="man_tool", args={"name": "inspect_artifact_info"}),
             turn_id=self.turn_id,
         )
         self.assertTrue(read_tool.ok, read_tool.text)

@@ -159,7 +159,7 @@ def test_one_indirect_parameterless_tool_replaces_both_old_entries(env, monkeypa
     assert contract['additionalProperties'] is False
     for alias in ('inspect_failure_state', 'list_failure_reports'):
         assert generation.record_for_alias(alias) is None
-        assert not execution.execute_tool(new_tool_call(name='read_tool', args={'name': alias})).ok
+        assert not execution.execute_tool(new_tool_call(name='man_tool', args={'name': alias})).ok
         assert not execution.execute_tool(new_tool_call(name='call_tool', args={'name': alias, 'args': {}})).ok
         search = execution._search_generation(generation, {'query': alias})
         assert alias not in {hit['alias'] for hit in search['hits']}

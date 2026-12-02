@@ -1,4 +1,5 @@
 #pragma once
+#include "visibility.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "round_phase.hpp"
 #include <array>
@@ -58,6 +59,23 @@ struct TableIndex {
 struct TableLookup {
   TableOutcome outcome;
   TableNumber token;
+};
+struct TableContext {
+  TableOutcome outcome;
+  visibility::Facts facts{};
+};
+struct TableRoundSafety {
+  TableOutcome outcome;
+  visibility::RoundSafety evidence{};
+};
+struct TablePreamble {
+  TableOutcome outcome;
+  TableNumber token{};
+  std::string payload{};
+};
+struct TableSuccess {
+  TableOutcome outcome;
+  bool seen = false;
 };
 struct TableRead {
   TableOutcome outcome;
@@ -226,14 +244,24 @@ class TurnTable final {
     ir::MessageBatch projection{};
     std::vector<std::string> projection_ids{};
     ProjectionFacts projection_facts{};
+    std::set<std::string, std::less<>> successful_tools{};
+    std::string preamble_epoch{};
+    std::optional<visibility::Facts> settled_view{};
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
   static_assert(std::is_nothrow_move_assignable_v<RoundDraft>);
   static_assert(std::is_nothrow_destructible_v<Record>);
+  struct Preamble {
+    ir::Json stable, sources;
+    std::size_t count;
+    std::uint64_t token;
+  };
   struct Data {
     std::list<Record> records;
     std::map<std::string, std::list<Record>::iterator, std::less<>> index;
+    std::map<std::string, std::size_t, std::less<>> successes;
+    std::map<std::string, Preamble, std::less<>> preambles;
   };
   struct Candidate {
     TableChange kind;
@@ -256,6 +284,132 @@ class TurnTable final {
   std::uint64_t epoch_ = 0, next_ticket_ = 1, next_token_ = 1;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   using BatchResult = std::variant<ir::MessageBatch, TableOutcome>;
+  template <class F> static void visit_visible(Record const& record, F visit) {
+    auto const& messages = *record.turn.messages;
+    auto size = record.draft ? record.draft->prefix_count : messages.size();
+    for(std::size_t i = 0; i < size; ++i) visit(messages[i], i);
+    if(record.draft) visit(record.draft->message, size);
+  }
+  static visibility::Facts build_view(Record const& record, bool settled) {
+    return visibility::index(record.turn.metadata, settled, [&record](auto fn) { visit_visible(record, fn); });
+  }
+  // Metadata object ordering is not semantic IR identity. Avoid re-dumping
+  // the frozen preamble on every R record mutation or portable restoration.
+  static bool equivalent_json(ir::Json const& left, ir::Json const& right) noexcept {
+    if(left.is_object() && right.is_object()) {
+      if(left.size() != right.size()) return false;
+      for(auto item = left.begin(); item != left.end(); ++item) {
+        auto found = right.find(item.key());
+        if(found == right.end() || !equivalent_json(item.value(), *found)) return false;
+      }
+      return true;
+    }
+    if(left.is_array() && right.is_array()) {
+      if(left.size() != right.size()) return false;
+      for(std::size_t i = 0; i < left.size(); ++i)
+        if(!equivalent_json(left[i], right[i])) return false;
+      return true;
+    }
+    return left.type() == right.type() && left == right;
+  }
+
+  // The stable prompt is part of L1's durable record, not a separately
+  // persisted cache. A root epoch (incarnation + compact generation) has
+  // exactly one immutable value. Prepare validates before record publication.
+  [[nodiscard]] TableOutcome prepare_preamble(Record& record, Data& candidate) const {
+    auto state = record.turn.metadata.find("prompt_context_state");
+    if(state == record.turn.metadata.end() || !state->is_object()) return {};
+    auto epoch = state->find("preamble_epoch");
+    if(epoch == state->end()) return {};
+    auto stable = state->find("stable");
+    if(!epoch->is_string() || epoch->get_ref<std::string const&>().empty() || stable == state->end() || !stable->is_array())
+      return {TableCode::schema, "invalid frozen prompt epoch"};
+    record.preamble_epoch = epoch->get_ref<std::string const&>();
+    auto baseline = state->find("preamble_sources");
+    auto sources = baseline == state->end() ? ir::Json::object() : *baseline;
+    if(!sources.is_object()) return {TableCode::schema, "invalid frozen prompt source baseline"};
+    for(auto const& source : sources) {
+      if(!source.is_object() || !source.contains("digest") || !source.at("digest").is_string() || !source.contains("instruction") ||
+         source.at("instruction") != true || !source.contains("prefix") || source.at("prefix") != true)
+        return {TableCode::schema, "invalid frozen instruction evidence"};
+    }
+
+    auto old = current_.preambles.find(record.preamble_epoch);
+    if(old != current_.preambles.end() && (!equivalent_json(old->second.stable, *stable) || !equivalent_json(old->second.sources, sources)))
+      return {TableCode::invalid, "frozen prompt changed within its epoch"};
+    auto local = candidate.preambles.find(record.preamble_epoch);
+    if(local != candidate.preambles.end()) {
+      if(!equivalent_json(local->second.stable, *stable) || !equivalent_json(local->second.sources, sources))
+        return {TableCode::invalid, "conflicting frozen prompt epoch"};
+      ++local->second.count;
+    } else {
+      // Validate the advertised values using the native IR schema on first
+      // admission. A warm immutable pin does not decode the stable messages.
+      if(old == current_.preambles.end()) {
+        auto decoded = ir::decode_messages(*stable);
+        if(auto* error = std::get_if<ir::Error>(&decoded)) return table_error(*error);
+        for(auto const& message : *std::get<ir::MessageBatch>(decoded))
+          if(message.role != ir::Role::system && message.role != ir::Role::developer) return {TableCode::schema, "non-instruction in frozen prompt"};
+      }
+      auto token = old == current_.preambles.end() ? record.token : old->second.token;
+      candidate.preambles.emplace(record.preamble_epoch, Preamble{*stable, std::move(sources), 1, token});
+    }
+    return {};
+  }
+  void add_preambles(Data& candidate) noexcept {
+    current_.preambles.merge(candidate.preambles);
+    for(auto const& [epoch, entry] : candidate.preambles) current_.preambles.find(epoch)->second.count += entry.count;
+  }
+  void remove_preamble(Record const& record) noexcept {
+    if(record.preamble_epoch.empty()) return;
+    auto found = current_.preambles.find(record.preamble_epoch);
+    if(--found->second.count == 0) current_.preambles.erase(found);
+  }
+
+  // Tool success follows the actual paired call, not the outer call_tool
+  // wrapper. Count at most once per retained turn. No hot query visits IR.
+  static std::string_view trim_alias(std::string_view value) noexcept {
+    auto begin = value.find_first_not_of(" \t\r\n\v\f");
+    if(begin == value.npos) return {};
+    return value.substr(begin, value.find_last_not_of(" \t\r\n\v\f") - begin + 1);
+  }
+  static std::set<std::string, std::less<>> successful_tools(Turn const& turn) {
+    std::map<std::string_view, std::string_view, std::less<>> calls;
+    for(auto const& message : *turn.messages)
+      for(auto const& part : message.parts) {
+        if(auto* call = std::get_if<ir::ToolCall>(&part)) {
+          std::string_view alias = trim_alias(call->name);
+          if(alias == "call_tool") {
+            auto found = call->arguments.find("name");
+            if(found == call->arguments.end() || !found->is_string()) continue;
+            alias = trim_alias(found->get_ref<std::string const&>());
+          }
+          if(!alias.empty()) calls.emplace(call->call_id, alias);
+        }
+      }
+    std::set<std::string, std::less<>> result;
+    for(auto const& message : *turn.messages)
+      for(auto const& part : message.parts) {
+        auto* evidence = std::get_if<ir::ToolResult>(&part);
+        if(!evidence || !evidence->ok) continue;
+        auto call = calls.find(evidence->call_id);
+        if(call != calls.end()) result.emplace(call->second);
+      }
+    return result;
+  }
+  // Candidate nodes are allocated during prepare. Publication only moves
+  // nodes or updates counts, just like the record/index publication.
+  void add_successes(Data& candidate) noexcept {
+    current_.successes.merge(candidate.successes);
+    for(auto const& [alias, count] : candidate.successes) current_.successes.find(alias)->second += count;
+  }
+  void remove_successes(Record const& old) noexcept {
+    for(auto const& alias : old.successful_tools) {
+      auto found = current_.successes.find(alias);
+      if(--found->second == 0) current_.successes.erase(found);
+    }
+  }
+
   [[nodiscard]] static BatchResult visible_batch(Record const& record) {
     if(!record.draft) return record.turn.messages;
     auto& round = *record.draft;
@@ -362,6 +516,35 @@ public:
     result.keys.reserve(current_.records.size());
     for(auto const& r : current_.records) result.keys.push_back({r.turn.id, r.token});
     return result;
+  }
+  [[nodiscard]] TableContext view_context(std::string const& id, TableNumber token, bool settled) const {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome};
+    if(key.token.value != token.value) return {{TableCode::stale, "context record changed"}};
+    auto const& record = *current_.index.find(id)->second;
+    auto facts = settled && record.settled_view ? *record.settled_view : build_view(record, settled);
+    if(facts.code != visibility::Code::ok) return {{TableCode::schema, "invalid context visibility metadata"}};
+    return {{}, std::move(facts)};
+  }
+  [[nodiscard]] TableRoundSafety round_safety(std::string const& id) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto found = current_.index.find(id);
+    if(found == current_.index.end() || found->second->turn.state != TurnState::active) return {{}, {visibility::RoundCode::missing_active, {}}};
+    return {{}, visibility::round_safety([&](auto fn) { visit_visible(*found->second, fn); })};
+  }
+  [[nodiscard]] TablePreamble frozen_preamble(std::string const& epoch, TableNumber known) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(epoch.empty()) return {{TableCode::invalid, "empty prompt epoch"}};
+    auto found = current_.preambles.find(epoch);
+    if(found == current_.preambles.end()) return {};
+    return {{},
+            {found->second.token},
+            found->second.token == known.value ? std::string{} : ir::Json{{"stable", found->second.stable}, {"sources", found->second.sources}}.dump()};
+  }
+  [[nodiscard]] TableSuccess has_successful_tool(std::string const& alias) const noexcept {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(alias.empty()) return {{TableCode::invalid, "empty tool alias"}};
+    return {{}, current_.successes.contains(alias)};
   }
   [[nodiscard]] TableLookup lookup(std::string const& id) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
@@ -602,6 +785,11 @@ public:
       auto token = next_token_ + tokens.size();
       data.records.push_back({token, std::move(turn), {}, {}});
       auto node = std::prev(data.records.end());
+      auto preamble = prepare_preamble(*node, data);
+      if(!preamble) return {preamble, {}, {}};
+      node->successful_tools = successful_tools(node->turn);
+      if(node->turn.state != TurnState::active) node->settled_view = build_view(*node, true);
+      for(auto const& alias : node->successful_tools) ++data.successes[alias];
       data.index.emplace(node->turn.id, node);
       tokens.push_back(token);
     }
@@ -629,6 +817,8 @@ public:
     if(p.kind == TableChange::append) {
       current_.records.splice(current_.records.end(), p.data.records);
       current_.index.merge(p.data.index);
+      add_successes(p.data);
+      add_preambles(p.data);
     } else if(p.kind == TableChange::replace) {
       auto replacement = p.data.records.begin();
       auto index = current_.index.find(replacement->turn.id);
@@ -636,6 +826,10 @@ public:
       if(!retire(*old)) return {TableCode::invalid, "illegal round retirement"};
       // Splice the prepared node instead of move-assigning a generated
       // machine (its assignment is not declared noexcept by Jacquard).
+      remove_successes(*old);
+      remove_preamble(*old);
+      add_successes(p.data);
+      add_preambles(p.data);
       current_.records.splice(old, p.data.records, replacement);
       index->second = replacement;
       current_.records.erase(old);
@@ -644,6 +838,8 @@ public:
         if(!retire(old)) return {TableCode::invalid, "illegal round retirement"};
       current_.records.swap(p.data.records);
       current_.index.swap(p.data.index);
+      current_.successes.swap(p.data.successes);
+      current_.preambles.swap(p.data.preambles);
     }
     ++epoch_;
     pending_.erase(pos);

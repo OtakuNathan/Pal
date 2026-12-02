@@ -54,7 +54,7 @@ def _unwrap_call_tool(arguments: Mapping[str, Any]) -> tuple[str, Mapping[str, A
 def action_key(affordance: ToolAffordance) -> ActionKey:
     """Direct ``foo(args)`` and ``call_tool(name='foo', args=args)`` share a key.
 
-    ``read_tool(name='foo')`` remains a different action from executing foo.
+    ``man_tool(name='foo')`` remains a different action from executing foo.
     """
 
     if str(affordance.tool or "") == _CALL_TOOL:

@@ -392,7 +392,7 @@ class ImmutableToolFacadeTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(result, FailedResult)
         # The declared fallback rides the typed recovery field exactly once;
-        # no read_tool affordance is fabricated and no memory ritual is
+        # no man_tool affordance is fabricated and no memory ritual is
         # appended to the failure.
         self.assertEqual(result.recovery_hint, "correct the input before retrying")
         self.assertEqual(result.affordances, [])

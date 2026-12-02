@@ -19,7 +19,7 @@ from tests.test_tool_failure_affordances import runtime
 def test_capability_call_bridge_keeps_effect_guidance_and_context(runtime, asynchronous, failed):
     context = (ToolContextMessageIR(content="Retained reference evidence", semantic_kind="reference"),)
     ref = runtime.result_snapshots.capture("Retained original output", call_id="bridge", lifetime="review")
-    action = ToolAffordance(tool="read_tool", arguments={"name": "bridge_target"}, reason="Inspect contract")
+    action = ToolAffordance(tool="man_tool", arguments={"name": "bridge_target"}, reason="Inspect contract")
     common = dict(llm_text="result evidence", context_messages=context, snapshot_refs=(ref,),
         affordances=[action], recovery_hint="Inspect current state before any further changes.")
     raw = (FailedResult(error_code="partial_failure", error="operation partially applied",

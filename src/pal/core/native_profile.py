@@ -27,6 +27,8 @@ _PILOTS = {
     name: f"PAL_NATIVE_EXECUTION{'' if name == 'execution' else '_' + name.upper()}_PILOT"
     for name, _ in _EXECUTION
 } | {
+    "surface": "PAL_NATIVE_TOOL_SURFACE_PILOT",
+    "prompt_layout": "PAL_NATIVE_PROMPT_LAYOUT_PILOT",
     "http": "PAL_NATIVE_HTTP_PILOT",
     "websocket": "PAL_NATIVE_WS_PILOT",
     "history_cut": "PAL_NATIVE_HISTORY_CUT_PILOT",
@@ -51,6 +53,8 @@ class NativeCompositionProfile:
     rank: bool = False
     logical: bool = False
     snapshot: bool = False
+    surface: bool = False
+    prompt_layout: bool = False
     http: bool = False
     websocket: bool = False
     history_cut: bool = False
@@ -95,6 +99,8 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
         "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", "EXECUTION_SNAPSHOT_REAP_ENABLED",
         "EXECUTION_SNAPSHOT_SWEEP_ENABLED", "EXECUTION_SNAPSHOT_PREVIEW_ENABLED",
     ))
+    selected["surface"] = _native_flag(declarations, "FROZEN_TOOL_SURFACE_ENABLED")
+    selected["prompt_layout"] = _native_flag(declarations, "PROMPT_LAYOUT_ENABLED")
     selected["http"] = _native_flag(declarations, "HTTP_ENABLED")
     selected["websocket"] = _native_flag(declarations, "WS_ENABLED")
     selected["history_cut"] = _native_flag(declarations, "HISTORY_CUT_ENABLED") and _native_flag(declarations, "HISTORY_RUN_ENABLED")

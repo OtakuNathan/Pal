@@ -64,9 +64,9 @@ Skill manual injection is rendered as reference material inside a `<system-remin
 
 Identity and preferences are read from the resident identity service projection.
 `pal identity refresh` updates refreshable fields after an authorized durable edit;
-system name and core policy remain startup-pinned. Prompt fragments are collected
-every prompt assembly; providers decide whether their content is static, in-memory,
-or repository-backed.
+the resident model preamble (including persona and preferences) remains pinned
+until a committed compact epoch. Prompt contributors supply candidate values;
+warm resident requests reuse the frozen preamble and compile dynamic context.
 
 ## Memory Projection
 
@@ -126,7 +126,7 @@ Rules:
 
 The LLM tool window exposes `DIRECT` descriptors and explicit
 `metadata.native_function=True` opt-ins. Other `INDIRECT` tools are discovered
-through `search_tools` and invoked through `call_tool`, using `read_tool` only for
+through `search_tools` and invoked through `call_tool`, using `man_tool` only for
 missing contract information. There is no tool-surface configuration or general
 refresh command. Plugin lifecycle changes publish registry generations; resident
 implementation changes require a host restart. Missing optional next-tool hints

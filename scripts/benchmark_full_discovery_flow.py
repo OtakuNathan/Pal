@@ -200,7 +200,7 @@ async def run_case(llm,values,case,generation,search,schema,prompt,*,max_output_
     definitions={
         'search_tools':{'type':'function','function':{'name':'search_tools','description':
             discovery_description or 'Choose the strict owner domain and describe the task in query. Purpose and tool-authored auxiliary terms/intents rank up to three full contracts by default; action/object naming is not required. A candidate is not proof that every requested feature exists: compare its complete contract and unmatched_terms with the original request before invoking. Exact aliases remain supported. On a lexical miss, spelling recovery can return suggestions with full contracts. Domain alone browses all names and brief purposes; read a plausible directory contract. Large results use the ordinary output snapshot, readable with read_file. Domains stay strict; omit domain only if the owner is unknown. Do not search indefinitely for this capability. Try a reasonable change of query or owner and inspect relevant inventory if useful. If those checks reveal no suitable callable, it may be unavailable; explain that possibility and any uncertainty. Reuse unchanged inventory and complete contracts.', 'parameters':schema}},
-        'read_tool':{'type':'function','function':{'name':'read_tool','description':'Read an exact visible alias contract.',
+        'man_tool':{'type':'function','function':{'name':'man_tool','description':'Read an exact visible alias contract.',
             'parameters':{'type':'object','properties':{'name':{'type':'string'}},'required':['name'],'additionalProperties':False}}},
         'select_tool':{'type':'function','function':{'name':'select_tool','description':
             'EVALUATION ONLY: submit the final tool name and its direct/indirect invocation_mode for the original task. No business arguments are needed and no business tool executes. A valid decision ends the case; rejected mode/name decisions may be corrected.',
@@ -262,7 +262,7 @@ async def run_case(llm,values,case,generation,search,schema,prompt,*,max_output_
                     row['first_contract_rr'] = 1 / position if position else 0
                     row['first_discovery_visible']=case['alias'] is not None and (
                         row['first_contract_recall'] or any(t['alias']==case['alias'] for t in (data.get('directory') or {}).get('tools', [])))
-            elif name=='read_tool':
+            elif name=='man_tool':
                 row['reads'].append(args['name'])
                 record=generation.search_records.get(args['name'])
                 data=tool_contract(record) if record else {'kind':'rejected','error_code':'unknown_tool','effect':'not_started',

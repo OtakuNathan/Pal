@@ -384,7 +384,7 @@ def test_complete_result_and_builtin_definition_obey_output_budget(tmp_path):
         result = runtime.invoke_indirect_tool(new_tool_call(name='echo', args={'value': 'x'}, call_id='direct'), budget=budget, turn_id='t')
         assert len(result.llm_text) <= 1000
         assert Path(result.snapshot_refs[0].path).read_text() == text
-        result = runtime.invoke_direct_tool(new_tool_call(name='read_tool', args={'name': 'echo'}, call_id='definition'), budget=budget, turn_id='t')
+        result = runtime.invoke_direct_tool(new_tool_call(name='man_tool', args={'name': 'echo'}, call_id='definition'), budget=budget, turn_id='t')
         assert result.kind == 'complete', result
         assert len(result.llm_text) <= 1000
         assert text in Path(result.snapshot_refs[0].path).read_text()

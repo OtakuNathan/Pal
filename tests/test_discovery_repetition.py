@@ -71,7 +71,7 @@ def test_changed_result_arguments_intervening_tool_and_new_turn_do_not_warn():
             ('search_tools', {'domain': 'shell'}, original, turn),
             ('search_tools', {'domain': 'shell'}, changed, turn),
             ('search_tools', {'domain': 'browser'}, changed, turn),
-            ('read_tool', {'name': 'run_shell'}, original, turn),
+            ('man_tool', {'name': 'run_shell'}, original, turn),
             ('search_tools', {'domain': 'browser'}, changed, turn),
             ('search_tools', {'domain': 'browser'}, changed, continuation(turn_id='new')),
         ]

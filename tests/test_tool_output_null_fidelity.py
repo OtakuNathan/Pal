@@ -59,7 +59,7 @@ def test_nullable_output_survives_runtime_delivery(runtime, direct, asynchronous
 def test_builtin_nullable_output_survives_validation(runtime):
     from pal.execution.runtime import ExecutionRuntime
 
-    record = replace(runtime.registry_generation.record_for_alias("read_tool"),
+    record = replace(runtime.registry_generation.record_for_alias("man_tool"),
         output_model=_NullableOutput, output_schema=_NullableOutput.model_json_schema())
     result = ExecutionRuntime._complete_builtin(record, PAYLOAD)
     assert result.kind == "complete"

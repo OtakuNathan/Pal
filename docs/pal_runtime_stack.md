@@ -130,7 +130,7 @@ Core decides mounting and dispatch, Execution performs the concrete invocation; 
 
 The model invokes capabilities through unique public aliases; canonical paths and target ids are used only for internal routing.
 Schemas that are `DIRECT` or explicitly `native_function` opt-in enter the tool window; other
-`INDIRECT` capabilities are used via `search_tools` / `read_tool` / `call_tool`.
+`INDIRECT` capabilities are used via `search_tools` / `man_tool` / `call_tool`.
 The number of capabilities depends on the published registry, not on a fixed singleton count.
 
 Entrypoints: [execution README](../src/pal/execution/README.md),

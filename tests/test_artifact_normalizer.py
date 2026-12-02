@@ -128,7 +128,7 @@ def test_four_public_tools_no_old_read_grep_select_or_list(manager):
             'import_artifact', 'inspect_artifact_state', 'inspect_artifact_info', 'search_artifacts'}
         for alias in ('read_artifact', 'grep_artifact', 'select_artifact', 'list_artifacts'):
             assert generation.record_for_alias(alias) is None
-            assert not runtime.execute_tool(new_tool_call(name='read_tool', args={'name': alias})).ok
+            assert not runtime.execute_tool(new_tool_call(name='man_tool', args={'name': alias})).ok
             assert not runtime.execute_tool(new_tool_call(name='call_tool', args={'name': alias, 'args': {}})).ok
         ref = register(manager, 'notes.txt', 'CONTENT_MUST_NOT_BE_RETURNED')
         result = asyncio.run(runtime.execute_tool_async(new_tool_call(name='call_tool', args={

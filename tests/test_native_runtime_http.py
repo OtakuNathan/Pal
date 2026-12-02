@@ -211,7 +211,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                 if worker_pilot:
                     from pal.execution.tool_facade import CompleteResult, EmptyToolInput, EmptyToolOutput, ToolHandlerResult
                     from pal.execution.contracts import ToolCallBudget
-                    from pal.execution.tool_semantics import DIRECT_NONE
+                    from pal.execution.tool_semantics import INDIRECT_NONE
                     from pal.shared.tool_protocol import new_tool_call
                     from tests.capability_fixture import mount_test_capability
                     main_thread = threading.get_ident()
@@ -223,15 +223,15 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                         return {}
                     probe = mount_test_capability(execution, alias="native_worker_probe",
                         canonical_path="op_test_native_worker_probe", InputModel=EmptyToolInput,
-                        OutputModel=EmptyToolOutput, execution=DIRECT_NONE, handler=callback)
+                        OutputModel=EmptyToolOutput, execution=INDIRECT_NONE, handler=callback)
                     assert isinstance(execution.registry_generation.record_for_alias("native_worker_probe").result_rules, NativeResultRules) is result_pilot
                     if output_pilot:
-                        canonical = await execution.execute_tool_async(new_tool_call(name="native_worker_probe", args={}),
+                        canonical = await execution.execute_tool_async(new_tool_call(name="call_tool", args={"name": "native_worker_probe", "args": {}}),
                             budget=ToolCallBudget(max_output_chars=800, preview_chars=300))
                         assert canonical.ok and canonical.snapshot_refs
                         result = canonical.invocation_result
                     else:
-                        result = await execution.invoke_direct_tool_async(new_tool_call(name="native_worker_probe", args={}))
+                        result = await execution.invoke_indirect_tool_async(new_tool_call(name="native_worker_probe", args={}))
                     assert isinstance(result, CompleteResult)
                     assert len(executed) == 1 and executed[0] != main_thread
                     execution.unmount_subtree(probe)

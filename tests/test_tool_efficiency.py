@@ -68,7 +68,7 @@ def test_read_tool_full_contract_is_retained_only_in_structured_channel():
     runtime = core.context.execution_runtime
     try:
         for async_call in (False, True):
-            call = new_tool_call(name='read_tool', args={'name': 'run_shell'})
+            call = new_tool_call(name='man_tool', args={'name': 'run_shell'})
             result = asyncio.run(runtime.execute_tool_async(call)) if async_call else runtime.execute_tool(call)
             visible = json.loads(result.llm_text)
             assert 'output_schema' in result.structured

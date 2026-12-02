@@ -428,3 +428,23 @@ acceptance evidence and measured limitations.
 See [dependency inputs](dependencies/README.md) for reproducing private builds
 on a different workstation. A live host restart is an external activation
 operation, never part of this development sequence.
+
+## Follow-up: frozen surface and native prompt/visibility values
+
+The next migration slice separates immutable model contracts from live routes.
+The Bootstrap process freezes the direct provider face; newly grown tools are
+indirect and use the live native registry. Incompatible direct mounts refuse
+before publication without revoking the previous owner. `man_tool` replaces
+`read_tool` on the model surface. Authored next-tool hints are compiled to
+unbound call signatures; actual successful L1 publication supplies the only
+success evidence, with retirement tied to the retained history records.
+
+Native prompt placement/rendering and L1 epoch pins now own stable
+instructions. Persona activation follows successful compact epochs rather than
+process restarts. The L1 owner also supplies per-record visibility/proof
+indexes and the active-round compaction guard. Warm stable rendering and
+ordinary ToolDefinitionIR reconstruction are omitted. See [prompt](prompt/README.md)
+and [history](history/README.md). Full history materialization at some Python
+Facade/extension policies and the Turn Executor business-effect receipt bridge
+are not claimed eliminated. The remaining provider-specific compatibility
+strategies are still explicit pre-admission decisions.

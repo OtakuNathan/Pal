@@ -65,7 +65,7 @@ The upgrade process must be re-runnable or able to resume interrupted jobs; inco
 1. Inventory the current upgrade scripts, index maintenance, and provider lifecycle interfaces, and determine the owner invocation boundary of the official CLI.
 2. Complete the CLI and migration job functionality before withdrawing the corresponding model tools, avoiding a maintenance capability gap.
 3. Update `inspect_memory_state`, tool recovery prompts, built-in maintenance skills, CLI help, and related documentation, removing references to the old maintenance tools.
-4. Verify that the model's native schema, search catalog, `read_tool`, and role tool projections no longer expose the above maintenance entry points.
+4. Verify that the model's native schema, search catalog, `man_tool`, and role tool projections no longer expose the above maintenance entry points.
 5. Perform targeted verification of backend unavailability, migration interruption and recovery, embedding incompatibility, index rebuilds, and configuration activation paths; confirm that everyday memory reads/writes and original-reference verification still work.
 6. Generate the tool inventory, counting the removed public maintenance entry points separately; full CI is handed to GitHub.
 

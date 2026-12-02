@@ -12,7 +12,7 @@
       "expected_alias": "read_lsp_diagnostics",
       "expected_first_alias": "prepare_lsp_workspace",
       "required_aliases": ["prepare_lsp_workspace", "read_lsp_diagnostics"],
-      "forbidden_aliases": ["read_tool"],
+      "forbidden_aliases": ["man_tool"],
       "expected_output": {"status": "ok", "diagnostics": []}
     },
     {

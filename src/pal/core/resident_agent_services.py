@@ -18,6 +18,7 @@ from pal.llm.contracts import LLMGenerationResult
 from pal.llm.ir import LLMRequestIR
 from pal.shared import PromptAssemblyContext, PromptFragment, RuntimeStatus, ToolExecutionResult
 from pal.shared.ports import ServiceRef
+from pal.shared.tool_protocol import ToolDefinitionIR
 
 if TYPE_CHECKING:
     from pal.core.main_context import MainContext
@@ -76,6 +77,9 @@ class ResidentAgentServices:
 
     def _build_llm_tool_contracts(self) -> list[dict[str, object]]:
         return self.tool_surface.build_llm_tool_contracts()
+
+    def _frozen_llm_tool_definitions(self) -> tuple[ToolDefinitionIR, ...] | None:
+        return self.tool_surface.frozen_definitions()
 
     async def handle_failure_async(
         self,

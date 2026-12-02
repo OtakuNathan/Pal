@@ -53,8 +53,11 @@ def test_public_browser_surface_is_single_backend_and_discovery_first() -> None:
     browser_aliases = {descriptor.aliases[0] for descriptor in core.context.capability_registry.descriptors.values() if descriptor.module_id == "web_fetch"}
     assert direct & browser_aliases == {"read_browser_page"}
     navigate = next(item["function"] for item in contracts if item["function"]["name"] == "read_browser_page")
+    record = core.context.execution_runtime.registry_generation.record_for_alias("read_browser_page")
+    hints = {hint.name for hint in record.next_tool_signatures}
     for name in ("capture_browser_snapshot", "find_browser_text", "inspect_browser_status", "manage_browser_extension"):
-        assert name in navigate["description"]
+        assert name not in navigate["description"]
+        assert name in hints
     assert "separate read is unnecessary" in navigate["description"]
 
     assert "text_file" in navigate["description"]

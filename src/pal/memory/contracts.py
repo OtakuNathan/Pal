@@ -17,6 +17,7 @@ if False:  # pragma: no cover - typing-only names without runtime import cycles
     from pal.memory.history_contracts import LeftSnapshot
     from pal.memory.turn_ir import L1TurnIR
     from pal.memory.context_view import L1ContextView
+    from pal.memory.visibility_values import RoundSafetyEvidence
 
 from pal.foundation import (
     DEFAULT_GHOST_TTL,
@@ -338,7 +339,7 @@ class MemoryServicePort(Protocol):
     def prepare_l1_prompt_context(self, turn_id: str, stable: list[LLMMessageIR],
         candidates: list[dict[str, Any]], *, boundary: str,
         checklist: dict[str, Any] | None = None,
-        settled_turns: Sequence[L1TurnIR] = ()) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR]: ...
+        settled_turns: Sequence[L1TurnIR] = (), freeze_preamble: bool = False) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR]: ...
 
     @property
     def history(self) -> HistoryReadPort: ...
@@ -365,6 +366,12 @@ class MemoryServicePort(Protocol):
         metadata: dict[str, Any] | None = None,
     ) -> "L1TurnIR":
         ...
+
+    def has_successful_tool(self, alias: str) -> bool: ...
+
+    def frozen_preamble(self) -> tuple[LLMMessageIR, ...] | None: ...
+
+    def round_safety(self, turn_id: str) -> RoundSafetyEvidence: ...
 
     def active_l1_turn(self, turn_id: str) -> "L1TurnIR | None":
         ...

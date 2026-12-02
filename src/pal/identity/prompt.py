@@ -43,12 +43,23 @@ class IdentityPromptFragmentProvider(PromptFragmentProvider):
                 rendered_value = str(value).strip()
                 if rendered_value:
                     persona_lines.append(f"- {key}: {rendered_value}")
+        system_identity_content = self._system_identity_content
+        if context.metadata.get("prompt_epoch_refresh"):
+            # The new compact epoch may consume the pending configuration.
+            # This is only a candidate; Native L1 owns the committed value.
+            lines = []
+            if persona is not None:
+                lines.append(f"Name: {persona.display_name}")
+                if persona.core_policy:
+                    lines.append("Core policy:")
+                    lines.extend(f"- {item}" for item in persona.core_policy)
+            system_identity_content = "\n".join(lines)
         fragments: list[PromptFragment] = []
-        if self._system_identity_content:
+        if system_identity_content:
             fragments.append(PromptFragment(
                 section="identity",
                 title="Pal Identity",
-                content=self._system_identity_content,
+                content=system_identity_content,
                 priority=10,
                 metadata={"prompt_target": "system"},
             ))

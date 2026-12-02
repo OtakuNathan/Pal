@@ -18,7 +18,7 @@ from pal.lsp import build_lsp_plugin
 from pal.lsp.plugin import LspManagerPluginProvider
 from pal.shared.tool_protocol import new_tool_call
 
-READY_FORBIDDEN = ("inspect_lsp_status", "rescan_lsp_servers", "read_tool", "call_tool",
+READY_FORBIDDEN = ("inspect_lsp_status", "rescan_lsp_servers", "man_tool", "call_tool",
                    "read_lsp_hover", "find_lsp_symbol_locations", "find_lsp_references", "read_lsp_diagnostics",
                    "list_lsp_document_symbols", "next_tools")
 
@@ -302,7 +302,7 @@ class TestEndToEndSequence:
         try:
             read = runtime.execute_tool(
                 new_tool_call(
-                    name="read_tool", args={"name": "prepare_lsp_workspace"}, call_id="h11"
+                    name="man_tool", args={"name": "prepare_lsp_workspace"}, call_id="h11"
                 ),
                 turn_id="t",
             )

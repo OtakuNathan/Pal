@@ -3,11 +3,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 from enum import IntEnum
-from typing import TYPE_CHECKING, Callable, Protocol
+from typing import TYPE_CHECKING, Callable, Protocol, Mapping
 
 from pal.llm.ir import LLMMessageIR, MessageRole, NativeHistoryBatch
+from pal.llm.serde import message_from_payload
+from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
-from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
+from pal.shared.tool_protocol import ToolCallIR, ToolResultIR, invoked_tool_alias
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
@@ -45,6 +48,10 @@ class TurnReservation:
 
 class TurnTable(Protocol):
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
+    def has_successful_tool(self, alias: str) -> bool: ...
+    def frozen_preamble(self, epoch: str) -> PreamblePin | None: ...
+    def context_facts(self, turn: L1TurnIR, *, settled: bool) -> ContextRecordFacts | None: ...
+    def round_safety(self, turn_id: str) -> RoundSafetyEvidence: ...
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None: ...
     def ids(self) -> tuple[str, ...]: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
@@ -71,6 +78,41 @@ def _protocol_ids(messages: tuple[LLMMessageIR, ...]) -> tuple[set[str], set[str
                     raise L1TurnProtocolError(f"duplicate tool result id: {part.call_id}")
                 results.add(part.call_id)
     return calls, results
+
+
+def preamble_data(turn: L1TurnIR) -> tuple[str, PreamblePin] | None:
+    state = turn.metadata.get("prompt_context_state", {})
+    if not isinstance(state, Mapping):
+        return None
+    epoch = state.get("preamble_epoch")
+    if epoch is None:
+        return None
+    stable = state.get("stable")
+    if not isinstance(epoch, str) or not epoch or not isinstance(stable, (tuple, list)):
+        raise L1TurnProtocolError("invalid frozen prompt epoch")
+    messages = tuple(message_from_payload(thaw_json(value)) for value in stable)
+    if any(message.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER} for message in messages):
+        raise L1TurnProtocolError("non-instruction in frozen prompt")
+    sources = state.get("preamble_sources", {})
+    if not isinstance(sources, Mapping):
+        raise L1TurnProtocolError("invalid frozen prompt sources")
+    if any(not isinstance(source, Mapping) or not isinstance(source.get("digest"), str)
+           or source.get("instruction") is not True or source.get("prefix") is not True for source in sources.values()):
+        raise L1TurnProtocolError("invalid frozen instruction evidence")
+    return epoch, PreamblePin(messages, freeze_json_mapping(sources))
+
+
+def successful_tools(turn: L1TurnIR) -> frozenset[str]:
+    """The real invocation alias of every successful paired result."""
+    calls = {}
+    for message in turn.messages:
+        for part in message.parts:
+            if isinstance(part, ToolCallIR):
+                alias = invoked_tool_alias(part)
+                if alias:
+                    calls[part.call_id] = alias
+    return frozenset(calls[part.call_id] for message in turn.messages for part in message.parts
+                     if isinstance(part, ToolResultIR) and part.ok and part.call_id in calls)
 
 
 class _ActiveRound:
@@ -117,7 +159,59 @@ class PythonTurnTable:
         self._records: list[L1TurnIR] = []
         self._positions: dict[str, int] = {}
         self._rounds: dict[str, _ActiveRound] = {}
+        self._success_by_turn: dict[str, frozenset[str]] = {}
+        self._success_counts: dict[str, int] = {}
+        self._preamble_by_turn: dict[str, str] = {}
+        self._preambles: dict[str, tuple[PreamblePin, int]] = {}
         self._epoch = 0
+
+    def context_facts(self, turn: L1TurnIR, *, settled: bool) -> ContextRecordFacts | None:
+        return None  # Portable projection is the independent reference.
+
+    def round_safety(self, turn_id: str) -> RoundSafetyEvidence:
+        return portable_round_safety(self.get(turn_id))
+
+    def frozen_preamble(self, epoch: str) -> PreamblePin | None:
+        if not epoch:
+            raise L1TurnProtocolError("empty prompt epoch")
+        found = self._preambles.get(epoch)
+        return found[0] if found is not None else None
+
+    def _add_preamble(self, turn_id: str, value: tuple[str, PreamblePin] | None) -> None:
+        if value is None:
+            return
+        epoch, messages = value
+        old = self._preambles.get(epoch)
+        self._preamble_by_turn[turn_id] = epoch
+        self._preambles[epoch] = (messages, (old[1] if old is not None else 0) + 1)
+
+    def _remove_preamble(self, turn_id: str) -> None:
+        epoch = self._preamble_by_turn.pop(turn_id, None)
+        if epoch is None:
+            return
+        messages, count = self._preambles[epoch]
+        if count == 1:
+            del self._preambles[epoch]
+        else:
+            self._preambles[epoch] = (messages, count - 1)
+
+    def has_successful_tool(self, alias: str) -> bool:
+        if not alias:
+            raise L1TurnProtocolError("empty tool alias")
+        return alias in self._success_counts
+
+    def _add_successes(self, turn_id: str, facts: frozenset[str]) -> None:
+        self._success_by_turn[turn_id] = facts
+        for alias in facts:
+            self._success_counts[alias] = self._success_counts.get(alias, 0) + 1
+
+    def _remove_successes(self, turn_id: str) -> None:
+        for alias in self._success_by_turn.pop(turn_id):
+            count = self._success_counts[alias] - 1
+            if count:
+                self._success_counts[alias] = count
+            else:
+                del self._success_counts[alias]
 
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
         return None  # Python history has no native batch authority.
@@ -175,18 +269,43 @@ class PythonTurnTable:
             if kind is TurnChange.REPLACE and not exists:
                 raise L1TurnProtocolError(f"unknown L1 turn: {turn.turn_id}")
 
+        successes = {turn.turn_id: successful_tools(turn) for turn in turns}
+        preambles = {turn.turn_id: preamble_data(turn) for turn in turns}
+        prepared_epochs: dict[str, PreamblePin] = {}
+        for value in preambles.values():
+            if value is None:
+                continue
+            key, messages = value
+            old = self.frozen_preamble(key)
+            if (old is not None and old != messages) or (key in prepared_epochs and prepared_epochs[key] != messages):
+                raise L1TurnProtocolError("frozen prompt changed within its epoch")
+            prepared_epochs[key] = messages
+
         def publish() -> None:
             if self._epoch != epoch:
                 raise L1TurnProtocolError("L1 changed during replacement preparation")
             if kind is TurnChange.REPLACE_ALL:
                 self._records, self._positions = records, positions
                 self._rounds.clear()
+                self._success_by_turn.clear()
+                self._success_counts.clear()
+                self._preamble_by_turn.clear()
+                self._preambles.clear()
+                for turn_id, facts in successes.items():
+                    self._add_successes(turn_id, facts)
+                    self._add_preamble(turn_id, preambles[turn_id])
             elif kind is TurnChange.APPEND:
                 self._positions[turn.turn_id] = len(self._records)
                 self._records.append(turn)
+                self._add_successes(turn.turn_id, successes[turn.turn_id])
+                self._add_preamble(turn.turn_id, preambles[turn.turn_id])
             else:
                 self._records[self._positions[turn.turn_id]] = turn
                 self._rounds.pop(turn.turn_id, None)
+                self._remove_successes(turn.turn_id)
+                self._add_successes(turn.turn_id, successes[turn.turn_id])
+                self._remove_preamble(turn.turn_id)
+                self._add_preamble(turn.turn_id, preambles[turn.turn_id])
             self._epoch += 1
 
         return TurnReservation(publish, lambda: None)

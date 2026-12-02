@@ -150,7 +150,7 @@ class TestDescriptorLayering:
             # Reading the tool shows the same stable description, not a
             # failure handbook (A03).
             read = runtime.invoke_direct_tool(
-                new_tool_call(name="read_tool", args={"name": "echo"})
+                new_tool_call(name="man_tool", args={"name": "echo"})
             )
             assert "search_tools" in read.llm_text
             assert "Failure next steps" not in read.llm_text
@@ -429,7 +429,7 @@ class TestActionIdentity:
 
     def test_read_tool_is_a_different_action(self):
         execute = ToolAffordance(tool="echo", arguments={"value": "x"}, reason="a")
-        inspect = ToolAffordance(tool="read_tool", arguments={"name": "echo"}, reason="b")
+        inspect = ToolAffordance(tool="man_tool", arguments={"name": "echo"}, reason="b")
         assert action_key(execute) != action_key(inspect)
 
     def test_target_and_argument_differences_do_not_merge(self):

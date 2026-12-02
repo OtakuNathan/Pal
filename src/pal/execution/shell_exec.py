@@ -447,6 +447,7 @@ class ShellExecTool:
             text=output_text,
             structured=structured,
             llm_text=output_text,
+            public_returncode=execution.returncode if error_code else None,
             snapshot_refs=execution.snapshot_refs,
             effect_receipt=EffectReceipt(outcome=EffectOutcome.UNKNOWN if execution.started and error_code else
                 EffectOutcome.APPLIED if execution.started else EffectOutcome.NOT_STARTED),
@@ -468,6 +469,7 @@ class ShellExecTool:
                 status=RuntimeStatus.ERROR, text=text, llm_text=text,
                 structured={**dict(completed.structured or {}), "error_code": "shell_cleanup_failed", "cleanup_error": diagnostic},
                 effect_receipt=completed.effect_receipt, snapshot_refs=completed.snapshot_refs,
+                public_returncode=supervisor.returncode,
                 recovery_hint="The command has finished. Resolve the cleanup failure without repeating the command.",
             )
         display_text = (
@@ -497,6 +499,7 @@ class ShellExecTool:
                 "descendants_terminated": False,
             },
             effect_receipt=EffectReceipt(outcome=EffectOutcome.UNKNOWN if supervisor.started else EffectOutcome.NOT_STARTED),
+            public_returncode=supervisor.returncode,
             recovery_hint=("The command started; inspect its effects and output before deciding whether to retry."
                 if supervisor.started else "The shell process was not started. Correct the reported launch or environment error before retrying."),
         )

@@ -63,7 +63,7 @@ def test_mcp_input_output_and_discovery_preserve_schema_literals(runtime, asynch
     record = runtime.registry_generation.record_for_alias(alias)
     assert record.input_schema == SCHEMA
     assert record.output_schema == SCHEMA
-    definition = invoke(runtime, "read_tool", {"name": alias, "view": "full"}, asynchronous=asynchronous)
+    definition = invoke(runtime, "man_tool", {"name": alias, "view": "full"}, asynchronous=asynchronous)
     assert definition.ok, definition.llm_text
     delivered = json.loads(definition.llm_text)
     assert delivered["input_schema"] == SCHEMA
@@ -79,7 +79,7 @@ def test_mcp_input_output_and_discovery_preserve_schema_literals(runtime, asynch
     assert result.ok, result.llm_text
     assert result.structured == VALUE
     assert invoker.calls == [VALUE]
-    wrong = invoke(runtime, alias, {**VALUE, "mode": "read_tool"}, asynchronous=asynchronous)
+    wrong = invoke(runtime, alias, {**VALUE, "mode": "man_tool"}, asynchronous=asynchronous)
     assert not wrong.ok
     assert metadata(wrong)["error_code"] == "invalid_arguments"
     assert invoker.calls == [VALUE]
@@ -98,7 +98,7 @@ def test_internal_literal_data_and_valid_example_are_not_routing_prose(runtime):
         handler=lambda value: value)
     record = runtime.registry_generation.record_for_alias("literal_identity")
     assert record.input_schema["properties"]["value"]["enum"] == ["op_tool_read", "intro_external_literal"]
-    assert "use read_tool" in record.compiled_description
+    assert "use man_tool" in record.compiled_description
     assert '"value": "op_tool_read"' in record.compiled_description
     result = invoke(runtime, "literal_identity", {"value": "op_tool_read"})
     assert result.ok, result.llm_text

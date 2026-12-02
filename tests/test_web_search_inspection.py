@@ -109,7 +109,7 @@ def test_tool_surface_is_two_entries_and_inspection_rejects_any_parameters(servi
         assert contract["additionalProperties"] is False
         for alias in ("inspect_web_search_state", "list_web_search_providers", "inspect_web_search_provider"):
             assert generation.record_for_alias(alias) is None
-            assert not runtime.execute_tool(new_tool_call(name="read_tool", args={"name": alias})).ok
+            assert not runtime.execute_tool(new_tool_call(name="man_tool", args={"name": alias})).ok
             assert not runtime.execute_tool(new_tool_call(name="call_tool", args={"name": alias, "args": {}})).ok
         invoked = runtime.invoke_indirect_tool(new_tool_call(name="inspect_web_search", args={}))
         assert invoked.kind == "complete" and len(invoked.output["providers"]) == 2

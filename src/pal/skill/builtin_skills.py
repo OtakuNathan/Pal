@@ -250,7 +250,7 @@ changing its implementation, including builtins. For browser tools the owner is
 `web_fetch`, whose manifest declares `reload_modules = ["pal.web_fetch"]`.
 After updating the actual installed source, discover and call `manage_plugin operation=reload`
 with `name="web_fetch"`; inspect load/cleanup errors and attached state, then
-use `search_tools`, `read_tool`, and a representative `call_tool` to verify the
+use `search_tools`, `man_tool`, and a representative `call_tool` to verify the
 new alias and its input contract. Reload republishes the plugin's capabilities
 to the host registry. Rescan, another attach of an attached instance, or a
 sidecar-only restart does not publish changed Python capabilities.
@@ -779,7 +779,7 @@ Useful operations:
 New aliases in an existing plugin appear after successful `manage_plugin operation=reload`;
 builtin plugins follow the same path. For `web_fetch`, reload the plugin named
 `web_fetch`, then search for the intended operation, read its current schema with
-`read_tool`, and call its discovered alias. The host publishes the replacement
+`man_tool`, and call its discovered alias. The host publishes the replacement
 subtree; a sidecar-only action or restart cannot refresh the host registry.
 Inspect scan/load errors, actual installed source, and manifest `reload_modules`
 if the alias is absent. Do not infer that the host requires a restart merely

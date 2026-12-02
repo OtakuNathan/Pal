@@ -261,7 +261,7 @@ Execute answers exact dispatch questions:
 
 `call_tool(name=alias, args=...)` invokes an indirect capability by its exact
 public alias. Tools whose complete native schemas are already exposed are
-invoked directly. Use `read_tool` only when a known tool's contract information
+invoked directly. Use `man_tool` only when a known tool's contract information
 is missing. Neither entrypoint accepts canonical paths as model-callable names.
 
 ## Module Nodes And Plugin Nodes

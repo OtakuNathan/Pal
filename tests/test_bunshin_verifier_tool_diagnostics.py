@@ -39,14 +39,14 @@ def payload(**updates):
 
 
 @pytest.mark.parametrize("name,alias", _VERIFIER_ALIASES.items())
-@pytest.mark.parametrize("wrapper", [None, "call_tool", "op_tool_call", "read_tool", "op_tool_read"])
+@pytest.mark.parametrize("wrapper", [None, "call_tool", "op_tool_call", "man_tool", "op_tool_read"])
 def test_only_exact_allowlisted_aliases_and_routes(name, alias, wrapper):
     for target in (name, alias):
         tool = call(wrapper, {"name": target, "args": {"secret": SECRET}}) if wrapper else call(target)
         assert verifier_tool_alias(tool) == alias
         item = verifier_tool_diagnostic(tool, round_index=7, tool_call_index=2, stage="started")
         assert item["tool_alias"] == alias
-        assert item["route"] == ("read_tool" if wrapper in {"read_tool", "op_tool_read"}
+        assert item["route"] == ("man_tool" if wrapper in {"man_tool", "op_tool_read"}
                                  else "call_tool" if wrapper else "direct")
         assert SECRET not in json.dumps(item)
 

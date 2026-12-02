@@ -154,7 +154,7 @@ async def one(llm, values, case_id, root, records, generation):
         definition('search_skills', 'Find an applicable reference manual.', {'query': {'type': 'string'}}, ['query']),
         definition('inject_skill', 'Load a known skill manual into context.', {'name': {'type': 'string'}}, ['name']),
         definition('search_tools', 'Search visible tools with short keywords and an optional strict domain.', {'query': {'type': 'string'}, 'domain': {'type': 'string'}}, ['query']),
-        definition('read_tool', 'Read a visible alias contract.', {'name': {'type': 'string'}}, ['name']),
+        definition('man_tool', 'Read a visible alias contract.', {'name': {'type': 'string'}}, ['name']),
         definition('call_tool', 'Invoke a read-only inspection alias in this fixture.', {'name': {'type': 'string'}, 'args': {'type': 'object'}}, ['name', 'args']),
         definition('run_shell', 'Run one pal configuration CLI command; optional < fixture-file stdin redirection. No pipelines, substitutions, file writes, or other executables. Patch files already exist.', {'command': {'type': 'string'}}, ['command']),
     )
@@ -193,7 +193,7 @@ async def one(llm, values, case_id, root, records, generation):
                             injected = True; data = {'name': args['name'], 'manual_text': PAL_SELF_MAINTENANCE_MANUAL}
                         elif call.name == 'search_tools':
                             data = core.context.execution_runtime._search_generation(generation, args)
-                        elif call.name == 'read_tool':
+                        elif call.name == 'man_tool':
                             data = tool_contract(records[args['name']])
                         elif call.name == 'call_tool':
                             alias = args['name']

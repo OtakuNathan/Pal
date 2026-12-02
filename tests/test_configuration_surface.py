@@ -49,7 +49,7 @@ def test_configuration_writes_are_absent_and_live_observations_remain(runtime_ro
             assert alias not in json.dumps(listing)
             searched = runtime._search_generation(generation, {'query': alias})
             assert alias not in [h['alias'] for h in searched['hits'] + searched.get('suggestions', [])]
-            contract = runtime.invoke_direct_tool(new_tool_call(name='read_tool', args={'name': alias}))
+            contract = runtime.invoke_direct_tool(new_tool_call(name='man_tool', args={'name': alias}))
             assert contract.kind != 'complete'
             invocation = runtime.invoke_indirect_tool(new_tool_call(name=alias, args={}))
             assert invocation.kind == 'rejected' and invocation.error_code == 'unknown_tool'

@@ -32,6 +32,18 @@ public:
   auto index() const {
     return read_owner([](Table const& table) { return table.index(); });
   }
+  auto view_context(std::string const& id, TableNumber token, bool settled) const {
+    return read_owner([&id, token, settled](Table const& table) { return table.view_context(id, token, settled); });
+  }
+  auto round_safety(std::string const& id) const {
+    return read_owner([&id](Table const& table) { return table.round_safety(id); });
+  }
+  auto frozen_preamble(std::string const& epoch, TableNumber known) const {
+    return read_owner([&epoch, known](Table const& table) { return table.frozen_preamble(epoch, known); });
+  }
+  auto has_successful_tool(std::string const& alias) const {
+    return read_owner([&alias](Table const& table) { return table.has_successful_tool(alias); });
+  }
   auto lookup(std::string const& id) const {
     return read_owner([&id](Table const& table) { return table.lookup(id); });
   }

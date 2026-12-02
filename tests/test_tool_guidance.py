@@ -150,14 +150,19 @@ class ToolGuidanceCompilationTests(unittest.TestCase):
                 InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
                 execution=_execution(InvocationMode.INDIRECT))
             available = runtime.registry_generation
-            self.assertIn("`optional_next` (indirect)", available.provider_specs["starter"]["function"]["description"])
+            self.assertNotIn("optional_next", available.provider_specs["starter"]["function"]["description"])
+            self.assertEqual(available.direct_aliases["starter"].next_tool_signatures[0].name, "optional_next")
+            self.assertIn("`optional_next` (indirect)", available.direct_aliases["starter"].compiled_description)
             self.assertNotIn("optional_next", before.provider_specs["starter"]["function"]["description"])
 
             runtime.unmount_subtree(target)
             current = runtime.registry_generation
             self.assertNotIn("optional_next", current.provider_specs["starter"]["function"]["description"])
             self.assertEqual(current.direct_aliases["starter"].guidance.next_tool_hints[0].name, "optional_next")
-            self.assertIn("`optional_next` (indirect)", available.provider_specs["starter"]["function"]["description"])
+            self.assertEqual(current.direct_aliases["starter"].next_tool_signatures, ())
+            self.assertNotIn("optional_next", available.provider_specs["starter"]["function"]["description"])
+            self.assertEqual(available.direct_aliases["starter"].next_tool_signatures[0].name, "optional_next")
+            self.assertIn("`optional_next` (indirect)", available.direct_aliases["starter"].compiled_description)
         finally:
             runtime.shutdown()
 

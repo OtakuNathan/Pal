@@ -159,6 +159,8 @@ def prepare_context(
     candidates: Sequence[Mapping[str, Any]], *, boundary: str = "",
     checklist: Mapping[str, Any] | None = None,
     settled_history: Sequence[LLMMessageIR] = (),
+    preamble_epoch: str = "",
+    preamble_sources: Mapping[str, Any] | None = None,
 ) -> tuple[tuple[LLMMessageIR, ...], tuple[LLMMessageIR, ...], dict[str, Any]]:
     """Return frozen instructions, records to append, and their atomic coverage state.
 
@@ -171,12 +173,29 @@ def prepare_context(
                  "sources": {}, "events": {}}
     if state.get("version") != 1:
         raise ValueError("unsupported prompt context state version")
-    rebuild = state.get("boundary", boundary) != boundary
+    previous_epoch = state.get("preamble_epoch")
+    new_epoch = bool(preamble_epoch and previous_epoch != preamble_epoch)
+    rebuild = state.get("boundary", boundary) != boundary or bool(new_epoch and previous_epoch)
     state["boundary"] = boundary
     if rebuild:
         state.pop("date_pin", None)
+    if preamble_epoch:
+        if new_epoch:
+            state["stable"] = [message_to_payload(m) for m in stable_messages]
+            state["preamble_epoch"] = preamble_epoch
+            if preamble_sources is not None:
+                # The frozen instruction records, not the current provider
+                # candidate, establish what this new turn has actually seen.
+                state["preamble_sources"] = thaw_json(preamble_sources)
+                for key in tuple(state["sources"]):
+                    if state["sources"][key].get("instruction"):
+                        state["sources"].pop(key)
+                state["sources"].update(thaw_json(preamble_sources))
+            else:
+                state["preamble_sources"] = {}
+    elif rebuild:
         state["stable"] = [message_to_payload(m) for m in stable_messages]
-    frozen = tuple(message_from_payload(m) for m in state["stable"])
+    frozen = tuple(stable_messages) if preamble_epoch else tuple(message_from_payload(m) for m in state["stable"])
     visible = {m.message_id for m in projected_context(turn)}
     additions = []
     candidates = thaw_json(candidates)
@@ -186,6 +205,13 @@ def prepare_context(
     if len(current) != len(states):
         raise ValueError("duplicate prompt context state key")
     sources = state["sources"]
+    if preamble_epoch:
+        # Persona is covered by the compact-epoch preamble, never emitted as
+        # a mid-epoch developer correction or withdrawal on upgraded roots.
+        for key in tuple(sources):
+            if key.startswith("instruction:") and ":persona:" in key:
+                sources.pop(key)
+
     # Compact continuity is now projected once, outside turn-scoped updates.
     from pal.memory.continuity import SUMMARY_CONTEXT_KEY
     sources.pop(SUMMARY_CONTEXT_KEY, None)
@@ -241,7 +267,9 @@ def prepare_context(
                 if previous is not None:
                     previous["title"] = title
             # Stable instruction blocks are covered by the frozen prefix initially.
-            if item.get("instruction") and (rebuild or (previous is None and not state.get("initialized"))):
+            baseline = state.get("preamble_sources", {}).get(key, {})
+            can_use_prefix = not preamble_epoch or preamble_sources is None or baseline.get("digest") == digest
+            if item.get("instruction") and can_use_prefix and (rebuild or (previous is None and not state.get("initialized"))):
                 sources[key] = {"digest": digest, "revision": revision, "role": role,
                                 "instruction": True, "prefix": True, "withdrawn": semantic["withdrawn"], "title": title}
                 continue
@@ -301,6 +329,9 @@ def prepare_context(
         _append_history_facts(turn, state, (*settled_history, *(
             m for m in projected_context(turn) if m.message_id not in state.get("excluded", ())
         )), additions, checklist=checklist)
+    if new_epoch and preamble_sources is None:
+        state["preamble_sources"] = {key: thaw_json(value) for key, value in sources.items()
+                                     if value.get("instruction") and value.get("prefix") and not value.get("withdrawn")}
     state["initialized"] = True
     return frozen, tuple(additions), state
 

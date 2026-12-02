@@ -9,10 +9,12 @@ from weakref import WeakValueDictionary
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
-from pal.memory.turn_storage import L1TurnProtocolError, TurnChange, TurnReservation, TurnTableFactory
+from pal.memory.turn_storage import L1TurnProtocolError, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, RoundSafetyKind, portable_round_safety
+from pal.shared.json_values import freeze_json_mapping
 
 
 class TableCode(IntEnum):
@@ -38,6 +40,11 @@ class NativeTurnTableError(L1TurnProtocolError):
 
 
 class NativeTableBinding(Protocol):
+    def has_successful_tool(self, alias: str) -> tuple[int, str, bool]: ...
+    def frozen_preamble(self, epoch: str, known: int) -> tuple[int, str, int, str]: ...
+    def view_context(self, turn_id: str, token: int, settled: bool) -> tuple[int, str,
+        tuple[tuple[str, int], ...], tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]]: ...
+    def round_safety(self, turn_id: str) -> tuple[int, str, int, tuple[str, ...]]: ...
     def project_settled(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None]: ...
     def project_settled_with_facts(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None,
         tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]]: ...
@@ -58,6 +65,9 @@ class NativeTableModule(Protocol):
     HISTORY_PAYLOAD_ENABLED: int
     HISTORY_ROUND_ENABLED: int
     HISTORY_PROJECTION_FACTS_ENABLED: int
+    HISTORY_TOOL_SUCCESS_ENABLED: int
+    HISTORY_PREAMBLE_ENABLED: int
+    HISTORY_CONTEXT_FACTS_ENABLED: int
     HistoryTable: Callable[[int], NativeTableBinding]
 
 
@@ -100,12 +110,78 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
+        self._tool_success = tool_success
+        self._preamble = preamble
+        self._context_facts = context_facts
+        self._cached_preamble: tuple[str, int, PreamblePin] | None = None
         self._views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
         self._round_views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
         self._message_views: WeakValueDictionary[int, LLMMessageIR] = WeakValueDictionary()
+
+    def context_facts(self, turn: L1TurnIR, *, settled: bool) -> ContextRecordFacts | None:
+        if not self._context_facts:
+            return None
+        code, diagnostic, token = self._native.lookup(turn.turn_id)
+        if code == TableCode.MISSING:
+            return None
+        _check("context lookup", code, diagnostic)
+        if self._views.get(token) is not turn:
+            return None  # explicit detached compatibility snapshot
+        code, diagnostic, positions, results, coverage = self._native.view_context(turn.turn_id, token, settled)
+        _check("context facts", code, diagnostic)
+        return ContextRecordFacts(positions, results, tuple((owner, key, freeze_json_mapping(json.loads(proof)))
+                                                           for owner, key, proof in coverage))
+
+    def round_safety(self, turn_id: str) -> RoundSafetyEvidence:
+        if not self._context_facts:
+            return portable_round_safety(self.get(turn_id))
+        code, diagnostic, kind, unpaired = self._native.round_safety(turn_id)
+        _check("round safety", code, diagnostic)
+        return RoundSafetyEvidence(RoundSafetyKind(kind), unpaired)
+
+    def frozen_preamble(self, epoch: str) -> PreamblePin | None:
+        if not epoch:
+            raise L1TurnProtocolError("empty prompt epoch")
+        if self._preamble:
+            cached = self._cached_preamble
+            known = cached[1] if cached is not None and cached[0] == epoch else 0
+            code, diagnostic, token, payload = self._native.frozen_preamble(epoch, known)
+            _check("frozen preamble", code, diagnostic)
+            if not token:
+                self._cached_preamble = None
+                return None
+            if cached is not None and token == known:
+                if payload:
+                    raise L1TurnProtocolError("unexpected payload on warm preamble receipt")
+                return cached[2]
+            if not payload:
+                raise L1TurnProtocolError("missing frozen preamble payload")
+            raw = json.loads(payload)
+            stable, sources = (raw, {}) if isinstance(raw, list) else (raw["stable"], raw["sources"])
+            pin = PreamblePin(tuple(message_from_payload(value) for value in stable), freeze_json_mapping(sources))
+            self._cached_preamble = (epoch, token, pin)
+            return pin
+        # Legacy optional ABI, selected before owner construction.
+        for key in reversed(self.ids()):
+            turn = self.get(key)
+            value = preamble_data(turn) if turn is not None else None
+            if value is not None and value[0] == epoch:
+                return value[1]
+        return None
+
+    def has_successful_tool(self, alias: str) -> bool:
+        if not alias:
+            raise L1TurnProtocolError("empty tool alias")
+        if self._tool_success:
+            code, diagnostic, seen = self._native.has_successful_tool(alias)
+            _check("tool success", code, diagnostic)
+            return seen
+        # Explicit legacy ABI compatibility, chosen at construction only.
+        return any(alias in successful_tools(turn) for key in self.ids()
+                   if (turn := self.get(key)) is not None)
 
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
         code, diagnostic, token = self._native.lookup(turn.turn_id)
@@ -259,4 +335,17 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         projection_facts = binding.HISTORY_PROJECTION_FACTS_ENABLED == 1
     except AttributeError:
         projection_facts = False  # original ABI-v2 declaration
-    return lambda: NativeTurnTable(constructor, projection_facts=projection_facts)
+    try:
+        tool_success = binding.HISTORY_TOOL_SUCCESS_ENABLED == 1
+    except AttributeError:
+        tool_success = False
+    try:
+        preamble = binding.HISTORY_PREAMBLE_ENABLED == 1
+    except AttributeError:
+        preamble = False
+    try:
+        context_facts = binding.HISTORY_CONTEXT_FACTS_ENABLED == 1
+    except AttributeError:
+        context_facts = False
+    return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
+                                   preamble=preamble, context_facts=context_facts)

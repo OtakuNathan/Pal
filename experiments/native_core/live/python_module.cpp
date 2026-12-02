@@ -2,6 +2,8 @@
 #include "history_cut_binding.hpp"
 #include "execution_dispatch_binding.hpp"
 #include "execution_catalog_binding.hpp"
+#include "../prompt/layout.hpp"
+#include "../prompt/render.hpp"
 #include "execution_rank_binding.hpp"
 #include "execution_gate_binding.hpp"
 #include "execution_result_binding.hpp"
@@ -18,6 +20,19 @@
 // Portal's generated native class namespace is nested in portal. Keep that
 // adapter detail out of the actual transport and resident contracts.
 namespace portal::pal_live {
+class PromptLayout {
+  const ::pal::native_v1::prompt::Layout layout_;
+
+public:
+  explicit PromptLayout(unsigned version) : layout_(version) {}
+  ::pal::native_v1::prompt::Plan compile(::pal::native_v1::prompt::Manifest manifest) const { return layout_.compile(std::move(manifest)); }
+  ::pal::native_v1::prompt::RenderGroups group(::pal::native_v1::prompt::RenderBlocks blocks) const {
+    return ::pal::native_v1::prompt::group_blocks(std::move(blocks));
+  }
+  ::pal::native_v1::prompt::Rendered render(::pal::native_v1::prompt::RenderGroups groups) const {
+    return ::pal::native_v1::prompt::render_groups(std::move(groups));
+  }
+};
 struct WithoutGil {
   PyThreadState* state = PyEval_SaveThread();
   ~WithoutGil() { PyEval_RestoreThread(state); }
@@ -110,6 +125,7 @@ private:
 #include "transport_value_converters.hpp"
 #include "execution_dispatch_converters.hpp"
 #include "execution_catalog_converters.hpp"
+#include "prompt_layout_converters.hpp"
 #include "execution_rank_converters.hpp"
 #include "execution_logical_converters.hpp"
 #include "execution_snapshot_converters.hpp"
@@ -161,6 +177,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::HistoryCut::register_all(*state->context, module);
     portal::exports::ExecutionRoutes::register_all(*state->context, module);
     portal::exports::ExecutionCatalog::register_all(*state->context, module);
+    portal::exports::FrozenToolSurface::register_all(*state->context, module);
+    portal::exports::PromptLayout::register_all(*state->context, module);
     portal::exports::ExecutionSearchRank::register_all(*state->context, module);
     portal::exports::ExecutionGate::register_all(*state->context, module);
     portal::exports::ExecutionResultPolicy::register_all(*state->context, module);
@@ -195,9 +213,13 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_TOOL_SUCCESS_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_PREAMBLE_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_CONTEXT_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CHECKPOINT_DELTA_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_REAP_ENABLED", 1) != 0 ||

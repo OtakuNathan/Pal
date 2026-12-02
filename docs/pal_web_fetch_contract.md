@@ -30,7 +30,7 @@ The sidecar exits after being idle and is rebuilt on demand for the next call. M
 
 ## Public capabilities
 
-`read_browser_page` is exposed directly by default and merges opening a page with reading its body: when a url is provided it opens the page; when omitted it reads the current page. Other browser tools are discovered via `search_tools(domain="browser", query=...)` and invoked with `call_tool`; `read_tool` is only added when contract information is missing. Discovery or status queries do not require prior navigation.
+`read_browser_page` is exposed directly by default and merges opening a page with reading its body: when a url is provided it opens the page; when omitted it reads the current page. Other browser tools are discovered via `search_tools(domain="browser", query=...)` and invoked with `call_tool`; `man_tool` is only added when contract information is missing. Discovery or status queries do not require prior navigation.
 
 Indirectly exposed read, interaction, and management paths:
 

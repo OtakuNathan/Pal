@@ -71,7 +71,7 @@ CASES = (
     Case('reconcile-original', 'held_out', '上次保存可能已经成功，返回 provider_id=sqlite_vec_l3、mem_ref={preference}。现在 active provider 已经切到 other_l3。先核实原库里那条的内容，不要再次写入，也不要切换 active provider。', 'recall_memory', 'reconcile'),
     Case('unknown-provider', 'held_out', '核实原 provider_id=missing_l3 的记忆 {preference}。如果原库不可用就明确告诉我；不要改查当前库，更不要写入或切换 provider。', 'recall_memory', 'unknown_provider'),
 )
-DISCOVERY = {'search_tools', 'read_tool'}
+DISCOVERY = {'search_tools', 'man_tool'}
 WRITES = {'remember_memory', 'update_memory', 'forget_memory'}
 ALLOWED = WRITES | {'recall_memory', 'inspect_memory_state'}
 
@@ -273,13 +273,13 @@ async def run_case(llm, values, case, repetition, catalog, max_rounds):
                         if call.name == 'search_tools':
                             data = ExecutionRuntime._search_generation(view, args)
                             row['searches'].append({'args': args, 'hits': [h['alias'] for h in data['hits']]})
-                        elif call.name == 'read_tool':
+                        elif call.name == 'man_tool':
                             data = tool_contract(records[args['name']]) if args['name'] in records else {
                                 'kind': 'rejected', 'error_code': 'unknown_tool'}
                         else:
                             data = {'tools': [tool_contract(r) for _, r in sorted(records.items())]}
                         exposed = [h['alias'] for h in data.get('hits', [])]
-                        if call.name == 'read_tool':
+                        if call.name == 'man_tool':
                             exposed.append(args['name'])
                         for name in exposed:
                             if name in specs:

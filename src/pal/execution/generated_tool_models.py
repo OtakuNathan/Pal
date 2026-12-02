@@ -367,7 +367,7 @@ ExecutionToolSearchSuggestion = _strict_model(
         'purpose': (str, Field(...)),
         'matched_terms': (list[str], Field(...)),
         'unmatched_terms': (list[str], Field(...)),
-        'contract': (ExecutionToolSearchExecutionDiscoveryCapabilityMixinSearchOutputHitsItem, Field(None, description='Full callable contract for reviewing the original request. Invoke directly if suitable; no extra read_tool is required.')),
+        'contract': (ExecutionToolSearchExecutionDiscoveryCapabilityMixinSearchOutputHitsItem, Field(None, description='Full callable contract for reviewing the original request. Invoke directly if suitable; no extra man_tool is required.')),
         'retrieval_sources': (list[Literal['structured', 'purpose', 'intent', 'fuzzy']], Field(None)),
         'score': (int, Field(None, description='Reciprocal rank fusion score; not a probability of support.')),
     },
@@ -394,7 +394,7 @@ ExecutionToolSearchExecutionDiscoveryCapabilityMixinSearchOutput = _strict_model
     {
         'available_domains': (list[str], Field(None, description='Domains in this visible tool generation, returned on misses without a valid explicit domain. Choose one and pass domain alone to browse its directory; no automatic substitution.')),
         'suggestions': (list[ExecutionToolSearchSuggestion], Field(None, description='Recovery candidates with full contracts (e.g. spelling or another namespace). Review the original task before invoking. Separate from strict hits and counts.')),
-        'directory': (ExecutionToolSearchDirectory, Field(None, description='Complete compact navigation directory of visible tools in the explicitly selected domain and filters. Independent of query relevance; entries are not hits or proof that the requested operation exists. Use read_tool to inspect a plausible contract.')),
+        'directory': (ExecutionToolSearchDirectory, Field(None, description='Complete compact navigation directory of visible tools in the explicitly selected domain and filters. Independent of query relevance; entries are not hits or proof that the requested operation exists. Use man_tool to inspect a plausible contract.')),
         'hits': (list[ExecutionToolSearchExecutionDiscoveryCapabilityMixinSearchOutputHitsItem], Field(None)),
         'total_count': (int, Field(None)),
         'returned_count': (int, Field(None)),

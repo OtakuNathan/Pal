@@ -15,7 +15,7 @@ By execution capability and current native shell / remote shortcut declarations,
 
 | Group | Tools | Count |
 | --- | --- | ---: |
-| Tool discovery, invocation, and registration status | `search_tools`, `read_tool`, `call_tool`, `list_tools`, `inspect_execution_state` | 5 |
+| Tool discovery, invocation, and registration status | `search_tools`, `man_tool`, `call_tool`, `list_tools`, `inspect_execution_state` | 5 |
 | Files | `read_file`, `edit_file`, `write_file`, `delete_path` | 4 |
 | Shell execution | `run_shell`, `run_shell_desktop` | 2 |
 | Shell sessions | `manage_shell_session`, `read_shell_session`, `write_shell_session`, `resize_shell_session`, `terminate_shell_session`, `release_shell_session`, `watch_shell_session`, `extend_shell_session`, `unwatch_shell_session` | 9 |
@@ -77,7 +77,7 @@ The earlier "then join release" meant adding it to a lifecycle-management enum. 
 - `start_remote_target` and `shutdown_remote_target` stay separate. Their current use cases are startup/WOL and managed shutdown respectively; startup implementation still follows the configuration actions declared by the target; the two are not stitched into a new operation enum.
 - `list_remote` keeps target summaries, specified target details, and on-demand refresh; no new fine-grained status tools are added.
 - `inspect_execution_state` handles registered-tool and generation diagnostics; `inspect_shell_status` handles sessions and retained-output inventory, preserving the distinction in diagnostic subjects.
-- `search_tools`, `read_tool`, and `call_tool` keep the division of responsibilities among discovery, contract reading, and execution.
+- `search_tools`, `man_tool`, and `call_tool` keep the division of responsibilities among discovery, contract reading, and execution.
 
 ## Suggestions Not Yet Individually Confirmed
 

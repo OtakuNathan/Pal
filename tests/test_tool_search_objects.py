@@ -79,7 +79,7 @@ def test_private_vocabulary_survives_worker_specs_but_not_model_surfaces(runtime
     search = runtime.execute_tool(new_tool_call(name='search_tools', args={'query': 'read widgets'}))
     assert search.structured['hits'][0]['alias'] == 'read_widget'
     assert 'search_objects' not in json.dumps(search.structured)
-    read = runtime.execute_tool(new_tool_call(name='read_tool', args={'name': 'read_widget'}))
+    read = runtime.execute_tool(new_tool_call(name='man_tool', args={'name': 'read_widget'}))
     inventory = runtime.list_tool_specs()
     for payload in (read.structured, inventory, str(runtime.registry_generation.provider_specs)):
         text = json.dumps(payload)

@@ -40,7 +40,7 @@ def test_background_result_and_import_keep_only_start_direct(env):
     for alias in ('resume_bunshin_workflow', 'archive_bunshin_workflow'):
         assert generation.record_for_alias(alias) is None
         assert alias not in generation.provider_specs
-        assert not runtime.execute_tool(new_tool_call(name='read_tool', args={'name': alias})).ok
+        assert not runtime.execute_tool(new_tool_call(name='man_tool', args={'name': alias})).ok
         assert not invoke(runtime, alias, {'task': 'demo'}).ok
     spec = runtime.get_tool_spec('control_bunshin_workflow')['input_schema']
     assert set(spec['properties']) == {'task', 'operation', 'reason'}

@@ -143,7 +143,7 @@ def test_five_management_entries_and_retired_tools_are_unavailable(managed):
     assert set(spec['properties']['operation']['enum']) == {'attach', 'detach'}
     for alias in ('attach_mcp_server', 'detach_mcp_server', 'prepare_mcp_image'):
         assert generation.record_for_alias(alias) is None
-        assert not runtime.execute_tool(new_tool_call(name='read_tool', args={'name': alias})).ok
+        assert not runtime.execute_tool(new_tool_call(name='man_tool', args={'name': alias})).ok
         assert not runtime.execute_tool(new_tool_call(name='call_tool', args={'name': alias, 'args': {'name': 'demo'}})).ok
 
 

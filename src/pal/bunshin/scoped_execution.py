@@ -1202,7 +1202,7 @@ def _manager_call_to_facade(runtime: ExecutionRuntimePort, call: ToolCallIR) -> 
     """
 
     generation = runtime.registry_generation
-    if call.name in {"op_tool_call", "call_tool", "op_tool_read", "read_tool"}:
+    if call.name in {"op_tool_call", "call_tool", "op_tool_read", "man_tool"}:
         args = dict(call.args or {})
         target = str(args.get("name") or "")
         targets = [record for record in (*generation.direct_aliases.values(), *generation.indirect_aliases.values())

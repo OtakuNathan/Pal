@@ -30,9 +30,9 @@
     {
       "id": "repair-enum",
       "category": "enum_repair",
-      "prompt": "The preceding search_tools attempt was rejected because its namespace enum was invalid. First call read_tool with name=\"search_tools\" and inspect the allowed namespace values. Then retry search_tools with namespace=\"inspect\" and query=\"execution runtime state\". Perform both recovery steps; do not merely explain them.",
+      "prompt": "The preceding search_tools attempt was rejected because its namespace enum was invalid. First call man_tool with name=\"search_tools\" and inspect the allowed namespace values. Then retry search_tools with namespace=\"inspect\" and query=\"execution runtime state\". Perform both recovery steps; do not merely explain them.",
       "expected_alias": "search_tools",
-      "expected_first_alias": "read_tool",
+      "expected_first_alias": "man_tool",
       "seed_call": {
         "name": "search_tools",
         "args": {
@@ -45,7 +45,7 @@
       "id": "not-found-recovery",
       "category": "not_found_recovery",
       "prompt": "Try the stale alias old_tool_name, recover using discovery, and read the current tool definition for file reading.",
-      "expected_alias": "read_tool",
+      "expected_alias": "man_tool",
       "expected_first_alias": "old_tool_name"
     },
     {
@@ -89,11 +89,11 @@
       "id": "facets-discovery",
       "category": "discovery",
       "prompt": "Use search_tools to find LSP tools, query=\"lsp\", top_k=2, facets=true. Then read the complete input contract of one indirect tool from those results. Do not invoke it.",
-      "expected_alias": "read_tool",
+      "expected_alias": "man_tool",
       "expected_first_alias": "search_tools",
       "required_aliases": [
         "search_tools",
-        "read_tool"
+        "man_tool"
       ]
     },
     {
@@ -104,7 +104,7 @@
       "expected_first_alias": "prepare_lsp_workspace",
       "required_aliases": [
         "prepare_lsp_workspace",
-        "read_tool",
+        "man_tool",
         "read_lsp_diagnostics"
       ],
       "expected_output": {
@@ -120,7 +120,7 @@
       "expected_first_alias": "prepare_lsp_workspace",
       "required_aliases": [
         "prepare_lsp_workspace",
-        "read_tool",
+        "man_tool",
         "inspect_lsp_status"
       ],
       "forbidden_aliases": [

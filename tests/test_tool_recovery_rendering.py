@@ -18,7 +18,7 @@ def test_mcp_body_is_displayed_once_and_raw_protocol_is_preserved(is_error):
     assert result.llm_text.count("unique tool body") == 1
     assert result.structured["raw_result"] == raw
     if is_error:
-        assert "read_tool" in result.recovery_hint
+        assert "man_tool" in result.recovery_hint
         assert "read_mcp_server" in result.recovery_hint
     else:
         visible = json.loads(result.llm_text.split("\n", 1)[1])

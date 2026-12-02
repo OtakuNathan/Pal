@@ -685,7 +685,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         core.publish_module_capabilities("execution")
 
         generation = core.context.execution_runtime.registry_generation
-        for alias in ("run_shell", "search_tools", "read_tool", "read_file", "edit_file", "write_file"):
+        for alias in ("run_shell", "search_tools", "man_tool", "read_file", "edit_file", "write_file"):
             self.assertIn(alias, generation.direct_aliases)
         for alias in ("delete_path", "list_tools", "manage_shell_session"):
             self.assertNotIn(alias, generation.indirect_aliases)
@@ -891,7 +891,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertNotIn("Traceback", result.text)
         # The declared fallback now rides the typed recovery field, rendered
         # once through the metadata channel — never concatenated into the
-        # body and never accompanied by a fabricated read_tool affordance.
+        # body and never accompanied by a fabricated man_tool affordance.
         self.assertNotIn("Failure next steps:", result.text)
         self.assertIn('"recovery":"inspect the returned tagged failure"', result.text)
         self.assertEqual(result.structured["kind"], "failed")
@@ -1226,7 +1226,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         core.publish_module_capabilities("execution")
 
         result = core.context.execution_runtime.execute_tool(
-            new_tool_call(name="read_tool", args={"name": "run_shell"})
+            new_tool_call(name="man_tool", args={"name": "run_shell"})
         )
 
         self.assertTrue(result.ok)
@@ -1269,7 +1269,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         core.publish_module_capabilities("execution")
 
         result = core.context.execution_runtime.execute_tool(
-            new_tool_call(name="read_tool", args={})
+            new_tool_call(name="man_tool", args={})
         )
 
         self.assertFalse(result.ok)
@@ -1353,7 +1353,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             request = next(request for kind, request in scripted_llm.requests if kind in {"generate", "generate"})
             exposed_names = [item.name for item in request.tools]
             self.assertIn("search_tools", exposed_names)
-            self.assertIn("read_tool", exposed_names)
+            self.assertIn("man_tool", exposed_names)
             self.assertNotIn("read_tool_result", exposed_names)
             self.assertIn("run_shell", exposed_names)
             self.assertIn("read_file", exposed_names)
@@ -1555,7 +1555,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         request = next(request for kind, request in scripted_llm.requests if kind in {"generate", "generate"})
         tool_names = [tool.name for tool in request.tools]
         self.assertNotIn("refresh_memory_provider_indexes", tool_names)
-        self.assertIn("read_tool", tool_names)
+        self.assertIn("man_tool", tool_names)
         self.assertNotIn("inspect_memory_provider_inventory", tool_names)
         self.assertNotIn("shell", tool_names)
 
@@ -1659,7 +1659,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             self.assertIsNotNone(outcome.repair_work_order)
             request = next(request for kind, request in scripted_llm.requests if kind in {"generate", "generate"})
             tool_names = [tool.name for tool in request.tools]
-            self.assertIn("read_tool", tool_names)
+            self.assertIn("man_tool", tool_names)
             self.assertNotIn("rescan_plugins", tool_names)
             self.assertNotIn("enable_plugin", tool_names)
             self.assertNotIn("disable_plugin", tool_names)
@@ -2322,7 +2322,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             new_tool_call(name="search_tools", args={"query": "shell command", "top_k": 3})
         )
         read = core.context.execution_runtime.execute_tool(
-            new_tool_call(name="read_tool", args={"name": "run_shell"})
+            new_tool_call(name="man_tool", args={"name": "run_shell"})
         )
         compat = core.context.execution_runtime.execute_tool(
             new_tool_call(name="op_tool_read", args={"name": "op_exec_shell"})

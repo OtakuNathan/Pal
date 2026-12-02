@@ -5,8 +5,9 @@ from pal.core.compaction_operation import CompactionOperation
 from pal.llm.contracts import LLM_RUNTIME
 from pal.memory.contracts import MEMORY
 
-from pal.shared.tool_protocol import CompleteResult, ToolCallIR, ToolResultIR
+from pal.shared.tool_protocol import CompleteResult, ToolCallIR, ToolResultIR, ToolDefinitionIR, invoked_tool_alias
 from pal.shared.json_values import thaw_json
+from pal.shared.result_rendering import render_structured_for_llm
 from pal.shared.diagnostics import exception_summary, exception_reason
 
 import asyncio
@@ -156,6 +157,7 @@ class TurnExecutor:
         after_tool_batch: Callable[[Any], Awaitable[None]] | None = None,
         inject_pending: Callable[[Any], Awaitable[bool]] | None = None,
         after_compaction: Callable[[Any], Awaitable[None]] | None = None,
+        frozen_llm_tool_definitions: Callable[[], tuple[ToolDefinitionIR, ...] | None] | None = None,
     ) -> None:
         self.context = context
         self.llm = context.port_registry.observe(LLM_RUNTIME)
@@ -170,6 +172,7 @@ class TurnExecutor:
         self._debug_log_outcome = debug_log_outcome
         self._debug_log_reply = debug_log_reply
         self._build_llm_tool_contracts = build_llm_tool_contracts
+        self._frozen_llm_tool_definitions = frozen_llm_tool_definitions
         self._handle_failure_async = handle_failure_async
         self._render_failure_feedback_text = render_failure_feedback_text
         self._should_enter_failure_flow_for_tool_result = should_enter_failure_flow_for_tool_result
@@ -260,12 +263,12 @@ class TurnExecutor:
             effect.assembly_context,
         )
         llm_runtime = self.llm.current
-        tools = self._resolve_llm_tools(continuation, effect.tools_override)
+        tools = self._resolve_llm_tool_ir(continuation, effect.tools_override)
         prompt = self.build_turn_prompt(
             continuation,
             effect.assembly_context,
             max_output_tokens=effect.max_output_tokens,
-            tools=tools,
+            tool_definitions=tools,
         )
         advice = await llm_runtime.preflight(LLMPreflightRequest(request=prompt))
         continuation.prompt_budget_snapshot = dict(advice.breakdown or {})
@@ -316,7 +319,7 @@ class TurnExecutor:
                     continuation,
                     effect.assembly_context,
                     max_output_tokens=effect.max_output_tokens,
-                    tools=tools,
+                    tool_definitions=tools,
                 )
                 advice = await llm_runtime.preflight(LLMPreflightRequest(request=prompt))
                 continuation.prompt_budget_snapshot = dict(advice.breakdown or {})
@@ -351,29 +354,9 @@ class TurnExecutor:
         if memory_service is None:
             _note("memory_service_unavailable")
             return False
-        turn_id = str(continuation.turn_id)
-        turn = memory_service.active_l1_turn(turn_id)
-        if turn is None:
-            _note("no_active_l1_turn")
-            return False
-        calls: set[str] = set()
-        results: set[str] = set()
-        for message in turn.messages:
-            message_state = str(message.state)
-            if message_state in {"in_progress", "incomplete"}:
-                _note(f"open_message:{message_state}")
-                return False
-            for part in message.parts:
-                if isinstance(part, ToolCallIR):
-                    calls.add(str(part.call_id))
-                elif isinstance(part, ToolResultIR):
-                    results.add(str(part.call_id))
-        if calls != results:
-            # A04: a mutation whose effect ledger entry is unknown (result
-            # not closed) is never deleted to fake closure and never
-            # re-run; the claim must wait for reconciliation.
-            unpaired = sorted(calls.symmetric_difference(results))
-            _note("reconcile_required:unpaired_tool_protocol:" + ",".join(unpaired))
+        evidence = memory_service.round_safety(str(continuation.turn_id))
+        if evidence.reason:
+            _note(evidence.reason)
             return False
         return True
 
@@ -536,12 +519,12 @@ class TurnExecutor:
         """Compile the real generation inputs without scheduling a resident turn."""
         continuation.llm_round_index = continuation.llm_round_index + 1
         llm_runtime = self.llm.current
-        tools = self._resolve_llm_tools(continuation, effect.tools_override)
+        tools = self._resolve_llm_tool_ir(continuation, effect.tools_override)
         prompt = self.build_turn_prompt(
             continuation,
             effect.assembly_context,
             max_output_tokens=effect.max_output_tokens,
-            tools=tools,
+            tool_definitions=tools,
             commit_scoped_instruction=True,
         )
         request = replace(
@@ -760,6 +743,13 @@ class TurnExecutor:
                 outcome.response.message,
             )
         return outcome
+
+    def _resolve_llm_tool_ir(self, continuation, tools_override: list[dict[str, Any]] | None) -> tuple[ToolDefinitionIR, ...]:
+        if tools_override is None and self._frozen_llm_tool_definitions is not None:
+            frozen = self._frozen_llm_tool_definitions()
+            if frozen is not None:
+                return frozen
+        return tuple(tool_definition_ir_from_dict(tool) for tool in self._resolve_llm_tools(continuation, tools_override))
 
     def _resolve_llm_tools(self, continuation, tools_override: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         if tools_override is not None:
@@ -1394,10 +1384,13 @@ class TurnExecutor:
         *,
         max_output_tokens: int,
         tools: list[dict[str, Any]] | None = None,
+        tool_definitions: tuple[ToolDefinitionIR, ...] | None = None,
         commit_scoped_instruction: bool = False,
     ) -> LLMRequestIR:
         from pal.shared import PromptAssemblyContext
 
+        if tools is not None and tool_definitions is not None:
+            raise ValueError("provide one tool contract source")
         metadata = dict(assembly_context.metadata)
         if assembly_context.turn_kind == "failure":
             metadata["observation_blocks"] = [item.to_prompt_block() for item in continuation.tool_observations]
@@ -1473,6 +1466,14 @@ class TurnExecutor:
                         **metadata.get("memory_context_errors", {}),
                         "memory_pack": exception_summary(exc),
                     }
+        freeze_preamble = bool(memory_service is not None and active_turn is not None
+            and logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"
+            and assembly_context.turn_kind != "failure" and not self.borrows_history)
+        pinned_preamble = memory_service.frozen_preamble() if freeze_preamble else None
+        if freeze_preamble or self.borrowed_stable_prompt:
+            metadata["prompt_epoch_pinned"] = True
+            metadata["prompt_epoch_refresh"] = freeze_preamble and pinned_preamble is None
+            metadata["prompt_epoch_warm"] = pinned_preamble is not None or bool(self.borrowed_stable_prompt)
         metadata["typed_l1_projection"] = True
         if continuation.finalization_only:
             metadata["finalization_directive"] = (
@@ -1499,6 +1500,8 @@ class TurnExecutor:
         ]
         if self.borrowed_stable_prompt:
             stable_messages = list(self.borrowed_stable_prompt)
+        elif pinned_preamble is not None:
+            stable_messages = list(pinned_preamble)
         elif (memory_service is not None and active_turn is not None
                 and logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"):
             stable_messages = list(legacy_dated_preamble(memory_service)) or stable_messages
@@ -1534,7 +1537,7 @@ class TurnExecutor:
                 boundary=json.dumps([(metadata["memory_pack"].metadata if metadata.get("memory_pack") is not None else {}).get("continuity_id", ""),
                                      continuation.preferred_llm_endpoint_id, continuation.preferred_llm_model_id]),
                 checklist=thaw_json(prompt.metadata.get("history_states", {}).get("checklist_state")),
-                settled_turns=selected_turns)
+                settled_turns=selected_turns, freeze_preamble=freeze_preamble)
             stable_messages = list(frozen)
             contextual_messages = []
             context_committed = True
@@ -1682,7 +1685,8 @@ class TurnExecutor:
             prompt,
             messages=source_messages,
             native_history_projection=recipe,
-            tools=tuple(tool_definition_ir_from_dict(tool) for tool in tools) if tools is not None else prompt.tools,
+            tools=(tool_definitions if tool_definitions is not None else
+                   tuple(tool_definition_ir_from_dict(tool) for tool in tools) if tools is not None else prompt.tools),
             logical_scope_id=logical_scope_id,
             metadata=metadata,
             request_instructions=reminder_text if request_instructions else "",
@@ -1969,6 +1973,18 @@ class TurnExecutor:
         execution = self.context.execution_runtime
         execution.bind_result_history(memory_service)
         content = self._render_tool_result_content(call, result)
+        # Declared next-tool guidance is model-facing metadata, independent of
+        # the operation's body budget and any result-specific affordances.
+        # Publication of the actual successful L1 result is the only ledger
+        # update; no hint is marked seen merely because it was prepared.
+        alias = invoked_tool_alias(call)
+        if result.ok and alias and not memory_service.has_successful_tool(alias):
+            record = execution.registry_generation.record_for_alias(alias)
+            if record is not None and record.next_tool_signatures:
+                content += "\n\nNext tool hints: " + render_structured_for_llm([
+                    {"name": hint.name, "signature": hint.signature, "use_when": hint.use_when}
+                    for hint in record.next_tool_signatures
+                ])
         turn_id = str(continuation.turn_id)
         previous = memory_service.active_l1_turn(
             turn_id

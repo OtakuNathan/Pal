@@ -211,3 +211,33 @@ Lease; only a cache miss acquires the write Lease and revalidates the token
 before building. Native admission, image routing and window detection reuse
 those facts rather than visiting settled semantic parts again. Old receipts
 remain immutable after replacement.
+
+### Compact-epoch preamble and tool success evidence
+
+The table maintains two derived record indexes. A successful paired result
+records the actual invocation alias (the target of `call_tool`, not the
+wrapper). `has_successful_tool` reads counts under a scoped owner read Lease;
+no message payload is traversed. Each prepared record contributes at most one
+count per tool, and replace/restore/compact/reset retire the exact removed
+record contributions. Draft assistant fragments cannot create tool results.
+The index is reconstructed from durable L1 during cold restore, so no second
+checkpoint authority or separate notebook can diverge.
+
+`frozen_preamble` follows the root incarnation/left-generation epoch recorded
+in L1 prompt-context metadata. Exact same-epoch mismatches refuse before a
+candidate can publish. Native lookup may return only the already-held token
+for a warm caller. The compact run's existing generated publication and round
+relations are unchanged; their payload/index consistency is covered by
+portable/native regressions, with no new handwritten state machine.
+
+The generic native visibility receipt now contains exact message positions,
+paired tool-result identities, and authored state-coverage proof values.
+Settled record facts are prepared once with the owning record; read Lease
+queries transfer only detached identities and proof values, while active
+facts visit the base span and current draft without flattening. The facade
+uses indexed immutable views. Detached or unsupported legacy ABI snapshots
+retain a separately selected portable path. The compaction round guard now
+reads exact native active-message state and paired tool protocol evidence,
+including an incomplete/open draft and reconcile-required call IDs; it does
+not infer closure from transport completion. L1 facade materialization for
+full prompt and extension inputs remains explicit debt.

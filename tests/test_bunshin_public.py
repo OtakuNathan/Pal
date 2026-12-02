@@ -4913,7 +4913,7 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
                 "bind its future delivery to the channel that owns the current turn.",
             )
             self.assertIn("Reuse known skill contracts", start_descriptor.guidance.use_when)
-            self.assertIn("read_tool is needed only for missing contract information", start_descriptor.guidance.use_when)
+            self.assertIn("man_tool is needed only for missing contract information", start_descriptor.guidance.use_when)
             self.assertIn("ask whether to provide them", start_descriptor.guidance.use_when)
             self.assertIn("explicitly approved names in skill_refs", start_descriptor.guidance.use_when)
             self.assertIn("as described by their fields", start_descriptor.guidance.use_when)

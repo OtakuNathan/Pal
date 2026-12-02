@@ -38,7 +38,7 @@ def select_failure_descriptors(context: MainContext, signal: FailureSignal) -> l
         if record is not None:
             include(record.canonical_path, target_id=target_id)
 
-    include_alias("read_tool")
+    include_alias("man_tool")
 
     if signal.subsystem == "memory":
         include_alias("inspect_memory_state")

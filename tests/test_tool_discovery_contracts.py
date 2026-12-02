@@ -220,7 +220,7 @@ def test_specific_task_words_rank_above_partial_matches(runtime):
     result = runtime.execute_tool(new_tool_call(name="search_tools", args={"query": "read file", "top_k": 5}))
     aliases = [hit["alias"] for hit in result.structured["hits"]]
     assert aliases[0] == "read_file"
-    assert "read_tool" not in aliases
+    assert "man_tool" not in aliases
 
 
 def test_exact_search_does_not_report_weaker_matches_as_truncation(runtime):
@@ -261,7 +261,7 @@ def test_generated_examples_remain_validated_but_are_hidden_from_model(runtime):
         record.binding.descriptor.InputModel.model_validate(example, strict=True)
     assert record.example is None
     assert 'Valid example:' not in record.compiled_description
-    result = runtime.execute_tool(new_tool_call(name='read_tool', args={'name': 'edit_file'}))
+    result = runtime.execute_tool(new_tool_call(name='man_tool', args={'name': 'edit_file'}))
     assert result.ok
     assert 'Valid example:' not in result.llm_text
     assert result.structured.get('example') is None
@@ -273,7 +273,7 @@ def test_authored_examples_are_still_visible(runtime):
                           handler=lambda _: {}, examples=({'target': {'title': 'primary'}},))
     record = runtime.registry_generation.record_for_alias('inspect_samples')
     assert record.example == {'target': {'title': 'primary'}}
-    result = runtime.execute_tool(new_tool_call(name='read_tool', args={'name': 'inspect_samples'}))
+    result = runtime.execute_tool(new_tool_call(name='man_tool', args={'name': 'inspect_samples'}))
     assert result.ok
     assert 'Valid example:' in result.llm_text
     assert 'primary' in result.llm_text
@@ -325,7 +325,7 @@ def test_inventory_is_compact_but_exact_schema_remains_available(runtime):
     assert compact['directory']['tools']
     for tool in compact['directory']['tools']:
         assert {'alias', 'purpose'} <= set(tool) <= {'alias', 'purpose', 'purpose_truncated'}
-    full = runtime.execute_tool(new_tool_call(name='read_tool', args={'name': 'read_file'}))
+    full = runtime.execute_tool(new_tool_call(name='man_tool', args={'name': 'read_file'}))
     assert full.ok
     assert 'file_path' in full.llm_text
     assert 'input_schema' not in compact['directory']

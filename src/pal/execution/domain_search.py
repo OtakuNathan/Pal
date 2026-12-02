@@ -177,7 +177,7 @@ def search_domain(generation: Any, args: dict[str, Any], *, catalog: DiscoveryCa
                          **({"purpose_truncated": True} if len(purpose) > 160 else {})})
         result["directory"] = {"domain": domain, "tools": page, "total_count": len(records)}
         result["usage_hint"] = "Domain directory requested." if browse else "No positive query evidence; directory entries are navigation, not matches."
-        result["usage_hint"] += " Use read_tool for a plausible alias or query this domain. Read omitted snapshot content with read_file."
+        result["usage_hint"] += " Use man_tool for a plausible alias or query this domain. Read omitted snapshot content with read_file."
     elif not result["hits"] and not result.get("suggestions"):
         result.setdefault("usage_hint", "No matching tools within this domain and supplied filters.")
     if not ranked and result.get("usage_hint"):

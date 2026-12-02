@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pal.memory.contracts import MEMORY
+from pal.core.native_prompt_layout import LayoutError, PromptLayoutPort
 
 from typing import Any
 from dataclasses import replace
@@ -47,8 +48,9 @@ def _message_content_parts(value: Any) -> list[dict[str, Any]]:
 
 
 class PromptCompiler:
-    def __init__(self, context) -> None:
+    def __init__(self, context, layout: PromptLayoutPort | None = None) -> None:
         self.context = context
+        self._layout = layout
 
     def _project_llm_text(self, value: object) -> str:
         return self.context.execution_runtime.project_llm_text(value)
@@ -84,6 +86,20 @@ class PromptCompiler:
             return self._build_failure_prompt_ir(assembly_context)
         assembly_context = self._ensure_memory_pack(assembly_context)
         fragments = self.collect_prompt_fragments(assembly_context)
+        if self._layout is not None:
+            try:
+                system, developer, user, reminder = self._layout.compile(fragments, self._build_runtime_overlay_blocks(assembly_context))
+            except LayoutError as refusal:
+                # Format the existing public validation diagnostic on the
+                # refusal path only; never retry a native plan in Python.
+                if 0 <= refusal.ordinal < len(fragments):
+                    fragment = fragments[refusal.ordinal]
+                    self._validate_prompt_target(fragment, normalized_section=self._normalize_prompt_section(fragment.section),
+                                                 prompt_target=self._prompt_target(fragment))
+                raise
+            return PromptIR(system_blocks=system, developer_blocks=developer, user_context_blocks=user,
+                            runtime_reminder_blocks=reminder, primary_input=self._extract_primary_input_text(assembly_context),
+                            turn_kind=assembly_context.turn_kind)
         system_blocks: list[PromptIRBlock] = []
         developer_blocks: list[PromptIRBlock] = []
         user_context_blocks: list[PromptIRBlock] = []
@@ -173,7 +189,8 @@ class PromptCompiler:
 
         prompt_ir = self.build_prompt_ir(assembly_context)
         messages = self._resolve_artifact_images(
-            normalize_prompt_messages(self._compile_prompt_ir_messages(prompt_ir))
+            normalize_prompt_messages(self._compile_prompt_ir_messages(prompt_ir,
+                include_stable=not bool(assembly_context.metadata.get("prompt_epoch_warm"))))
         )
         return request_ir_from_prompt(
             messages=messages,
@@ -194,7 +211,7 @@ class PromptCompiler:
                                    for block in prompt_ir.runtime_reminder_blocks
                                    if "history_state" in block.metadata},
                 "prompt_ir": self._prompt_ir_debug_dict(prompt_ir),
-                "context_candidates": self._context_candidates(prompt_ir),
+                "context_candidates": self._context_candidates(prompt_ir, freeze_persona=bool(assembly_context.metadata.get("prompt_epoch_pinned"))),
                 "runtime_reminder_text": self._render_final_runtime_reminder(
                     prompt_ir.runtime_reminder_blocks
                 ),
@@ -625,14 +642,15 @@ class PromptCompiler:
             ),
         )
 
-    def _compile_prompt_ir_messages(self, prompt_ir: PromptIR) -> list[dict[str, Any]]:
+    def _compile_prompt_ir_messages(self, prompt_ir: PromptIR, *, include_stable: bool = True) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
-        system_content = self._render_system_blocks(prompt_ir.system_blocks)
-        if system_content:
-            messages.append({"role": "system", "content": system_content})
-        developer_content = self._render_system_blocks(prompt_ir.developer_blocks)
-        if developer_content:
-            messages.append({"role": "developer", "content": developer_content})
+        if include_stable:
+            system_content = self._render_system_blocks(prompt_ir.system_blocks)
+            if system_content:
+                messages.append({"role": "system", "content": system_content})
+            developer_content = self._render_system_blocks(prompt_ir.developer_blocks)
+            if developer_content:
+                messages.append({"role": "developer", "content": developer_content})
         final_user_parts: list[dict[str, Any]] = []
         summary_parts: list[dict[str, Any]] = []
         for block in prompt_ir.user_context_blocks:
@@ -657,9 +675,11 @@ class PromptCompiler:
                 messages.insert(index, {"role": "user", "content": self._coerce_message_content(summary_parts)})
         return messages
 
-    def _context_candidates(self, prompt_ir):
+    def _context_candidates(self, prompt_ir, *, freeze_persona: bool = False):
         candidates = []
         for index, block in enumerate(prompt_ir.developer_blocks):
+            if freeze_persona and block.block_id == "persona":
+                continue
             # Bound output/acceptance contracts are not optional defaults.
             if block.block_id not in {"persona", "operating_guidance", "task_flow", "tool_routing", "tool_efficiency", "memory_guide", "skill_guide", "knowledge_storage_boundary"}:
                 continue
@@ -688,6 +708,14 @@ class PromptCompiler:
         return render_runtime_reminder(self._project_llm_text(guidance_sections))
 
     def _render_runtime_reminder_guidance(self, blocks: tuple[PromptIRBlock, ...]) -> str:
+        if self._layout is not None:
+            sections = []
+            for block in blocks:
+                if "history_state" not in block.metadata:
+                    content = self._project_llm_text(block.content.strip())
+                    if content:
+                        sections.append((self._runtime_reminder_block_tag(block), content))
+            return self._layout.render_sections(tuple(sections))
         if not blocks:
             return ""
         rendered_sections: list[str] = []
@@ -819,6 +847,8 @@ class PromptCompiler:
         return rendered
 
     def _render_system_blocks(self, blocks: tuple[PromptIRBlock, ...]) -> str:
+        if self._layout is not None:
+            return self._layout.render_system(blocks, self._project_llm_text)
         if not blocks:
             return ""
         rendered_sections: list[str] = []

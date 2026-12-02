@@ -8,7 +8,7 @@ Guidance information is stored in three places according to "when it is needed",
 
 | Channel | Storage Location | Owner | When It Enters the Model View |
 |---|---|---|---|
-| Static capability understanding | descriptor (`purpose/use_when/do_not_use_when` + `NextToolHint`) | Tool author | Compiled into the stable description; displayed via the same source by `read_tool` |
+| Static capability understanding | descriptor (`purpose/use_when/do_not_use_when` + `NextToolHint`) | Tool author | Compiled into the stable description; displayed via the same source by `man_tool` |
 | Failure recovery | Result-side `recovery_hint` + `affordances` | Business owner first; declared fallback as backstop | Only real failure results; the best single source is rendered |
 | Action suggestion for this occasion | Result-side `affordances` (bound to real arguments) | Business owner judges based on the facts of this occasion | Only when supported by result-specific facts |
 
@@ -36,13 +36,13 @@ Selection does not depend on any presentation history; there is no cross-turn se
    do not append a business fallback.
 2. Explicit handler guidance (recovery_hint/affordances) takes priority.
 3. When there is no handler guidance, the declared `failure_next_steps` is filled into `recovery_hint`, rendered from a single source,
-   no longer concatenated into the body, no longer giving an unconditional read_tool, and no longer appending a fixed recall_memory section.
+   no longer concatenated into the body, no longer giving an unconditional man_tool, and no longer appending a fixed recall_memory section.
 4. No applicable fallback: keep only facts/effect/retry.
 
 ## Action Identity and Deduplication (§8 → `result_guidance.py`)
 
 `key = (logical_alias, canonical_json(arguments))`; direct and `call_tool(name=...)`
-wrappers are recognized as the same target; `read_tool(foo)` and executing foo are different actions; object key ordering, array order, and value
+wrappers are recognized as the same target; `man_tool(foo)` and executing foo are different actions; object key ordering, array order, and value
 type differences are preserved; within a single result, deduplication keeps the first, most specific source. For captured generation, validate the alias,
 input schema, target binding, and role scope, projecting legal invocation forms by direct/indirect, then take at most
 3 valid actions. Bad candidates are dropped individually with diagnostics recorded, without overriding the business result. Normalization is idempotent.
@@ -75,7 +75,7 @@ fragment is hinted, with no modification suggestion.
 | LSP prepare/doctor/status static hints (use_when already conditional) | STATIC_RELATION_KEEP | Keep descriptor projection and search documentation |
 | `prepare_call_hierarchy` incoming/outgoing static hints | STATIC_RELATION_KEEP | Keep; single-item results additionally get a location-bound continuation |
 | `_render_invocation_for_llm`'s `_FAILURE_MEMORY_NEXT_STEP` tail | DROP_REDUNDANT | Remove; failures no longer unconditionally recommend recall_memory |
-| `_default_failure_affordances` unconditional read_tool | DROP_REDUNDANT | Remove; when there is no fallback, only facts remain |
+| `_default_failure_affordances` unconditional man_tool | DROP_REDUNDANT | Remove; when there is no fallback, only facts remain |
 | `_append_failure_guidance` substring-dedup concatenation | FAILURE_FALLBACK | Change to a single source via recovery_hint |
 | `details.failure_next_steps` setdefault | FAILURE_FALLBACK | Remove (recovery_hint is the only channel; structured does not enter the model body) |
 | `shared/tool_routing.py` system prompt reference to "description's Failure next steps" | PRECALL_KEEP (rewrite) | Rewrite to reference result-side recovery/affordances |
@@ -100,7 +100,7 @@ The following is a summary of the shapes produced by actual egress:
    file/line/character (+ optional workspace_root/name), pointing to incoming/outgoing;
    empty items do not construct; multiple items do not arbitrarily pick the first.
 5. **ordinary failure (handler throws, no handler guidance)**: error facts + effect + retry
-   as-is; `recovery_hint` = the declared fallback (appears only here); no read_tool push,
+   as-is; `recovery_hint` = the declared fallback (appears only here); no man_tool push,
    no recall_memory tail.
 6. **unknown effect (effect=unknown)**: retry=reconcile_first kept; advises not treating the original command
    as an unconditionally retryable action (`RetrySafetyPreserved`).
@@ -146,7 +146,7 @@ Not run/restricted: test_remote's isolated SSH E2E requires sshd (the suite has 
 | Metric | before | after |
 |---|---|---|
 | Provider description total characters | 9,186 | 7,460 (-19%) |
-| read_tool (prepare_lsp_workspace) characters | 637 | 280 (-56%) |
+| man_tool (prepare_lsp_workspace) characters | 637 | 280 (-56%) |
 | Ordinary success result final characters | 15 | 15 (unchanged, zero suggestions) |
 | 50KB exception final model-visible characters | 50,727 (**unbounded**) | 688 (bounded) |
 | Failure's fixed recall_memory tail | present | removed |

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pal.execution.frozen_surface import FrozenToolSurface, SurfaceConstructor
 from pal.shared.result_snapshot import ResultSnapshotRef
 
 from dataclasses import dataclass, field
@@ -120,12 +121,17 @@ class CapabilityResult:
     # Retained owner diagnostic metadata. Public delivery uses llm_text;
     # neither this field nor structured is automatically appended to it.
     llm_failure_details: dict[str, Any] | None = None
+    # Opt-in public failure facts. Never infer them from private structured data.
+    public_error: str = ""
+    public_returncode: int | None = None
 
     def __post_init__(self) -> None:
         if not str(self.llm_text or ""):
             raise ValueError("CapabilityResult.llm_text must be non-empty")
         object.__setattr__(self, "affordances", tuple(self.affordances or ()))
         object.__setattr__(self, "recovery_hint", str(self.recovery_hint or ""))
+        if not isinstance(self.public_error, str) or (self.public_returncode is not None and type(self.public_returncode) is not int):
+            raise TypeError("invalid public failure facts")
         object.__setattr__(self, "context_messages", tuple(self.context_messages or ()))
 
     @property
@@ -175,6 +181,11 @@ class ExecutionRuntimePort(ExecutionProjectionPort, Protocol):
 
     @property
     def registry_generation(self) -> ToolRegistryGeneration: ...
+
+    @property
+    def frozen_tool_surface(self) -> FrozenToolSurface | None: ...
+
+    def freeze_tool_surface(self, constructor: SurfaceConstructor | None = None) -> None: ...
 
     def prepare_prompt_context(self, memory: Any, continuation: Any, *,
         context_view: Any = None, include_live: bool = True) -> None: ...

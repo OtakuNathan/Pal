@@ -182,6 +182,24 @@ if(PAL_NATIVE_BUILD_TESTS)
         target_compile_definitions(native_execution_catalog_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
     endif()
     add_test(NAME native_execution_catalog_test COMMAND native_execution_catalog_driver)
+    add_executable(native_frozen_surface_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/frozen_surface_driver.cpp)
+    target_include_directories(native_frozen_surface_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(native_frozen_surface_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_frozen_surface_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
+    add_test(NAME native_frozen_surface_test COMMAND native_frozen_surface_driver)
+    add_executable(native_prompt_layout_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/prompt_layout_driver.cpp)
+    target_include_directories(native_prompt_layout_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/prompt)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(native_prompt_layout_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_prompt_layout_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
+    add_test(NAME native_prompt_layout_test COMMAND native_prompt_layout_driver)
+
+
 
     add_executable(native_execution_rank_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_rank_driver.cpp)
@@ -492,6 +510,13 @@ if(PAL_NATIVE_BUILD_IR)
                 target_compile_definitions(native_turn_table_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
             endif()
             add_test(NAME native_turn_table_test COMMAND native_turn_table_noexcept_driver)
+            add_executable(native_history_visibility_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/history_visibility_driver.cpp)
+            target_include_directories(native_history_visibility_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_link_libraries(native_history_visibility_driver PRIVATE nlohmann_json::nlohmann_json)
+            target_compile_options(native_history_visibility_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_history_visibility_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+            add_test(NAME native_history_visibility_test COMMAND native_history_visibility_driver)
+
         endif()
         if(PAL_NATIVE_JACQUARD_INCLUDE_DIR)
             add_executable(native_round_benchmark

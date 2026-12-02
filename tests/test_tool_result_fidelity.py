@@ -102,6 +102,7 @@ def test_shell_failure_after_execution_never_claims_spawn_failed(runtime, tmp_pa
     assert "underlying output read cause" in result.llm_text
     assert "preserved-stderr" in result.llm_text
     assert result.invocation_result.details["returncode"] == 0
+    assert metadata(result)["returncode"] == 0
 
 
 @pytest.mark.parametrize("exception_type", [OSError, RuntimeError])
@@ -226,3 +227,17 @@ def test_failed_snapshot_read_logs_diagnostic_without_overwriting_source(runtime
     assert "complete-error-tail" in caplog.text
     assert "snapshot read error" in result.llm_text
     assert "Traceback" not in result.llm_text
+
+
+def test_failure_metadata_retains_distinct_cause_and_typed_returncode(runtime):
+    raw = FailedResult(error_code="command_failed", error="exact underlying cause", llm_text="operation failed",
+        effect=EffectOutcome.UNKNOWN, retry=RetryDirective.RECONCILE_FIRST,
+        details={"returncode": 99, "private": "not model output"},
+        public_error="exact underlying cause", public_returncode=17)
+    mount(runtime, "typed_process_failure", lambda _: raw)
+    result = invoke(runtime, "typed_process_failure", {})
+    info = metadata(result)
+    assert info["error"] == "exact underlying cause"
+    assert info["returncode"] == 17
+    assert info["effect"] == "unknown" and info["retry"] == "reconcile_first"
+    assert "not model output" not in result.llm_text

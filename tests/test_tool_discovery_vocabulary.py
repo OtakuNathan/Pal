@@ -86,7 +86,7 @@ def test_catalog_preserves_every_exact_alias_and_provider_declaration(catalog, g
     ("package installation state", "inspect_package_status"),
     ("current memory provider", "inspect_memory_state"),
     ("current web search provider", "inspect_web_search"),
-    ("tool schema", "read_tool"),
+    ("tool schema", "man_tool"),
     ("channel notify text", "send_channel_message"),
     ("channel connect endpoint", "manage_channel_endpoint"),
     ("channel disconnect endpoint", "manage_channel_endpoint"),

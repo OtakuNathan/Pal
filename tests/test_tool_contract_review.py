@@ -80,16 +80,16 @@ class _Output(StrictToolModel):
 
 
 def test_builtin_validation_has_reason_and_readable_output_contract(runtime):
-    record = runtime.registry_generation.record_for_alias("read_tool")
+    record = runtime.registry_generation.record_for_alias("man_tool")
     from dataclasses import replace
     failed = ExecutionRuntime._complete_builtin(replace(record, output_model=_Output, output_schema=_Output.model_json_schema()), {"number": "bad"})
     visible = ExecutionRuntime._render_invocation_for_llm(failed)
     assert "number" in visible
     assert "integer" in visible
     assert failed.affordances[0].arguments["view"] == "output"
-    ordinary = runtime.execute_tool(new_tool_call(name="read_tool", args={"name": "read_file"}))
-    diagnostic = runtime.execute_tool(new_tool_call(name="read_tool", args={"name": "read_file", "view": "output"}))
-    full = runtime.execute_tool(new_tool_call(name="read_tool", args={"name": "read_file", "view": "full"}))
+    ordinary = runtime.execute_tool(new_tool_call(name="man_tool", args={"name": "read_file"}))
+    diagnostic = runtime.execute_tool(new_tool_call(name="man_tool", args={"name": "read_file", "view": "output"}))
+    full = runtime.execute_tool(new_tool_call(name="man_tool", args={"name": "read_file", "view": "full"}))
     assert '"output_schema"' not in ordinary.llm_text
     assert '"output_schema"' in diagnostic.llm_text
     assert '"input_schema"' not in diagnostic.llm_text

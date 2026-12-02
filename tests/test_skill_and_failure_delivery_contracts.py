@@ -67,10 +67,10 @@ def test_skill_manual_and_metadata_preserve_literal_values(runtime, skill_provid
         assert visible["manual_text"] == manual
         assert visible["metadata"] == skill.metadata
         assert visible["source_refs"] == list(skill.source_refs)
-        assert visible["capability_refs"] == ["read_tool"]
+        assert visible["capability_refs"] == ["man_tool"]
     else:
         assert manual in delivered
-        assert "Capability refs: read_tool" in delivered
+        assert "Capability refs: man_tool" in delivered
     stored = skill_provider.service.repository.get_skill(skill.skill_id)
     assert stored.manual_text == manual
 
@@ -192,7 +192,7 @@ def test_skill_surface_keeps_separate_reads_and_retires_disable(runtime, skill_p
     assert generation.record_for_alias('disable_skill') is None
     assert 'disable_skill' not in generation.provider_specs
     assert not runtime.execute_tool(new_tool_call(
-        name='read_tool', args={'name': 'disable_skill'})).ok
+        name='man_tool', args={'name': 'disable_skill'})).ok
     assert not invoke(runtime, 'disable_skill', {'name': 'test.skill'}).ok
 
 

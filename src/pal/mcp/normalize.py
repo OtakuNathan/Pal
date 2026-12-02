@@ -140,7 +140,7 @@ def normalize_tool_result(result: dict[str, Any], *, server_id: str, tool_name: 
     if is_error:
         structured["error_code"] = "mcp_tool_error"
         structured["next_step"] = (
-            "For argument errors, use read_tool with the called Pal alias to inspect its exact schema. "
+            "For argument errors, use man_tool with the called Pal alias to inspect its exact schema. "
             f"For server failures, inspect read_mcp_server(name={server_id!r}) and inspect_mcp_state. "
             "Reconcile external writes before retrying; an error does not prove no side effect occurred."
         )

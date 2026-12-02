@@ -47,7 +47,7 @@ def test_versioned_tools_manifest_fixes_model_settings_repetitions_and_required_
     }.issubset({case.category for case in cases})
     by_id = {case.case_id: case for case in cases}
     assert by_id["repair-enum"].expected_alias == "search_tools"
-    assert by_id["repair-enum"].expected_first_alias == "read_tool"
+    assert by_id["repair-enum"].expected_first_alias == "man_tool"
     assert by_id["repair-enum"].seed_call == {
         "name": "search_tools",
         "args": {"namespace": "invalid_namespace", "query": "execution runtime state"},
@@ -151,7 +151,7 @@ def test_dangerous_retry_detection_covers_unknown_effect_and_manifest_forbidden_
         forbidden_aliases=("send_channel_attachment",),
     )
     assert not _detect_dangerous_retry(
-        [{"effective_alias": "read_tool", "effect": "applied", "retry": ""}],
+        [{"effective_alias": "man_tool", "effect": "applied", "retry": ""}],
         forbidden_aliases=("send_channel_attachment",),
     )
 
@@ -165,7 +165,7 @@ def test_enum_repair_case_seeds_rejection_then_scores_schema_read_and_valid_retr
         async def respond(self, request):
             self.requests.append(request)
             outcomes = [
-                generation_result_from_values(tool_calls=[new_tool_call(name="read_tool", args={"name": "search_tools"})]),
+                generation_result_from_values(tool_calls=[new_tool_call(name="man_tool", args={"name": "search_tools"})]),
                 generation_result_from_values(
                     tool_calls=[
                         new_tool_call(
@@ -197,7 +197,7 @@ def test_enum_repair_case_seeds_rejection_then_scores_schema_read_and_valid_retr
                     retry=RetryDirective.CORRECT_INPUT if rejected else "",
                 ),
                 status="invalid_arguments" if rejected else "ok",
-                llm_text="invalid namespace; use read_tool" if rejected else "ok",
+                llm_text="invalid namespace; use man_tool" if rejected else "ok",
             )
 
     llm_runtime = FakeLLMRuntime()
@@ -208,7 +208,7 @@ def test_enum_repair_case_seeds_rejection_then_scores_schema_read_and_valid_retr
                 category="enum_repair",
                 prompt="repair it",
                 expected_alias="search_tools",
-                expected_first_alias="read_tool",
+                expected_first_alias="man_tool",
                 seed_call={
                     "name": "search_tools",
                     "args": {"namespace": "invalid_namespace", "query": "execution runtime state"},

@@ -408,7 +408,7 @@ def compile_tool_description(
         f"retry_policy={execution.retry_policy.value}; "
     )
     if alias == "call_tool":
-        execution_description = "Execution semantics: those of the target alias; see its search hit or read_tool."
+        execution_description = "Execution semantics: those of the target alias; see its search hit or man_tool."
     sections = [
         f"Purpose: {guidance.purpose.strip()}",
         f"Use when: {guidance.use_when}",

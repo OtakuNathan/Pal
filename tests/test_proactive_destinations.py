@@ -257,7 +257,7 @@ def test_destination_surface_retires_both_old_setters(env):
     for name in ('set_proactive_output_channel', 'set_proactive_output_target'):
         assert generation.record_for_alias(name) is None
         assert name not in generation.provider_specs
-        assert not runtime.execute_tool(new_tool_call(name='read_tool', args={'name': name})).ok
+        assert not runtime.execute_tool(new_tool_call(name='man_tool', args={'name': name})).ok
         assert not invoke(runtime, name, {'name': 'reminder'}).ok
 
 
@@ -351,7 +351,7 @@ def test_control_surface_has_one_required_operation_and_retires_old_aliases(env)
     for name in ('enable_proactive_task', 'disable_proactive_task', 'delete_proactive_task'):
         assert generation.record_for_alias(name) is None
         assert name not in generation.provider_specs
-        assert not runtime.execute_tool(new_tool_call(name='read_tool', args={'name': name})).ok
+        assert not runtime.execute_tool(new_tool_call(name='man_tool', args={'name': name})).ok
         assert not invoke(runtime, name, {'name': 'reminder'}).ok
     assert runtime.invoke_direct_tool(new_tool_call(name='manage_proactive_task',
         args={'name': 'reminder', 'operation': 'enable'})).error_code == 'wrong_invocation_mode'

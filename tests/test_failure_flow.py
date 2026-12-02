@@ -584,7 +584,7 @@ class FailureFlowTests(unittest.TestCase):
             primary_blocker="tool execution failed: TimeoutExpired",
             maintenance_outcomes=[
                 {
-                    "action_name": "read_tool",
+                    "action_name": "man_tool",
                     "status": "ok",
                     "ok": True,
                     "text": "capability definition",

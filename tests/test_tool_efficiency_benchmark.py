@@ -65,7 +65,7 @@ def test_v2_manifest_and_usage_count_reasoning_once():
     assert len(cases) == 13 and manifest['repetitions'] == 3
     assert manifest['max_output_tokens'] == 8192
     assert all('module_id=' not in c.prompt for c in cases)
-    summary = summarize([{'eventual_correct':True,'calls':[{'provider_alias':'read_tool'}],
+    summary = summarize([{'eventual_correct':True,'calls':[{'provider_alias':'man_tool'}],
         'usage':[{'input_tokens':100,'output_tokens':30,'reasoning_tokens':20,'cached_input_tokens':40,'reported':True}]}])
     assert summary['total_tokens'] == 130
     assert summary['discovery_tokens'] == 130

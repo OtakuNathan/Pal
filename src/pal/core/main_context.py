@@ -10,6 +10,7 @@ from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry
 from pal.core.module_registry import ModuleHandle, ModuleRegistry
 from pal.core.module_publication import ModulePublications
 from pal.core.prompt_fragment_registry import PromptFragmentRegistry
+from pal.core.native_prompt_layout import PromptLayoutPort
 from pal.core.turn_events import TurnEventBus
 from pal.execution.contracts import ExecutionRuntimePort
 from pal.memory.contracts import MEMORY
@@ -32,6 +33,7 @@ class MainContext:
     event_handler_registry: EventHandlerRegistry = field(default_factory=EventHandlerRegistry)
     control_action_registry: ControlActionHandlerRegistry = field(init=False)
     prompt_fragment_registry: PromptFragmentRegistry = field(default_factory=PromptFragmentRegistry)
+    prompt_layout: PromptLayoutPort | None = None
     lifecycle_owner_registry: ModuleLifecycleOwnerRegistry = field(default_factory=ModuleLifecycleOwnerRegistry)
     turn_event_bus: TurnEventBus = field(default_factory=TurnEventBus)
     introspection_registry: dict[str, IntrospectionPort] = field(default_factory=dict)

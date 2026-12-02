@@ -74,6 +74,7 @@ from pal.execution.output_rules import (
     MetadataField, OutputCode, OutputRulesPort, PresentationFacts, PresentationKind,
     PreviewKind, PYTHON_OUTPUT_RULES, render_preview,
 )
+from pal.execution.frozen_surface import FrozenToolSurface, SurfaceConstructor
 from pal.execution.tool_registry import (
     CompiledToolRecord,
     tool_read_contract,
@@ -167,6 +168,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
     catalog_factory: CatalogFactory | None = field(default=None, kw_only=True, repr=False)
     result_rules: ResultRulesPort = field(default=PYTHON_RESULT_RULES, kw_only=True, repr=False)
     _registry_generation: ToolRegistryGeneration = field(init=False, repr=False)
+    _frozen_tool_surface: FrozenToolSurface | None = field(default=None, init=False, repr=False)
     _staged_registry_base: int | None = field(default=None, init=False, repr=False)
     _native_registry_owner: NativeLifecycleGate | None = field(default=None, init=False, repr=False)
 
@@ -199,6 +201,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         self.catalog_factory = previous.catalog_factory
         self.result_rules = previous.result_rules
         self._registry_generation = previous.registry_generation
+        self._frozen_tool_surface = previous._frozen_tool_surface
         self._staged_registry_base = None
         self._native_registry_owner = previous._native_registry_owner
 
@@ -318,6 +321,16 @@ class ExecutionRuntime(ExecutionRuntimePort):
             with self._registry_lock:
                 return self._registry_generation
         return self._registry_generation
+
+    @property
+    def frozen_tool_surface(self) -> FrozenToolSurface | None:
+        return self._frozen_tool_surface
+
+    def freeze_tool_surface(self, constructor: SurfaceConstructor | None = None) -> None:
+        with self._registry_lock:
+            if self._frozen_tool_surface is not None:
+                raise RuntimeError("model tool surface is already frozen")
+            self._frozen_tool_surface = FrozenToolSurface(self._registry_generation, constructor)
 
     @property
     def capability_registry(self):
@@ -595,6 +608,8 @@ class ExecutionRuntime(ExecutionRuntimePort):
                     mounted_subtrees=mounted,
                     dispatch_factory=current.dispatch_factory, result_rules=current.result_rules, catalog_factory=current.catalog_factory,
                 )
+                if self._frozen_tool_surface is not None:
+                    self._frozen_tool_surface.validate(candidate)
                 if retire_replaced:
                     if not self._publish_native_registry(current.generation_id, candidate):
                         previous = current.mounted_subtrees.get(subtree.module_id)
@@ -1097,7 +1112,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         if record.alias == "search_tools":
             payload = self._search_generation(generation, args)
             return self._complete_builtin(record, payload, llm_text=render_tool_search(generation, payload))
-        if record.alias == "read_tool":
+        if record.alias == "man_tool":
             payload = self._read_generation_tool(generation, str(args.get("name") or ""))
             if payload is None:
                 return rejection(
@@ -1137,7 +1152,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         if record.alias == "search_tools":
             payload = self._search_generation(generation, args)
             return self._complete_builtin(record, payload, llm_text=render_tool_search(generation, payload))
-        if record.alias == "read_tool":
+        if record.alias == "man_tool":
             payload = self._read_generation_tool(generation, str(args.get("name") or ""))
             if payload is None:
                 return rejection(
@@ -1449,7 +1464,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
             result["usage_hint"] = (
                 "No exact match; this is not proof of unavailability. "
                 "Check suggestions' contracts against the original task, including unmatched_terms. "
-                "Invoke if a complete contract supports it; use read_tool only for missing information. "
+                "Invoke if a complete contract supports it; use man_tool only for missing information. "
                 "Otherwise shorten the query, correct filters, or browse search_tools(domain=owner)."
             )
         if not hits and not result.get('suggestions') and domain and domain in available_domains and directory_records:
@@ -1470,7 +1485,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
             }
             result["usage_hint"] = (
                 ("Domain directory requested. " if browse_directory else "No query match was returned. ") +
-                "Entries are navigation, not matches. Use read_tool for a plausible alias's full contract, "
+                "Entries are navigation, not matches. Use man_tool for a plausible alias's full contract, "
                 "or query within this domain. Read omitted snapshot content with read_file. "
                 "If unsuitable, choose another domain explicitly or report the task unresolved."
             )
@@ -1518,11 +1533,11 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 retry=plan.failure_retry,
                 llm_text=(f"Built-in output failed validation for {record.alias}.\n"
                           f"Validation error:\n{diagnostic}\n"
-                          "Use read_tool with view=output to inspect the output contract.\n"
+                          "Use man_tool with view=output to inspect the output contract.\n"
                           "Unvalidated tool result:\n" + render_structured_for_llm({
                               "output": diagnostic_value(output), "llm_text": diagnostic_text(llm_text, limit=None),
                           })),
-                affordances=[ToolAffordance(tool="read_tool", arguments={"name": record.alias, "view": "output"},
+                affordances=[ToolAffordance(tool="man_tool", arguments={"name": record.alias, "view": "output"},
                                            reason="Inspect the output contract to repair the provider; do not replay a mutation.")],
                 recovery_hint="Repair the tool/provider output contract, not the task arguments. Do not repeat side effects to recover output.",
                 details={"output_schema": record.output_schema, "raw_output": output, "raw_llm_text": llm_text},
@@ -1723,6 +1738,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
             # executable arguments, and successful business output unchanged.
             result = result.model_copy(update={
                 "error": diagnostic_text(result.error, limit=None),
+                "public_error": diagnostic_text(result.public_error, limit=None),
                 "llm_text": diagnostic_text(result.llm_text, limit=None),
                 "recovery_hint": diagnostic_text(result.recovery_hint, limit=None),
                 "affordances": [action.model_copy(update={
@@ -1801,7 +1817,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                     continue
                 if isinstance(self._resolve_record_binding(generation, record, validated), RejectedResult):
                     continue
-                if key.alias == "read_tool" and generation.record_for_alias(arguments["name"]) is None:
+                if key.alias == "man_tool" and generation.record_for_alias(arguments["name"]) is None:
                     continue
                 if key.alias in generation.direct_aliases:
                     action = ToolAffordance(tool=key.alias, arguments=arguments, reason=candidate.reason)
@@ -2026,6 +2042,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
                     affordances=owner_affordances,
                     recovery_hint=recovery_hint,
                     details=dict(raw_structured or {}),
+                    public_error=raw.public_error, public_returncode=raw.public_returncode,
                     snapshot_refs=raw.snapshot_refs,
                     context_messages=context_messages,
                 )
@@ -2277,6 +2294,13 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 raise RuntimeError("failure metadata plan for complete result")
             metadata.update({"kind": result.kind, "effect": result.effect.value,
                              "error_code": result.error_code, "retry": result.retry.value})
+            # Public failure reasons are never normal-output budget. Avoid
+            # duplicating the body when it already contains the exact cause.
+            if result.public_error and result.public_error not in result.llm_text:
+                metadata["error"] = result.public_error
+            # The owner must explicitly publish the scalar process fact.
+            if result.public_returncode is not None:
+                metadata["returncode"] = result.public_returncode
         if fields & MetadataField.OPERATION_RESULT:
             if not failed:
                 raise RuntimeError("operation result metadata without failed result")

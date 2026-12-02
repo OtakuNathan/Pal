@@ -50,7 +50,7 @@ def test_prepare_workspace_ready_reports_facts_without_navigation_menu() -> None
     assert "next_tools" not in result.structured
     assert not result.affordances
     assert result.recovery_hint == ""
-    for token in ("call_tool", "read_tool", "read_lsp_diagnostics", "list_lsp_document_symbols"):
+    for token in ("call_tool", "man_tool", "read_lsp_diagnostics", "list_lsp_document_symbols"):
         assert token not in result.llm_text
 
 

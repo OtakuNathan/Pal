@@ -11,6 +11,7 @@ from pal.core.turn_executor import TurnExecutor
 from pal.core.turn_state import AgentTurnRuntimeState
 from pal.llm.ir import LLMRequestIR
 from pal.shared import PromptAssemblyContext
+from pal.shared.tool_protocol import ToolDefinitionIR
 
 
 @dataclass
@@ -60,6 +61,7 @@ class AgentTurnRuntime:
         inject_pending: Callable[[Any], Awaitable[bool]] | None = None,
         after_compaction: Callable[[Any], Awaitable[None]] | None = None,
         executor_type: type[TurnExecutor] = TurnExecutor,
+        frozen_llm_tool_definitions: Callable[[], tuple[ToolDefinitionIR, ...] | None] | None = None,
     ) -> "AgentTurnRuntime":
         resolved_state = state if state is not None else AgentTurnRuntimeState()
         resolved_guard_host = guard_host
@@ -67,7 +69,7 @@ class AgentTurnRuntime:
             resolved_guard_host = AgentTurnGuardHost(
                 guard=ToolStagnationGuardProcess.from_config(config),
             )
-        prompt_compiler = PromptCompiler(context)
+        prompt_compiler = PromptCompiler(context, context.prompt_layout)
         if compaction_policy is None:
             from pal.llm.resident_compaction import PalCompactionPolicy
 
@@ -109,6 +111,7 @@ class AgentTurnRuntime:
             debug_log_outcome=debug_log_outcome,
             debug_log_reply=debug_log_reply,
             build_llm_tool_contracts=build_llm_tool_contracts,
+            frozen_llm_tool_definitions=frozen_llm_tool_definitions,
             handle_failure_async=handle_failure_async,
             render_failure_feedback_text=render_failure_feedback_text,
             should_enter_failure_flow_for_tool_result=should_enter_failure_flow_for_tool_result,

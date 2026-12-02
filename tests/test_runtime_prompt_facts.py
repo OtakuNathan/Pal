@@ -86,6 +86,7 @@ def add_legacy_date_pin(memory, turn_id, date="2026-11-26"):
     else:
         stable.append(LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR(date_text),)))
     state["stable"] = [message_to_payload(message) for message in stable]
+    state.pop("preamble_epoch", None)
     state["date_pin"] = {"epoch": [memory.history_root.incarnation, memory.history_root.left_generation],
                          "date": date}
     memory.append_l1_prompt_contexts(turn_id, (), state, expected_revision=active.revision)

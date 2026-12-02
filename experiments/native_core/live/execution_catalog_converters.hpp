@@ -93,4 +93,30 @@ template <> struct py_backend::converter<::pal::native_v1::execution::CatalogBat
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(r.code), catalog_py_detail::strings_to(ctx, r.values)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::execution::SurfaceManifest> {
+  static optional<::pal::native_v1::execution::SurfaceManifest> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::execution;
+    using namespace catalog_py_detail;
+    if(!PyTuple_CheckExact(value)) return {};
+    SurfaceManifest result;
+    result.rows.reserve(PyTuple_GET_SIZE(value));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+      auto* entry = PyTuple_GET_ITEM(value, i);
+      if(!tuple(entry, 3)) return {};
+      auto alias = text(ctx, PyTuple_GET_ITEM(entry, 0));
+      auto signature = text(ctx, PyTuple_GET_ITEM(entry, 1));
+      auto provider = text(ctx, PyTuple_GET_ITEM(entry, 2));
+      if(!alias || !signature || !provider) return {};
+      result.rows.push_back({std::move(*alias), std::move(*signature), std::move(*provider)});
+    }
+    return optional<SurfaceManifest>(std::move(result));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::execution::SurfaceReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::execution::SurfaceReceipt const& receipt) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iN)", static_cast<int>(receipt.code), history_py_detail::checked(converter<std::string>::to(ctx, receipt.alias))));
+  }
+};
+
 }

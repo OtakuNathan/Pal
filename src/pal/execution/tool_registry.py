@@ -30,6 +30,13 @@ from pal.execution.tool_facade import (
 from pal.shared.capability_forest import BindingAdmissionPort, BoundCapabilityAction, MountedSubtreeHandle, SINGLETON_TARGET
 
 
+@dataclass(frozen=True, slots=True)
+class ToolHintSignature:
+    name: str
+    signature: str
+    use_when: str
+
+
 @dataclass(frozen=True)
 class CompiledToolRecord:
     alias: str
@@ -54,6 +61,8 @@ class CompiledToolRecord:
     is_mcp: bool = False
     requires_effect_receipt: bool = False
     result_rules: ResultRulesPort = field(default=PYTHON_RESULT_RULES, compare=False, repr=False)
+    next_tool_signatures: tuple[ToolHintSignature, ...] = ()
+    surface_description: str = ""
 
     @property
     def native_function(self) -> bool:
@@ -301,6 +310,11 @@ def compile_registry_generation(
                 direct_aliases=direct_aliases,
                 indirect_aliases=indirect_aliases,
             )
+            signatures = _compile_next_tool_signatures(record, direct_aliases, indirect_aliases)
+            surface_description = compile_tool_description(
+                alias=alias, guidance=guidance, execution=record.execution,
+                input_schema=record.input_schema, output_schema=record.output_schema, example=record.example,
+            )
             compiled_description = compile_tool_description(
                 alias=record.alias,
                 guidance=guidance,
@@ -314,6 +328,7 @@ def compile_registry_generation(
                 record,
                 guidance=guidance,
                 compiled_description=compiled_description,
+                surface_description=surface_description, next_tool_signatures=signatures,
                 search_document=(_compile_search_document(record) if record.is_mcp else _project_llm_text(
                     _compile_search_document(record),
                     translations,
@@ -348,7 +363,7 @@ def compile_registry_generation(
             "purpose": record.guidance.purpose,
             "use_when": record.guidance.use_when,
             "do_not_use_when": record.guidance.do_not_use_when,
-            "execution": ({"inherits": "target_alias", "guidance": "Use the target alias's execution semantics from its search hit or read_tool."}
+            "execution": ({"inherits": "target_alias", "guidance": "Use the target alias's execution semantics from its search hit or man_tool."}
                           if alias == "call_tool" else
                           record.execution.model_dump(mode="json", exclude={"invocation_mode"})),
             "namespace": record.namespace,
@@ -361,7 +376,7 @@ def compile_registry_generation(
                 "type": "function",
                 "function": {
                     "name": alias,
-                    "description": record.compiled_description,
+                    "description": record.surface_description,
                     "input_schema": (native_input_contract(record.input_schema) if record.native_function
                                      else compact_input_contract(record.input_schema)),
                 },
@@ -596,6 +611,52 @@ def _compile_next_tool_lines(
             continue
         lines.append(f"`{hint.name}` ({route}) — {hint.use_when.strip()}")
     return tuple(lines)
+
+
+def _signature_type(schema: Any) -> str:
+    if not isinstance(schema, Mapping):
+        return "value"
+    kind = schema.get("type")
+    if isinstance(kind, str):
+        return kind
+    if isinstance(kind, (tuple, list)):
+        return " | ".join(str(value) for value in kind)
+    choices = schema.get("anyOf") or schema.get("oneOf")
+    if isinstance(choices, (tuple, list)):
+        return " | ".join(dict.fromkeys(_signature_type(choice) for choice in choices))
+    return "value"
+
+
+def _compile_next_tool_signatures(
+    record: CompiledToolRecord,
+    direct_aliases: Mapping[str, CompiledToolRecord],
+    indirect_aliases: Mapping[str, CompiledToolRecord],
+) -> tuple[ToolHintSignature, ...]:
+    """Compile unbound call syntax from authored schemas once per registry."""
+    signatures = []
+    for hint in record.guidance.next_tool_hints:
+        target = direct_aliases.get(hint.name) or indirect_aliases.get(hint.name)
+        if target is None:
+            continue  # availability validated by _compile_next_tool_lines
+        properties = target.input_schema.get("properties") or {}
+        required = frozenset(target.input_schema.get("required") or ())
+        fields = []
+        if isinstance(properties, Mapping):
+            # Never guess concrete argument values, including defaults or enum members.
+            keys = sorted(properties, key=lambda key: (key not in required, key))
+            for key in keys[:12]:
+                fields.append(f"{key}{'' if key in required else '?'}: {_signature_type(properties[key])}")
+            if len(keys) > 12:
+                fields.append("...")
+        if target.input_schema.get("type") not in (None, "object"):
+            fields = [_signature_type(target.input_schema)]
+        params = ", ".join(fields)
+        if hint.name in direct_aliases or target.native_function:
+            signature = f"{hint.name}({params})"
+        else:
+            signature = f"call_tool(name={json.dumps(hint.name)}, args={{{params}}})"
+        signatures.append(ToolHintSignature(hint.name, signature, hint.use_when.strip()))
+    return tuple(signatures)
 
 
 def _compile_search_document(record: CompiledToolRecord) -> str:

@@ -163,6 +163,18 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(lookup)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(view_context)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableContext, const std::string&, ::pal::native_v1::history::TableNumber, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(round_safety)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRoundSafety, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(frozen_preamble)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TablePreamble, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(has_successful_tool)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_settled)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionBatch, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
@@ -237,6 +249,34 @@ BEGIN_CLASS(pal_live, ExecutionCatalog)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(provider_batch)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogBatch)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Frozen process-level model surface, independent of live registry mounts.
+BEGIN_CLASS(pal_live, FrozenToolSurface)
+    DECL_CONSTRUCTOR(::pal::native_v1::execution::SurfaceManifest)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::SurfaceReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(validate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::SurfaceReceipt, ::pal::native_v1::execution::SurfaceManifest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(contracts)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogBatch)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Stateless prompt fragment placement and ordering.
+BEGIN_CLASS(pal_live, PromptLayout)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(compile)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::Plan, ::pal::native_v1::prompt::Manifest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(group)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::RenderGroups, ::pal::native_v1::prompt::RenderBlocks)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(render)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::Rendered, ::pal::native_v1::prompt::RenderGroups)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 

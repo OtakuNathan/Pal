@@ -129,7 +129,7 @@ def test_directory_summaries_are_bounded_and_do_not_change_full_contracts(runtim
     assert len(item['purpose']) <= 160
     assert item['purpose'].endswith('…')
     SearchOutput.model_validate(result, strict=True)
-    reply = runtime.execute_tool(new_tool_call(name='read_tool', args={'name': item['alias']}))
+    reply = runtime.execute_tool(new_tool_call(name='man_tool', args={'name': item['alias']}))
     assert reply.ok
     assert purpose.strip() in reply.structured['description']
 

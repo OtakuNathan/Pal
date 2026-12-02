@@ -70,7 +70,7 @@ BUNSHIN_START_WORKFLOW_GUIDANCE = ToolGuidance(
         "user wants the result delivered directly to the current channel. "
         "Choose by identity binding and task nature, not by prose length or step count. Reuse known skill contracts, "
         "discovery results, and the user's existing approval for this workflow. Use search_skills only when relevant "
-        "manuals still need discovery; read_tool is needed only for missing contract information. For newly selected "
+        "manuals still need discovery; man_tool is needed only for missing contract information. For newly selected "
         "manuals without approval, ask whether to provide them and wait; pass only explicitly approved names in "
         "skill_refs. Supply the profile, goal, workspace, and complete task specification as described by their fields. "
         "The short goal and title are routing metadata only and cannot substitute for the full task specification. "

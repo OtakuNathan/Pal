@@ -101,7 +101,9 @@ def configuration_snapshot(service: IdentityService, params: dict) -> dict:
         raise ValueError("inspect takes no arguments")
     persona, preferences = service.get_persona(), service.get_preferences()
     return {"status": "ok", "activation": "live", "refresh_scope": "resident_projection",
-            "startup_pinned_fields": ["display_name", "core_policy"],
+            "startup_pinned_fields": [],
+            "compact_pinned_fields": ["display_name", "core_policy", "language", "tone", "vibe", "preferences"],
+            "prompt_activation": "next_committed_compact_epoch",
             "state": {"has_persona": persona is not None, "has_preferences": preferences is not None,
                       "persona": asdict(persona) if persona is not None else None,
                       "preferences": asdict(preferences) if preferences is not None else None}}

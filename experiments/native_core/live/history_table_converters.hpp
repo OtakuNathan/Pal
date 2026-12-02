@@ -119,6 +119,46 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableOutcome
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(o.code), table_py_detail::diagnostic(ctx, o)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableContext> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableContext const& r) {
+    auto proxy = [&](std::string const& value) { return history_py_detail::checked(converter<std::string>::to(ctx, value)); };
+    py_backend::object_ref positions(history_py_detail::checked(PyTuple_New(r.facts.messages.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < r.facts.messages.size(); ++i) {
+      auto const& item = r.facts.messages[i];
+      PyTuple_SET_ITEM(positions.get(), i, history_py_detail::checked(Py_BuildValue("(NN)", proxy(item.id), table_py_detail::number(item.position))));
+    }
+    py_backend::object_ref results(history_py_detail::checked(PyTuple_New(r.facts.results.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < r.facts.results.size(); ++i) {
+      auto const& item = r.facts.results[i];
+      PyTuple_SET_ITEM(results.get(), i, history_py_detail::checked(Py_BuildValue("(NN)", proxy(item.call), proxy(item.message))));
+    }
+    py_backend::object_ref coverage(history_py_detail::checked(PyTuple_New(r.facts.coverage.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < r.facts.coverage.size(); ++i) {
+      auto const& item = r.facts.coverage[i];
+      PyTuple_SET_ITEM(coverage.get(), i, history_py_detail::checked(Py_BuildValue("(NNN)", proxy(item.name_space), proxy(item.key), proxy(item.proof))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome),
+                                                    positions.release(), results.release(), coverage.release()));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableRoundSafety> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRoundSafety const& r) {
+    return history_py_detail::checked(Py_BuildValue("(iNiN)", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome),
+                                                    static_cast<int>(r.evidence.code), catalog_py_detail::strings_to(ctx, r.evidence.unpaired)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TablePreamble> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TablePreamble const& r) {
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome),
+                                                    table_py_detail::number(r.token.value), py_backend::converter<std::string>::to(ctx, r.payload)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableSuccess> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSuccess const& r) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iNN)", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome), PyBool_FromLong(r.seen)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableLookup> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableLookup const& r) {
     return history_py_detail::checked(

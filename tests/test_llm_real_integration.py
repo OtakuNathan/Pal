@@ -318,7 +318,7 @@ async def _run_real_skill_tool_dialog(
     core.publish_module_capabilities("skill")
     execution = core.context.execution_runtime
     provider_specs = dict(execution.registry_generation.provider_specs)
-    selected = [provider_specs[name] for name in ("search_tools", "read_tool", "call_tool")]
+    selected = [provider_specs[name] for name in ("search_tools", "man_tool", "call_tool")]
     allowed_aliases = {str(name) for name in tool_names}
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": _skill_system_prompt()},
@@ -376,7 +376,7 @@ async def _run_real_skill_tool_dialog(
             call_id = str(call.call_id or f"call_{len(observed_calls) + index}")
             logical_name = str(call.args.get("name") or "") if call.name == "call_tool" else call.name
             observed_calls.append(logical_name)
-            if call.name not in {"search_tools", "read_tool", "call_tool"}:
+            if call.name not in {"search_tools", "man_tool", "call_tool"}:
                 raise AssertionError(f"unexpected tool call: {call.name}")
             if call.name == "call_tool" and logical_name not in allowed_aliases:
                 raise AssertionError(f"unexpected indirect tool call: {logical_name}")

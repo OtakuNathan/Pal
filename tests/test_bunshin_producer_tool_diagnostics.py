@@ -63,14 +63,14 @@ def observation_fixture(execute, write, *, invocation=None, runtime=None):
 
 
 @pytest.mark.parametrize("canonical,alias", _PRODUCER_ALIASES.items())
-@pytest.mark.parametrize("wrapper", [None, "call_tool", "op_tool_call", "read_tool", "op_tool_read"])
+@pytest.mark.parametrize("wrapper", [None, "call_tool", "op_tool_call", "man_tool", "op_tool_read"])
 def test_exact_allowlisted_aliases_and_routes(canonical, alias, wrapper):
     for name in (canonical, alias):
         tool = call(wrapper, {"name": name, "args": {"private": SECRET}}) if wrapper else call(name)
         assert producer_tool_alias(tool) == alias
         item = producer_tool_diagnostic(tool, round_index=7, tool_call_index=2, stage="started")
         assert item["tool_alias"] == alias
-        assert item["route"] == ("read_tool" if wrapper in {"read_tool", "op_tool_read"}
+        assert item["route"] == ("man_tool" if wrapper in {"man_tool", "op_tool_read"}
                                  else "call_tool" if wrapper else "direct")
         assert set(item) == FIELDS
         assert "PRIVATE" not in json.dumps(item)
@@ -79,7 +79,7 @@ def test_exact_allowlisted_aliases_and_routes(canonical, alias, wrapper):
 @pytest.mark.parametrize("name,args", [
     ("submit_candidate_private", {}), (SECRET, {}), ("run_shell", {}),
     ("submit_verification_pass", {}), ("search_tools", {"query": "submit_candidate"}),
-    ("call_tool", {"name": SECRET}), ("read_tool", {"name": ["submit_candidate"]}),
+    ("call_tool", {"name": SECRET}), ("man_tool", {"name": ["submit_candidate"]}),
     ("call_tool", {"args": {"name": "submit_candidate"}}),
 ])
 def test_other_tools_and_discovery_search_are_not_recorded(name, args):
@@ -266,7 +266,7 @@ def test_real_facade_distinguishes_execution_discovery_and_rejected_routes():
         observation, state, continuation = observation_fixture(execute, write)
         try:
             cases = [
-                (call("read_tool", {"name": "submit_candidate"}), True, "", 0),
+                (call("man_tool", {"name": "submit_candidate"}), True, "", 0),
                 (call(), False, "wrong_invocation_mode", 0),
                 (call("call_tool", {"name": "submit_candidate", "args": {"private": SECRET}}),
                  False, "invalid_arguments", 0),
@@ -279,7 +279,7 @@ def test_real_facade_distinguishes_execution_discovery_and_rejected_routes():
                         if event["event_kind"] == "producer_tool_diagnostic"][-1]
                 assert item["stage"] == "completed" and item["ok"] is ok
                 assert item["error_code"] == error_code
-                assert item["route"] == (tool.name if tool.name in {"read_tool", "call_tool"} else "direct")
+                assert item["route"] == (tool.name if tool.name in {"man_tool", "call_tool"} else "direct")
                 assert len(seen) == effects
                 assert "PRIVATE" not in json.dumps(item)
         finally:

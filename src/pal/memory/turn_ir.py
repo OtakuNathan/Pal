@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from types import MappingProxyType
+
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.visibility_values import IndexedMessages, PreamblePin, RoundSafetyEvidence
 from pal.memory.turn_storage import L1TurnProtocolError, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -329,6 +332,19 @@ class L1TurnStore:
         self._summary_turn_id = ""
         self.replace_all(turns)
 
+    def round_safety(self, turn_id: str) -> RoundSafetyEvidence:
+        return self._records.round_safety(turn_id)
+
+    def frozen_preamble_value(self, epoch: str) -> PreamblePin | None:
+        return self._records.frozen_preamble(epoch)
+
+    def frozen_preamble(self, epoch: str) -> tuple[LLMMessageIR, ...] | None:
+        pin = self.frozen_preamble_value(epoch)
+        return pin.messages if pin is not None else None
+
+    def has_successful_tool(self, alias: str) -> bool:
+        return self._records.has_successful_tool(alias)
+
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
         return self._records.native_projection_batch(turn)
 
@@ -521,6 +537,12 @@ class L1TurnStore:
             return self._view
         views, coverage = {}, {}
         for turn in sources:
+            facts = self._records.context_facts(turn, settled=turn is not active)
+            if facts is not None:
+                views[turn.turn_id] = TurnView(IndexedMessages(turn.messages, facts.positions), MappingProxyType(dict(facts.tool_results)))
+                for namespace, key, proof in facts.coverage:
+                    coverage.setdefault((namespace, key), []).append((turn.turn_id, proof))
+                continue
             messages = projected_messages(turn, settled=turn is not active)
             calls = {part.call_id: m.message_id for m in messages for part in m.parts
                      if isinstance(part, ToolResultIR)}

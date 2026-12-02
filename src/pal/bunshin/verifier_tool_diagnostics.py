@@ -177,7 +177,7 @@ class VerifierToolDiagnostic(BaseModel):
     round: int = Field(ge=0, le=1_000_000_000)
     tool_call_index: int = Field(ge=0, le=1_000_000_000)
     tool_alias: str = Field(max_length=64)
-    route: Literal["direct", "call_tool", "read_tool"] = "direct"
+    route: Literal["direct", "call_tool", "man_tool"] = "direct"
     stage: Literal["started", "completed", "failed"]
     ok: bool | None = None
     status: str = Field(default="unknown", max_length=64)
@@ -216,7 +216,7 @@ def is_verifier_pack(pack: BunshinInvocationPack) -> bool:
 def verifier_tool_alias(call: ToolCallIR) -> str:
     name: object = call.name
     # Inspect only the fixed routing key, including failed pre-handler routes.
-    if name in {"call_tool", "op_tool_call", "read_tool", "op_tool_read"}:
+    if name in {"call_tool", "op_tool_call", "man_tool", "op_tool_read"}:
         name = call.arguments.get("name")
     if not isinstance(name, str) or len(name) > 80:
         return ""
@@ -250,7 +250,7 @@ def verifier_tool_diagnostic(
         return VerifierToolDiagnostic(
             round=round_index, tool_call_index=tool_call_index, tool_alias=alias,
             route=("call_tool" if call.name in {"call_tool", "op_tool_call"}
-                   else "read_tool" if call.name in {"read_tool", "op_tool_read"} else "direct"),
+                   else "man_tool" if call.name in {"man_tool", "op_tool_read"} else "direct"),
             stage=stage, ok=ok, status=status, error_code=error_code,
             provenance=provenance,
         ).model_dump()

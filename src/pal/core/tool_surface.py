@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from pal.shared.tool_protocol import ToolDefinitionIR
 
 
 class ToolSurface:
@@ -15,8 +16,15 @@ class ToolSurface:
         self.context = context
 
     def build_llm_tool_contracts(self) -> list[dict[str, object]]:
-        generation = self.context.execution_runtime.registry_generation
-        return generation.provider_contracts()
+        runtime = self.context.execution_runtime
+        frozen = runtime.frozen_tool_surface
+        if frozen is not None:
+            return frozen.contracts()
+        return runtime.registry_generation.provider_contracts()
+
+    def frozen_definitions(self) -> tuple[ToolDefinitionIR, ...] | None:
+        frozen = self.context.execution_runtime.frozen_tool_surface
+        return frozen.definitions() if frozen is not None else None
 
     def build_tool_contracts_from_descriptors(self, descriptors: list[Any]) -> list[dict[str, object]]:
         contracts: list[dict[str, object]] = []

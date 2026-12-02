@@ -26,11 +26,11 @@ def test_fuzzy_contract_review_then_validated_selection_never_executes_business(
     business = new_tool_call(name='call_tool', args={'name': alias, 'args': {}}) if (
         record.execution.invocation_mode.value == 'indirect') else new_tool_call(name=alias, args={})
     calls = [new_tool_call(name='search_tools', args={'query': 'browser healt', 'domain': 'browser'}),
-             new_tool_call(name='read_tool', args={'name': alias}), business]
+             new_tool_call(name='man_tool', args={'name': alias}), business]
     original = fx.runtime.execute_tool_async
     executed = []
     async def discovery_only(call, **kwargs):
-        assert call.name in {'search_tools', 'read_tool'}
+        assert call.name in {'search_tools', 'man_tool'}
         executed.append(call.name)
         return await original(call, **kwargs)
     fx.runtime.execute_tool_async = discovery_only
@@ -44,7 +44,7 @@ def test_fuzzy_contract_review_then_validated_selection_never_executes_business(
         assert row['valid']
         assert row['searches'][0]['hits'] == []
         assert alias in row['searches'][0]['suggestions']
-        assert executed == ['search_tools', 'read_tool']
+        assert executed == ['search_tools', 'man_tool']
         assert row['reads']
     finally:
         fx.close()
@@ -81,12 +81,12 @@ def test_directory_contract_review_and_selection_are_intercepted(tmp_path):
     alias = 'manage_channel_endpoint'
     record = fx.runtime.registry_generation.record_for_alias(alias)
     calls = [new_tool_call(name='search_tools', args={'domain': 'channel'}),
-             new_tool_call(name='read_tool', args={'name': alias}),
+             new_tool_call(name='man_tool', args={'name': alias}),
              new_tool_call(name='call_tool', args={'name': alias, 'args': {'name': 'demo_endpoint', 'operation': 'restart'}})]
     executed = []
     original = fx.runtime.execute_tool_async
     async def discovery_only(call, **kwargs):
-        assert call.name in {'search_tools', 'read_tool'}
+        assert call.name in {'search_tools', 'man_tool'}
         executed.append(call.name)
         return await original(call, **kwargs)
     fx.runtime.execute_tool_async = discovery_only
@@ -100,7 +100,7 @@ def test_directory_contract_review_and_selection_are_intercepted(tmp_path):
         assert row['valid'], row
         assert row['searches'][0]['hits'] == []
         assert alias in [x['alias'] for x in row['searches'][0]['directory']['tools']]
-        assert executed == ['search_tools', 'read_tool']
+        assert executed == ['search_tools', 'man_tool']
     finally:
         fx.close()
 
@@ -122,13 +122,13 @@ def test_directory_metric_does_not_count_navigation_or_wrong_selection_as_succes
 def test_synthetic_preflight_allows_continuation_without_executing_handler(tmp_path):
     fx = benchmark.make_fixture(tmp_path)
     alias = 'manage_plugin'
-    calls = [new_tool_call(name='read_tool', args={'name': alias}),
+    calls = [new_tool_call(name='man_tool', args={'name': alias}),
              new_tool_call(name='call_tool', args={'name': 'list_plugins', 'args': {}}),
              new_tool_call(name='call_tool', args={'name': alias, 'args': {'name': 'demo', 'operation': 'reload'}})]
     original = fx.runtime.execute_tool_async
     executed = []
     async def discovery_only(call, **kwargs):
-        assert call.name == 'read_tool'
+        assert call.name == 'man_tool'
         executed.append(call.name)
         return await original(call, **kwargs)
     fx.runtime.execute_tool_async = discovery_only
@@ -142,7 +142,7 @@ def test_synthetic_preflight_allows_continuation_without_executing_handler(tmp_p
             intercepted_introspection={'list_plugins': {'items': [{'name': 'demo', 'plugin_id': 'demo', 'attached': True}]}}))
         assert row['valid'], row
         assert row['preflights'] == [{'alias': 'list_plugins', 'args': {}}]
-        assert executed == ['read_tool']
+        assert executed == ['man_tool']
     finally:
         fx.close()
 

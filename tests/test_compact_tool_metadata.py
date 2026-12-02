@@ -46,7 +46,7 @@ def test_discrepant_actual_effect_survives_wrappers(runtime, semantics):
 
 def test_success_metadata_only_keeps_dynamic_guidance_and_exception_facts():
     body = CompleteResult(output={}, llm_text="done", effect=EffectOutcome.APPLIED)
-    action = ToolAffordance(tool="read_tool", arguments={"name": "example"}, reason="Inspect this result.")
+    action = ToolAffordance(tool="man_tool", arguments={"name": "example"}, reason="Inspect this result.")
     render = ExecutionRuntime._invocation_metadata_values
     assert render(body) == {}
     assert render(body.model_copy(update={"affordances": [action]})) == {"affordances": [action.model_dump(mode="json")]}

@@ -591,6 +591,7 @@ class PalCore(MemoryMaintenanceMixin, ResidentControlDelivery, ResidentAgentServ
             debug_log_outcome=self._debug_log_outcome,
             debug_log_reply=self._debug_log_reply,
             build_llm_tool_contracts=self._build_llm_tool_contracts,
+            frozen_llm_tool_definitions=self._frozen_llm_tool_definitions,
             handle_failure_async=self.handle_failure_async,
             render_failure_feedback_text=self._render_failure_feedback_text,
             should_enter_failure_flow_for_tool_result=self._should_enter_failure_flow_for_tool_result,

@@ -45,14 +45,14 @@ def test_worker_routes_only_through_its_actual_surface(indirect):
         names = [spec['function']['name'] for spec in scoped.build_llm_tool_contracts()]
         assert ('fixture_session' in names) is (not indirect)
         assert ('call_tool' in names) is indirect
-        assert ('read_tool' in names) is indirect
+        assert ('man_tool' in names) is indirect
         assert 'search_tools' not in names
         provider = BunshinPromptFragmentProvider(
             scaffold_factory=lambda: {'visible_capabilities': names}, role_context_factory=lambda: '')
         fragments = provider.build_prompt_fragments(PromptAssemblyContext(core_mode='bunshin'))
         routing = next(f.content for f in fragments if f.section == 'tool_routing')
         assert ('call_tool' in routing) is indirect
-        assert ('read_tool' in routing) is indirect
+        assert ('man_tool' in routing) is indirect
         assert 'search_tools' not in routing
     finally:
         scoped._execution.runtime.shutdown()

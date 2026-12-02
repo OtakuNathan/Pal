@@ -94,12 +94,12 @@ class ExecutionDiscoveryCapabilityMixin:
             do_not_use_when="When you already know a callable alias and its contract in context, or to repeat an unchanged search.",
             failure_next_steps=(
                 "Follow the returned usage_hint (review suggestions, directory.tools, or available_domains). Use "
-                "read_tool for plausible directory entries and read_file on the snapshot if output is shortened. "
+                "man_tool for plausible directory entries and read_file on the snapshot if output is shortened. "
                 "Stop if reasonable checks still reveal no suitable tool and report uncertainty."
             ),
             next_tool_hints=(
                 NextToolHint(
-                    name="read_tool",
+                    name="man_tool",
                     use_when="A hit's guidance and input_contract leave missing information; otherwise invoke the selected tool immediately.",
                 ),
             ),
@@ -142,7 +142,7 @@ class ExecutionDiscoveryCapabilityMixin:
                 ),
             ),
         ),
-        aliases=("read_tool",),
+        aliases=("man_tool",),
         InputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinReadInput,
         OutputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinReadOutput,
         execution=DIRECT_NONE,

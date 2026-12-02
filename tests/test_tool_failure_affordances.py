@@ -198,7 +198,7 @@ def test_validation_is_compact_and_has_metadata_through_both_modes(runtime, asyn
     assert "Accepted fields:" in result.llm_text
     assert "errors.pydantic.dev" not in result.llm_text
     assert "ExecutionFileCapabilities" not in result.llm_text
-    assert "read_tool" not in result.llm_text
+    assert "man_tool" not in result.llm_text
     assert "recovery" not in info
 
 

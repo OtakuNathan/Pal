@@ -48,7 +48,7 @@ TOOL_DISCOVERY_DEVELOPER_GUIDANCE = (
     "known owner domain; omit namespace by default and omit domain when unsure. Pass domain alone to browse it, "
     "or call search_tools() to list domains.\n"
     "- Search hits and recovery candidates include complete contracts—verify against the full request (including unmatched_terms) and invoke "
-    "directly. Use read_tool only for directory entries or missing/changed contracts; inspect truncated outputs with "
+    "directly. Use man_tool only for directory entries or missing/changed contracts; inspect truncated outputs with "
     "read_file on the returned snapshot.\n"
     + TOOL_DISCOVERY_STOP_RULE
 )
@@ -71,13 +71,13 @@ TOOL_ROUTING_DEVELOPER_GUIDANCE = TOOL_DISCOVERY_DEVELOPER_GUIDANCE + TOOL_RESUL
 def routing_guidance_for_tools(aliases) -> str:
     """Describe only the entrypoints exposed in this model's tool window."""
     names = set(aliases)
-    if {"search_tools", "read_tool", "call_tool"} <= names:
+    if {"search_tools", "man_tool", "call_tool"} <= names:
         return TOOL_ROUTING_DEVELOPER_GUIDANCE
     routing = "Invoke exposed tools directly by name. "
     if "call_tool" in names:
         routing += "Invoke known indirect aliases through call_tool(name=alias, args=...). "
-    if "read_tool" in names:
-        routing += "Use read_tool only when a known tool's contract is missing or insufficient. "
+    if "man_tool" in names:
+        routing += "Use man_tool only when a known tool's contract is missing or insufficient. "
     if "search_tools" in names:
         routing += "Discover tools with a known owner domain and a task description. " + TOOL_DISCOVERY_STOP_RULE
     return routing + "\n" + TOOL_RESULT_DEVELOPER_GUIDANCE

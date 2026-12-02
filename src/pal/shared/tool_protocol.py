@@ -63,6 +63,12 @@ class ToolCallIR:
         return thaw_json(self.arguments)
 
 
+def invoked_tool_alias(call: ToolCallIR) -> str:
+    """Actual semantic alias, independent of the indirect call wrapper."""
+    value = call.arguments.get("name") if call.name.strip() == "call_tool" else call.name
+    return value.strip(" \t\r\n\v\f") if isinstance(value, str) else ""
+
+
 def new_tool_call(
     call_id: str | None = None,
     name: str = "",
@@ -203,6 +209,9 @@ class RejectedResult(_StrictProtocolModel):
     affordances: list[ToolAffordance] = Field(default_factory=list)
     recovery_hint: str = ""
     details: dict[str, Any] = Field(default_factory=dict)
+    # Explicitly public facts, distinct from owner-private diagnostic details.
+    public_error: str = Field(default="", exclude=True)
+    public_returncode: int | None = Field(default=None, exclude=True)
 
 
 class FailedResult(_StrictProtocolModel):
@@ -221,6 +230,9 @@ class FailedResult(_StrictProtocolModel):
     operation_result: str = ""
     effect_receipt: dict[str, Any] = Field(default_factory=dict)
     details: dict[str, Any] = Field(default_factory=dict)
+    # Explicitly public facts, distinct from owner-private diagnostic details.
+    public_error: str = Field(default="", exclude=True)
+    public_returncode: int | None = Field(default=None, exclude=True)
 
 
 ToolInvocationResult = Annotated[

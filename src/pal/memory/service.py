@@ -60,6 +60,7 @@ from pal.memory.providers import L3PluginRegistry
 from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
+from pal.memory.visibility_values import RoundSafetyEvidence
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
@@ -700,19 +701,45 @@ class MemoryService:
             "left_revision": record.committed_left_revision, "replayed": True,
             "reconstructed": "post_commit_packaging_fault"})
 
+    def _prompt_epoch(self) -> str:
+        root = self.history_root
+        return json.dumps([root.incarnation, root.left_generation], separators=(",", ":"))
+
+    def round_safety(self, turn_id: str) -> RoundSafetyEvidence:
+        return self.l1_store.turns.round_safety(turn_id)
+
+    def frozen_preamble(self) -> tuple[LLMMessageIR, ...] | None:
+        return self.l1_store.turns.frozen_preamble(self._prompt_epoch())
+
     def prepare_l1_prompt_context(self, turn_id: str, stable: list[LLMMessageIR],
         candidates: list[dict[str, Any]], *, boundary: str,
         checklist: dict[str, Any] | None = None,
-        settled_turns: Sequence[L1TurnIR] = ()) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR]:
+        settled_turns: Sequence[L1TurnIR] = (), freeze_preamble: bool = False) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR]:
         from pal.memory.prompt_context import prepare_context
         from pal.memory.context_view import projected_messages
         active = self.active_l1_turn(turn_id)
         if active is None:
             raise L1TurnProtocolError(f"L1 turn is not active: {turn_id}")
+        epoch = self._prompt_epoch() if freeze_preamble else ""
+        pinned_sources = None
+        if epoch:
+            pinned = self.l1_store.turns.frozen_preamble_value(epoch)
+            if pinned is not None:
+                stable = list(pinned.messages)
+                pinned_sources = pinned.sources
+            else:
+                # An unmarked, restored active turn already has a canonical
+                # preamble for the same continuity boundary. Preserve it on
+                # first upgrade, rather than forcing a mid-turn cache reset.
+                old = active.metadata.get("prompt_context_state", {})
+                if not old.get("preamble_epoch") and old.get("boundary") == boundary and "stable" in old:
+                    from pal.llm.serde import message_from_payload
+                    stable = [message_from_payload(thaw_json(value)) for value in old["stable"]]
         frozen, additions, state = prepare_context(active, stable, candidates, boundary=boundary,
+            preamble_epoch=epoch, preamble_sources=pinned_sources,
             checklist=checklist,
             settled_history=tuple(m for turn in settled_turns
-                                  for m in projected_messages(turn, settled=True)))
+                                  for m in projected_messages(turn, settled=True)) if checklist is not None else ())
         updated = self.append_l1_prompt_contexts(turn_id, additions, state, expected_revision=active.revision)
         return frozen, updated
 
@@ -743,6 +770,9 @@ class MemoryService:
             user_message=user_message,
             metadata=metadata,
         )
+
+    def has_successful_tool(self, alias: str) -> bool:
+        return self.l1_store.turns.has_successful_tool(alias)
 
     def active_l1_turn(self, turn_id: str) -> L1TurnIR | None:
         turn = self.l1_store.turns.get(turn_id)

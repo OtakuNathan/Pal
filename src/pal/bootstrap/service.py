@@ -185,7 +185,11 @@ def compose_runtime(
             raise
     else:
         execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules, catalog_factory=catalog_factory)
-    context = MainContext(execution_runtime=execution_runtime)
+    prompt_layout = None
+    if native_profile.prompt_layout:
+        from pal.core.native_prompt_layout import NativePromptLayout
+        prompt_layout = NativePromptLayout(native_module)
+    context = MainContext(execution_runtime=execution_runtime, prompt_layout=prompt_layout)
     native_direct_projection = native_profile.direct
     native_projection_requested = native_profile.projection
     native_model_requested = native_profile.model
@@ -288,6 +292,12 @@ def compose_runtime(
 
     for module_id in ("core", "execution", "channel", "identity", "llm", "memory", "control", "failure"):
         core.publish_module_capabilities(module_id)
+
+    surface_constructor = None
+    if native_profile.surface:
+        from pal.execution.frozen_surface import native_surface_constructor
+        surface_constructor = native_surface_constructor(native_module)
+    core.context.execution_runtime.freeze_tool_surface(surface_constructor)
 
     return StubRuntimeHandle(
         wizard=wizard,

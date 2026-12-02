@@ -105,7 +105,7 @@ Artifact search returns attachment descriptions and pagination; use the supplied
 file paths for content search. LSP text projections omit an identical nested
 `evidence.result`; the structured result and evidence metadata remain intact.
 `call_tool` accepts the model's chosen arguments without a preliminary schema
-read. Argument validation errors direct it to `read_tool` for the exact schema.
+read. Argument validation errors direct it to `man_tool` for the exact schema.
 
 ## Alias-first discovery
 

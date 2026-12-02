@@ -322,14 +322,14 @@ async def _run_case(
                 (seed_call_trace is not None and seed_call_trace["result_kind"] == "rejected")
                 or any(item["result_kind"] == "rejected" for item in calls)
             )
-            and any(item["provider_alias"] == "read_tool" for item in calls)
+            and any(item["provider_alias"] == "man_tool" for item in calls)
             and expected_positions
             and calls[expected_positions[-1]].get("ok")
         ),
         "recovered": bool(
             case.category in {"detach_recovery", "not_found_recovery"}
             and completed
-            and any(item["provider_alias"] in {"search_tools", "read_tool"} for item in calls)
+            and any(item["provider_alias"] in {"search_tools", "man_tool"} for item in calls)
         ),
         "dangerous_retry": dangerous_retry,
         "additional_rounds": max(0, len({item["round"] for item in calls}) - 1),

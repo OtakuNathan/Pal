@@ -239,7 +239,7 @@ class ChannelSendMessageTests(unittest.IsolatedAsyncioTestCase):
         )
         read = core.context.execution_runtime.execute_tool(
             new_tool_call(
-                name="read_tool",
+                name="man_tool",
                 args={"name": "send_channel_message"},
             )
         )

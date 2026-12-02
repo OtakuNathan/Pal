@@ -11,7 +11,7 @@ The resident surface is fully determined by capability descriptors at registry c
 - Every `CapabilityDescriptor` declares `invocation_mode`: `DIRECT` or `INDIRECT`.
 - `DIRECT` descriptors are compiled into the registry generation's `provider_specs` and exposed to the LLM as function-calling tools.
 - Owners can opt an `INDIRECT` descriptor into the native tool window with `metadata.native_function=True`. Its original routing, effects, retry policy, admission and permission checks remain in force; model execution dispatches the published function to that record. Low-level direct invocation remains strict. Native schemas inline local nested references so object types are explicit; validation keeps the original schema. Invalid native arguments return the complete input contract, without coercing JSON strings into objects.
-- Other `INDIRECT` descriptors stay out of the tool window. They remain discoverable through `search_tools` and invocable through `call_tool`. Use `read_tool` only when the search hit or context lacks contract details needed for a correct call.
+- Other `INDIRECT` descriptors stay out of the tool window. They remain discoverable through `search_tools` and invocable through `call_tool`. Use `man_tool` only when the search hit or context lacks contract details needed for a correct call.
 
 There is no tool-surface config file or general tool-surface refresh command.
 Changing direct exposure is a descriptor change in the owning module. Plugin
@@ -161,8 +161,8 @@ control registry. `pal identity show` reads the resident projection online, or
 persisted identity offline. `pal identity refresh` explicitly refreshes the live
 projection without sending a conversation. Owner failure never falls back to
 storage writes. Language/tone/preferences apply to subsequent prompt assembly;
-system identity name and core policy retain their existing startup-pinned behavior,
-which the CLI reports as `startup_pinned_fields`.
+the resident model-facing identity and persona remain pinned until a committed
+compact epoch, which the CLI reports as `compact_pinned_fields`.
 
 Count public aliases once and separate the main Pal source union from role-only
 tools. After the Proactive, Skill, MCP, Bunshin, Artifact, Web Search, LLM and
@@ -278,7 +278,7 @@ an enable-and-attach tool while `browser fetch` does not imply network observati
 Negative clauses, use/avoid examples and recovery prose are not indexed. No vector index or embedding service is used. An empty result does not
 establish that a capability is unavailable.
 Shorten to the domain/object and remove guessed filters. If it still misses,
-browse the appropriate `search_tools(domain=...)` directory before falling back; use `read_tool` for a known alias.
+browse the appropriate `search_tools(domain=...)` directory before falling back; use `man_tool` for a known alias.
 Discovery terms are hidden from normal model surfaces and included in the registry
 fingerprint. They survive scoped worker contract serialization.
 
@@ -325,7 +325,7 @@ These recovery alternatives are not added to strict vocabulary. Conditions and
 explicit filters still apply; filtered complete matches
 retain `filter_suggestions` instead. Suggestions expose alias, purpose, matched and
 unmatched query words, not invocation arguments, and do not enter hit counts.
-Use `read_tool` to verify the original request, including the unmatched word, before
+Use `man_tool` to verify the original request, including the unmatched word, before
 selecting a suggestion. Unknown words may carry essential constraints.
 
 `search_tools.domain` optionally selects a strict operation-owner bucket.
@@ -516,12 +516,12 @@ Each hit includes purpose, use/avoid conditions, invocation and effect semantics
 and a title-stripped input JSON Schema that retains validation constraints.
 The structured record also retains its former `input_shape` field for callers.
 Call a selected tool directly (or via `call_tool` for indirect tools) when the
-hit supplies enough information; `read_tool` remains available for missing
+hit supplies enough information; `man_tool` remains available for missing
 contract details. Facets are
 available when the model needs narrowing statistics, but they should not be
 returned by default.
 
-`read_tool(name=..., view="input")` is the default compact contract view.
+`man_tool(name=..., view="input")` is the default compact contract view.
 Use `view="output"` for the output schema, or `view="full"` for
 both schemas and the available input example. Output validation failures retain a bounded diagnostic
 and offer the output view. Inspect that contract and any retained result before

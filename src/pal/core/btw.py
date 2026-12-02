@@ -134,6 +134,7 @@ def prepare_btw_services(core: Any, action: ControlAction) -> BtwServices:
     ports.pop(RESIDENT_HISTORY.name, None)
     ports["memory:memory"] = memory
     context = MainContext(execution_runtime=core.context.execution_runtime.fork_transient(),
+                          prompt_layout=core.context.prompt_layout,
         port_registry=ports, prompt_fragment_registry=core.context.prompt_fragment_registry,
         module_registry=core.context.module_registry)
     execution = context.execution_runtime
@@ -161,7 +162,7 @@ def prepare_btw_services(core: Any, action: ControlAction) -> BtwServices:
             handle_llm_provider_errors=False, executor_type=BtwTurnExecutor,
         )
         runtime.executor._scope_id = turn_id
-        runtime.executor.borrowed_stable_prompt = legacy_dated_preamble(source)
+        runtime.executor.borrowed_stable_prompt = source.frozen_preamble() or legacy_dated_preamble(source)
         output_budget = core.resolve_turn_output_budget(preferred_endpoint_id=endpoint_id)
     except BaseException:
         try:

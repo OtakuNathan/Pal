@@ -108,7 +108,7 @@ async def run_case(llm, values, fx, variant, case, repetition, prior_fragments=N
     runtime = fx.runtime
     generation = runtime.registry_generation
     specs = tool_specs if tool_specs is not None else thaw_json(dict(generation.provider_specs))
-    discovery = {'search_tools', 'read_tool'}
+    discovery = {'search_tools', 'man_tool'}
     available = {name: specs[name] for name in discovery | {'call_tool'} if name in specs}
     messages = prompt_messages(variant, task, prior_fragments, candidate_fragments)
     for _ in range(6):
@@ -140,11 +140,11 @@ async def run_case(llm, values, fx, variant, case, repetition, prior_fragments=N
                         'suggestions': [s['alias'] for s in data.get('suggestions', [])],
                         'directory': data.get('directory'), 'available_domains': data.get('available_domains'),
                         'ok': result.ok})
-                if alias == 'read_tool':
+                if alias == 'man_tool':
                     row['reads'].append(dict(call.args))
                 # Direct tools are exposed only after a search hit or explicit contract read.
                 exposed = [h['alias'] for h in data.get('hits', [])]
-                if alias == 'read_tool' and result.ok:
+                if alias == 'man_tool' and result.ok:
                     exposed.append(args.get('name'))
                 for name in exposed:
                     if name in specs:

@@ -31,7 +31,7 @@ def test_channel_surface_has_seven_indirect_entries_and_no_legacy_aliases(channe
     for name in RETIRED:
         assert generation.record_for_alias(name) is None
         assert name not in generation.provider_specs
-        assert runtime.invoke_direct_tool(new_tool_call(name='read_tool', args={'name': name})).kind != 'complete'
+        assert runtime.invoke_direct_tool(new_tool_call(name='man_tool', args={'name': name})).kind != 'complete'
         assert runtime.invoke_indirect_tool(new_tool_call(name=name, args={'name': 'channel-main'})).error_code == 'unknown_tool'
     assert runtime.invoke_direct_tool(new_tool_call(name='manage_channel_endpoint',
         args={'name': 'channel-main', 'operation': 'restart'})).error_code == 'wrong_invocation_mode'

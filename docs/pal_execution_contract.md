@@ -58,7 +58,7 @@ The model's tool window is determined by the descriptor's execution semantics:
 - An explicit `metadata.native_function=True` may place an `INDIRECT` schema into the native window,
   retaining the original routing, effect/retry, and permission checks.
 - All other `INDIRECT` capabilities are first discovered via `search_tools`, then invoked via `call_tool(name=alias, args=...)`.
-  Use `read_tool` only when required contract information is missing.
+  Use `man_tool` only when required contract information is missing.
 
 A canonical path cannot serve as a model call alias. There is no generic tool-surface config or refresh
 command; plugin publication updates the registry, while resident implementation changes require a host restart.
