@@ -1471,3 +1471,23 @@ frozen span, the native side validates the bound proof.
 These timings are for repeated proof validation, not whole compact or
 turn latency. The initial cold capture and physical install remain
 separate costs.
+
+## Static FF blueprints and runner views — `4008ef51`
+
+The resident file-operation blueprint and the HTTP and WebSocket test
+drivers use constant-initialized blueprints with image lifetime. Each
+runner borrows a view. Per-operation completion state belongs to the
+receiver. The Pal adapter supplies the pinned library's built-in inline
+executor type to the constexpr overload of await.
+
+- Release and minimal builds passed. CTest passed 41/41. Focused port
+  regressions passed 42 with 18 environment-dependent skips.
+- Four regression batches passed 9,238 with 109 skipped. The exact
+  installed wheel passed 222 focused tests. Both cross-backend restart
+  sequences settled three turns.
+- Native snapshot capture under Memcheck freed all 7,073 allocations,
+  with zero errors. The installed snapshot capture and tool-context round
+  both passed under Memcheck. The process reported 2,584 B definite,
+  zero indirect and 1,344 B possible in 22 error contexts, exit 99.
+  Definite-loss stacks attributed 2,280 B to the cryptography Rust
+  extension, 240 B to Pydantic Core and 64 B to the loader scope.
