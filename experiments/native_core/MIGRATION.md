@@ -255,13 +255,15 @@ The integration order and gates are:
    The lower HTTP pool now has typed setup and SSE/stream failures,
    generated pool and SSE phases, and owning receiver pins (FF intrusive
    lifetime or true shared lifetime, never an escaping raw receiver).
-   The real no-exception HTTP driver is linked against libcurl/libuv and
-   verified with the same loopback corpus. Complete the compatibility
-   bridges/WebSocket and provider-compatible failure/credential and deadline semantics
-   (including upgrade refusal body fidelity) before declaring SDK imports
-   eliminated. The native wheel now selects its declared generic HTTP and
-   WebSocket capabilities during composition; explicit pilot variables
-   retain the differential matrix. Shape-policy admission is still separate.
+   The actual HTTP/WebSocket lower and compatibility bridges compile without
+   exceptions. Their generated receipt, cancellation, retirement and physical
+   wake/handle lifecycles have guarded TLC and loopback coverage. Portal value
+   facades carry owning request/action values and raw bytes, not data hex/JSON.
+   The native wheel selects its declared generic HTTP and WebSocket
+   capabilities during composition; explicit pilot variables retain the
+   differential matrix. Upgrade refusal body completeness and provider-specific
+   credential/continuation semantics remain explicit extension-policy
+   boundaries; incomplete rejection evidence is never invented.
 3. **Typed IR and extensions:** C++20 Prompt/LLM/Tool IR structs, closed
    variants for semantic parts, explicitly open JSON extension fields.
    nlohmann/json with compile-time adapters; use reserve before introducing
@@ -298,15 +300,18 @@ The integration order and gates are:
    The old request compiler supplies a temporary semantic-wire proof:
    differing native encodings refuse before submission. This is not yet
    elimination of Python request projection in the compatibility route.
-   The narrower opt-in direct route skips both Python wire encode and
-   decode without manufacturing a compatibility payload. The generation stream now
+   The direct route, now selected by default for admitted bound endpoint
+   and request capabilities, skips both Python wire encode and decode
+   without manufacturing a compatibility payload. The generation stream now
    drives the same attempt rules directly on the caller event loop, through
    immutable per-stream pull mode and FF one-credit SPSC receipts, without
    an asyncio.to_thread iterator worker or an unbounded Python event queue.
    Repeated cancellation waits for exact native receipt settlement and
-   abandoned consumers are disposed only after the producer joins. Full
-   converter coverage, direct native L/R request ownership, auxiliary
-   operations and provider-specific policy remain gates.
+   abandoned consumers are disposed only after the producer joins. Typed
+   Count and Compact share the same FF prepare/next/cancel/close receipts.
+   Trusted replay aliases, accepted payload semantics and opaque Responses
+   windows have native guards. Unported model/provider hooks and cache-wire
+   policies remain an explicit pre-submission compatibility strategy.
 4. **L/R and projection:** the isolated native effective-request handoff
    now has immutable L segment chains with scoped Lease read access and R
    batches. Each bound shape compiles L by immutable identity/ancestry;
@@ -315,7 +320,7 @@ The integration order and gates are:
    the resulting chunk manifest. See [model projection](model/README.md).
    The first live [HistoryRoot cut authority](history/README.md) now owns
    incarnation, cut identity/revision/position and replacement generation
-   through an opt-in typed Portal binding. C++ reservation/publish/abort
+   through a default-selected typed Portal binding when declared. C++ reservation/publish/abort
    is Jacquard-generated. The native compact-run owner arbitrates admission
    and publication; the selected typed L1 table owns turn/message values,
    visible streaming drafts and detached record publication under scoped
@@ -333,9 +338,12 @@ The integration order and gates are:
    message tuple; a model adapter that changes it revokes the recipe.
    The native direct route remains available via the compatibility-effective
    source when an artifact/continuity/model transformation cannot derive a
-   native batch; diagnostics distinguish the two. Remaining: remove Python
-   full-history selection/materialization and budgeting, full visibility
-   compiler, cache marker/span ownership, provider continuation and split Count. A replacement cold-materializes its new effective L;
+   native batch; diagnostics distinguish the two. Native budget and replay
+   guards reuse immutable segment facts; split Count and Compact operate on
+   the complete native projection. The facade still collects Python history
+   views for prompt contributors, context visibility and diagnostics.
+   Cache-marker/span policy, provider continuation and unported model
+   extensions are explicit compatibility strategies. A replacement cold-materializes its new effective L;
    no stale content survives by matching an item count. Track submit/consumed/
    reclaim extent independently of provider acceptance, preserving libcurl
    as exclusive TLS/socket owner. Portal TCP ring remains for Portal wire
@@ -368,11 +376,13 @@ The integration order and gates are:
    physical snapshot port now also owns bounded capture, native UTF-8
    stream intervals, SHA-256/fsync, preview read pins, exact-ticket
    retirement and fenced orphan sweep through FF/libuv and OpenSSL.
-   Remaining: callback payload ownership and actual native tool invocation.
-   Basic production history/shape handoff is now native as above; full provider
-   and request-policy coverage remains explicitly bounded.
-   Preserve Python/Pydantic Facade
-   validation, existing provider handlers and RPC, approval, file grants,
+   Python/Pydantic Facade callback payload validation and authored plugin
+   handlers intentionally remain at their extension boundary. Native dispatch,
+   admission, result semantics and lifecycle ownership do not relocate a
+   sidecar implementation into the resident. Basic production history/shape
+   handoff is now native as above; full provider and request-policy coverage
+   remains explicitly bounded. Preserve existing provider handlers and RPC,
+   approval, file grants,
    output budgets and snapshot/effect receipts. Native result processing
    shares the Tool IR and the L1 commit contract, not a second tool protocol.
 6. **Persistence:** the production-selectable v2 [mapped journal](persistence/README.md)
@@ -393,8 +403,9 @@ The integration order and gates are:
    materialization. Native resident checkpoints now submit owning values
    to FF and await exact one-credit descriptor receipts, with no Python
    compatibility worker crossing. The distinct synchronous Portal service
-   remains for explicit offline use. Remaining: migrate other resident
-   payload owners at their own boundaries. Searchable archive and sidecar
+   remains for explicit offline use. Other module snapshots continue to
+   cross their typed state-port boundaries; their payload ownership is not
+   silently moved by the storage codec. Searchable archive and sidecar
    storage unchanged.
 
 All gates require the matching existing Python behavior suites and native
@@ -410,8 +421,10 @@ strict differential matrix. Normal composition also mounts the native model
 host when declared, selects the direct shape path for admitted model/request
 policies before preparing any operation, and explicitly selects the
 compatibility route for unported provider hooks or wire policies. A refused
-native operation is never retried through the other codec. The transport and first typed-model
-slices do not complete the full migration.
+native operation is never retried through the other codec. The native owner cutover is verified for the declared profiles; this does
+not eliminate Python extension policies or all facade history reads.
+See [the verification record](MIGRATION_VERIFICATION.md) for exact
+acceptance evidence and measured limitations.
 See [dependency inputs](dependencies/README.md) for reproducing private builds
 on a different workstation. A live host restart is an external activation
 operation, never part of this development sequence.
