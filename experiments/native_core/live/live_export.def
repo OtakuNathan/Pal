@@ -161,6 +161,9 @@ BEGIN_CLASS(pal_live, HistoryCut)
 END_CLASS
 
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
+BEGIN_CALLABLE_GROUP(read_submission)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::SubmissionPin)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_selected_turn)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin)
 END_CALLABLE_GROUP
@@ -195,6 +198,18 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_settled_with_facts)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionWithFacts, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(promotable)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TablePosition, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submission_candidates)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSubmissionCandidates, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_submission)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSubmission, ::pal::native_v1::history::SubmissionFence, ::pal::native_v1::history::SubmissionIds, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(validate_submission)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, ::pal::native_v1::history::SubmissionPin, ::pal::native_v1::history::SubmissionFence, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::SubmissionIds)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(select_history)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSelection, const std::string&, ::pal::native_v1::history::TableNumber)

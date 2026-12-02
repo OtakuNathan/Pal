@@ -114,6 +114,88 @@ template <> struct py_backend::converter<::pal::native_v1::history::TurnInputs> 
     return optional<::pal::native_v1::history::TurnInputs>(std::move(input));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::SubmissionFence> {
+  static optional<::pal::native_v1::history::SubmissionFence> from(context_t& ctx, PyObject* value) {
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 5) return {};
+    auto incarnation = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto cut = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto revision = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    auto whole = history_py_detail::integer(PyTuple_GET_ITEM(value, 3));
+    auto intra = history_py_detail::integer(PyTuple_GET_ITEM(value, 4));
+    if(!incarnation || !cut || !revision || !whole || !intra) return {};
+    return optional<::pal::native_v1::history::SubmissionFence>({std::move(*incarnation), std::move(*cut), *revision, {*whole, *intra}});
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::SubmissionIds> {
+  static optional<::pal::native_v1::history::SubmissionIds> from(context_t& ctx, PyObject* value) {
+    if(!PyTuple_CheckExact(value)) return {};
+    ::pal::native_v1::history::SubmissionIds ids;
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+      auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, i));
+      if(!id) return {};
+      ids.values.insert(std::move(*id));
+    }
+    return optional<::pal::native_v1::history::SubmissionIds>(std::move(ids));
+  }
+};
+namespace table_py_detail {
+inline constexpr char submission_capsule[] = "pal.native.history_submission.v1";
+using SubmissionPin = ::pal::native_v1::history::SubmissionPin;
+inline void destroy_submission(PyObject* capsule) noexcept {
+  auto* pin = static_cast<SubmissionPin*>(PyCapsule_GetPointer(capsule, submission_capsule));
+  if(pin) delete pin;
+  else PyErr_Clear();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::SubmissionPin> {
+  static optional<::pal::native_v1::history::SubmissionPin> from(context_t&, PyObject* value) {
+    using namespace table_py_detail;
+    if(!PyCapsule_IsValid(value, submission_capsule)) return {};
+    auto* pin = static_cast<SubmissionPin*>(PyCapsule_GetPointer(value, submission_capsule));
+    if(!pin || !pin->value) return {};
+    return *pin;
+  }
+  static PyObject* to(context_t&, ::pal::native_v1::history::SubmissionPin value) {
+    using namespace table_py_detail;
+    if(!value.value) return Py_NewRef(Py_None);
+    auto pin = std::unique_ptr<SubmissionPin>(new(std::nothrow) SubmissionPin(std::move(value)));
+    if(!pin) return PyErr_NoMemory();
+    auto* out = PyCapsule_New(pin.get(), submission_capsule, destroy_submission);
+    if(out) (void)pin.release();
+    return out;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TablePosition> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TablePosition const& value) {
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    table_py_detail::number(value.position.whole), table_py_detail::number(value.position.intra)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableSubmissionCandidates> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSubmissionCandidates const& value) {
+    py_backend::object_ref ids(history_py_detail::checked(PyTuple_New(value.ids.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.ids.size(); ++i) PyTuple_SET_ITEM(ids.get(), i, history_py_detail::checked(converter<std::string>::to(ctx, value.ids[i])));
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    table_py_detail::number(value.epoch.value), ids.release()));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableSubmission> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSubmission const& value) {
+    using namespace ::pal::native_v1::history;
+    using namespace table_py_detail;
+    auto const* proof = value.pin.value.get();
+    auto count = proof ? proof->required.values.size() : 0;
+    py_backend::object_ref ids(history_py_detail::checked(PyTuple_New(count)), py_backend::ref_policy::owned);
+    if(proof) {
+      std::size_t i = 0;
+      for(auto const& id : proof->required.values) PyTuple_SET_ITEM(ids.get(), i++, history_py_detail::checked(converter<std::string>::to(ctx, id)));
+    }
+    return history_py_detail::checked(Py_BuildValue("(iNNNNNN)", static_cast<int>(value.outcome.code), diagnostic(ctx, value.outcome),
+                                                    number(proof ? proof->target.whole : 0), number(proof ? proof->target.intra : 0),
+                                                    number(proof ? proof->count : 0), ids.release(),
+                                                    history_py_detail::checked(converter<SubmissionPin>::to(ctx, value.pin))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableOutcome> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableOutcome const& o) {
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(o.code), table_py_detail::diagnostic(ctx, o)));

@@ -18,6 +18,7 @@ from typing import Callable, Any, Iterable, Mapping, TYPE_CHECKING
 if TYPE_CHECKING:
     from pal.memory.context_view import L1ContextView
     from pal.memory.native_selection import NativeSettledHistory
+    from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 
 from pal.llm.ir import (
     LLMMessageIR, NativeHistoryBatch,
@@ -351,6 +352,16 @@ class L1TurnStore:
 
     def select_native_history(self, input_id: str) -> "NativeSettledHistory | None":
         return self._records.select_native_history(input_id)
+
+    def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None:
+        return self._records.native_promotable(whole, intra, include_active)
+
+    def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None:
+        return self._records.prepare_native_submission(fence, ids)
+
+    def validate_native_submission(self, proof: NativeSubmissionMessages, fence: SubmissionFence,
+                                   whole: int, intra: int, ids: tuple[str, ...]) -> bool:
+        return self._records.validate_native_submission(proof, fence, whole, intra, ids)
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         capture = self._records.checkpoint_native(prior)

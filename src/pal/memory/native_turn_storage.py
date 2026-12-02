@@ -15,6 +15,7 @@ from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeSelectedTurn, NativeSettledHistory
+from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, RoundSafetyKind, portable_round_safety
 from pal.shared.json_values import freeze_json_mapping
 
@@ -50,6 +51,10 @@ class NativeTableBinding(Protocol):
     def project_settled(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None]: ...
     def project_settled_with_facts(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None,
         tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]]: ...
+    def promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, str, int, int]: ...
+    def submission_candidates(self, whole: int, intra: int) -> tuple[int, str, int, tuple[str, ...]]: ...
+    def prepare_submission(self, fence: SubmissionFence, ids: tuple[str, ...], expected: int) -> tuple[int, str, int, int, int, tuple[str, ...], object | None]: ...
+    def validate_submission(self, pin: object, fence: SubmissionFence, whole: int, intra: int, ids: tuple[str, ...]) -> tuple[int, str, bool]: ...
     def select_history(self, input_id: str, known: int) -> tuple[int, str, int, bool, tuple[tuple[str,
         tuple[int, str, int, int, tuple[str, ...], object | None, tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]],
         tuple[int, str, tuple[tuple[str, int], ...], tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]], object, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]], ...]]: ...
@@ -74,6 +79,8 @@ class NativeTableModule(Protocol):
     HISTORY_PREAMBLE_ENABLED: int
     HISTORY_CONTEXT_FACTS_ENABLED: int
     HistoryTable: Callable[[int], NativeTableBinding]
+    HISTORY_SUBMISSION_ENABLED: int
+    read_submission: Callable[[object], tuple[int, str, str]]
     HISTORY_SELECTION_ENABLED: int
     read_selected_turn: Callable[[object], tuple[int, str, str]]
     read_selected_message: Callable[[object, int], tuple[int, str, str]]
@@ -125,17 +132,24 @@ def _read_selected_message(read: Callable[[object, int], tuple[int, str, str]], 
     return message_from_payload(json.loads(payload))
 
 
+def _read_submission(read: Callable[[object], tuple[int, str, str]], pin: object) -> tuple[LLMMessageIR, ...]:
+    code, diagnostic, payload = read(pin)
+    _check("read submission", code, diagnostic)
+    return tuple(message_from_payload(item) for item in json.loads(payload))
+
+
 class NativeTurnTable:
     """No owning Python copy of native history; weak views preserve identity
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
         self._preamble = preamble
         self._context_facts = context_facts
+        self._submission = submission
         self._selection = selection
         self._selected_cache: tuple[str, int, NativeSettledHistory] | None = None
         self._cached_preamble: tuple[str, int, PreamblePin] | None = None
@@ -227,6 +241,34 @@ class NativeTurnTable:
         if token != returned_token or handle is None:
             raise L1TurnProtocolError("native projection receipt changed its source token")
         return NativeHistoryBatch(table, token, ids, handle, facts)
+
+    def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None:
+        if self._submission is None:
+            return None
+        code, diagnostic, target_whole, target_intra = self._native.promotable(whole, intra, include_active)
+        _check("promotable position", code, diagnostic)
+        return target_whole, target_intra
+
+    def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None:
+        if self._submission is None:
+            return None
+        code, diagnostic, epoch, candidates = self._native.submission_candidates(fence[3], fence[4])
+        _check("submission candidates", code, diagnostic)
+        relevant = tuple(identity for identity in candidates if identity in ids)
+        code, diagnostic, whole, intra, count, required, pin = self._native.prepare_submission(fence, relevant, epoch)
+        _check("prepare submission", code, diagnostic)
+        if pin is None or count < len(required):
+            raise L1TurnProtocolError("invalid native submission receipt")
+        messages = NativeSubmissionMessages(pin, count, partial(_read_submission, self._submission))
+        return NativeSubmissionSelection(whole, intra, messages, frozenset(required))
+
+    def validate_native_submission(self, proof: NativeSubmissionMessages, fence: SubmissionFence,
+                                   whole: int, intra: int, ids: tuple[str, ...]) -> bool:
+        if self._submission is None or min(whole, intra) < 0 or max(whole, intra) >= 2**64:
+            return False
+        code, diagnostic, valid = self._native.validate_submission(proof._pin, fence, whole, intra, ids)
+        _check("validate submission", code, diagnostic)
+        return valid
 
     def select_native_history(self, input_id: str) -> NativeSettledHistory | None:
         if self._selection is None:
@@ -414,5 +456,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         selection_enabled = False
     selection = (binding.read_selected_turn, binding.read_selected_message) if selection_enabled else None
+    try:
+        submission_enabled = binding.HISTORY_SUBMISSION_ENABLED == 1
+    except AttributeError:
+        submission_enabled = False
+    submission = binding.read_submission if submission_enabled else None
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission)

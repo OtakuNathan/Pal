@@ -7,6 +7,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol, TYPE_CHECKING
 from uuid import uuid4
 
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
+from pal.memory.native_submission import NativeSubmissionMessages
 from pal.shared.tool_protocol import ToolResultIR
 
 if TYPE_CHECKING:
@@ -191,7 +192,7 @@ class PreparedHistorySubmission:
     incarnation: str
     cut: CutPosition
     target: CutPosition
-    messages: tuple[LLMMessageIR, ...]
+    messages: tuple[LLMMessageIR, ...] | NativeSubmissionMessages
     required_ids: frozenset[str]
 
 

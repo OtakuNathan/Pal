@@ -480,3 +480,21 @@ Remaining work is to move R construction/consumption and cut payload proofs
 to the native owner, reduce detached identity and context contributor
 assembly, and move admitted provider policies to their shape images. Authored
 extension inputs, Sidecar RPC and portable restore remain explicit boundaries.
+
+## Follow-up: native R submission proof and promotion planning
+
+The existing native L1 table now captures and validates the exact advancing
+R prefix directly over immutable typed values. It builds per-boundary
+tool-closure facts in the canonical publication validation pass, extends
+them on native round advance, and seeks the physical suffix without
+materializing L or R in Python. A candidate epoch guards the R-only
+identity transfer; the immutable proof fences the root/cut/table and
+required accepted IDs. The existing Jacquard cut publication remains the
+single mutation authority. Actual ordinary native HTTP/SSE admissions use
+this proof without reading Python records. Explicit promotion positions
+also use the owner index.
+
+The next model-facing boundary is the native active projection/R batch
+handoff to the model host and its budget owner, replacing the current
+Python-authored R JSON input. Authored context/artifact/policy transforms
+remain explicit compatibility or extension boundaries until migrated.

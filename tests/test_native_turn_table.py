@@ -383,3 +383,174 @@ def test_native_selection_refuses_unported_projection_before_admission(native_mo
     selected = store.select_native_history("input")
     assert selected is not None and not selected
     assert store.select_native_history("input") is selected
+
+
+@pytest.fixture
+def submission_roots(native_module, table_factory):
+    from pal.memory.history_root import HistoryRoot
+    from pal.memory.history_owner import native_history_owner_factory
+    if not getattr(native_module, "HISTORY_SUBMISSION_ENABLED", False):
+        pytest.skip("native submission proof required")
+    def create(turns=()):
+        return (
+            HistoryRoot(L1TurnStore(turns), incarnation="same"),
+            HistoryRoot(L1TurnStore(turns, table_factory=table_factory),
+                        incarnation="same", owner_factory=native_history_owner_factory(native_module)),
+        )
+    return create
+
+
+def test_native_submission_proof_captures_only_r_and_accepts_late_tail(submission_roots, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.history_contracts import CutPosition
+    from pal.memory.native_submission import NativeSubmissionMessages
+    from pal.memory.turn_ir import L1TurnState
+    _, root = submission_roots()
+    q = LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="q")
+    tail = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("tail"),), message_id="a")
+    root.begin_right_turn("live", user_message=q)
+    # The proof must not read any raw record, even the active R record.
+    with monkeypatch.context() as patch:
+        def forbidden(*args, **kwargs):
+            pytest.fail("native submission traversed Python IR")
+        patch.setattr(root.store._records, "get", forbidden)
+        patch.setattr(NativeSubmissionMessages, "materialize", forbidden)
+        prepared = root.prepare_submission(("q",))
+        assert isinstance(prepared.messages, NativeSubmissionMessages)
+        assert len(prepared.messages) == 1 and not prepared.messages.materialized
+        assert not root.commit_submission(prepared, ())
+        assert not root.commit_submission(replace(prepared, required_ids=frozenset()), ())
+        assert not root.commit_submission(replace(prepared, target=CutPosition(20)), ("q",))
+        assert not root.commit_submission(replace(prepared, target=CutPosition(2**64)), ("q",))
+        assert not root.commit_submission(replace(prepared, target=CutPosition(-1)), ("q",))
+    root.store.stream_assistant("live", tail)
+    with monkeypatch.context() as patch:
+        patch.setattr(root.store._records, "get", forbidden)
+        patch.setattr(NativeSubmissionMessages, "materialize", forbidden)
+        assert root.commit_submission(prepared, ("q",))
+        assert not root.commit_submission(prepared, ("q",))
+        assert root.promotable_turn_count(include_active=True) == (0, 2)
+    assert root.cut.intra_messages == 1
+    assert not prepared.messages.materialized
+    assert tuple(prepared.messages) == (q,)
+    assert root.left_messages() == (q,)
+    assert root.right_messages() == (tail,)
+    follow = root.prepare_submission(("a",))
+    assert tuple(follow.messages) == (tail,)
+    assert root.commit_submission(follow, ("a",))
+    assert root.cut.intra_messages == 2
+    root.store.replace(replace(root.store.get("live"), state=L1TurnState.SETTLED, revision=4))
+    # Turn closure with no newly captured messages is not a submission.
+    empty = root.prepare_submission(())
+    assert not empty.messages and not root.commit_submission(empty, ())
+
+
+def test_native_submission_proof_differential_protocol_and_stops(submission_roots):
+    from itertools import combinations
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+    q = LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="q")
+    context = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("context"),),
+                           message_id="ctx", semantic_kind="pal_prompt_context")
+    call = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("c", "tool", {}),), message_id="call")
+    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("c", "tool", "ok"),), message_id="result")
+    answer = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("answer"),), message_id="a")
+    incomplete = replace(answer, state=MessageState.INCOMPLETE)
+    head = L1TurnIR("empty", (), L1TurnState.SETTLED)
+    ids = ("q", "ctx", "call", "result", "a")
+    for state, last in ((L1TurnState.ACTIVE, answer), (L1TurnState.SETTLED, answer),
+                        (L1TurnState.INTERRUPTED, incomplete)):
+        turn = L1TurnIR("body", (q, context, call, result, last), state)
+        for n in range(len(ids) + 1):
+            for included in combinations(ids, n):
+                portable, native = submission_roots((head, turn))
+                for include_active in (False, True):
+                    assert native.promotable_turn_count(include_active=include_active) == portable.promotable_turn_count(include_active=include_active)
+                old, new = portable.prepare_submission(included), native.prepare_submission(included)
+                assert new.target == old.target
+                assert new.required_ids == old.required_ids
+                assert tuple(new.messages) == old.messages
+                assert native.commit_submission(new, included) == portable.commit_submission(old, included)
+                assert (native.cut.turn_count, native.cut.intra_messages) == (portable.cut.turn_count, portable.cut.intra_messages)
+                for include_active in (False, True):
+                    assert native.promotable_turn_count(include_active=include_active) == portable.promotable_turn_count(include_active=include_active)
+
+
+def test_native_submission_proof_payload_equality_and_exact_fence(submission_roots, native_module):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.history_contracts import CutPosition
+    from pal.memory.turn_ir import L1TurnState
+    q = LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="q",
+                     metadata={"nested": {"a": 1, "b": [True, 2**53 + 1]}})
+    turn = L1TurnIR("t", (q,), L1TurnState.ACTIVE)
+    portable, native = submission_roots((turn,))
+    for root in (portable, native):
+        prepared = root.prepare_submission(("q",))
+        equal = replace(q, metadata={"nested": {"b": [1, 2**53 + 1], "a": 1.0}})
+        root.store.replace(replace(turn, messages=(equal,), revision=1))
+        assert root.commit_submission(prepared, ("q",))
+    # A changed payload with the same identity is never accepted.
+    for root in submission_roots((turn,)):
+        prepared = root.prepare_submission(("q",))
+        approximate = replace(q, metadata={"nested": {"a": 1, "b": [True, float(2**53 + 1)]}})
+        root.store.replace(replace(turn, messages=(approximate,), revision=1))
+        assert not root.commit_submission(prepared, ("q",))
+    # A forged Python root stamp cannot resurrect a native proof after reset.
+    _, native = submission_roots((turn,))
+    prepared = native.prepare_submission(("q",))
+    native.reset()
+    native.store.append(turn)
+    forged = replace(prepared, incarnation=native.incarnation, cut=native.cut)
+    assert not native.commit_submission(forged, ("q",))
+    _, other = submission_roots((turn,))
+    wrong_owner = replace(prepared, incarnation=other.incarnation, cut=other.cut)
+    assert not other.commit_submission(wrong_owner, ("q",))
+    # Retired proof's compatibility view still owns its exact old payload.
+    assert tuple(prepared.messages) == (q,)
+    failures = []
+    thread = threading.Thread(target=lambda: failures.append(native_module.read_submission(prepared.messages._pin)[0]))
+    thread.start()
+    thread.join()
+    assert failures == [TableCode.WRONG_OWNER]
+
+
+def test_native_submission_proof_compares_every_ir_part(submission_roots):
+    from pal.llm.ir import (ArtifactRefPartIR, ImagePartIR, LLMMessageIR, MessageRole, ReasoningPartIR,
+                            ReplayEnvelope, TextPartIR, WireShape)
+    from pal.memory.turn_ir import L1TurnState
+    from pal.shared.result_snapshot import ResultSnapshotRef
+    from pal.shared.tool_protocol import EffectOutcome, ToolCallIR, ToolResultIR
+
+    image = ImagePartIR("https://example.invalid/image", "image/png")
+    artifact = ArtifactRefPartIR("a", "file", "f", "summary", "ready", ("read",))
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("q"), image, artifact), message_id="q")
+    reasoning = ReasoningPartIR("think", True)
+    call = ToolCallIR("c", "tool", {"nested": [1, "text"]})
+    replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "ep", "model", {"output": []}, {"source": 1})
+    assistant = LLMMessageIR(MessageRole.ASSISTANT, (reasoning, call), message_id="a", replay=replay)
+    ref = ResultSnapshotRef("snapshot", "relative/path", "digest", 123, "c", "full")
+    result = ToolResultIR("c", "tool", "ok", structured={"x": 1}, context_delivery={"delivered": True},
+                          snapshot_refs=(ref,), replay_result_ref="replay", effect=EffectOutcome.APPLIED)
+    reply = LLMMessageIR(MessageRole.TOOL, (result,), message_id="r")
+    original = (user, assistant, reply)
+    edits = [
+        (replace(user, parts=(TextPartIR("changed"), image, artifact)), assistant, reply),
+        (replace(user, parts=(user.parts[0], replace(image, media_type="image/jpeg"), artifact)), assistant, reply),
+        (replace(user, parts=(user.parts[0], image, replace(artifact, available_actions=("view",)))), assistant, reply),
+        (user, replace(assistant, parts=(replace(reasoning, redacted=False), call)), reply),
+        (user, replace(assistant, parts=(reasoning, ToolCallIR("c", "tool", {"nested": [2, "text"]}))), reply),
+        (user, replace(assistant, replay=replace(replay, source_payload={"source": 2})), reply),
+        (user, assistant, replace(reply, parts=(replace(result, effect=EffectOutcome.UNKNOWN),))),
+        (user, assistant, replace(reply, parts=(replace(result, snapshot_refs=(replace(ref, coverage="unknown"),)),))),
+        (user, assistant, replace(reply, parts=(replace(result, context_delivery={"delivered": False}),))),
+    ]
+    ids = ("q", "a", "r")
+    turn = L1TurnIR("t", original, L1TurnState.ACTIVE)
+    for messages in (original, *edits):
+        portable, native = submission_roots((turn,))
+        for root in (portable, native):
+            proof = root.prepare_submission(ids)
+            assert len(proof.messages) == 3
+            root.store.replace(replace(turn, revision=1, messages=messages))
+            assert root.commit_submission(proof, ids) == (messages == original)

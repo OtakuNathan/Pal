@@ -44,8 +44,11 @@ immutable record/draft views, not a second owning table or round map.
 For admitted native-direct prompt requests, settled selection exposes
 immutable projection pins and detached visibility facts. Ordinary assembly
 does not construct settled Python records; explicit compatibility readers
-can materialize the exact selected record or projected L. Active R and
-continuity-specific assembly still use the facade.
+can materialize the exact selected record or projected L. Native submission proofs capture and validate only the physical advancing
+R spans, with the existing cut reservation publishing their accepted
+target. Explicit promotion planning also uses native protocol facts.
+Active prompt context authoring and continuity-specific assembly still use
+the facade.
 Compact candidate construction, continuity and visibility guards remain
 Python. When native mapped resident persistence is also selected, the table
 exports revision-tagged changed turn values and explicit result-reference

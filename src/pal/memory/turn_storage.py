@@ -10,6 +10,7 @@ from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeSettledHistory
+from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR, invoked_tool_alias
 
@@ -50,6 +51,10 @@ class TurnReservation:
 class TurnTable(Protocol):
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
     def select_native_history(self, input_id: str) -> NativeSettledHistory | None: ...
+    def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None: ...
+    def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None: ...
+    def validate_native_submission(self, proof: NativeSubmissionMessages, fence: SubmissionFence,
+                                   whole: int, intra: int, ids: tuple[str, ...]) -> bool: ...
     def has_successful_tool(self, alias: str) -> bool: ...
     def frozen_preamble(self, epoch: str) -> PreamblePin | None: ...
     def context_facts(self, turn: L1TurnIR, *, settled: bool) -> ContextRecordFacts | None: ...
@@ -220,6 +225,16 @@ class PythonTurnTable:
 
     def select_native_history(self, input_id: str) -> NativeSettledHistory | None:
         return None  # explicitly not a native record owner
+
+    def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None:
+        return None
+
+    def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None:
+        return None
+
+    def validate_native_submission(self, proof: NativeSubmissionMessages, fence: SubmissionFence,
+                                   whole: int, intra: int, ids: tuple[str, ...]) -> bool:
+        return False  # another backend's proof has no authority here
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None:
         return None  # Explicitly unsupported on the Python table.

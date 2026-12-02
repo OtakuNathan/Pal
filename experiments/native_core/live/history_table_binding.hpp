@@ -16,6 +16,20 @@ inline ::pal::native_v1::history::TableRead read_selected_message(::pal::native_
   if(auto* e = std::get_if<::pal::native_v1::ir::Error>(&encoded)) return {table_error(*e), {}};
   return {{}, std::get<::pal::native_v1::ir::Json>(encoded).dump()};
 }
+inline ::pal::native_v1::history::TableRead read_submission(::pal::native_v1::history::SubmissionPin pin) {
+  using namespace ::pal::native_v1::history;
+  namespace ir = ::pal::native_v1::ir;
+  if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign submission owner"}, {}};
+  if(!pin.value) return {{TableCode::invalid, "missing submission pin"}, {}};
+  auto values = ir::Json::array();
+  for(auto const& span : pin.value->spans)
+    for(std::size_t i = 0; i < span.size(); ++i) {
+      auto encoded = ir::encode_message(span.at(i));
+      if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error), {}};
+      values.push_back(std::move(std::get<ir::Json>(encoded)));
+    }
+  return {{}, values.dump()};
+}
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;
   using TableNumber = ::pal::native_v1::history::TableNumber;
@@ -70,6 +84,23 @@ public:
   }
   ::pal::native_v1::history::TableProjectionWithFacts project_settled_with_facts(std::string const& id, TableNumber token) {
     return {project_settled(id, token)};
+  }
+  auto promotable(TableNumber whole, TableNumber intra, bool include_active) const {
+    return read_owner([whole, intra, include_active](Table const& table) { return table.promotable({whole.value, intra.value}, include_active); });
+  }
+  auto submission_candidates(TableNumber whole, TableNumber intra) const {
+    return read_owner([whole, intra](Table const& table) { return table.submission_candidates({whole.value, intra.value}); });
+  }
+  auto prepare_submission(::pal::native_v1::history::SubmissionFence fence, ::pal::native_v1::history::SubmissionIds ids, TableNumber expected) const {
+    return read_owner([fence = std::move(fence), ids = std::move(ids), expected](Table const& table) mutable {
+      return table.prepare_submission(std::move(fence), std::move(ids), expected.value);
+    });
+  }
+  auto validate_submission(::pal::native_v1::history::SubmissionPin pin, ::pal::native_v1::history::SubmissionFence fence, TableNumber whole, TableNumber intra,
+                           ::pal::native_v1::history::SubmissionIds ids) const {
+    return read_owner([pin = std::move(pin), fence = std::move(fence), whole, intra, ids = std::move(ids)](Table const& table) mutable {
+      return table.validate_submission(std::move(pin), std::move(fence), {whole.value, intra.value}, std::move(ids));
+    });
   }
   auto select_history(std::string const& input, TableNumber known) {
     using Result = ::pal::native_v1::history::TableSelection;

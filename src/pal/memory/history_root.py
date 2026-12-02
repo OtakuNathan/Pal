@@ -42,6 +42,7 @@ from pal.memory.turn_ir import (
     left_span_stamp,
 )
 from pal.shared.tool_protocol import ToolResultIR
+from pal.memory.native_submission import NativeSubmissionMessages, SubmissionFence
 from pal.memory.history_owner import (
     HistoryOwnerFactory, HistoryOwnerState, OwnerChangeKind, OwnerReservation,
     PythonHistoryOwner, HistoryOwnerError, OwnerStatus,
@@ -442,12 +443,23 @@ class HistoryRoot:
     # Promote — cut movement at request boundaries only (§3.3)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _submission_fence(owner: HistoryOwnerState) -> SubmissionFence:
+        cut = owner.cut
+        return owner.incarnation, cut.cut_id, cut.revision, cut.turn_count, cut.intra_messages
+
     def prepare_submission(self, message_ids: Iterable[str]) -> PreparedHistorySubmission:
         """Capture the closed input prefix without moving the cut."""
         if self.active_run is not None:
             raise FrozenLeftDuringCompact("cannot submit during compaction")
         available = frozenset(message_ids)
         owner = self._owner_state()
+        selected = self.store.prepare_native_submission(self._submission_fence(owner), available)
+        if selected is not None:
+            return PreparedHistorySubmission(
+                owner.incarnation, owner.cut, CutPosition(selected.target_whole, selected.target_intra),
+                selected.messages, selected.required_ids,
+            )
         whole, intra = owner.cut.turn_count, owner.cut.intra_messages
         _, turns = self.store.read_range(whole)
         captured: list[LLMMessageIR] = []
@@ -528,11 +540,17 @@ class HistoryRoot:
             return False
         if not prepared.messages:
             return False
-        current = self._closed_prefix_between(owner.cut, prepared.target)
-        if current != prepared.messages or any(
-                message.message_id not in accepted and message.semantic_kind != "pal_prompt_context"
-                for message in prepared.messages):
-            return False
+        if isinstance(prepared.messages, NativeSubmissionMessages):
+            if not self.store.validate_native_submission(
+                    prepared.messages, self._submission_fence(owner),
+                    prepared.target.turn_count, prepared.target.intra_messages, tuple(accepted & prepared.required_ids)):
+                return False
+        else:
+            current = self._closed_prefix_between(owner.cut, prepared.target)
+            if current != prepared.messages or any(
+                    message.message_id not in accepted and message.semantic_kind != "pal_prompt_context"
+                    for message in prepared.messages):
+                return False
         candidate = owner.cut.advanced(
             turn_count=prepared.target.turn_count,
             intra_messages=prepared.target.intra_messages,
@@ -550,7 +568,6 @@ class HistoryRoot:
         """Return (whole_turns, intra_messages) promotable under the cut rules."""
 
         cut = self._cut
-        turns = self._ordered_turns()
         run = self.active_run
         if run is not None:
             raise FrozenLeftDuringCompact(
@@ -558,6 +575,10 @@ class HistoryRoot:
                 run_id=run.run_id,
                 cut_id=cut.cut_id,
             )
+        selected = self.store.native_promotable(cut.turn_count, cut.intra_messages, include_active)
+        if selected is not None:
+            return selected
+        turns = self._ordered_turns()
         whole = cut.turn_count
         intra = cut.intra_messages
         count, moved_intra = whole, 0
@@ -635,10 +656,10 @@ class HistoryRoot:
             # reentrant guard may not silently replace that content.
             first = owner.cut.turn_count
             last = candidate.turn_count + bool(candidate.intra_messages)
-            captured = tuple(self.store.turns[first:last])
+            _, captured = self.store.read_range(first, last)
             if not budget_guard(candidate):
                 return self._cut
-            if owner == self._owner_state() and tuple(self.store.turns[first:last]) != captured:
+            if owner == self._owner_state() and self.store.read_range(first, last)[1] != captured:
                 raise HistoryRootError("promotion source changed during budget guard")
         if self.active_run is not None:
             raise FrozenLeftDuringCompact("the cut became frozen before promotion")
@@ -651,11 +672,11 @@ class HistoryRoot:
         if cut.intra_messages <= 0:
             publish()
             return
-        turns = self._ordered_turns()
         index = cut.turn_count
-        if index >= len(turns):
+        _, turns = self.store.read_range(index, index + 1)
+        if not turns:
             raise HistoryRootError("promotion boundary disappeared")
-        boundary = turns[index]
+        boundary = turns[0]
         prefix = boundary.messages[:cut.intra_messages]
         sealed = tuple(_close_message(message) for message in prefix)
         if sealed == prefix:

@@ -2,6 +2,7 @@
 #include "visibility.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "round_phase.hpp"
+#include "submission.hpp"
 #include <array>
 #include <atomic>
 #include <limits>
@@ -135,6 +136,19 @@ struct TableSelectedRecord {
   TableContext context;
   TableSelectionPin raw;
 };
+struct TablePosition {
+  TableOutcome outcome{};
+  SubmissionPosition position{};
+};
+struct TableSubmissionCandidates {
+  TableOutcome outcome{};
+  TableNumber epoch{};
+  std::vector<std::string> ids{};
+};
+struct TableSubmission {
+  TableOutcome outcome{};
+  SubmissionPin pin{};
+};
 struct TableSelection {
   TableOutcome outcome{};
   TableNumber token{};
@@ -160,7 +174,11 @@ static_assert(TurnTxn::validate_rulebook());
   }
   return {TableCode::invalid, "unknown IR error"};
 }
-using TurnResult = std::variant<Turn, TableOutcome>;
+struct DecodedTurn {
+  Turn value;
+  submission_detail::ProtocolIndex protocol;
+};
+using TurnResult = std::variant<DecodedTurn, TableOutcome>;
 [[nodiscard]] inline TurnResult decode_turn(std::string_view payload) {
   auto parsed = ir::parse_json(payload);
   if(auto* e = std::get_if<ir::Error>(&parsed)) return table_error(*e);
@@ -183,19 +201,31 @@ using TurnResult = std::variant<Turn, TableOutcome>;
   if(auto* e = std::get_if<ir::Error>(&messages)) return table_error(*e);
   auto batch = std::move(std::get<ir::MessageBatch>(messages));
   std::set<std::string_view> calls, results;
+  submission_detail::ProtocolIndex protocol;
+  protocol.complete_extent = batch->size();
+  protocol.closed.resize(batch->size() + 1);
+  protocol.closed[0] = 1;
+  std::size_t position = 0, unmatched = 0;
   for(auto const& message : *batch) {
     if(phase != TurnState::active && message.state == ir::State::in_progress) return TableOutcome{TableCode::schema, "closed turn has in-progress message"};
+    if(message.state != ir::State::complete && protocol.complete_extent == batch->size()) protocol.complete_extent = position;
     for(auto const& part : message.parts) {
-      if(auto* call = std::get_if<ir::ToolCall>(&part); call && !calls.insert(call->call_id).second)
-        return TableOutcome{TableCode::schema, "duplicate tool call"};
-      if(auto* result = std::get_if<ir::ToolResult>(&part); result && !results.insert(result->call_id).second)
-        return TableOutcome{TableCode::schema, "duplicate tool result"};
+      if(auto* call = std::get_if<ir::ToolCall>(&part)) {
+        if(!calls.insert(call->call_id).second) return TableOutcome{TableCode::schema, "duplicate tool call"};
+        if(results.contains(call->call_id)) --unmatched;
+        else ++unmatched;
+      } else if(auto* result = std::get_if<ir::ToolResult>(&part)) {
+        if(!results.insert(result->call_id).second) return TableOutcome{TableCode::schema, "duplicate tool result"};
+        if(calls.contains(result->call_id)) --unmatched;
+        else ++unmatched;
+      }
     }
+    protocol.closed[++position] = unmatched == 0;
   }
   for(auto id : results)
     if(!calls.contains(id)) return TableOutcome{TableCode::schema, "orphan tool result"};
   if(phase != TurnState::active && calls.size() != results.size()) return TableOutcome{TableCode::schema, "closed turn has pending calls"};
-  return Turn{std::move(id), phase, v["revision"].get<std::uint64_t>(), std::move(v["metadata"]), std::move(batch)};
+  return DecodedTurn{{std::move(id), phase, v["revision"].get<std::uint64_t>(), std::move(v["metadata"]), std::move(batch)}, std::move(protocol)};
 }
 using EncodedTurn = std::variant<ir::Json, TableOutcome>;
 [[nodiscard]] inline EncodedTurn encode_turn_value(Turn const& turn) {
@@ -268,6 +298,7 @@ class TurnTable final {
     std::optional<visibility::Facts> settled_view{};
     TableSelectionPin selected_raw{};
     std::uint64_t selected_token = 0;
+    submission_detail::ProtocolIndex protocol{};
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
@@ -313,6 +344,37 @@ class TurnTable final {
     auto size = record.draft ? record.draft->prefix_count : messages.size();
     for(std::size_t i = 0; i < size; ++i) visit(messages[i], i);
     if(record.draft) visit(record.draft->message, size);
+  }
+  static std::size_t base_extent(Record const& record) noexcept { return record.draft ? record.draft->prefix_count : record.turn.messages->size(); }
+  static std::size_t visible_extent(Record const& record) noexcept { return base_extent(record) + bool(record.draft); }
+  static ir::Message const& visible_at(Record const& record, std::size_t position) noexcept {
+    return position < base_extent(record) ? (*record.turn.messages)[position] : record.draft->message;
+  }
+  static bool closed_at(Record const& record, std::size_t end) noexcept {
+    auto base = base_extent(record);
+    if(end <= base) return record.protocol.closed[end];
+    return record.protocol.closed[base] && std::none_of(record.draft->message.parts.begin(), record.draft->message.parts.end(),
+                                                        [](ir::Part const& part) { return std::holds_alternative<ir::ToolCall>(part); });
+  }
+  static std::size_t complete_extent(Record const& record) noexcept {
+    auto base = base_extent(record);
+    auto complete = std::min(base, record.protocol.complete_extent);
+    return complete + (complete == base && record.draft && record.draft->message.state == ir::State::complete);
+  }
+  static std::size_t closed_response_prefix(Record const& record, std::size_t floor = 0) noexcept {
+    auto end = complete_extent(record);
+    while(end > floor && !closed_at(record, end)) --end;
+    while(end > floor && visible_at(record, end - 1).role == ir::Role::user) --end;
+    return std::max(end, floor);
+  }
+  // Seek from the closer end. In the warm suffix case, never walk L's nodes.
+  auto position_at(std::size_t offset) const {
+    if(offset <= current_.records.size() / 2) return std::next(current_.records.cbegin(), static_cast<std::ptrdiff_t>(offset));
+    return std::prev(current_.records.cend(), static_cast<std::ptrdiff_t>(current_.records.size() - offset));
+  }
+  static SubmissionSpan pin_span(Record const& record, std::size_t begin, std::size_t end) {
+    auto base = base_extent(record);
+    return {record.turn.messages, std::min(begin, base), std::min(end, base), end > base ? std::optional<ir::Message>(record.draft->message) : std::nullopt};
   }
   static visibility::Facts build_view(Record const& record, bool settled) {
     return visibility::index(record.turn.metadata, settled, [&record](auto fn) { visit_visible(record, fn); });
@@ -520,9 +582,17 @@ class TurnTable final {
       }
       auto prepared = prepare_round(reanchored ? *reanchored : record.turn, record.token, std::move(message));
       if(auto* e = std::get_if<TableOutcome>(&prepared)) return {*e, {}};
+      if(reanchored) record.protocol.closed.reserve(base_extent(record) + 2);
       bool accepted = reanchored ? record.phase.dispatch<RoundMachine::Event::Advance>() : record.phase.dispatch<RoundMachine::Event::Start>();
       if(!accepted) return {{TableCode::invalid, "illegal round admission"}, {}};
-      if(reanchored) record.turn = std::move(*reanchored);
+      if(reanchored) {
+        auto closure = closed_at(record, visible_extent(record));
+        auto complete = complete_extent(record);
+        record.protocol.closed.resize(base_extent(record) + 1);
+        record.protocol.closed.push_back(closure);
+        record.protocol.complete_extent = complete;
+        record.turn = std::move(*reanchored);
+      }
       record.draft = std::move(std::get<RoundDraft>(prepared));
     }
     ++epoch_;
@@ -730,6 +800,108 @@ public:
     result.token = {selection_token_};
     return result;
   }
+  [[nodiscard]] TablePosition promotable(SubmissionPosition start, bool include_active) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(start.whole >= current_.records.size()) return {{}, start};
+    auto index = start.whole;
+    auto it = position_at(index);
+    if(start.intra && it->turn.state == TurnState::active) { return {{}, {index, include_active ? closed_response_prefix(*it, start.intra) : start.intra}}; }
+    // A previously partial but now closed boundary becomes wholly L.
+    SubmissionPosition target{index, 0};
+    for(; it != current_.records.end(); ++it, ++index) {
+      if(it->turn.state == TurnState::active) {
+        if(include_active) target = {index, closed_response_prefix(*it)};
+        break;
+      }
+      target = {index + 1, 0};
+    }
+    return {{}, target};
+  }
+  [[nodiscard]] TableSubmissionCandidates submission_candidates(SubmissionPosition start) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(start.whole > current_.records.size() || (start.whole == current_.records.size() && start.intra))
+      return {{TableCode::invalid, "submission start outside history"}};
+    TableSubmissionCandidates result{{}, {epoch_}, {}};
+    auto index = start.whole;
+    for(auto it = position_at(index); it != current_.records.end(); ++it, ++index) {
+      auto begin = index == start.whole ? start.intra : 0;
+      auto extent = visible_extent(*it);
+      if(begin > extent) return {{TableCode::invalid, "submission start outside turn"}};
+      auto limit = complete_extent(*it);
+      if(limit < begin) {
+        limit = begin;
+        while(limit < extent && visible_at(*it, limit).state == ir::State::complete) ++limit;
+      }
+      for(auto n = begin; n < limit; ++n) result.ids.push_back(visible_at(*it, n).message_id);
+      if(limit < extent || it->turn.state == TurnState::active) break;
+    }
+    return result;
+  }
+  [[nodiscard]] TableSubmission prepare_submission(SubmissionFence fence, SubmissionIds available, std::optional<std::uint64_t> expected = {}) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(!table_id_) return {{TableCode::exhausted, "turn table identity exhausted"}};
+    if(expected && *expected != epoch_) return {{TableCode::stale, "submission candidate extent changed"}};
+    auto start = fence.position;
+    if(start.whole > current_.records.size() || (start.whole == current_.records.size() && start.intra))
+      return {{TableCode::invalid, "submission start outside history"}};
+    SubmissionProof proof{table_id_, std::move(fence), start};
+    auto index = start.whole;
+    for(auto it = position_at(start.whole); it != current_.records.end(); ++it, ++index) {
+      auto const& record = *it;
+      auto begin = index == start.whole ? start.intra : 0;
+      auto extent = visible_extent(record);
+      if(begin > extent) return {{TableCode::invalid, "submission start outside turn"}};
+      auto limit = begin;
+      for(auto n = begin; n < extent; ++n) {
+        auto const& message = visible_at(record, n);
+        if(!submission_detail::admitted(message, available)) break;
+        if(closed_at(record, n + 1)) limit = n + 1;
+      }
+      if(limit > begin) {
+        for(auto n = begin; n < limit; ++n) {
+          auto const& id = visible_at(record, n).message_id;
+          if(available.values.contains(id)) proof.required.values.insert(id);
+        }
+        proof.spans.push_back(pin_span(record, begin, limit));
+        proof.count += limit - begin;
+      }
+      if(limit == extent && record.turn.state != TurnState::active) proof.target = {index + 1, 0};
+      else {
+        proof.target = {index, limit};
+        break;
+      }
+    }
+    return {{}, {std::make_shared<SubmissionProof const>(std::move(proof)), owner_}};
+  }
+  [[nodiscard]] TableSuccess validate_submission(SubmissionPin pin, SubmissionFence fence, SubmissionPosition target, SubmissionIds accepted) const {
+    if(!on_owner() || pin.owner != owner_) return {{TableCode::wrong_owner, "foreign submission owner"}};
+    if(!pin.value || pin.value->table != table_id_ || pin.value->fence != fence || pin.value->target != target || !pin.value->count) return {{}, false};
+    auto const& proof = *pin.value;
+    auto start = fence.position;
+    if(target <= start || target.whole > current_.records.size() || (target.whole == current_.records.size() && target.intra)) return {{}, false};
+    if(!std::includes(accepted.values.begin(), accepted.values.end(), proof.required.values.begin(), proof.required.values.end())) return {{}, false};
+    std::size_t span = 0, offset = 0;
+    auto index = start.whole;
+    for(auto it = position_at(start.whole); it != current_.records.end() && index <= target.whole; ++it, ++index) {
+      auto const& record = *it;
+      auto begin = index == start.whole ? start.intra : 0;
+      auto end = index == target.whole ? target.intra : visible_extent(record);
+      if(begin > end || end > visible_extent(record) || (index < target.whole && record.turn.state == TurnState::active)) return {{}, false};
+      if(begin == end) continue;
+      if(!closed_at(record, end)) return {{}, false};
+      for(auto n = begin; n < end; ++n) {
+        auto const& message = visible_at(record, n);
+        if(span == proof.spans.size() || !submission_detail::admitted(message, accepted) ||
+           !submission_detail::message_equal(message, proof.spans[span].at(offset)))
+          return {{}, false};
+        if(++offset == proof.spans[span].size()) {
+          ++span;
+          offset = 0;
+        }
+      }
+    }
+    return {{}, span == proof.spans.size()};
+  }
   [[nodiscard]] TableRead read(std::string const& id, TableNumber token) const {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome, {}};
@@ -850,7 +1022,8 @@ public:
     for(auto const& input : inputs.payloads) {
       auto decoded = decode_turn(input);
       if(auto* error = std::get_if<TableOutcome>(&decoded)) return {*error, {}, {}};
-      auto turn = std::move(std::get<Turn>(decoded));
+      auto value = std::move(std::get<DecodedTurn>(decoded));
+      auto turn = std::move(value.value);
       if(data.index.contains(turn.id) || (kind == TableChange::append && current_.index.contains(turn.id)))
         return {{TableCode::duplicate, "duplicate turn identity"}, {}, {}};
       if(kind == TableChange::replace && !current_.index.contains(turn.id)) return {{TableCode::missing, "unknown replacement turn"}, {}, {}};
@@ -859,6 +1032,7 @@ public:
       auto node = std::prev(data.records.end());
       auto preamble = prepare_preamble(*node, data);
       if(!preamble) return {preamble, {}, {}};
+      node->protocol = std::move(value.protocol);
       node->successful_tools = successful_tools(node->turn);
       if(node->turn.state != TurnState::active) node->settled_view = build_view(*node, true);
       for(auto const& alias : node->successful_tools) ++data.successes[alias];

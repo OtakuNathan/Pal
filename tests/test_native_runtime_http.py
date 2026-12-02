@@ -323,12 +323,40 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     from pal.memory.native_turn_storage import NativeTurnTable
     from pal.memory.turn_ir import L1TurnState
     from pal.core.turn_executor import TurnExecutor
+    from pal.memory.history_root import HistoryRoot
+    from pal.memory.native_submission import NativeSubmissionMessages
     selected_requests, selected_reads, settled_reads = [], [], []
+    submitted, submission_reads, accepted_proofs = [], [], []
+    old_prepare = HistoryRoot.prepare_submission
+    old_commit = HistoryRoot.commit_submission
     old_measure = NativeModelHost.measure_budget
     old_read = NativeSelectedTurn.materialize
     old_build = TurnExecutor.build_turn_prompt
     old_get = NativeTurnTable.get
     assembling = 0
+    submitting = 0
+
+    def prepare(root, ids):
+        nonlocal submitting
+        submitting += 1
+        try:
+            proof = old_prepare(root, ids)
+            if isinstance(proof.messages, NativeSubmissionMessages):
+                submitted.append(proof.messages)
+            return proof
+        finally:
+            submitting -= 1
+
+    def commit(root, proof, ids):
+        nonlocal submitting
+        submitting += 1
+        try:
+            accepted = old_commit(root, proof, ids)
+            if isinstance(proof.messages, NativeSubmissionMessages) and proof.messages:
+                accepted_proofs.append(accepted)
+            return accepted
+        finally:
+            submitting -= 1
 
     def build(executor, *args, **kwargs):
         nonlocal assembling
@@ -340,6 +368,9 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     def get(table, turn_id):
         value = old_get(table, turn_id)
+        if submitting:
+            import traceback
+            submission_reads.append("".join(traceback.format_stack(limit=20)))
         if assembling and value is not None and value.state != L1TurnState.ACTIVE:
             import traceback
             settled_reads.append((turn_id, "".join(traceback.format_stack(limit=20))))
@@ -359,6 +390,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     monkeypatch.setattr(NativeSelectedTurn, "materialize", materialize)
     monkeypatch.setattr(TurnExecutor, "build_turn_prompt", build)
     monkeypatch.setattr(NativeTurnTable, "get", get)
+    monkeypatch.setattr(HistoryRoot, "prepare_submission", prepare)
+    monkeypatch.setattr(HistoryRoot, "commit_submission", commit)
     native_calls, python_encodes = [], []
     original_generate = NativeModelHost.generate
     original_encode = OpenAICompletionCodec.encode
@@ -380,6 +413,10 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         native_streaming=True, native_second_turn=True, default_profile=True, default_provider=provider, capture_wire=wire,
     )
     assert len(wire) == 2
+    if getattr(native_module, "HISTORY_SUBMISSION_ENABLED", False):
+        assert submitted and any(submitted), "ordinary transport admission must hold a native proof"
+        assert sum(accepted_proofs) == 2, "both real submissions must advance their exact captured cut"
+        assert not submission_reads and all(not proof.materialized for proof in submitted), "\n".join(submission_reads)
     if expected_native:
         serialized_history = json.dumps(wire[1]["messages"])
         assert '"offline native HTTP test"' in serialized_history

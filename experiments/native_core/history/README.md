@@ -276,3 +276,42 @@ receipt reuse, old pin lifetime after retirement and owner affinity are
 covered by native and facade regressions. Reproduce the isolated selection
 benchmark with `benchmark_selection.py` and the built extension on
 `PYTHONPATH`; it is not a provider or whole-turn benchmark.
+
+### Native R submission and cut planning
+
+`HISTORY_SUBMISSION_ENABLED` selects the payload owner's submission proof
+and promotable-position query. The ordinary transport admission path no
+longer materializes a Python record or compares Python message tuples.
+The table builds closed protocol boundary facts during its existing
+canonical record decode/validation; streaming reanchoring extends the
+derived index when the previous draft becomes base history. The already
+frozen intra-turn prefix is not traversed for a new submission.
+The suffix seek starts at the nearer list end, avoiding an L node scan in
+the ordinary small-R case.
+
+The owner first issues the complete-message candidate IDs in the physical
+R range and its table epoch. The facade intersects them with the request
+identity manifest; only relevant IDs cross back into the owner. The
+capture refuses if publication or a draft update changed the candidate
+epoch. The immutable proof pins the exact base spans (and a selected live
+draft if necessary), root incarnation/cut identity/revision, physical
+target, table identity and required submission IDs. No mutable record
+reference or Lease escapes the read operation. Accepted receipt validation
+compares the advancing physical extent against those pinned values:
+unchanged native values take the identity path; replaced values compare
+typed semantic fields, with mapping-order-independent and exact numeric
+equality. Later R append/draft activity does not invalidate an unchanged
+captured prefix. Changed payload, wrong extent, incomplete protocol,
+foreign table/root or missing accepted IDs cannot authorize a cut.
+
+The existing HistoryRoot owner-loop seam publishes the already validated
+cut using its generated reservation relation, without a new lifecycle
+machine or duplicate cut authority. The explicit promotion planner uses
+the same derived protocol/complete-prefix facts. An authored budget
+guard or compatibility boundary seal may still request the relevant
+Python record range; compact/install/restore content remains cold work.
+The old portable proof is selected on the Python owner or earlier optional
+ABI only. Full proof message reads are explicit lazy compatibility
+operations on detached pins. The native operation refusal is not retried
+through Python. Prompt-specific active/R context authoring and model-host
+R JSON input remain separate migration debt.

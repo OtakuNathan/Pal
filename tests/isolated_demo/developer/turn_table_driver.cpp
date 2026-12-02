@@ -44,6 +44,13 @@ int main() {
   check(table.read("L", key.token).payload == turn("L", "settled", 0, "original"));
   auto sealed = std::get<ir::MessageBatch>(table.read_messages("L", key.token));
   check(bool(sealed) && sealed == std::get<ir::MessageBatch>(table.read_messages("L", key.token)));
+  SubmissionFence fence{"inc", "cut", 0, {0, 0}};
+  auto submission = table.prepare_submission(fence, {{"m"}});
+  check(bool(submission.outcome) && submission.pin.value->target == SubmissionPosition{1, 0});
+  check(submission.pin.value->count == 1);
+  check(table.validate_submission(submission.pin, fence, {1, 0}, {{"m"}}).seen);
+  check(!table.validate_submission(submission.pin, fence, {1, 0}, {}).seen);
+  check(!table.validate_submission(submission.pin, fence, {0, 1}, {{"m"}}).seen);
   auto selection = table.select_history("");
   check(bool(selection.outcome) && selection.token.value && !selection.unchanged && selection.records.size() == 1);
   auto warm = table.cached_selection("", selection.token);
@@ -67,6 +74,8 @@ int main() {
   auto new_l = table.prepare(TableChange::replace, {{turn("L", "settled", 1)}});
   check(bool(new_l.outcome) && bool(table.publish(new_l.ticket)));
   check(!table.cached_selection("", selection.token));
+  check(!table.validate_submission(submission.pin, fence, {1, 0}, {{"m"}}).seen);
+  check(std::get<ir::Text>(submission.pin.value->spans[0].at(0).parts[0]).text == "original");
   auto renewed = table.select_history("");
   check(bool(renewed.outcome) && renewed.token.value != selection.token.value && renewed.records.size() == 1);
   check(encode_turn(*raw.value).payload == turn("L", "settled", 0, "original"));
@@ -94,6 +103,13 @@ int main() {
   auto one = table.stream_assistant("R", fragment("a", "first"));
   check(table.cached_selection("", before_draft.token)->unchanged);
   check(bool(one.outcome) && table.open_round("R").token.value == one.token.value);
+  SubmissionFence draft_fence{"inc", "cut2", 1, {1, 1}};
+  auto candidates = table.submission_candidates({1, 1});
+  check(bool(candidates.outcome) && candidates.ids == std::vector<std::string>{"a"});
+  auto draft_proof = table.prepare_submission(draft_fence, {{"a"}}, candidates.epoch.value);
+  check(bool(draft_proof.outcome) && draft_proof.pin.value->target == SubmissionPosition{1, 2});
+  check(table.validate_submission(draft_proof.pin, draft_fence, {1, 2}, {{"a"}}).seen);
+  check(table.promotable({1, 1}, true).position == SubmissionPosition{1, 2});
   auto split = std::get<VisibleMessages>(table.project_messages("R", one.token));
   check(split.base == prefix && split.prefix_count == 1 && split.revision == 1 && split.draft->message_id == "a");
   auto snapshot = std::get<ir::MessageBatch>(table.read_messages("R", one.token));
@@ -105,6 +121,8 @@ int main() {
   auto value = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(typed)}));
   auto two = table.stream_assistant_value("R", value);
   check(bool(two.outcome) && table.publish(pending.ticket).code == TableCode::stale);
+  check(!table.validate_submission(draft_proof.pin, draft_fence, {1, 2}, {{"a"}}).seen);
+  check(table.prepare_submission(draft_fence, {{"a"}}, candidates.epoch.value).outcome.code == TableCode::stale);
   check(bool(table.abort(pending.ticket)));
   check(table.read_round("R", one.token).outcome.code == TableCode::stale);
   auto second = std::get<VisibleMessages>(table.project_messages("R", two.token));
@@ -121,6 +139,10 @@ int main() {
   check(bool(unchanged.outcome) && ir::Json::from_msgpack(unchanged.payload, true, false)["changed"].empty());
   auto next_round = table.stream_assistant("R", fragment("b", "third"));
   check(bool(next_round.outcome));
+  auto after_advance = table.prepare_submission(draft_fence, {{"a", "b"}});
+  check(bool(after_advance.outcome) && after_advance.pin.value->target == SubmissionPosition{1, 3});
+  check(table.validate_submission(after_advance.pin, draft_fence, {1, 3}, {{"a", "b"}}).seen);
+  check(table.promotable({1, 1}, true).position == SubmissionPosition{1, 3});
   auto changed = table.checkpoint(captured.cursor);
   auto delta_value = ir::Json::from_msgpack(changed.payload, true, false);
   check(bool(changed.outcome) && delta_value["changed"].size() == 1 && delta_value["changed"][0]["turn_id"] == "R");
