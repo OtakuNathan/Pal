@@ -1706,3 +1706,36 @@ The complete corpus rerun passed 292 tests.
   zero indirect and 9,008 possible in 22 contexts (exit 99). A private
   loopback SSE resident restored both settled turns with 240 bytes definite,
   zero indirect and 1,216 possible in three contexts (exit 99).
+
+## Indexed terminal text at the model boundary — `3e856943`
+
+The terminal index carries byte counts and exact tool locators. Its two
+text readers independently verify the requested extent on the pinned response.
+A single nonempty segment decodes in place. Multiple nonempty segments
+share a single temporary join buffer during that read. Tests cover mixed
+Unicode and NUL, empty and redacted parts, changed extents, wrong pins,
+legacy receipts and reading after host shutdown across all four shapes.
+
+- Release/minimal builds and 41 CTest cases passed. Full batches passed
+  2,984/2 skipped, 2,822/11 skipped, 1,833/44 skipped and 1,624/52 skipped
+  (9,263 passed, 109 skipped). Architecture checks passed 21 cases and
+  mypy checked 102 files. The model registry/host TLC suite verified its
+  generated relations, 29 safety runs and 86 expected counterexamples.
+- The wheel built from the identical runtime sources passed 41 installed
+  tests and both independent three-turn cross-backend restart sequences.
+  In a separate local process comparison both backends produced identical
+  settled L1 content over six SSE turns including warmup. Across five
+  measured replies, Python/native median latency was 65.1/72.6 ms and
+  settled resident PSS was 183,051/165,030 KiB. Concurrent regression jobs
+  shared this machine. Sidecars and clients were outside the PSS sample.
+- Isolated C++ terminal receipt construction, median thread CPU over seven
+  alternating pairs pinned to one CPU. At 32 bytes each of answer and
+  reasoning, eager/indexed construction took 5.781/5.809 microseconds.
+  At 64 KiB each the figures were 8.287/5.575 and at 512 KiB each
+  273.880/4.883. The benchmark excludes transport and requested text reads.
+- The pure exception-disabled shape driver freed all 2,166,175 allocations
+  with zero Memcheck errors. The installed tool round passed under Memcheck
+  with 2,664 bytes definite, zero indirect and 1,264 possible in 23
+  contexts. The private native SSE process restored both settled turns
+  with 240 bytes definite in three pydantic_core allocation stacks, zero
+  indirect and 1,216 possible. Both integrated checks exited 99.

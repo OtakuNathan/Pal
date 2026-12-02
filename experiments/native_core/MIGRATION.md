@@ -746,7 +746,7 @@ baseline evidence rather than silently excluding an error.
 
 The certified native terminal now also omits complete semantic parts
 from the Portal JSON facts. It carries a typed terminal receipt:
-part count, answer/reasoning text, and ordered exact call IDs with
+part count, UTF-8 extents for answer and reasoning, and ordered exact call IDs with
 native part positions, all against the same immutable response pin
 as the replay locator. The sealed immutable pin already proves the generic IR
 schema; its terminal facts do not revalidate the same native value.

@@ -645,8 +645,10 @@ encoder remains unchanged.
 
 The shape-certified terminal receipt additionally keeps its complete
 semantic parts on the native response pin. Its typed summary includes
-the part count, visible/reasoning text and ordered tool locators
-(call ID plus exact part position). The common host does not serialize
+the part count, separate UTF-8 byte counts for answer and reasoning,
+and ordered tool locators (call ID plus exact part position). Each explicit
+text read checks the extent against its sealed member and caches the
+result independently. A single nonempty segment decodes from its owner. The common host does not serialize
 all semantic parts or arguments to the normal terminal Facade.
 The explicit full-parts compatibility reader verifies its reconstructed
 value against those facts. The single-call reader rejects a wrong
