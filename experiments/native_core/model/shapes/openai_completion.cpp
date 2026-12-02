@@ -47,14 +47,20 @@ struct CompletionConverter {
       if(role != "system") leading = false;
       if(m.replay) {
         auto const& payload = m.replay->payload;
-        if(!payload.is_object() || payload.size() != 1 || !payload.contains("message")) return unsupported_request("completion replay envelope");
-        auto const& message = payload.at("message");
+        if(!payload.is_object() || payload.size() != 1) return unsupported_request("completion replay envelope");
         SemanticDraftCore replay(m.message_id);
-        if(auto error = read_completion_message(replay, message)) return request_ir_failure(*error);
+        if(auto batch = payload.find("messages"); batch != payload.end() && batch->is_array() && !batch->empty()) {
+          for(auto const& message : *batch) {
+            if(auto error = read_completion_message(replay, message)) return request_ir_failure(*error);
+            messages.push_back(message);
+          }
+        } else if(auto message = payload.find("message"); message != payload.end()) {
+          if(auto error = read_completion_message(replay, *message)) return request_ir_failure(*error);
+          messages.push_back(*message);
+        } else return unsupported_request("completion replay envelope");
         auto matched = replay.matches_result(m.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
         if(!std::get<0>(matched)) return unsupported_request("completion replay semantics");
-        messages.push_back(message);
         continue;
       }
       ir::Json blocks = ir::Json::array(), calls = ir::Json::array();

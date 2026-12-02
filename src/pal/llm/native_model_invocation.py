@@ -199,7 +199,7 @@ _RESPONSE_POLICY_FIELDS = frozenset({
     # These are consumed by the bound adapter, compiler, and budget owner.
     # Prompt-cache wire controls remain independently admitted below.
     "compaction_strategy", "continuation_mode", "allow_long_context_pricing",
-    "physical_context_window", "prompt_cache",
+    "physical_context_window", "prompt_cache", "replay_endpoint_aliases",
 })
 
 
@@ -209,7 +209,7 @@ def _supports_native_policy(binding: LLMEndpoint) -> bool:
         return False
     if binding.context.wire_shape == WireShape.OPENAI_RESPONSE:
         return not (set(spec.capabilities_blob) - _RESPONSE_POLICY_FIELDS)
-    return not spec.capabilities_blob
+    return not (set(spec.capabilities_blob) - {"replay_endpoint_aliases"})
 
 
 def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,
@@ -376,7 +376,7 @@ def _failure(value: NativeFailure) -> BaseException:
     return native
 
 
-def _native_config(bound: LLMEndpoint) -> NativeEndpointConfig:
+def _native_config(bound: LLMEndpoint, request: LLMRequestIR) -> NativeEndpointConfig:
     key = bound.auth.resolve()
     spec = bound.spec
     header, prefix = _AUTH[bound.context.wire_shape]
@@ -384,6 +384,34 @@ def _native_config(bound: LLMEndpoint) -> NativeEndpointConfig:
         b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))
     ).hexdigest()
     options: dict[str, Any] = {}
+    from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
+    from pal.llm.compaction import native_origin
+    target = (spec.wire_shape, spec.endpoint_id, spec.model_id)
+    # This metadata is supplied by the runtime compiler from the loaded
+    # registry. Canonicalize its order and drop the implicit exact identity
+    # so ordinary requests do not change their generation configuration.
+    bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
+    if not isinstance(bindings, (list, tuple)):
+        raise _unsupported("replay binding policy")
+    accepted: set[tuple[str, str, str]] = set()
+    for binding in bindings:
+        if (not isinstance(binding, (list, tuple)) or len(binding) != 3
+                or not all(isinstance(value, str) and value.strip() for value in binding)):
+            raise _unsupported("replay binding policy")
+        identity = (binding[0], binding[1], binding[2])
+        if identity[0] == spec.wire_shape and identity != target:
+            accepted.add(identity)
+    compatible = sorted(accepted)
+    if compatible:
+        options["replay_bindings"] = compatible
+        aliases = spec.capabilities_blob.get("replay_endpoint_aliases", {})
+        origin = native_origin(spec)
+        accepted_aliases = sorted({
+            identity[1] for identity in compatible
+            if identity[2] == spec.model_id and aliases.get(identity[1]) == origin
+        })
+        if accepted_aliases:
+            options["replay_aliases"] = accepted_aliases
     if bound.adapter is not None:
         if bound.adapter.input_counter is not None:
             options["count_input"] = True
@@ -391,7 +419,6 @@ def _native_config(bound: LLMEndpoint) -> NativeEndpointConfig:
             options["compact"] = True
     if bound.context.wire_shape == WireShape.OPENAI_RESPONSE:
         from pal.llm.cache_capabilities import supports_effort_updates, supports_response_instructions
-        from pal.llm.compaction import native_origin
         from pal.llm.ir import ThinkingLevel
         from pal.llm.shapes.base import request_parameter_supported
         context = bound.context
@@ -446,7 +473,7 @@ def iterate_native_auxiliary(
             native_request = replace(native_request, messages=tuple(_sanitize_message(m) for m in native_request.messages),
                                      native_history_projection=None)
         receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
-            timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding), poll=poll, left=left)
+            timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left)
     if isinstance(receipt, (NativeCounted, NativeCompactionEvidence)):
         if control is not None:
             control.raise_if_cancelled()
@@ -525,7 +552,7 @@ def iterate_native_model(
             native_request, left = projection_bridge.prepare(bound.spec.endpoint_id, native_request)
             source = projection_bridge.source_kind(left)
         spec = bound.spec
-        config = _native_config(bound)
+        config = _native_config(bound, request)
         receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream,
                                 timeout_ms=int(timeout_seconds * 1000), expected_wire=proof, config=config, poll=poll, left=left)
     try:

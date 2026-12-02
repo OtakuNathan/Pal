@@ -4,8 +4,49 @@
 #include <limits>
 namespace pal::native_v1::model::shapes {
 inline bool blank(std::string_view s) { return s.find_first_not_of(" \t\r\n\v\f") == s.npos; }
+// These are endpoint-policy facts supplied by the trusted registry compiler,
+// not assertions from a historical envelope or HTTP content.
+inline bool replay_binding_option(EndpointConfig const& config, std::string_view key, ir::Json const& value) {
+  if(!value.is_array()) return false;
+  if(key == "replay_bindings") {
+    for(auto const& item : value)
+      if(!item.is_array() || item.size() != 3 || item[0] != config.shape.value || !item[1].is_string() || !item[2].is_string() ||
+         blank(item[1].get_ref<std::string const&>()) || blank(item[2].get_ref<std::string const&>()))
+        return false;
+    return true;
+  }
+  if(key == "replay_aliases") {
+    for(auto const& item : value)
+      if(!item.is_string() || blank(item.get_ref<std::string const&>())) return false;
+    return true;
+  }
+  return false;
+}
+inline bool replay_binding(EndpointConfig const& config, std::string_view shape, std::string_view endpoint, std::string_view model) {
+  if(shape != config.shape.value) return false;
+  if(endpoint == config.endpoint_id && model == config.model_id) return true;
+  auto accepted = config.model_options.find("replay_bindings");
+  if(accepted == config.model_options.end() || !accepted->is_array()) return false;
+  for(auto const& item : *accepted)
+    if(item.is_array() && item.size() == 3 && item[0] == shape && item[1] == endpoint && item[2] == model) return true;
+  return false;
+}
 inline bool replay_identity(ir::Replay const& replay, EndpointConfig const& config) {
-  return replay.shape.value == config.shape.value && replay.endpoint_id == config.endpoint_id && replay.model_id == config.model_id && !replay.source_payload;
+  // source_payload is diagnostic only. The accepted payload still undergoes
+  // the converter's structural and ordered semantic replay validation.
+  return replay_binding(config, replay.shape.value, replay.endpoint_id, replay.model_id);
+}
+inline bool effort_binding(EndpointConfig const& config, ir::Json const& marker) {
+  if(!marker.is_object() || !marker.contains("wire_shape") || marker.at("wire_shape") != config.shape.value || !marker.contains("model_id") ||
+     marker.at("model_id") != config.model_id || !marker.contains("endpoint_id") || !marker.at("endpoint_id").is_string())
+    return false;
+  auto const& endpoint = marker.at("endpoint_id").get_ref<std::string const&>();
+  if(endpoint == config.endpoint_id) return true;
+  auto aliases = config.model_options.find("replay_aliases");
+  if(aliases == config.model_options.end() || !aliases->is_array()) return false;
+  for(auto const& alias : *aliases)
+    if(alias == endpoint) return replay_binding(config, config.shape.value, endpoint, config.model_id);
+  return false;
 }
 inline Failure invalid_shape_request(std::string diagnostic) {
   auto value = failure(FailureKind::invalid_request, Extent::not_submitted, std::move(diagnostic));

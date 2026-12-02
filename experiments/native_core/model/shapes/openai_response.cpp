@@ -169,8 +169,7 @@ struct ResponsesConverter {
   }
   static ShapeStatus append_user_effort(EndpointConfig const& config, ProjectionState& state, ir::Json const& marker, bool has_content) {
     if(!marker.is_object() || !enabled(config, "effort_updates") || !marker.contains("effort") || !declared(config, marker.at("effort")) ||
-       !marker.contains("endpoint_id") || marker.at("endpoint_id") != config.endpoint_id || !marker.contains("model_id") ||
-       marker.at("model_id") != config.model_id || !marker.contains("wire_shape") || marker.at("wire_shape") != config.shape.value)
+       !effort_binding(config, marker))
       return unsupported_request("responses effort update policy");
     if(auto origin = marker.find("route_origin"); origin != marker.end() && !origin->is_null() && *origin != "") {
       auto actual = config.model_options.find("native_origin");

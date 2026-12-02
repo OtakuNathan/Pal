@@ -112,7 +112,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       for(auto it = options.begin(); it != options.end(); ++it) {
         if(it.key() == "count_input" && supports_count && it->is_boolean()) policy.count = it->get<bool>();
         else if(it.key() == "compact" && supports_compact && it->is_boolean()) policy.compact = it->get<bool>();
-        else if constexpr(requires { Converter::validate_model_option(it.key(), *it); }) {
+        else if(it.key() == "replay_bindings" || it.key() == "replay_aliases") {
+          if(!replay_binding_option(config, it.key(), *it)) return {};
+        } else if constexpr(requires { Converter::validate_model_option(it.key(), *it); }) {
           if(!Converter::validate_model_option(it.key(), *it)) return {};
         } else return {};
       }

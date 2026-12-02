@@ -560,3 +560,107 @@ def test_compat_projection_bridge_reuses_only_exact_left_and_sends_delta(native_
         assert host.shutdown()
     finally:
         host.close()
+
+
+@pytest.mark.parametrize("shape", ["openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"])
+def test_native_converter_accepts_only_bound_replay_aliases(native_module, shape):
+    from dataclasses import replace
+    from pal.llm.ir import PromptRegionIR, TextPartIR, WireShape
+    from pal.llm.native_model_service import (
+        FailureKind, NativeComplete, NativeEndpointConfig, NativeModelError, NativeModelHost,
+        NativeModelMountError,
+    )
+    from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
+    from pal.llm.shapes import codec_for_shape
+    from pal.llm.shapes.base import ShapeContext
+    from tests.isolated_demo.developer.test_native_lr_projection import response
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    shape = WireShape(shape)
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            data = json.dumps(response(shape)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        binding = [shape.value, "old-id", "offline"]
+        config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                      shape.value, "alias", options={"replay_bindings": [binding],
+                                      "replay_aliases": ["old-id"]}, direct=True)
+        with pytest.raises(NativeModelMountError):
+            host.mount(replace(config, options={"replay_bindings": [["unrelated", "old-id", "offline"]]}))
+        host.mount(config)
+        original = request()
+        base = replace(original, messages=tuple(
+            replace(message, prompt_region=(PromptRegionIR.STABLE_SYSTEM if i < 2 else
+                PromptRegionIR.SETTLED_HISTORY if i < len(original.messages)-1 else PromptRegionIR.ACTIVE_INPUT))
+            for i, message in enumerate(original.messages)))
+
+        def finish(number):
+            for _ in range(100):
+                item = host.next(number)
+                if isinstance(item, NativeComplete):
+                    host.close_stream(number)
+                    return item.response.message
+            raise AssertionError("native alias stream did not complete")
+
+        accepted = finish(host.generate("endpoint", base, "initial", stream=False,
+                                        timeout_ms=3000).stream_id)
+        assert accepted.replay is not None
+        replay = replace(accepted.replay, endpoint_id="old-id", source_payload={"raw_only": ["ignored"]})
+        accepted = replace(accepted, replay=replay, prompt_region=PromptRegionIR.SETTLED_HISTORY)
+        if shape is WireShape.OPENAI_COMPLETION:
+            # A merged accepted replay is an ordered set of assistant messages,
+            # not a synthetic flattening of the historical wire layout.
+            replay = replace(replay, payload={"messages": [
+                {"role": "assistant", "content": "part one"},
+                {"role": "assistant", "content": " and two"},
+            ]})
+            accepted = replace(accepted, replay=replay, parts=(TextPartIR("part one and two"),))
+        whole = replace(base, messages=(*base.messages[:-1], accepted, base.messages[-1]), logical_scope_id="alias")
+        context = ShapeContext(shape, "endpoint", "offline", capabilities={REPLAY_BINDINGS_KEY: [binding]})
+        expected = codec_for_shape(shape).encode(whole, context).payload
+        finish(host.generate("endpoint", whole, "contiguous", stream=False, timeout_ms=3000,
+                             expected_wire=expected).stream_id)
+        token = host.prepare_left("endpoint", whole.logical_scope_id, whole.messages[:-1])
+        finish(host.generate("endpoint", replace(whole, messages=whole.messages[-1:]), "split", stream=False,
+                             timeout_ms=3000, expected_wire=expected, left=token).stream_id)
+        assert seen[1] == seen[2] == expected
+        assert "raw_only" not in json.dumps(seen)
+        forged = replace(accepted, replay=replace(replay, endpoint_id="unknown"))
+        with pytest.raises(NativeModelError) as mismatch:
+            host.generate("endpoint", replace(whole, messages=(*base.messages[:-1], forged)), "forged",
+                          stream=False, timeout_ms=3000)
+        assert mismatch.value.failure.kind is FailureKind.UNSUPPORTED
+        malformed = replace(accepted, parts=(TextPartIR("not the replay semantics"),))
+        with pytest.raises(NativeModelError) as mismatch:
+            host.generate("endpoint", replace(whole, messages=(*base.messages[:-1], malformed)), "malformed",
+                          stream=False, timeout_ms=3000)
+        assert mismatch.value.failure.kind is FailureKind.UNSUPPORTED
+        # Config replacement revokes old alias admission; an old frozen
+        # semantic token cannot grant the removed route authority.
+        host.mount(replace(config, options={}))
+        with pytest.raises(NativeModelError):
+            host.generate("endpoint", replace(whole, messages=whole.messages[-1:]), "revoked",
+                          stream=False, timeout_ms=3000, left=token)
+        assert len(seen) == 3
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
