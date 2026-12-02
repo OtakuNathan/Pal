@@ -32,7 +32,7 @@ from tests.test_runtime_stability import _MemoryEndpoint
     ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
     ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False, default_provider="test"):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False, default_provider="test", native_tool_round=False):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -94,6 +94,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                              "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
             }
+            first_tool = native_tool_round and len(requests) == 1
             if native_streaming:
                 frames = [
                     {"id": "local-reply", "model": "local", "choices": [
@@ -104,6 +105,17 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                         {"index": 0, "delta": {}, "finish_reason": "stop"}]},
                     {"id": "local-reply", "model": "local", "choices": [], "usage": result["usage"]},
                 ]
+                if first_tool:
+                    frames = [
+                        {"id": "local-tool", "model": "local", "choices": [
+                            {"index": 0, "delta": {"role": "assistant", "tool_calls": [{
+                                "index": 0, "id": "native-call", "type": "function",
+                                "function": {"name": "call_tool", "arguments": json.dumps(
+                                    {"name": "native_worker_probe", "args": {}})}}]}, "finish_reason": None}]},
+                        {"id": "local-tool", "model": "local", "choices": [
+                            {"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                        {"id": "local-tool", "model": "local", "choices": [], "usage": result["usage"]},
+                    ]
                 data = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
                         + "data: [DONE]\n\n").encode()
             else:
@@ -219,7 +231,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     def callback(_):
                         executed.append(threading.get_ident())
                         if output_pilot:
-                            return ToolHandlerResult(output={}, llm_text="你🙂" * 1000)
+                            text = "native tool body " + "x" * 100000 if native_tool_round else "你🙂" * 1000
+                            return ToolHandlerResult(output={}, llm_text=text)
                         return {}
                     probe = mount_test_capability(execution, alias="native_worker_probe",
                         canonical_path="op_test_native_worker_probe", InputModel=EmptyToolInput,
@@ -234,7 +247,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                         result = await execution.invoke_indirect_tool_async(new_tool_call(name="native_worker_probe", args={}))
                     assert isinstance(result, CompleteResult)
                     assert len(executed) == 1 and executed[0] != main_thread
-                    execution.unmount_subtree(probe)
+                    if not native_tool_round:
+                        execution.unmount_subtree(probe)
                 endpoint.accept_raw({"text": "offline native HTTP test"}, event_kind=EventKind.USER_MESSAGE,
                                     reply_target={"session_id": "native-http"})
                 while not endpoint.sent_replies:
@@ -254,7 +268,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     while handle.core.bridge.snapshot()["phase"] != "idle":
                         await asyncio.sleep(.01)
             assert any("native curl response" in text for text in endpoint.sent_replies), endpoint.sent_replies
-            assert len(requests) == (2 if native_second_turn else 1) and requests[0]["model"] == "local"
+            assert len(requests) == (2 if native_second_turn else 1) + int(native_tool_round) and requests[0]["model"] == "local"
+            if native_tool_round:
+                assert len(executed) == 2 and all(ident != main_thread for ident in executed)
+                execution.unmount_subtree(probe)
             if native_streaming:
                 assert requests[0]["stream"] is True and requests[0]["stream_options"] == {"include_usage": True}
         finally:
@@ -685,3 +702,37 @@ def test_oauth_http_assembly_is_above_generic_port():
     assert service._request("POST", "https://example.invalid/token", data={
         "grant_type": "refresh_token", "refresh_token": "dummy test"}) == {"access_token": "offline"}
     assert pool.closed
+
+
+def test_default_native_real_tool_round_publishes_exact_result_pin(native_module, tmp_path, monkeypatch):
+    """Native SSE -> native accepted IR -> decorated Facade -> native result and snapshot owner."""
+    from pal.memory.native_turn_storage import NativeTurnTable
+    from pal.memory.service import MemoryService
+    from pal.shared.result_snapshot import NativeHistoryReferenceFacts
+
+    if not getattr(native_module, "HISTORY_TOOL_MUTATION_ENABLED", False):
+        pytest.skip("native tool result publication required")
+    old = MemoryService.publish_native_l1_tool_result
+    observed = []
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native tool result used compatibility materialization")
+    def publish(service, turn_id, result, *, rollback):
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden)
+            patch.setattr(NativeTurnTable, "prepare", forbidden)
+            patch.setattr(NativeHistoryReferenceFacts, "materialize", forbidden)
+            receipt = old(service, turn_id, result, rollback=rollback)
+        observed.append((receipt, result))
+        return receipt
+    monkeypatch.setattr(MemoryService, "publish_native_l1_tool_result", publish)
+    monkeypatch.setattr(MemoryService, "append_l1_tool_result", forbidden)
+    wire = []
+    test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
+        True, True, True, True, True, True, True, True, True, True,
+        native_streaming=True, native_tool_round=True, default_profile=True, capture_wire=wire)
+    assert len(observed) == 1 and observed[0][0] is not None
+    result = observed[0][1]
+    assert result.call_id == "native-call" and result.ok and result.snapshot_refs
+    results = [message for message in wire[1]["messages"] if message.get("role") == "tool"]
+    assert len(results) == 1 and results[0]["tool_call_id"] == "native-call"
+    assert any("native tool body" in part.get("text", "") for part in results[0]["content"])
