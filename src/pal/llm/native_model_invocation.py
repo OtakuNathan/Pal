@@ -435,9 +435,9 @@ class _Stream:
                     continue
                 if cancellation is not None:
                     if error is not None:
-                        cancellation.add_note(str(error))
+                        raise error from cancellation
                     if cancel_error is not None:
-                        cancellation.add_note(f"native cancellation signal failed: {type(cancel_error).__name__}")
+                        raise cancel_error from cancellation
                     raise cancellation
                 if error is not None:
                     if observed is not None:
@@ -804,9 +804,8 @@ def iterate_native_model(
                 raise LLMProviderStartedError("invalid native model observation")
     finally:
         try:
-            primary = sys.exc_info()[0]
             outcome = capability.release_sync(reuse=False)
-            if outcome is not None and not outcome.is_detached and primary is None:
+            if outcome is not None and not outcome.is_detached:
                 raise LLMProviderStartedError("native model stream close unconfirmed")
         finally:
             if is_bound and control is not None:

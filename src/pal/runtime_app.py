@@ -16,6 +16,7 @@ from pal.bootstrap import StubRuntimeHandle, compose_runtime
 from pal.channel import ChannelEndpointRepository
 from pal.core.debug_dump import write_runtime_debug_dump
 from pal.core.native_host import NativeCoreHost
+from pal.core.native_backend import NativeDrainError
 from pal.memory.persistence.checkpoint import (
     RESIDENT_LOGICAL_COROUTINE_ID,
     ResidentCheckpointError,
@@ -214,7 +215,11 @@ class PalRuntimeApp:
                 )
             with contextlib.suppress(Exception):
                 await self._shutdown_task
-            await self.handle.stop_async()
+            try:
+                await self.handle.stop_async()
+            except NativeDrainError:
+                self.history.store.close()
+                raise
             self.history.store.close()
 
     async def _restore_checkpoint_async(self) -> None:

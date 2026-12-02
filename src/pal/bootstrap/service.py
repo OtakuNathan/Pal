@@ -5,6 +5,7 @@ import os
 import logging
 from dataclasses import asdict
 
+from pal.core.native_backend import NativeDrainError
 from pal.bootstrap.contracts import RuntimeComposerPort
 from pal.channel import (
     ChannelRuntime,
@@ -88,13 +89,21 @@ class StubRuntimeHandle:
         await self.channel_provider_manager.stop_async()
         if self.channel_provider_manager.shutdown_errors:
             raise RuntimeError("channel shutdown incomplete: " + "; ".join(self.channel_provider_manager.shutdown_errors))
+        drain_error = None
         for module_id, handle in tuple(self.core.context.module_registry.modules.items()):
             if module_id == "channel":
                 continue
             shutdown_async = handle.shutdown_async
             shutdown_sync = handle.shutdown_sync
             if callable(shutdown_async):
-                await shutdown_async()
+                try:
+                    await shutdown_async()
+                except NativeDrainError as error:
+                    if module_id != "core":
+                        raise
+                    # Native ownership is released. Finish the remaining owners'
+                    # shutdown on this thread and then report the recorded fault.
+                    drain_error = error
                 handle.shutdown_async = None
                 handle.shutdown_sync = None
             elif callable(shutdown_sync):
@@ -102,6 +111,8 @@ class StubRuntimeHandle:
                 handle.shutdown_sync = None
         self.core.context.execution_runtime.lifecycle_gate.close()
         self.database.close()
+        if drain_error is not None:
+            raise drain_error
 
 
 def compose_runtime(

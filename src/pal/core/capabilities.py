@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pal.core.native_backend import NativeDrainError
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION, ModuleHandle
 from pal.core.runtime import PalCore
 from pal.core.contracts import CoreSnapshot
@@ -148,7 +149,7 @@ def register_native_with_core(core: NativeCoreHost) -> ModuleHandle:
     async def shutdown_native() -> None:
         report = await core.close_async()
         if not report["clean"]:
-            raise RuntimeError(f"native resident shutdown retained unresolved work: {report}")
+            raise NativeDrainError(f"native resident shutdown retained unresolved work: {report}")
     handle = ModuleHandle(
         module_id="core", tier=MODULE_TIER_CORE_FOUNDATION, detachable=False,
         introspection_provider=CoreIntrospectionProvider(core), prompt_fragment_providers=[prompt_provider],

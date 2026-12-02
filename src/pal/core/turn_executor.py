@@ -46,6 +46,7 @@ from pal.core.core_events import TURN_TOOL_CALL_FAILED, TURN_TOOL_RESULT_COMMITT
 from pal.failure import FailureSignal
 from pal.llm.contracts import LLMGenerationResult, LLMPreflightRequest
 from pal.llm.conversions import tool_definition_ir_from_dict
+from pal.llm.request_contracts import RequestSubmission
 from pal.llm.serde import message_to_payload
 from pal.llm.ir import (
     NativeToolCallSequence,
@@ -129,6 +130,13 @@ class PreparedLLMRound:
     accepting: bool = False
     closed: bool = False
     outcome: LLMGenerationResult | None = None
+    submission: RequestSubmission | None = None
+    stream_closed: bool = False
+
+    def observe_submission(self, receipt: RequestSubmission) -> None:
+        self.submission = receipt
+        if self.on_submitted is not None:
+            self.on_submitted(receipt)
 
 
 class TurnExecutor:
@@ -580,9 +588,13 @@ class TurnExecutor:
             raise ValueError("LLM round generation already started")
         prepared.started = True
         try:
-            options: dict[str, Any] = {"projection_pack": prepared.projection, "on_submitted": prepared.on_submitted}
+            options: dict[str, Any] = {
+                "projection_pack": prepared.projection,
+                "on_submitted": prepared.observe_submission if prepared.deferred else prepared.on_submitted,
+            }
             if prepared.deferred:
                 options["publish_stream"] = False
+                options["deferred_round"] = prepared
                 if prepared.preview_stream:
                     options["preview_stream"] = True
             outcome = await self.stream_llm_request_async(
@@ -1145,6 +1157,7 @@ class TurnExecutor:
         on_submitted: Any = None,
         publish_stream: bool = True,
         preview_stream: bool = False,
+        deferred_round: PreparedLLMRound | None = None,
     ) -> LLMGenerationResult:
         final_response: LLMResponseIR | None = None
         completion: LLMGenerationResult | None = None
@@ -1204,16 +1217,22 @@ class TurnExecutor:
                 elif preview_stream:
                     await self._preview_ir_stream_update(continuation, update)
         finally:
-            if pending is not None and not pending.done():
-                pending.cancel()
-                try:
-                    await pending
-                except asyncio.CancelledError:
-                    pass
             try:
-                await iterator.aclose()
-            except (asyncio.CancelledError, RuntimeError):
-                pass
+                if pending is not None:
+                    if not pending.done():
+                        pending.cancel()
+                    try:
+                        await pending
+                    except (asyncio.CancelledError, StopAsyncIteration):
+                        pass
+            finally:
+                try:
+                    await iterator.aclose()
+                except (asyncio.CancelledError, RuntimeError):
+                    if deferred_round is not None:
+                        raise
+            if deferred_round is not None:
+                deferred_round.stream_closed = True
         if final_response is None:
             return self._generation_result_from_text(
                 "LLM stream completed without a response.",

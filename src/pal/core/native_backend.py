@@ -11,6 +11,10 @@ NATIVE_CONTRACT_VERSION = 2
 NATIVE_MODULE = "_pal_native_resident"
 
 
+class NativeDrainError(RuntimeError):
+    """The resident has joined with an unresolved effect recorded in its drain."""
+
+
 def load_native_extension() -> ModuleType:
     module = import_module(NATIVE_MODULE)
     try:

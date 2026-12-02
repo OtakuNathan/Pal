@@ -71,3 +71,41 @@ assert signal.getsignal(signal.SIGTERM) == previous
     paths = [str(Path(native_module.__file__).parent), *sys.path]
     subprocess.run([sys.executable, "-c", code, case], check=True, timeout=25,
                    env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)})
+
+
+@pytest.mark.parametrize(("observed", "closed"), [(False, True), (True, False), (True, True)])
+def test_generation_cancellation_requires_observed_submission(observed, closed):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from pal.core.native_effects import NativeRoundEffects
+    from pal.core.turn_executor import PreparedLLMRound
+    from pal.llm.request_contracts import RequestSubmission
+
+    effects = object.__new__(NativeRoundEffects)
+    effects._draft = effects._batch = None
+    context = SimpleNamespace(accepted_tool_batch_open=False, llm_round_index=0, preferred_llm_endpoint_id=None)
+    executor = Mock()
+    effects.executor = executor
+    callback = Mock()
+    prepared = PreparedLLMRound(executor, context, 1, None, None, None, callback, deferred=True)
+    executor.prepare_llm_round.return_value = prepared
+    receipt = RequestSubmission("request", "endpoint", "model", ())
+    async def cancel(round_):
+        if observed:
+            round_.observe_submission(receipt)
+        round_.closed = True
+        round_.stream_closed = closed
+        raise asyncio.CancelledError()
+    executor.generate_prepared_llm_round = cancel
+    result = effects._generate(SimpleNamespace(context=context, assembly=None), 1)
+    if observed and closed:
+        terminal = asyncio.run(result)
+        assert (terminal["kind"], terminal["extent"]) == ("cancelled", "applied")
+        callback.assert_called_once_with(receipt)
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(result)
+    assert effects._draft is None
+    executor.abandon_prepared_llm_round.assert_called_once_with(prepared)

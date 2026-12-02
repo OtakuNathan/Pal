@@ -332,7 +332,14 @@ class NativeRoundEffects:
             max_output_tokens=self.executor.llm.current.resolve_output_budget(preferred_endpoint_id=ctx.preferred_llm_endpoint_id))
         prepared = self.executor.prepare_llm_round(effect, ctx, deferred=True, preview_stream=True)
         try:
-            outcome = await self.executor.generate_prepared_llm_round(prepared)
+            try:
+                outcome = await self.executor.generate_prepared_llm_round(prepared)
+            except asyncio.CancelledError:
+                # Generate was submitted, its private draft was never published.
+                # No admission receipt leaves the generic uncertain terminal intact.
+                if prepared.closed and prepared.stream_closed and prepared.submission is not None:
+                    return _fault("cancelled", "applied", "submitted model generation cancelled before draft publication")
+                raise
             if outcome.finish_reason == LLMFinishReason.COMPACT_REQUIRED:
                 # Production budget advice precedes provider invocation. An
                 # empty preview needs no terminal channel event (which older
