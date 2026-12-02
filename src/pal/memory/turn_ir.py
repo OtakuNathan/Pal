@@ -7,6 +7,7 @@ from types import MappingProxyType
 
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResultIR
 from pal.shared.json_values import freeze_json_mapping, thaw_json
+from pal.memory.history_contracts import EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import IndexedMessages, PreamblePin, RoundSafetyEvidence
@@ -333,12 +334,14 @@ ReplacementReferenceCallback = Callable[[NativeHistoryReplacementFacts], None]
 ReplacementReferenceHooks = tuple[ReplacementReferenceCallback, ReplacementReferenceCallback]
 
 
-class L1TurnStore:
+class L1TurnStore(EffortHistorySource):
     """L1 owns streaming rounds; immutable history is indexed only for a request."""
 
     def __init__(self, turns: Iterable[L1TurnIR] = (), *, table_factory: TurnTableFactory | None = None) -> None:
         self._table_factory = table_factory or PythonTurnTable
         self._records = self._table_factory()
+        if isinstance(self._records, EffortHistorySource):
+            self.effort_reader = self._records.effort_reader
         self._change_listeners = []
         self._change_validators = []
         self._reference_hooks: list[ReferenceHooks | None] = []
@@ -571,7 +574,7 @@ class L1TurnStore:
             for _, changed in hooks:
                 changed(turn_id, facts)
 
-    def publish_native_opening(self, turn_id: str, request: OpeningInput) -> bool:
+    def publish_native_opening(self, turn_id: str, request: OpeningInput, *, effort: OpeningEffortPolicy | None = None) -> bool:
         # Summary seeds install a Continuity object through the compatibility append hook.
         kind = (request.registered_body.semantic_kind if request.registered_body is not None else
                 request.user_message.semantic_kind if request.user_message is not None else "")
@@ -581,7 +584,10 @@ class L1TurnStore:
         if hooks is None:
             return False
         key = str(turn_id or "").strip()
-        receipt = self._records.prepare_opening(key, request, references=bool(hooks))
+        if effort is None:
+            receipt = self._records.prepare_opening(key, request, references=bool(hooks))
+        else:
+            receipt = self._records.prepare_opening(key, request, references=bool(hooks), effort=effort)
         if receipt is None:
             return False
         if receipt.mutation is not None:

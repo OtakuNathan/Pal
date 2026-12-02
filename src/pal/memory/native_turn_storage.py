@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pal.memory.contracts import OpeningInput
+from pal.memory.history_contracts import EffortHistorySource, EffortRoute, OpeningEffortPolicy
 
 import json
 from pathlib import Path
@@ -53,6 +54,8 @@ class NativeTurnTableError(L1TurnProtocolError):
         self.operation = operation
 
 
+OpeningWire = (tuple[str, str | tuple[str, str, str, str] | None, str | None, str | OpeningEffortPolicy]
+               | tuple[str, object, bool, str | OpeningEffortPolicy])
 RecordActionWire = tuple[int, str, bool] | tuple[int, str, str, bool] | tuple[int, int, int, str, str, tuple[str, ...], bool, bool]
 RecordReceiptWire = tuple[int, str, int, int, bool, object | None, object | None, bool, int]
 
@@ -61,6 +64,8 @@ InterjectionWire = tuple[tuple[InterjectionMemberWire, ...], bool, str] | tuple[
 
 
 class NativeTableBinding(Protocol):
+    def latest_effort_pin(self, route: EffortRoute) -> tuple[int, str, str]: ...
+    def has_effort_update(self, route: EffortRoute, include_window: bool) -> tuple[int, str, bool]: ...
     def has_successful_tool(self, alias: str) -> tuple[int, str, bool]: ...
     def preamble_batch(self, epoch: str, token: int) -> tuple[int, str, object | None, object | None, bool]: ...
     def frozen_preamble(self, epoch: str, known: int) -> tuple[int, str, int, str]: ...
@@ -101,7 +106,7 @@ class NativeTableBinding(Protocol):
     def validate_frozen_span(self, pin: object, whole: int, intra: int, stamp: str) -> tuple[int, str, bool]: ...
     def prepare_tool_contexts(self, turn_id: str, request: tuple[object, tuple[tuple[tuple[str, str, str, tuple[str, ...]], ...], ...]],
                               references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
-    def prepare_opening(self, turn_id: str, request: tuple[str, str | tuple[str, str, str, str] | None, str | None, str] | tuple[str, object, bool, str],
+    def prepare_opening(self, turn_id: str, request: OpeningWire,
                         references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_interjection(self, turn_id: str, request: InterjectionWire,
                              references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
@@ -127,6 +132,7 @@ class NativeTableModule(Protocol):
     HISTORY_ROUND_ENABLED: int
     HISTORY_PROJECTION_FACTS_ENABLED: int
     HISTORY_TOOL_SUCCESS_ENABLED: int
+    HISTORY_EFFORT_ENABLED: int
     HISTORY_PREAMBLE_BATCH_ENABLED: int
     HISTORY_PREAMBLE_ENABLED: int
     HISTORY_CONTEXT_FACTS_ENABLED: int
@@ -209,13 +215,30 @@ def _read_submission(read: Callable[[object], tuple[int, str, str]], pin: object
     return tuple(message_from_payload(item) for item in json.loads(payload))
 
 
-class NativeTurnTable:
+class _NativeEffortReader:
+    def __init__(self, table: NativeTableBinding) -> None:
+        self.table = table
+
+    def latest_pin(self, route: EffortRoute) -> dict[str, Any] | None:
+        code, diagnostic, pin = self.table.latest_effort_pin(route)
+        _check("latest_effort_pin", code, diagnostic)
+        return json.loads(pin) if pin else None
+
+    def has_update(self, route: EffortRoute, include_window: bool) -> bool:
+        code, diagnostic, found = self.table.has_effort_update(route, include_window)
+        _check("has_effort_update", code, diagnostic)
+        return found
+
+
+class NativeTurnTable(EffortHistorySource):
     """No owning Python copy of native history; weak views preserve identity
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, effort_history: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
+        if effort_history:
+            self.effort_reader = _NativeEffortReader(self._native)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
         self._preamble_batch = preamble_batch
@@ -677,18 +700,25 @@ class NativeTurnTable:
         return tuple({ref.snapshot_id: ref for ref in (
             ResultSnapshotRef.from_dict(item) for item in json.loads(payload))}.values())
 
-    def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool) -> NativeContextReceipt | None:
-        if not self._opening:
+    def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool, effort: OpeningEffortPolicy | None = None) -> NativeContextReceipt | None:
+        if not self._opening or (effort is not None and self.effort_reader is None):
             return None
         # Replays ignore newly supplied metadata and body. A registered input
         # must still prove its event identity at the table, including on replay.
         code, diagnostic, active = self._native.is_active(turn_id)
         _check("opening lookup", code, diagnostic)
+        if effort is not None and request.effort_update is not None:
+            raise ValueError("opening effort must have a single authority")
+        update: str | OpeningEffortPolicy = ""
+        if not active:
+            if effort is not None:
+                update = effort
+            elif request.effort_update is not None:
+                update = _metadata_payload(request.effort_update)
         if self._registered_opening and request.registered_body is not None:
             if request.user_text or request.user_message is not None:
                 raise ValueError("registered opening must own the only input body")
             metadata = "{}" if active else _metadata_payload(request.metadata)
-            update = _metadata_payload(request.effort_update) if not active and request.effort_update is not None else ""
             receipt = self._native.prepare_opening(turn_id, (metadata, request.registered_body.handle,
                 request.conversation_timestamp is not None, update), references)
             return self._context_receipt("prepare_opening", receipt, references)
@@ -704,7 +734,6 @@ class NativeTurnTable:
                     if part is not None else _encode_message(message))
         elif request.user_text:
             body = (str(uuid4()), request.user_text, "{}", "user_request")
-        update = _metadata_payload(request.effort_update) if request.effort_update is not None else ""
         receipt = self._native.prepare_opening(turn_id, (_metadata_payload(request.metadata), body, request.conversation_timestamp, update), references)
         return self._context_receipt("prepare_opening", receipt, references)
 
@@ -986,6 +1015,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         projection_facts = False  # original ABI-v2 declaration
     try:
+        effort_history = binding.HISTORY_EFFORT_ENABLED == 1
+    except AttributeError:
+        effort_history = False
+    try:
         tool_success = binding.HISTORY_TOOL_SUCCESS_ENABLED == 1
     except AttributeError:
         tool_success = False
@@ -1080,5 +1113,5 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         preamble_batch = binding.HISTORY_PREAMBLE_BATCH_ENABLED == 1
     except AttributeError:
         preamble_batch = False
-    return lambda: NativeTurnTable(constructor, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, tool_success=tool_success,
+    return lambda: NativeTurnTable(constructor, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, tool_success=tool_success, effort_history=effort_history,
                                    preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Callable, Iterable, Mapping, Protocol, TYPE_CHECKING
+from typing import Any, Callable, Iterable, Mapping, NamedTuple, Protocol, TYPE_CHECKING
 from uuid import uuid4
 
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
@@ -197,6 +197,33 @@ class PreparedHistorySubmission:
     target: CutPosition
     messages: tuple[LLMMessageIR, ...] | NativeSubmissionMessages
     required_ids: frozenset[str]
+
+
+class EffortRoute(NamedTuple):
+    model: str
+    shape: str
+    origin: str
+    endpoints: tuple[str, ...]
+
+
+class OpeningEffortPolicy(NamedTuple):
+    route: EffortRoute
+    incarnation: str
+    generation: int
+    desired: str
+    allowed: tuple[str, ...]
+    append_from: tuple[str, ...]
+    supports_updates: bool
+
+
+class EffortHistoryReader(Protocol):
+    def latest_pin(self, route: EffortRoute) -> dict[str, Any] | None: ...
+    def has_update(self, route: EffortRoute, include_window: bool) -> bool: ...
+
+
+class EffortHistorySource:
+    """Optional owner-local metadata reads selected at table composition."""
+    effort_reader: EffortHistoryReader | None = None
 
 
 class HistoryReadPort(Protocol):

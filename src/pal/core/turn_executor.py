@@ -67,7 +67,7 @@ from pal.llm.ir import (
 from pal.memory.compact import memory_candidates_from_compact_result, compact_normalization_diagnostics
 from pal.memory.contracts import L1MessageKind, MemoryPackRequest, OpeningInput, RegisteredOpeningBody, RegisteredOpeningOwner
 from pal.memory.prompt_context import legacy_dated_preamble
-from pal.memory.effort_pin import plan_effort_pin, pinned_think_levels
+from pal.memory.effort_pin import opening_effort_policy, plan_effort_pin, pinned_think_levels
 from pal.llm.effort_updates import EFFORT_PIN
 from pal.shared import (
     GuardAction,
@@ -2017,6 +2017,12 @@ class TurnExecutor:
             levels = continuation.turn_settings_snapshot.get("think_levels") or {}
             desired = levels.get(facts.get("endpoint_id"))
             if desired in facts.get("thinking_levels", ()) and (registered_body is not None or user_message is not None or text):
+                if isinstance(memory_service, RegisteredOpeningOwner):
+                    policy = opening_effort_policy(memory_service, facts, desired)
+                    if policy is not None:
+                        opening = OpeningInput(text, user_message, turn_metadata, timestamp, None, registered_body)
+                        if memory_service.try_publish_opening(str(continuation.turn_id), opening, effort=policy):
+                            return
                 pin, update = plan_effort_pin(memory_service, facts, desired)
                 turn_metadata[EFFORT_PIN] = pin
         memory_service.admit_l1_turn(str(continuation.turn_id), OpeningInput(text, user_message, turn_metadata, timestamp, update, registered_body))

@@ -1568,3 +1568,179 @@ def test_registered_opening_matches_portable_without_reading_python_body(native_
     fallback = MemoryService()
     fallback.admit_l1_turn("turn", replace(request, registered_body=portable_read))
     assert fallback.active_l1_turn("turn") == portable.active_l1_turn("turn")
+
+
+def test_effort_history_queries_follow_portable_order_aliases_and_visible_draft(native_module, table_factory, monkeypatch):
+    from pal.llm.compaction import NATIVE_WINDOW_KEY
+    from pal.llm.effort_updates import EFFORT_PIN, EFFORT_UPDATE
+    from pal.llm.ir import LLMMessageIR, MessageRole, ReplayEnvelope, TextPartIR, WireShape
+    from pal.memory.effort_pin import _has_retained_update, history_effort_pin
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+
+    if not getattr(native_module, "HISTORY_EFFORT_ENABLED", False):
+        pytest.skip("native effort reader required")
+    route = {"model_id": "model", "wire_shape": "openai_response", "endpoint_id": "current", "route_origin": "origin",
+             "capabilities": {"replay_endpoint_aliases": {"old": "origin", "foreign": "other"}}}
+    alias = {**route, "endpoint_id": "old", "base": "low", "effective": "high", "epoch": ["inc", 4]}
+    del alias["capabilities"]
+    def seed(identity, marker):
+        replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "old", "model", {NATIVE_WINDOW_KEY: {EFFORT_PIN: marker}})
+        return LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(""),), message_id=identity, replay=replay)
+    def user(identity, metadata):
+        return LLMMessageIR(MessageRole.USER, (TextPartIR(identity),), message_id=identity, metadata=metadata)
+
+    reference = MemoryService()
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    records = (L1TurnIR("old-turn", (user("original", {EFFORT_UPDATE: alias}),), L1TurnState.SETTLED,
+                       metadata={EFFORT_PIN: {**alias, "effective": "low"}}),
+               L1TurnIR("seed", (seed("first", {**alias, "effective": "low"}), seed("second", alias)), L1TurnState.SETTLED))
+    def facts(memory, query):
+        return (history_effort_pin(memory, query), _has_retained_update(memory, query, native=False),
+                _has_retained_update(memory, query, native=True))
+    def compare(query=route):
+        expected = facts(reference, query)
+        with monkeypatch.context() as hot:
+            hot.setattr(NativeTurnTable, "get", lambda *_: pytest.fail("effort query materialized an L1 turn"))
+            assert facts(native, query) == expected
+        return expected
+    for memory in (reference, native):
+        memory.history.replace_all(records)
+    assert compare() == ({**alias, "epoch": []}, True, True)
+    assert compare({**route, "replay_compatible_bindings": []}) == (None, False, False)
+    assert compare({**route, "replay_compatible_bindings": [("openai_response", "old", "model")]}) == compare()
+    assert compare({**route, "route_origin": "different"}) == (None, False, False)
+    assert compare({**route, "model_id": "different"}) == (None, False, False)
+    for memory in (reference, native):
+        memory.history.replace_all(records[1:])
+    assert compare() == ({**alias, "epoch": []}, False, True)
+
+    changed = {**alias, "endpoint_id": "current", "base": "off", "effective": "off"}
+    live = L1TurnIR("live", (user("prompt", {}), seed("draft", changed)))
+    for memory in (reference, native):
+        memory.history.replace_all((live,))
+    assert compare() == ({**changed, "epoch": []}, False, False)
+    for memory in (reference, native):
+        memory.history.stream_assistant("live", seed("draft", alias))
+    assert compare() == ({**alias, "epoch": []}, False, True)
+    for memory in (reference, native):
+        memory.history.stream_assistant("live", replace(seed("draft", changed), replay=None, metadata={EFFORT_UPDATE: changed}))
+    assert compare() == (None, True, True)
+    for memory in (reference, native):
+        memory.history.replace_all((replace(records[1], metadata={EFFORT_PIN: changed}),))
+    assert compare() == (changed, False, True)
+    for memory in (reference, native):
+        memory.history.replace_all(())
+    assert compare() == (None, False, False)
+
+
+def test_native_effort_planning_survives_restore_and_compaction(native_module, table_factory, monkeypatch):
+    from pal.memory.effort_pin import plan_effort_pin
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from tests.test_effort_updates import admit, compact, facts, OPENAI, settle
+
+    if not getattr(native_module, "HISTORY_EFFORT_ENABLED", False):
+        pytest.skip("native effort reader required")
+    def fresh():
+        return MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    native = fresh()
+    admit(native, OPENAI, "first", "low")
+    settle(native, "first")
+    saved = MemoryRuntimeStatePort(native).snapshot_state()
+    native, portable = fresh(), MemoryService()
+    for memory in (native, portable):
+        port = MemoryRuntimeStatePort(memory)
+        port.install_prepared_state(port.prepare_restore_state(saved))
+    route = {**facts(OPENAI), "thinking_levels": ["off", "low", "high"]}
+    for desired in ("high", "off"):
+        expected = plan_effort_pin(portable, route, desired)
+        with monkeypatch.context() as hot:
+            hot.setattr(NativeTurnTable, "get", lambda *_: pytest.fail("effort planning read a native record"))
+            actual = plan_effort_pin(native, route, desired)
+        assert actual == expected
+        if desired == "high":
+            assert actual[1]["effort"] == "high"
+            for memory in (native, portable):
+                compact(memory)
+        else:
+            assert actual[0]["base"] == actual[0]["effective"] == "off"
+
+
+@pytest.mark.parametrize("prior,desired,supports", [
+    ("none", "high", True), ("current", "high", True), ("current", "off", True),
+    ("stale", "low", True), ("stale", "off", False), ("explicit", "off", True),
+    ("window", "off", True), ("window", "high", True), ("retired", "low", True),
+])
+def test_native_opening_decides_effort_with_python_parity(native_module, table_factory, monkeypatch, prior, desired, supports):
+    from pal.llm.compaction import NATIVE_WINDOW_KEY
+    from pal.llm.effort_updates import EFFORT_PIN, EFFORT_UPDATE
+    from pal.llm.ir import LLMMessageIR, MessageRole, ReplayEnvelope, TextPartIR, WireShape
+    from pal.memory.contracts import OpeningInput
+    from pal.memory.effort_pin import opening_effort_policy, plan_effort_pin
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+
+    if not getattr(native_module, "HISTORY_EFFORT_ENABLED", False):
+        pytest.skip("native effort planning required")
+    memory = MemoryService()
+    route = {"model_id": "model", "wire_shape": "openai_response", "endpoint_id": "changed", "route_origin": "origin",
+             "capabilities": {"replay_endpoint_aliases": {"previous": "origin"}}, "thinking_levels": ["off", "low", "high"],
+             "supports_effort_updates": supports}
+    root = memory.history_root
+    pin = {"model_id": "model", "wire_shape": "openai_response", "endpoint_id": "previous", "base": "low",
+           "effective": "low" if prior == "current" else "high", "epoch": [root.incarnation, root.left_generation]}
+    if prior != "current":
+        pin["epoch"] = ["older-root", 9]
+    if prior == "retired":
+        pin["base"] = pin["effective"] = "retired"
+    if prior != "none":
+        archived = LLMMessageIR(MessageRole.USER, (TextPartIR("previous"),),
+            metadata={EFFORT_UPDATE: pin} if prior == "explicit" else {})
+        if prior == "window":
+            replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "previous", "model",
+                {NATIVE_WINDOW_KEY: {"version": 1, "origin": "origin", EFFORT_PIN: pin},
+                 "output": [{"type": "compaction", "encrypted_content": "data"}]})
+            archived = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(""),), replay=replay)
+        memory.history.append(L1TurnIR("archived", (archived,), L1TurnState.SETTLED,
+            metadata={} if prior == "window" else {EFFORT_PIN: pin}))
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    port = MemoryRuntimeStatePort(native)
+    port.install_prepared_state(port.prepare_restore_state(MemoryRuntimeStatePort(memory).snapshot_state()))
+    authored = LLMMessageIR(MessageRole.USER, (TextPartIR("opening"),), message_id="user", metadata={"keep": 1})
+    opening = OpeningInput("", authored, {"_pal_input_id": "input", "conversation_tracking": True}, "stamp", None)
+    expected, update = plan_effort_pin(memory, route, desired)
+    memory.admit_l1_turn("input", replace(opening, metadata={**opening.metadata, EFFORT_PIN: expected}, effort_update=update))
+    policy = opening_effort_policy(native, route, desired)
+    assert policy is not None
+    with monkeypatch.context() as hot:
+        def fail(*_):
+            pytest.fail("planned opening returned history to Python")
+        hot.setattr(type(native.history.effort_reader), "latest_pin", fail)
+        hot.setattr(type(native.history.effort_reader), "has_update", fail)
+        hot.setattr(NativeTurnTable, "get", fail)
+        assert native.try_publish_opening("input", opening, effort=policy)
+        assert native.try_publish_opening("input", opening, effort=policy._replace(desired="off"))
+    assert native.active_l1_turn("input") == memory.active_l1_turn("input")
+
+
+def test_native_opening_refuses_invalid_prior_effort_without_publication(native_module, table_factory):
+    from pal.memory.contracts import OpeningInput
+    from pal.memory.effort_pin import opening_effort_policy
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+
+    if not getattr(native_module, "HISTORY_EFFORT_ENABLED", False):
+        pytest.skip("native effort planning required")
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    route = {"model_id": "m", "wire_shape": "openai_response", "endpoint_id": "e", "thinking_levels": ["low"]}
+    prior = L1TurnIR("older", (), L1TurnState.SETTLED, metadata={"pal_effort_pin": {
+        **route, "base": "low", "effective": "low", "epoch": 7}})
+    service.history.append(prior)
+    policy = opening_effort_policy(service, route, "low")
+    assert policy is not None
+    with pytest.raises(NativeTurnTableError, match="invalid prior effort epoch") as refused:
+        service.try_publish_opening("new", OpeningInput("input", None, {}, None, None), effort=policy)
+    assert refused.value.code == TableCode.SCHEMA
+    assert service.history.get("older") == prior and service.history.get("new") is None

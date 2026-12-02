@@ -78,6 +78,12 @@ public:
   auto frozen_preamble(std::string const& epoch, TableNumber known) const {
     return read_owner([&epoch, known](Table const& table) { return table.frozen_preamble(epoch, known); });
   }
+  auto latest_effort_pin(::pal::native_v1::history::EffortRoute route) const {
+    return read_owner([&route](Table const& table) { return table.latest_effort_pin(route); });
+  }
+  auto has_effort_update(::pal::native_v1::history::EffortRoute route, bool include_window) const {
+    return read_owner([&route, include_window](Table const& table) { return table.has_effort_update(route, include_window); });
+  }
   auto has_successful_tool(std::string const& alias) const {
     return read_owner([&alias](Table const& table) { return table.has_successful_tool(alias); });
   }

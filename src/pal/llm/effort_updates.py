@@ -45,6 +45,32 @@ def binding_matches(marker: Any, facts: Mapping[str, Any]) -> bool:
     return bindings is None or any(tuple(item) == (marker.get("wire_shape"), marker.get("endpoint_id"), marker.get("model_id")) for item in bindings)
 
 
+def effort_lookup_endpoints(facts: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """Resolve the durable endpoint IDs the history owner may match."""
+    endpoint = facts.get("endpoint_id")
+    if not isinstance(endpoint, str):
+        return None
+    if not facts.get("route_origin"):
+        return (endpoint,)
+    capabilities = facts.get("capabilities") or {}
+    if not isinstance(capabilities, Mapping):
+        return None
+    aliases = capabilities.get("replay_endpoint_aliases", {})
+    if not isinstance(aliases, Mapping) or not all(isinstance(alias, str) for alias in aliases):
+        return None
+    if not aliases:
+        return (endpoint,)
+    from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
+    bindings = facts.get("replay_compatible_bindings")
+    if bindings is None:
+        bindings = capabilities.get(REPLAY_BINDINGS_KEY)
+    if bindings is not None and (not isinstance(bindings, (tuple, list, frozenset, set))
+            or not all(isinstance(item, (tuple, list)) for item in bindings)):
+        return None
+    route = binding(facts)
+    return (endpoint, *(alias for alias in aliases if alias != endpoint and binding_matches({**route, "endpoint_id": alias}, facts)))
+
+
 def effort_route_changed(source: Any, target: Any) -> bool:
     from pal.llm.compaction import native_origin
     def supports(spec):

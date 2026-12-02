@@ -2,6 +2,17 @@
 namespace portal {
 namespace table_py_detail {
 using namespace ::pal::native_v1::history;
+inline optional<std::vector<std::string>> route_strings(py_backend::context_t& ctx, PyObject* value) {
+  if(!PyTuple_CheckExact(value)) return {};
+  std::vector<std::string> strings;
+  strings.reserve(PyTuple_GET_SIZE(value));
+  for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+    auto text = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, i));
+    if(!text) return {};
+    strings.push_back(std::move(*text));
+  }
+  return strings;
+}
 inline PyObject* number(std::uint64_t n) { return history_py_detail::checked(PyLong_FromUnsignedLongLong(n)); }
 inline PyObject* diagnostic(py_backend::context_t& ctx, TableOutcome const& o) {
   return py_backend::converter<std::string>::to(ctx, std::string(o.diagnostic));
@@ -22,6 +33,16 @@ inline PyObject* tokens(std::vector<std::uint64_t> const& values) {
   return tuple.release();
 }
 }
+template <> struct py_backend::converter<::pal::native_v1::history::EffortRoute> {
+  static optional<::pal::native_v1::history::EffortRoute> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_Check(row) || PyTuple_GET_SIZE(row) != 4) return {};
+    auto read = [&](PyObject* item) { return converter<std::string>::from(ctx, item); };
+    auto model = read(PyTuple_GET_ITEM(row, 0)), shape = read(PyTuple_GET_ITEM(row, 1)), origin = read(PyTuple_GET_ITEM(row, 2));
+    auto ids = table_py_detail::route_strings(ctx, PyTuple_GET_ITEM(row, 3));
+    if(!model || !shape || !origin || !ids || ids->empty()) return {};
+    return ::pal::native_v1::history::EffortRoute{std::move(*model), std::move(*shape), std::move(*origin), std::move(*ids)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::CheckpointCursor> {
   static optional<::pal::native_v1::history::CheckpointCursor> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1::history;
@@ -169,15 +190,39 @@ template <> struct py_backend::converter<::pal::native_v1::history::ContextAppen
     return ContextAppend{static_cast<ContextAppendKind>(*kind), std::move(*inputs), expected, std::move(*ns), std::move(*payload), std::move(*timestamp)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::EffortPolicy> {
+  static optional<::pal::native_v1::history::EffortPolicy> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    if(!PyTuple_Check(value) || PyTuple_GET_SIZE(value) != 7) return {};
+    auto item = [&](int n) { return PyTuple_GET_ITEM(value, n); };
+    auto route = converter<EffortRoute>::from(ctx, item(0));
+    auto incarnation = converter<std::string>::from(ctx, item(1));
+    auto generation = history_py_detail::integer(item(2));
+    auto desired = converter<std::string>::from(ctx, item(3));
+    auto levels = table_py_detail::route_strings(ctx, item(4)), append = table_py_detail::route_strings(ctx, item(5));
+    if(!route || !incarnation || !generation || !desired || !levels || !append || !PyBool_Check(item(6))) return {};
+    return EffortPolicy{std::move(*route),  std::move(*incarnation), *generation,       std::move(*desired),
+                        std::move(*levels), std::move(*append),      item(6) == Py_True};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::OpeningInput> {
   static optional<::pal::native_v1::history::OpeningInput> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1::history;
     if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 4) return {};
     auto read = [&](PyObject* item) { return converter<std::string>::from(ctx, item); };
     auto metadata = read(PyTuple_GET_ITEM(value, 0));
-    auto update = read(PyTuple_GET_ITEM(value, 3));
-    if(!metadata || !update) return {};
-    OpeningInput out{std::move(*metadata), {}, {}, std::move(*update)};
+    if(!metadata) return {};
+    OpeningInput out{std::move(*metadata), {}, {}, {}};
+    auto effort = PyTuple_GET_ITEM(value, 3);
+    if(PyTuple_Check(effort)) {
+      auto policy = converter<EffortPolicy>::from(ctx, effort);
+      if(!policy) return {};
+      out.effort.emplace<EffortPolicy>(std::move(*policy));
+    } else {
+      auto update = read(effort);
+      if(!update) return {};
+      out.effort.emplace<std::string>(std::move(*update));
+    }
     auto stamp = PyTuple_GET_ITEM(value, 2);
     auto body = PyTuple_GET_ITEM(value, 1);
     if(PyBool_Check(stamp)) {

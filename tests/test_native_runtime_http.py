@@ -600,12 +600,24 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             delivered.append((terminal, result))
             return result
         monkeypatch.setattr(NativeIRPin, "read_accepted_output", present)
+    effort_openings = []
+    if getattr(native_module, "HISTORY_EFFORT_ENABLED", False):
+        publish_opening = MemoryService.try_publish_opening
+        def observe_opening(service, turn, opening, *, effort=None):
+            accepted = publish_opening(service, turn, opening, effort=effort)
+            if accepted and effort is not None:
+                effort_openings.append((turn, effort.desired))
+            return accepted
+        monkeypatch.setattr(MemoryService, "try_publish_opening", observe_opening)
     wire = []
     test_native_http_through_runtime(
         native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True,
         native_streaming=True, native_second_turn=True, default_profile=True, default_provider=provider, capture_wire=wire,
     )
+    if getattr(native_module, "HISTORY_EFFORT_ENABLED", False):
+        assert len({identity for identity, _ in effort_openings}) == 2
+        assert [desired for _, desired in effort_openings] == ["off", "off"]
     assert len(wire) == 2
     if getattr(native_module, "HISTORY_SUBMISSION_ENABLED", False):
         assert submitted and any(submitted), "ordinary transport admission must hold a native proof"

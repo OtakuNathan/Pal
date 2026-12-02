@@ -3,7 +3,7 @@ from __future__ import annotations
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR
 from pal.shared import IntrospectionCall, IntrospectionResult
 from pal.shared.ports import PortKey
-from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort
+from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, OpeningEffortPolicy
 from pal.memory.backend_contracts import SqliteGenerationPort
 
 from abc import ABC, abstractmethod
@@ -59,6 +59,9 @@ class OpeningInput:
 
 class RegisteredOpeningOwner(ABC):
     """Memory owners opting in to a detached, read-on-demand opening body."""
+
+    def try_publish_opening(self, turn_id: str, opening: OpeningInput, *, effort: OpeningEffortPolicy | None = None) -> bool:
+        return False
 
     @abstractmethod
     def admit_l1_turn(self, turn_id: str, opening: OpeningInput) -> None: ...

@@ -1,5 +1,6 @@
 #pragma once
 #include "visibility.hpp"
+#include "effort.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "round_phase.hpp"
 #include "submission.hpp"
@@ -19,26 +20,6 @@
 namespace pal::native_v1::history {
 enum class TurnState { active, settled, interrupted, aborted };
 enum class TableChange : int { append = 1, replace = 2, replace_all = 3, compact_replace = 4 };
-enum class TableCode : int {
-  ok = 0,
-  missing = 1,
-  duplicate = 2,
-  stale = 3,
-  invalid = 4,
-  wrong_owner = 5,
-  exhausted = 6,
-  wrong_ticket = 7,
-  syntax = 8,
-  limit = 9,
-  schema = 10,
-  unsupported = 11,
-  plan = 12
-};
-struct TableOutcome {
-  TableCode code = TableCode::ok;
-  std::string_view diagnostic;
-  explicit operator bool() const noexcept { return code == TableCode::ok; }
-};
 struct TableNumber {
   std::uint64_t value = 0;
 };
@@ -91,10 +72,6 @@ struct TablePreamble {
   TableNumber token{};
   std::string payload{};
 };
-struct TableSuccess {
-  TableOutcome outcome;
-  bool seen = false;
-};
 struct TableBoundaryRead {
   TableOutcome outcome;
   std::optional<std::string> payload{};
@@ -142,7 +119,7 @@ struct OpeningInput {
   std::string turn_metadata;
   std::variant<std::monostate, IngressMessage, RegisteredOpening> source;
   std::optional<std::string> timestamp;
-  std::string effort_update;
+  std::variant<std::string, EffortPolicy> effort;
 };
 struct TurnInputs {
   std::vector<std::string> payloads;
@@ -518,6 +495,7 @@ class TurnTable final {
     TableSelectionPin selected_raw{};
     std::uint64_t selected_token = 0;
     submission_detail::ProtocolIndex protocol{};
+    bool has_effort_window = false, has_effort_update = false;
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
@@ -722,9 +700,14 @@ class TurnTable final {
     if(begin == value.npos) return {};
     return value.substr(begin, value.find_last_not_of(" \t\r\n\v\f") - begin + 1);
   }
-  static std::set<std::string, std::less<>> successful_tools(Turn const& turn) {
+  static void index_record(Record& record) {
+    auto const& turn = record.turn;
     std::map<std::string_view, std::string_view, std::less<>> calls;
-    for(auto const& message : *turn.messages)
+    for(auto const& message : *turn.messages) {
+      if(turn.state != TurnState::active) {
+        record.has_effort_window |= message.replay && message.replay->payload.contains("_pal_compaction");
+        record.has_effort_update |= message.metadata.contains("pal_effort_update");
+      }
       for(auto const& part : message.parts) {
         if(auto* call = std::get_if<ir::ToolCall>(&part)) {
           std::string_view alias = trim_alias(call->name);
@@ -736,15 +719,15 @@ class TurnTable final {
           if(!alias.empty()) calls.emplace(call->call_id, alias);
         }
       }
-    std::set<std::string, std::less<>> result;
+    }
     for(auto const& message : *turn.messages)
       for(auto const& part : message.parts) {
         auto* evidence = std::get_if<ir::ToolResult>(&part);
         if(!evidence || !evidence->ok) continue;
         auto call = calls.find(evidence->call_id);
-        if(call != calls.end()) result.emplace(call->second);
+        if(call != calls.end()) record.successful_tools.emplace(call->second);
       }
-    return result;
+    if(turn.state != TurnState::active) record.settled_view = build_view(record, true);
   }
   // Candidate nodes are allocated during prepare. Publication only moves
   // nodes or updates counts, just like the record/index publication.
@@ -953,6 +936,48 @@ public:
             {found->second.token},
             found->second.token == known.value ? std::string{}
                                                : ir::Json{{"stable", found->second.value->stable}, {"sources", found->second.value->sources}}.dump()};
+  }
+
+private:
+  [[nodiscard]] EffortRead find_effort_pin(EffortRoute const& route) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    for(auto record = current_.records.rbegin(); record != current_.records.rend(); ++record) {
+      auto const& pin = prompt_context::field(record->turn.metadata, "pal_effort_pin");
+      if(route.matches(pin)) return {{}, pin};
+      if(record->turn.state != TurnState::active && !record->has_effort_window) continue;
+      for(auto n = visible_extent(*record); n > 0; --n) {
+        auto result = read_window_effort<EffortRead>(visible_at(*record, n - 1), route, [](ir::Json seed) -> EffortRead {
+          seed["epoch"] = ir::Json::array();
+          return {{}, std::move(seed)};
+        });
+        if(!result.outcome || result.pin) return result;
+      }
+    }
+    return {};
+  }
+
+public:
+  [[nodiscard]] TableRead latest_effort_pin(EffortRoute const& route) const {
+    auto result = find_effort_pin(route);
+    return {result.outcome, result.pin ? result.pin->dump() : std::string{}};
+  }
+  [[nodiscard]] TableSuccess has_effort_update(EffortRoute const& route, bool include_window) const noexcept {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    for(auto const& record : current_.records) {
+      if(record.turn.state != TurnState::active && !record.has_effort_update && !(include_window && record.has_effort_window)) continue;
+      for(std::size_t i = 0, end = visible_extent(record); i < end; ++i) {
+        auto const& message = visible_at(record, i);
+        if(route.matches(prompt_context::field(message.metadata, "pal_effort_update"))) return {{}, true};
+        if(!include_window) continue;
+        auto result = read_window_effort<TableSuccess>(message, route, [](ir::Json const& pin) -> TableSuccess {
+          auto base = pin.find("base"), effective = pin.find("effective");
+          if(base == pin.end() || effective == pin.end()) return {{TableCode::schema, "incomplete replay effort pin"}};
+          return {{}, !submission_detail::json_equal(*base, *effective)};
+        });
+        if(!result.outcome || result.seen) return result;
+      }
+    }
+    return {};
   }
   [[nodiscard]] TableSuccess has_successful_tool(std::string const& alias) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -1634,8 +1659,7 @@ private:
       auto preamble = prepare_preamble(*node, data);
       if(!preamble) return {preamble, {}, {}};
       node->protocol = std::move(value.protocol);
-      node->successful_tools = successful_tools(node->turn);
-      if(node->turn.state != TurnState::active) node->settled_view = build_view(*node, true);
+      index_record(*node);
       for(auto const& alias : node->successful_tools) ++data.successes[alias];
       data.index.emplace(node->turn.id, node);
       tokens.push_back(token);
@@ -1675,6 +1699,8 @@ public:
     auto metadata = std::get<ir::Json>(std::move(meta));
     if(!metadata.is_object()) return {{TableCode::schema, "invalid opening metadata"}};
     std::vector<ir::Message> messages;
+    auto const* policy = std::get_if<EffortPolicy>(&input.effort);
+    auto const* update_payload = std::get_if<std::string>(&input.effort);
     if(!std::holds_alternative<std::monostate>(input.source)) {
       auto value = registered ? read_ingress_message(registered->body->message.input) : read_ingress_message(std::get<IngressMessage>(std::move(input.source)));
       if(auto* error = std::get_if<ir::Error>(&value)) return {table_error(*error)};
@@ -1686,15 +1712,18 @@ public:
         message.metadata["conversation_origin"] = "user";
         message.metadata["conversation_timestamp"] = std::move(*input.timestamp);
       }
-      if(!input.effort_update.empty()) {
-        auto update = ir::parse_json(input.effort_update);
+      if(policy) {
+        auto retained = [&](bool include_window) { return has_effort_update(policy->route, include_window); };
+        if(auto result = plan_opening_effort(*policy, find_effort_pin(policy->route), retained, metadata, message); !result) return {result};
+      } else if(!update_payload->empty()) {
+        auto update = ir::parse_json(*update_payload);
         if(auto* error = std::get_if<ir::Error>(&update)) return {table_error(*error)};
         auto data = std::get<ir::Json>(std::move(update));
         if(!data.is_object()) return {{TableCode::schema, "invalid opening effort update"}};
         message.metadata["pal_effort_update"] = std::move(data);
       }
       messages.emplace_back(std::move(message));
-    } else if(!input.effort_update.empty()) return {{TableCode::schema, "effort update requires an opening message"}};
+    } else if(policy || !update_payload->empty()) return {{TableCode::schema, "effort update requires an opening message"}};
     auto sealed = ir::NativeValues::seal_messages(std::move(messages));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
     auto prepared = prepare_owned_value({id, TurnState::active, 0, std::move(metadata), std::get<ir::MessageBatch>(std::move(sealed))}, {}, include_refs,
@@ -2402,8 +2431,7 @@ public:
       auto node = std::prev(data.records.end());
       if(auto preamble = prepare_preamble(*node, data); !preamble) return preamble;
       node->protocol = std::move(value.protocol);
-      node->successful_tools = successful_tools(node->turn);
-      if(node->turn.state != TurnState::active) node->settled_view = build_view(*node, true);
+      index_record(*node);
       for(auto const& alias : node->successful_tools) ++data.successes[alias];
       data.index.emplace(node->turn.id, node);
       order.push_back(node->turn.id);

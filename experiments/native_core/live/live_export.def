@@ -241,6 +241,12 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(frozen_preamble)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TablePreamble, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(latest_effort_pin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRead, ::pal::native_v1::history::EffortRoute)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(has_effort_update)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, ::pal::native_v1::history::EffortRoute, bool)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(has_successful_tool)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, const std::string&)
     END_MEMBER_CALLABLE_GROUP

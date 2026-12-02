@@ -10,6 +10,7 @@ from pal.foundation.native_ir_pin import NativeIRPin
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.contracts import L1CloseKind, OpeningInput, RegisteredInterjectionPrefix
+from pal.memory.history_contracts import OpeningEffortPolicy
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
@@ -199,7 +200,7 @@ class TurnTable(Protocol):
     def contains_message(self, turn_id: str, identity: str) -> bool: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation: ...
-    def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool) -> NativeContextReceipt | None: ...
+    def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool, effort: OpeningEffortPolicy | None = None) -> NativeContextReceipt | None: ...
     def prepare_context(self, turn_id: str, request: ContextAppend | InterjectionAppend, *, references: bool) -> NativeContextReceipt | None: ...
     def prepare_tool_contexts(self, turn_id: str, pin: NativeIRPin, groups: tuple[tuple[ToolContextMessageIR, ...], ...],
                               *, references: bool) -> NativeContextReceipt | None: ...
@@ -435,7 +436,7 @@ class PythonTurnTable:
         position = self._positions.get(turn_id)
         return self._records[position] if position is not None else None
 
-    def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool) -> NativeContextReceipt | None:
+    def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool, effort: OpeningEffortPolicy | None = None) -> NativeContextReceipt | None:
         return None
 
     def prepare_context(self, turn_id: str, request: ContextAppend | InterjectionAppend, *, references: bool) -> NativeContextReceipt | None:

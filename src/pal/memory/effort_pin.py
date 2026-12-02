@@ -5,7 +5,8 @@ from collections.abc import Mapping
 from typing import Any, TYPE_CHECKING
 
 from pal.llm.compaction import NATIVE_WINDOW_KEY, is_native_window
-from pal.llm.effort_updates import EFFORT_PIN, EFFORT_UPDATE, binding, binding_matches, can_append
+from pal.llm.effort_updates import EFFORT_PIN, EFFORT_UPDATE, binding, binding_matches, can_append, effort_lookup_endpoints
+from pal.memory.history_contracts import EffortHistoryReader, EffortHistorySource, EffortRoute, OpeningEffortPolicy
 from pal.shared.json_values import thaw_json
 
 if TYPE_CHECKING:
@@ -32,7 +33,35 @@ def _native_pin(message: LLMMessageIR, facts: Mapping[str, Any]) -> Mapping[str,
     return None
 
 
+def _owner_query(memory: MemoryServicePort, facts: Mapping[str, Any]) -> tuple[EffortHistoryReader, EffortRoute] | None:
+    history = memory.history
+    if not isinstance(history, EffortHistorySource) or history.effort_reader is None:
+        return None
+    model, shape = facts.get("model_id"), facts.get("wire_shape")
+    origin = facts.get("route_origin") or ""
+    if not (isinstance(model, str) and isinstance(shape, str) and isinstance(origin, str)):
+        return None
+    endpoints = effort_lookup_endpoints(facts)
+    return (history.effort_reader, EffortRoute(model, shape, origin, endpoints)) if endpoints is not None else None
+
+
+def opening_effort_policy(memory: MemoryServicePort, facts: Mapping[str, Any], desired: str) -> OpeningEffortPolicy | None:
+    query = _owner_query(memory, facts)
+    if query is None:
+        return None
+    _, route = query
+    levels = tuple(facts.get("thinking_levels", ()))
+    if desired not in levels or not all(isinstance(level, str) for level in levels):
+        return None
+    root = memory.history_root
+    return OpeningEffortPolicy(route, root.incarnation, root.left_generation, desired, levels,
+        tuple(base for base in levels if can_append(facts, base, desired)), bool(facts.get("supports_effort_updates")))
+
+
 def history_effort_pin(memory: MemoryServicePort, facts: Mapping[str, Any]) -> dict[str, Any] | None:
+    if (query := _owner_query(memory, facts)) is not None:
+        reader, route = query
+        return reader.latest_pin(route)
     for turn in reversed(memory.history.turns):
         pin = turn.metadata.get(EFFORT_PIN)
         if _matching(pin, facts):
@@ -47,6 +76,9 @@ def history_effort_pin(memory: MemoryServicePort, facts: Mapping[str, Any]) -> d
 
 
 def _has_retained_update(memory: MemoryServicePort, facts: Mapping[str, Any], *, native: bool) -> bool:
+    if (query := _owner_query(memory, facts)) is not None:
+        reader, route = query
+        return reader.has_update(route, native)
     for turn in memory.history.turns:
         for message in turn.messages:
             if _matching(message.metadata.get(EFFORT_UPDATE), facts):

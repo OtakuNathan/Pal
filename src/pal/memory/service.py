@@ -65,7 +65,7 @@ from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
 from pal.memory.visibility_values import PreamblePin, RoundSafetyEvidence
-from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase
+from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase, OpeningEffortPolicy
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
 from pal.memory.turn_storage import ContextAppend, InterjectionAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
@@ -786,17 +786,20 @@ class MemoryService(RegisteredOpeningOwner):
         self.l2_store.heat_registry.clear()
         self.l2_store.top_of_mind_refs.clear()
 
-    def admit_l1_turn(self, turn_id: str, opening: OpeningInput) -> None:
+    def try_publish_opening(self, turn_id: str, opening: OpeningInput, *, effort: OpeningEffortPolicy | None = None) -> bool:
         tracking = opening.metadata.get("conversation_tracking")
         try:
-            admitted = self.l1_store.turns.publish_native_opening(turn_id, opening)
+            admitted = self.l1_store.turns.publish_native_opening(turn_id, opening, effort=effort)
         except OpeningPublishedError:
             if tracking:
                 self._conversation_turns.add(turn_id)
             raise
-        if admitted:
-            if tracking:
-                self._conversation_turns.add(turn_id)
+        if admitted and tracking:
+            self._conversation_turns.add(turn_id)
+        return admitted
+
+    def admit_l1_turn(self, turn_id: str, opening: OpeningInput) -> None:
+        if self.try_publish_opening(turn_id, opening):
             return
         message, text = opening.authored_message(), opening.user_text
         if opening.conversation_timestamp is not None or opening.effort_update is not None:
