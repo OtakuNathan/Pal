@@ -735,11 +735,18 @@ class MemoryService:
                 if not old.get("preamble_epoch") and old.get("boundary") == boundary and "stable" in old:
                     from pal.llm.serde import message_from_payload
                     stable = [message_from_payload(thaw_json(value)) for value in old["stable"]]
+        from pal.memory.native_selection import NativeSettledHistory
+        from pal.memory.prompt_context import _CHECKLIST_TOOLS
+        if checklist is None:
+            settled_history = ()
+        elif isinstance(settled_turns, NativeSettledHistory):
+            settled_history = settled_turns.evidence_messages(_CHECKLIST_TOOLS, "checklist")
+        else:
+            settled_history = tuple(m for turn in settled_turns for m in projected_messages(turn, settled=True))
         frozen, additions, state = prepare_context(active, stable, candidates, boundary=boundary,
             preamble_epoch=epoch, preamble_sources=pinned_sources,
             checklist=checklist,
-            settled_history=tuple(m for turn in settled_turns
-                                  for m in projected_messages(turn, settled=True)) if checklist is not None else ())
+            settled_history=settled_history)
         updated = self.append_l1_prompt_contexts(turn_id, additions, state, expected_revision=active.revision)
         return frozen, updated
 
@@ -1052,22 +1059,29 @@ class MemoryService:
         current_summary = continuity.entry if continuity is not None else None
         hot_entries = self.l2_store.list_hot_entries()
         active_input_id = str(request.active_input_id or "").strip()
-        turns = self.l1_store.turns.turns
-        valid_l1_items = [
-            _transcript_from_turn(turn)
-            for turn in turns
-            if turn.state != L1TurnState.ACTIVE
-        ] if request.include_l1_recent_context else []
-        settled_turns = [
-            turn
-            for turn in turns
-            if turn.state != L1TurnState.ACTIVE
-            and not (
-                active_input_id
-                and str(turn.metadata.get("_pal_input_id") or "").strip()
-                == active_input_id
-            )
-        ]
+        selected = (self.l1_store.turns.select_native_history(active_input_id)
+                    if request.native_history_projection and not request.include_l1_recent_context and continuity is None
+                    else None)
+        if selected is not None:
+            valid_l1_items = []
+            settled_turns: Sequence[L1TurnIR] = selected
+        else:
+            turns = self.l1_store.turns.turns
+            valid_l1_items = [
+                _transcript_from_turn(turn)
+                for turn in turns
+                if turn.state != L1TurnState.ACTIVE
+            ] if request.include_l1_recent_context else []
+            settled_turns = [
+                turn
+                for turn in turns
+                if turn.state != L1TurnState.ACTIVE
+                and not (
+                    active_input_id
+                    and str(turn.metadata.get("_pal_input_id") or "").strip()
+                    == active_input_id
+                )
+            ]
         l1_recent_context = [
             message
             for message in flatten_l1_context(valid_l1_items)

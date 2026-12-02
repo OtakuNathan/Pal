@@ -17,6 +17,7 @@ from typing import Callable, Any, Iterable, Mapping, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pal.memory.context_view import L1ContextView
+    from pal.memory.native_selection import NativeSettledHistory
 
 from pal.llm.ir import (
     LLMMessageIR, NativeHistoryBatch,
@@ -348,6 +349,9 @@ class L1TurnStore:
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
         return self._records.native_projection_batch(turn)
 
+    def select_native_history(self, input_id: str) -> "NativeSettledHistory | None":
+        return self._records.select_native_history(input_id)
+
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         capture = self._records.checkpoint_native(prior)
         if capture is None:
@@ -390,6 +394,17 @@ class L1TurnStore:
     @property
     def turns(self) -> tuple[L1TurnIR, ...]:
         return tuple(self.get(turn_id) for turn_id in self._records.ids())
+
+    def read_range(self, start: int, stop: int | None = None) -> tuple[int, tuple[L1TurnIR, ...]]:
+        """Detached index extent plus only the requested physical records."""
+        ids = self._records.ids()
+        values = []
+        for identity in ids[start:stop]:
+            value = self.get(identity)
+            if value is None:
+                raise L1TurnProtocolError("indexed L1 record disappeared")
+            values.append(value)
+        return len(ids), tuple(values)
 
     @property
     def summary_turn_id(self) -> str:
@@ -527,15 +542,23 @@ class L1TurnStore:
 
     def context_view(self, active_turn_id: str, settled_turns: Iterable[L1TurnIR] = ()) -> "L1ContextView":
         from pal.memory.context_view import L1ContextView, TurnView, projected_messages
-        selected = tuple(settled_turns)
+        from pal.memory.native_selection import NativeSettledHistory
         active = self.get(active_turn_id)
+        selection = settled_turns if isinstance(settled_turns, NativeSettledHistory) else None
+        selected = tuple(settled_turns) if selection is None else ()
         sources = (*selected, *((active,) if active is not None else ()))
+        cache_sources = (selection, *sources) if selection is not None else sources
         old = self._view_sources
-        if old is not None and old[0] == active_turn_id and len(old[1]) == len(sources) and all(
-            left is right for left, right in zip(old[1], sources)
+        if old is not None and old[0] == active_turn_id and len(old[1]) == len(cache_sources) and all(
+            left is right for left, right in zip(old[1], cache_sources)
         ):
             return self._view
         views, coverage = {}, {}
+        if selection is not None:
+            for record in selection.records:
+                views[record.turn_id] = record.context_view()
+                for namespace, key, proof in record.facts.coverage:
+                    coverage.setdefault((namespace, key), []).append((record.turn_id, proof))
         for turn in sources:
             facts = self._records.context_facts(turn, settled=turn is not active)
             if facts is not None:
@@ -551,7 +574,7 @@ class L1TurnStore:
                 for key, proof in value.get("states", {}).items():
                     coverage.setdefault((namespace, key), []).append((turn.turn_id, proof))
         self._view = L1ContextView(views, {key: tuple(proofs) for key, proofs in coverage.items()})
-        self._view_sources = (active_turn_id, sources)
+        self._view_sources = (active_turn_id, cache_sources)
         return self._view
 
     def clear(self) -> None:

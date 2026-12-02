@@ -463,3 +463,20 @@ adapters; snapshot and join diagnostic JSON remain. Python business façades
 still author terminal mappings and own plugin/service payloads. CPython argument
 conversion and allocation failures remain adapter-level concerns, not proof
 of strong allocation safety throughout the linked extension.
+
+## Follow-up: native settled history selection
+
+The ordinary admitted native-direct path now selects closed L1 on the native
+table owner and passes exact immutable batch pins to the existing model-host
+recipe. Repeated selection for the same closed publication epoch/input
+returns an unchanged token under a read Lease, not a new history manifest.
+Raw record/message reads are explicit compatibility operations on independent
+immutable pins. Visibility membership and checklist evidence use indexed
+facts; root submission suffix reads no longer materialize records before the
+cut. The real default two-turn SSE loopback verifies that the prior history
+is actually sent and never materialized as a Python selected record.
+
+Remaining work is to move R construction/consumption and cut payload proofs
+to the native owner, reduce detached identity and context contributor
+assembly, and move admitted provider policies to their shape images. Authored
+extension inputs, Sidecar RPC and portable restore remain explicit boundaries.

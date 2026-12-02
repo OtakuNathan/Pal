@@ -10,6 +10,7 @@ from types import MappingProxyType, ModuleType
 from typing import Callable, Iterable, Mapping
 
 from pal.llm.ir import (
+    NativeProjectedMessages,
     LLMMessageIR,
     LLMRequestIR,
     MessageRole,
@@ -143,11 +144,11 @@ def _hook_from_module(module: ModuleType, path: Path) -> ModelHook:
 
 def _apply_messages(
     hook: MessageHook | None,
-    messages: tuple[LLMMessageIR, ...],
-) -> tuple[LLMMessageIR, ...]:
+    messages: tuple[LLMMessageIR, ...] | NativeProjectedMessages,
+) -> tuple[LLMMessageIR, ...] | NativeProjectedMessages:
     if hook is None:
         return messages
-    result = hook(messages)
+    result = hook(tuple(messages))
     if result is None:
         return messages
     normalized = tuple(result)

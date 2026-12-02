@@ -9,6 +9,7 @@ from pal.llm.ir import LLMMessageIR, MessageRole, NativeHistoryBatch
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.native_selection import NativeSettledHistory
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR, invoked_tool_alias
 
@@ -48,6 +49,7 @@ class TurnReservation:
 
 class TurnTable(Protocol):
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
+    def select_native_history(self, input_id: str) -> NativeSettledHistory | None: ...
     def has_successful_tool(self, alias: str) -> bool: ...
     def frozen_preamble(self, epoch: str) -> PreamblePin | None: ...
     def context_facts(self, turn: L1TurnIR, *, settled: bool) -> ContextRecordFacts | None: ...
@@ -215,6 +217,9 @@ class PythonTurnTable:
 
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
         return None  # Python history has no native batch authority.
+
+    def select_native_history(self, input_id: str) -> NativeSettledHistory | None:
+        return None  # explicitly not a native record owner
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None:
         return None  # Explicitly unsupported on the Python table.

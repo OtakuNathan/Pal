@@ -364,7 +364,7 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
     # The exact semantic JSON projection is checked by the native converter
     # before it stages a request. Only protocol framing defaults are added.
     if encoded is None:
-        return binding, replace(request, messages=tuple(messages), metadata={}), None
+        return binding, replace(request, messages=messages, metadata={}), None
     proof = thaw_json(encoded.payload)
     if stream:
         proof["stream"] = True
@@ -372,7 +372,7 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
             proof["stream_options"] = {"include_usage": True}
     elif proof.get("stream") is False:
         proof.pop("stream")
-    return binding, replace(request, messages=tuple(messages), metadata={}), proof
+    return binding, replace(request, messages=messages, metadata={}), proof
 
 
 @dataclass(frozen=True, slots=True)

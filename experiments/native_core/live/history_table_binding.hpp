@@ -2,6 +2,20 @@
 #include "turn_table.hpp"
 #include "../execution/owner_cell.hpp"
 namespace portal::pal_live {
+inline ::pal::native_v1::history::TableRead read_selected_turn(::pal::native_v1::history::TableSelectionPin pin) {
+  if(pin.owner != std::this_thread::get_id()) return {{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}, {}};
+  if(!pin.value) return {{::pal::native_v1::history::TableCode::invalid, "empty selected turn pin"}, {}};
+  return ::pal::native_v1::history::encode_turn(*pin.value);
+}
+inline ::pal::native_v1::history::TableRead read_selected_message(::pal::native_v1::history::TableSelectionPin pin,
+                                                                  ::pal::native_v1::history::TableNumber position) {
+  using namespace ::pal::native_v1::history;
+  if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
+  if(!pin.value || position.value >= pin.value->messages->size()) return {{TableCode::invalid, "invalid selected message position"}, {}};
+  auto encoded = ::pal::native_v1::ir::encode_message((*pin.value->messages)[position.value]);
+  if(auto* e = std::get_if<::pal::native_v1::ir::Error>(&encoded)) return {table_error(*e), {}};
+  return {{}, std::get<::pal::native_v1::ir::Json>(encoded).dump()};
+}
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;
   using TableNumber = ::pal::native_v1::history::TableNumber;
@@ -56,6 +70,13 @@ public:
   }
   ::pal::native_v1::history::TableProjectionWithFacts project_settled_with_facts(std::string const& id, TableNumber token) {
     return {project_settled(id, token)};
+  }
+  auto select_history(std::string const& input, TableNumber known) {
+    using Result = ::pal::native_v1::history::TableSelection;
+    if(owner_ != std::this_thread::get_id()) return Result{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};
+    auto cached = table_.read([&input, known](Table const& table) { return table.cached_selection(input, known); });
+    if(cached) return std::move(*cached);
+    return write_owner([&input](Table& table) { return table.select_history(input); });
   }
   auto read(std::string const& id, TableNumber token) {
     return write_owner([&id, token](Table& table) { return table.read(id, token); });

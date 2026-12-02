@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterator, Sequence
+from typing import overload
 from enum import StrEnum
 from typing import Any, Literal, Mapping, TypeAlias, TYPE_CHECKING
 from uuid import uuid4
@@ -269,11 +271,109 @@ class NativeHistoryBatch:
             raise ValueError("duplicate native history message identities")
 
 
+@dataclass(frozen=True, slots=True, eq=False, init=False)
+class NativeProjectedMessages(Sequence[LLMMessageIR]):
+    """An immutable native prefix plus local R, with an explicit lazy view.
+
+    Native admission consumes the batch pins and exact identities; only an
+    actual compatibility reader of the settled span invokes the materializer.
+    """
+
+    _preamble: tuple[LLMMessageIR, ...]
+    _batches: tuple[NativeHistoryBatch, ...]
+    _right: tuple[LLMMessageIR, ...]
+    _read_left: Callable[[], tuple[LLMMessageIR, ...]]
+    _left: tuple[LLMMessageIR, ...] | None
+    _prefix_count: int
+
+    def __init__(self, preamble: tuple[LLMMessageIR, ...], batches: tuple[NativeHistoryBatch, ...],
+                 right: tuple[LLMMessageIR, ...], read_left: Callable[[], tuple[LLMMessageIR, ...]]) -> None:
+        object.__setattr__(self, "_preamble", preamble)
+        object.__setattr__(self, "_batches", batches)
+        object.__setattr__(self, "_right", right)
+        object.__setattr__(self, "_read_left", read_left)
+        object.__setattr__(self, "_left", None)
+        object.__setattr__(self, "_prefix_count", len(preamble) + sum(len(batch.message_ids) for batch in batches))
+
+    @property
+    def preamble(self) -> tuple[LLMMessageIR, ...]:
+        return self._preamble
+
+    @property
+    def batches(self) -> tuple[NativeHistoryBatch, ...]:
+        return self._batches
+
+    @property
+    def right(self) -> tuple[LLMMessageIR, ...]:
+        return self._right
+
+    @property
+    def materialized(self) -> bool:
+        return self._left is not None
+
+    def _settled(self) -> tuple[LLMMessageIR, ...]:
+        if self._left is None:
+            left = self._read_left()
+            if tuple(m.message_id for m in left) != tuple(identity for batch in self._batches for identity in batch.message_ids):
+                raise RuntimeError("native settled projection materialization changed")
+            object.__setattr__(self, "_left", left)
+            return left
+        return self._left
+
+    def message_ids(self) -> tuple[str, ...]:
+        return (*tuple(m.message_id for m in self._preamble),
+                *(identity for batch in self._batches for identity in batch.message_ids),
+                *tuple(m.message_id for m in self._right))
+
+    def __len__(self) -> int:
+        return self._prefix_count + len(self._right)
+
+    @overload
+    def __getitem__(self, index: int) -> LLMMessageIR: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[LLMMessageIR, ...]: ...
+    def __getitem__(self, index: int | slice) -> LLMMessageIR | tuple[LLMMessageIR, ...]:
+        if isinstance(index, slice):
+            start, stop, step = index.indices(len(self))
+            if step == 1:
+                if stop <= start:
+                    return ()
+                if stop <= len(self._preamble):
+                    return self._preamble[start:stop]
+                if start >= self._prefix_count:
+                    return self._right[start - self._prefix_count:stop - self._prefix_count]
+            return (*self._preamble, *self._settled(), *self._right)[index]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        if index < len(self._preamble):
+            return self._preamble[index]
+        if index >= self._prefix_count:
+            return self._right[index - self._prefix_count]
+        return self._settled()[index - len(self._preamble)]
+
+    def __iter__(self) -> Iterator[LLMMessageIR]:
+        yield from self._preamble
+        yield from self._settled()
+        yield from self._right
+
+    def __eq__(self, other: object) -> bool:
+        if other is self:
+            return True
+        if isinstance(other, Sequence):
+            return tuple(self) == tuple(other)
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"NativeProjectedMessages(prefix={self._prefix_count}, right={len(self._right)})"
+
+
 @dataclass(frozen=True, slots=True)
 class NativeHistoryProjection:
     preamble_count: int
     batches: tuple[NativeHistoryBatch, ...]
-    source_messages: tuple[LLMMessageIR, ...] = field(compare=False, repr=False)
+    source_messages: tuple[LLMMessageIR, ...] | NativeProjectedMessages = field(compare=False, repr=False)
     _prefix_count: int = field(init=False, compare=False, repr=False)
     prefix_has_image: bool = field(init=False, compare=False, repr=False)
     prefix_has_native_window: bool = field(init=False, compare=False, repr=False)
@@ -282,6 +382,28 @@ class NativeHistoryProjection:
         if self.preamble_count < 0:
             raise ValueError("invalid native projection preamble")
         object.__setattr__(self, "batches", tuple(self.batches))
+        if isinstance(self.source_messages, NativeProjectedMessages):
+            source = self.source_messages
+            if (self.preamble_count != len(source.preamble) or len(self.batches) != len(source.batches)
+                    or any(a is not b for a, b in zip(self.batches, source.batches))):
+                raise ValueError("native projection does not own the selected message view")
+            if any(m.prompt_region != PromptRegionIR.STABLE_SYSTEM for m in source.preamble):
+                raise ValueError("native projection preamble region")
+            if any(m.prompt_region in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY} for m in source.right):
+                raise ValueError("native projection has uncovered stable prefix")
+            if any(isinstance(part, ArtifactRefPartIR) for m in source.preamble for part in m.parts):
+                raise ValueError("unresolved artifact in native projection preamble")
+            facts = []
+            for batch in self.batches:
+                if batch.facts is None:
+                    raise ValueError("native selected projection lacks admission facts")
+                facts.append(batch.facts)
+            object.__setattr__(self, "_prefix_count", len(source) - len(source.right))
+            object.__setattr__(self, "prefix_has_image", any(isinstance(part, ImagePartIR)
+                for m in source.preamble for part in m.parts) or any(fact.has_image for fact in facts))
+            object.__setattr__(self, "prefix_has_native_window", any(m.replay is not None and "_pal_compaction" in m.replay.payload
+                for m in source.preamble) or any(fact.has_native_window for fact in facts))
+            return
         object.__setattr__(self, "source_messages", tuple(self.source_messages))
         count = self.preamble_count + sum(len(batch.message_ids) for batch in self.batches)
         if count > len(self.source_messages):
@@ -330,7 +452,7 @@ class NativeHistoryProjection:
 
 @dataclass(frozen=True)
 class LLMRequestIR:
-    messages: tuple[LLMMessageIR, ...]
+    messages: tuple[LLMMessageIR, ...] | NativeProjectedMessages
     tools: tuple[_ToolDefinitionIR, ...]
     policy: GenerationPolicyIR
     model_hint: str | None = None
@@ -342,7 +464,9 @@ class LLMRequestIR:
     native_history_projection: NativeHistoryProjection | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "messages", tuple(self.messages))
+        if not (isinstance(self.messages, NativeProjectedMessages) and self.native_history_projection is not None
+                and self.native_history_projection.source_messages is self.messages):
+            object.__setattr__(self, "messages", tuple(self.messages))
         object.__setattr__(self, "tools", tuple(self.tools))
         object.__setattr__(self, "logical_scope_id", str(self.logical_scope_id or "").strip())
         object.__setattr__(self, "metadata", freeze_json_mapping(self.metadata))
@@ -356,6 +480,11 @@ class LLMRequestIR:
             for part in message.parts
         ):
             raise ValueError("unresolved artifact reference reached LLM request boundary")
+
+    def message_ids(self) -> tuple[str, ...]:
+        if isinstance(self.messages, NativeProjectedMessages):
+            return self.messages.message_ids()
+        return tuple(message.message_id for message in self.messages)
 
 
 @dataclass(frozen=True)

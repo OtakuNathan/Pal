@@ -20,11 +20,17 @@ struct ResultPosition {
 struct Coverage {
   std::string name_space, key, proof;
 };
+struct NamedPosition {
+  std::string name;
+  std::size_t position;
+};
 struct Facts {
   Code code = Code::ok;
   std::vector<MessagePosition> messages;
   std::vector<ResultPosition> results;
   std::vector<Coverage> coverage;
+  std::vector<NamedPosition> tool_names;
+  std::vector<NamedPosition> history_facts;
 };
 inline bool truthy(ir::Json const& value) noexcept {
   if(value.is_null()) return false;
@@ -64,8 +70,16 @@ template <class Visit> Facts index(ir::Json const& metadata, bool settled, Visit
   visit([&](ir::Message const& message, std::size_t position) {
     if(!visible(message, settled, excluded)) return;
     result.messages.push_back({message.message_id, position});
-    for(auto const& part : message.parts)
-      if(auto* item = std::get_if<ir::ToolResult>(&part)) result.results.push_back({item->call_id, message.message_id});
+    if(auto fact = message.metadata.find("history_fact"); fact != message.metadata.end() && fact->is_string())
+      result.history_facts.push_back({fact->get<std::string>(), position});
+    for(auto const& part : message.parts) {
+      if(auto* item = std::get_if<ir::ToolResult>(&part)) {
+        result.results.push_back({item->call_id, message.message_id});
+        result.tool_names.push_back({item->name, position});
+      } else if(auto* call = std::get_if<ir::ToolCall>(&part)) {
+        result.tool_names.push_back({call->name, position});
+      }
+    }
   });
   if(auto coverage = metadata.find("observation_coverage"); coverage != metadata.end()) {
     if(!coverage->is_object()) return {Code::invalid_context};

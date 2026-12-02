@@ -529,3 +529,15 @@ for Completion, Anthropic, Gemini, non-streaming bodies and retained replay
 JSON. Their DOM sinks and semantic contracts remain unchanged; only Responses
 has the compiled event-envelope sink at this point. No provider-specific
 SIMD or HTTP business rule has been added to the resident.
+
+### Native-selected L and the compatibility edge
+
+On admitted native-direct requests the history owner now issues the settled
+projection before prompt assembly. The request carries its exact preamble,
+native batch pins and Python-authored R. The model host uses the existing
+direct left recipe and independent R encoding rather than making a Python
+copy of L as proof. Budget, cache-anchor and submission identity queries
+consume detached facts/identities, while an actual compatibility reader can
+request the exact projected history on demand. Provider-specific transforms,
+continuity and artifact policies still select their explicit compatibility
+path. This is not a claim that all Python request orchestration has moved.

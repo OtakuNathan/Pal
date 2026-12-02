@@ -318,6 +318,24 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
 def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch, provider, expected_native):
     from pal.llm.native_model_service import NativeModelHost
     from pal.llm.shapes.openai_completion import OpenAICompletionCodec
+    from pal.llm.ir import NativeProjectedMessages
+    from pal.memory.native_selection import NativeSelectedTurn
+    selected_requests, selected_reads = [], []
+    old_measure = NativeModelHost.measure_budget
+    old_read = NativeSelectedTurn.materialize
+
+    def measure(host, endpoint, scope, boundary, request, **kwargs):
+        if isinstance(request.messages, NativeProjectedMessages) and request.native_history_projection.batches:
+            selected_requests.append(request.messages)
+        return old_measure(host, endpoint, scope, boundary, request, **kwargs)
+
+    def materialize(record):
+        import traceback
+        selected_reads.append((record.turn_id, "".join(traceback.format_stack(limit=20))))
+        return old_read(record)
+
+    monkeypatch.setattr(NativeModelHost, "measure_budget", measure)
+    monkeypatch.setattr(NativeSelectedTurn, "materialize", materialize)
     native_calls, python_encodes = [], []
     original_generate = NativeModelHost.generate
     original_encode = OpenAICompletionCodec.encode
@@ -332,14 +350,24 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     monkeypatch.setattr(NativeModelHost, "generate", generate)
     monkeypatch.setattr(OpenAICompletionCodec, "encode", encode)
+    wire = []
     test_native_http_through_runtime(
         native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True,
-        native_streaming=True, native_second_turn=True, default_profile=True, default_provider=provider,
+        native_streaming=True, native_second_turn=True, default_profile=True, default_provider=provider, capture_wire=wire,
     )
+    assert len(wire) == 2
     if expected_native:
+        serialized_history = json.dumps(wire[1]["messages"])
+        assert '"offline native HTTP test"' in serialized_history
+        assert "native curl response" in serialized_history
+        assert "second offline native HTTP test" in serialized_history
         assert len(native_calls) == 2 and all(poll and left is not None for poll, left in native_calls)
         assert not python_encodes  # no Python wire proof or second codec
+        if getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
+            assert selected_requests, "ordinary second turn must consume native selected history"
+            assert not selected_reads and all(not messages.materialized for messages in selected_requests), "\n".join(trace for _, trace in selected_reads)
+
     else:
         assert not native_calls and python_encodes  # selected extension policy before native preparation
 

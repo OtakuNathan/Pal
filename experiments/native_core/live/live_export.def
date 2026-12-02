@@ -161,6 +161,12 @@ BEGIN_CLASS(pal_live, HistoryCut)
 END_CLASS
 
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
+BEGIN_CALLABLE_GROUP(read_selected_turn)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_selected_message)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin, ::pal::native_v1::history::TableNumber)
+END_CALLABLE_GROUP
 BEGIN_CLASS(pal_live, HistoryTable)
     DECL_CONSTRUCTOR(::pal::native_v1::history::TableNumber)
     BEGIN_MEMBER_CALLABLE_GROUP(checkpoint)
@@ -189,6 +195,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_settled_with_facts)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionWithFacts, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(select_history)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSelection, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRead, const std::string&, ::pal::native_v1::history::TableNumber)

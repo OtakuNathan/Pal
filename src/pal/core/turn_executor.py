@@ -53,7 +53,7 @@ from pal.llm.ir import (
     InstructionScopeIR,
     LLMFinishReason,
     LLMMessageIR,
-    NativeHistoryBatch, NativeHistoryProjection,
+    NativeHistoryBatch, NativeHistoryProjection, NativeProjectedMessages,
     LLMRequestIR,
     LLMResponseDeltaKind,
     LLMResponseIR,
@@ -1388,6 +1388,7 @@ class TurnExecutor:
         commit_scoped_instruction: bool = False,
     ) -> LLMRequestIR:
         from pal.shared import PromptAssemblyContext
+        from pal.memory.native_selection import NativeSettledHistory
 
         if tools is not None and tool_definitions is not None:
             raise ValueError("provide one tool contract source")
@@ -1452,6 +1453,8 @@ class TurnExecutor:
                         MemoryPackRequest(
                             turn_kind=assembly_context.turn_kind,
                             include_l1_recent_context=False,
+                            native_history_projection=bool(metadata["llm_capabilities"].get("capabilities", {}).get("_pal_native_direct_projection"))
+                                and not metadata["llm_capabilities"].get("supports_turn_scoped_instructions"),
                             task_id=assembly_context.task_id,
                             work_order_id=assembly_context.work_order_id,
                             active_input_id=assembly_context.event.event_id
@@ -1531,7 +1534,7 @@ class TurnExecutor:
         if request_instructions or turn_scoped:
             candidates = [c for c in candidates if not str(c.get("key", "")).startswith("runtime:")]
         if active_turn is not None:
-            selected_turns = tuple(metadata["memory_pack"].l1_turns) if metadata.get("memory_pack") is not None else ()
+            selected_turns = metadata["memory_pack"].l1_turns if metadata.get("memory_pack") is not None else ()
             frozen, active_turn = memory_service.prepare_l1_prompt_context(
                 continuation.turn_id, stable_messages, candidates,
                 boundary=json.dumps([(metadata["memory_pack"].metadata if metadata.get("memory_pack") is not None else {}).get("continuity_id", ""),
@@ -1551,7 +1554,7 @@ class TurnExecutor:
         context_view = None
         if memory_service is not None and "active_turn" not in metadata.get("memory_context_errors", {}):
             view_builder = memory_service.l1_context_view
-            selected_turns = tuple(memory_pack.l1_turns) if memory_pack is not None else ()
+            selected_turns = memory_pack.l1_turns if memory_pack is not None else ()
             context_view = view_builder(continuation.turn_id, selected_turns)
             self.context.execution_runtime.prepare_prompt_context(memory_service, continuation,
                 context_view=context_view, include_live=self.include_live_execution_context)
@@ -1581,7 +1584,11 @@ class TurnExecutor:
                 scoped_message = None
                 if context_view is not None:
                     context_view = memory_service.l1_context_view(continuation.turn_id, selected_turns)
-        for settled_turn in (memory_pack.l1_turns if memory_pack is not None else ()):
+        selected_history = (memory_pack.l1_turns if memory_pack is not None and native_source
+                            and not turn_scoped and isinstance(memory_pack.l1_turns, NativeSettledHistory) else None)
+        if selected_history is not None:
+            native_batches.extend(selected_history.batches)
+        for settled_turn in (() if selected_history is not None else (memory_pack.l1_turns if memory_pack is not None else ())):
             from pal.memory.context_view import projected_messages
             if context_view is not None:
                 original = list(context_view.turns[settled_turn.turn_id].messages.values())
@@ -1677,7 +1684,9 @@ class TurnExecutor:
             metadata["cache_policy_snapshot"] = continuation.turn_settings_snapshot["cache_policy_snapshot"]
         metadata["prompt_cache_scope_id"] = logical_scope_id
         metadata["llm_capabilities"] = self._resolve_llm_capabilities(continuation)
-        source_messages = tuple(prompt_messages)
+        source_messages = (NativeProjectedMessages(tuple(stable_messages), tuple(native_batches),
+            tuple(prompt_messages[len(stable_messages):]), selected_history.projected_left)
+            if selected_history is not None else tuple(prompt_messages))
         recipe = None
         if native_source and all(message.prompt_region == PromptRegionIR.STABLE_SYSTEM for message in stable_messages):
             recipe = NativeHistoryProjection(len(stable_messages), tuple(native_batches), source_messages)
@@ -2193,7 +2202,7 @@ class TurnExecutor:
         root = (memory.history_root if memory is not None else None)
         if root is None:
             return None
-        prepared = root.prepare_submission(m.message_id for m in request.messages)
+        prepared = root.prepare_submission(request.message_ids())
 
         def submitted(receipt):
             # Runs on the owner loop, never the SDK worker. The root fences

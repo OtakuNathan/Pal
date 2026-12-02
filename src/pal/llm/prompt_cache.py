@@ -1341,8 +1341,11 @@ class PromptCacheCoordinator:
                     position = closed_positions[message_id]
                     break
         else:
-            position = next((index for index, message in enumerate(request.messages)
-                             if message.message_id == message_id), -1)
+            if not message_id:
+                self._anchor_evidence.pop(plan.scope_key, None)
+                return
+            position = next((index for index, identity in enumerate(request.message_ids())
+                             if identity == message_id), -1)
         if not (plan.enabled and message_id and position >= 0 and context is not None
                 and str(request.logical_scope_id or "")):
             self._anchor_evidence.pop(plan.scope_key, None)

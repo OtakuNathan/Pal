@@ -241,3 +241,38 @@ reads exact native active-message state and paired tool protocol evidence,
 including an incomplete/open draft and reconcile-required call IDs; it does
 not infer closure from transport completion. L1 facade materialization for
 full prompt and extension inputs remains explicit debt.
+
+### Owner-issued settled selection
+
+The optional `HISTORY_SELECTION_ENABLED` contract selects closed records
+from their exact native table revision, excluding the current input's
+already-settled duplicate. Each selected row contains its immutable wire
+batch, detached visibility/admission facts, and an independent immutable raw
+record pin. Noncanonical input normalization, artifacts or unsupported
+extension metadata explicitly select the portable projection before operation
+admission. Other typed refusals are not alternate-codec retries.
+
+A selection receipt is keyed by the closed-record publication epoch and
+normalized input identity. Active-only publication and streaming drafts do
+not invalidate it. An unchanged receipt needs only a scoped read Lease and
+returns no row data; cold selection builds the receipt on the owner. Settled
+replacement, settlement and full replacement advance the closed epoch.
+Reset/compact full replacement also drops the facade's obsolete memo; an
+in-flight caller's detached pins remain valid independently of the table.
+
+The default admitted native-direct request consumes these batches without
+constructing Python settled L1 messages. Indexed visibility supplies
+membership/proof queries without payload reads; checklist reconstruction
+reads only matching visible tool/fact messages. A real extension asking for
+a raw record or projected messages can materialize that exact pinned value
+explicitly. Root submission/cut suffix reads now request only the relevant
+record range rather than materializing history before the cut. The remaining
+Python R capture/cut proof, context contributors and some detached identity
+processing are not native ownership yet.
+
+The closed epoch is derived from the existing Jacquard publication relation,
+not a separate lifecycle machine. Record replacement/draft/reset, exact warm
+receipt reuse, old pin lifetime after retirement and owner affinity are
+covered by native and facade regressions. Reproduce the isolated selection
+benchmark with `benchmark_selection.py` and the built extension on
+`PYTHONPATH`; it is not a provider or whole-turn benchmark.

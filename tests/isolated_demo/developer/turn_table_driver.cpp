@@ -44,6 +44,13 @@ int main() {
   check(table.read("L", key.token).payload == turn("L", "settled", 0, "original"));
   auto sealed = std::get<ir::MessageBatch>(table.read_messages("L", key.token));
   check(bool(sealed) && sealed == std::get<ir::MessageBatch>(table.read_messages("L", key.token)));
+  auto selection = table.select_history("");
+  check(bool(selection.outcome) && selection.token.value && !selection.unchanged && selection.records.size() == 1);
+  auto warm = table.cached_selection("", selection.token);
+  check(warm && bool(warm->outcome) && warm->unchanged && warm->records.empty());
+  check(!table.cached_selection("different", selection.token));
+  auto raw = selection.records[0].raw;
+  check(raw.value && encode_turn(*raw.value).payload == turn("L", "settled", 0, "original"));
   auto dup = table.prepare(TableChange::append, {{turn("L")}});
   check(dup.outcome.code == TableCode::duplicate);
   auto invalid = table.prepare(TableChange::replace_all, {{turn("X"), "bad json"}});
@@ -52,12 +59,17 @@ int main() {
   auto reentrant = table.prepare(TableChange::append, {{turn("R")}});
   check(bool(old.outcome) && bool(reentrant.outcome));
   check(table.publish(reentrant.ticket).code == TableCode::ok);
+  check(table.cached_selection("", selection.token)->unchanged);
   check(table.publish(old.ticket).code == TableCode::stale);
   check(table.abort(old.ticket).code == TableCode::ok);
   check(table.abort(old.ticket).code == TableCode::wrong_ticket);
   check(table.index().keys.size() == 2);
   auto new_l = table.prepare(TableChange::replace, {{turn("L", "settled", 1)}});
   check(bool(new_l.outcome) && bool(table.publish(new_l.ticket)));
+  check(!table.cached_selection("", selection.token));
+  auto renewed = table.select_history("");
+  check(bool(renewed.outcome) && renewed.token.value != selection.token.value && renewed.records.size() == 1);
+  check(encode_turn(*raw.value).payload == turn("L", "settled", 0, "original"));
   check(table.read("L", key.token).outcome.code == TableCode::stale);
   check(std::get<TableOutcome>(table.read_messages("L", key.token)).code == TableCode::stale);
   check(sealed->size() == 1 && std::get<ir::Text>(sealed->front().parts.front()).text == "original");
@@ -68,6 +80,8 @@ int main() {
   check(batch.outcome.code == TableCode::duplicate);
   std::thread other([&] {
     check(table.index().outcome.code == TableCode::wrong_owner);
+    check(table.cached_selection("", selection.token)->outcome.code == TableCode::wrong_owner);
+    check(table.select_history("").outcome.code == TableCode::wrong_owner);
     check(table.prepare(TableChange::replace_all, {}).outcome.code == TableCode::wrong_owner);
     check(table.publish({1}).code == TableCode::wrong_owner);
   });
@@ -76,7 +90,9 @@ int main() {
   check(bool(base.outcome) && bool(table.publish(base.ticket)));
   auto base_token = table.lookup("R").token;
   auto prefix = std::get<ir::MessageBatch>(table.read_messages("R", base_token));
+  auto before_draft = table.select_history("");
   auto one = table.stream_assistant("R", fragment("a", "first"));
+  check(table.cached_selection("", before_draft.token)->unchanged);
   check(bool(one.outcome) && table.open_round("R").token.value == one.token.value);
   auto split = std::get<VisibleMessages>(table.project_messages("R", one.token));
   check(split.base == prefix && split.prefix_count == 1 && split.revision == 1 && split.draft->message_id == "a");
@@ -114,6 +130,9 @@ int main() {
   check(table.stream_assistant("R", fragment("a", "late")).outcome.code == TableCode::schema);
   auto settled = table.prepare(TableChange::replace, {{turn("R", "settled", 4)}});
   check(bool(settled.outcome) && bool(table.publish(settled.ticket)));
+  check(!table.cached_selection("", before_draft.token));
+  auto after_settle = table.select_history("");
+  check(bool(after_settle.outcome) && after_settle.records.size() == 2);
   check(table.open_round("R").token.value == 0);
   check(table.stream_assistant("R", fragment("c", "late")).outcome.code == TableCode::invalid);
   auto another = table.prepare(TableChange::append, {{turn("live")}});
@@ -122,6 +141,10 @@ int main() {
   auto reset = table.prepare(TableChange::replace_all, {});
   check(bool(reset.outcome) && bool(table.publish(reset.ticket)));
   check(table.index().keys.empty() && table.lookup("L").outcome.code == TableCode::missing);
+  check(!table.cached_selection("", after_settle.token));
+  auto empty = table.select_history("");
+  check(bool(empty.outcome) && empty.records.empty() && table.cached_selection("", empty.token)->unchanged);
+  check(encode_turn(*raw.value).payload == turn("L", "settled", 0, "original"));
   TurnTable exhausted({std::numeric_limits<std::uint64_t>::max()});
   check(exhausted.prepare(TableChange::append, {{turn("R")}}).outcome.code == TableCode::exhausted);
   {

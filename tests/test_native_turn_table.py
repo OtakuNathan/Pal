@@ -261,3 +261,103 @@ def test_native_projection_facts_are_bound_to_exact_settled_value(native_module,
     assert not second.facts.replay_bindings
     # An old detached immutable batch never changes with the new owner token.
     assert first.facts.has_image and first.facts.has_native_window
+
+
+def test_native_selected_history_pins_old_record_and_keeps_views_cold(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
+        pytest.skip("native history selection required")
+    store = L1TurnStore(table_factory=table_factory)
+    first = L1TurnIR("first", (LLMMessageIR(MessageRole.USER, (TextPartIR("old"),), message_id="u"),),
+                     L1TurnState.SETTLED, 1)
+    duplicate = replace(first, turn_id="duplicate", metadata={"_pal_input_id": " input "},
+                        messages=(replace(first.messages[0], message_id="du"),))
+    store.append(first)
+    store.append(duplicate)
+    store.begin("active", user_text="right")
+    selection = store.select_native_history("input")
+    assert selection is not None
+    assert [record.turn_id for record in selection.records] == ["first"]
+    assert store.select_native_history("input") is selection
+    active = store.get("active")
+    store.replace(replace(active, revision=active.revision + 1))
+    assert store.select_native_history("input") is selection
+    record = selection.records[0]
+    assert not record.materialized and record.batch.message_ids == ("u",)
+    view = store.context_view("active", selection)
+    assert view.contains("first", "u")
+    assert not record.materialized  # identity and proof query never read payload
+    newer = replace(first, revision=2, messages=(replace(first.messages[0], parts=(TextPartIR("new"),)),))
+    store.replace(newer)
+    assert selection[0] == first  # raw pin survives replacement
+    latest = store.select_native_history("input")
+    assert latest is not None and latest.records[0].batch.record_token != record.batch.record_token
+    assert latest[0] == newer
+    assert store.select_native_history("input") is latest
+    different = store.select_native_history("other")
+    assert [record.turn_id for record in different.records] == ["first", "duplicate"]
+    assert store.select_native_history("other") is different
+    store.clear()
+    assert store._records._selected_cache is None
+    empty = store.select_native_history("other")
+    assert empty is not None and len(empty) == 0
+    assert store.select_native_history("other") is empty
+    assert selection[0] == first
+    # A selected pin is not a borrow of the mutable table, or an owning
+    # reference to that table. It can be read after the owner is retired.
+    detached = different.records[1]
+    assert not detached.materialized
+    del store
+    gc.collect()
+    assert detached.materialize() == duplicate
+    failures = []
+    def foreign():
+        failures.append(native_module.read_selected_message(detached._pin, 0)[0])
+    thread = threading.Thread(target=foreign)
+    thread.start()
+    thread.join()
+    assert failures == [TableCode.WRONG_OWNER]
+
+
+def test_native_projected_messages_only_read_left_for_explicit_compatibility():
+    from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, NativeHistoryBatch,
+        NativeHistoryFacts, NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR, TextPartIR)
+    pre = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("rules"),), message_id="p", prompt_region=PromptRegionIR.STABLE_SYSTEM)
+    left = LLMMessageIR(MessageRole.USER, (TextPartIR("left"),), message_id="l", prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    right = LLMMessageIR(MessageRole.USER, (TextPartIR("right"),), message_id="r", prompt_region=PromptRegionIR.ACTIVE_INPUT)
+    batch = NativeHistoryBatch(1, 1, ("l",), object(), NativeHistoryFacts(False, False, False, False, ()))
+    reads = []
+    def read():
+        reads.append(True)
+        return (left,)
+    messages = NativeProjectedMessages((pre,), (batch,), (right,), read)
+    recipe = NativeHistoryProjection(1, (batch,), messages)
+    request = LLMRequestIR(messages, (), GenerationPolicyIR(100), native_history_projection=recipe)
+    assert request.messages is messages and request.message_ids() == ("p", "l", "r")
+    assert request.messages[:1] == (pre,) and request.messages[recipe.prefix_count:] == (right,)
+    assert replace(request, model_hint="model").messages is messages
+    assert not reads
+    assert tuple(request.messages) == (pre, left, right)
+    assert reads == [True]
+
+
+def test_native_selected_evidence_reads_only_matching_messages(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
+        pytest.skip("native history selection required")
+    store = L1TurnStore(table_factory=table_factory)
+    u = LLMMessageIR(MessageRole.USER, (TextPartIR("unrelated"),), message_id="u")
+    call = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("c", "read_checklist", {}),), message_id="call")
+    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("c", "read_checklist", "No active checklist.", True),), message_id="result")
+    store.append(L1TurnIR("closed", (u, call, result), L1TurnState.SETTLED, 1))
+    selection = store.select_native_history("")
+    assert selection is not None
+    assert [message.message_id for message in selection.evidence_messages(frozenset({"read_checklist"}), "checklist")] == ["call", "result"]
+    assert not selection.records[0].materialized
+    view = store.context_view("absent", selection)
+    assert view.tool_result("closed", "c") == "result"
+    assert view.turns["closed"].messages["u"] == u
+    assert not selection.records[0].materialized

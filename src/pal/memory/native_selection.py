@@ -1,0 +1,128 @@
+"""Owner-issued settled L pins and explicitly lazy compatibility views."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, overload
+from types import MappingProxyType
+
+from pal.llm.ir import LLMMessageIR, NativeHistoryBatch, InstructionScopeIR, PromptRegionIR
+from pal.memory.context_view import TurnView, projected_messages
+from pal.memory.visibility_values import ContextRecordFacts
+
+if TYPE_CHECKING:
+    from pal.memory.turn_ir import L1TurnIR
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeSelectedTurn:
+    """One exact immutable record. No Python turn is constructed on issuance."""
+
+    turn_id: str
+    batch: NativeHistoryBatch
+    facts: ContextRecordFacts
+    _pin: object = field(repr=False)
+    _read: Callable[[object], L1TurnIR] = field(repr=False)
+    _read_message: Callable[[object, int], LLMMessageIR] = field(repr=False)
+    _tools: tuple[tuple[str, int], ...] = field(repr=False)
+    _facts: tuple[tuple[str, int], ...] = field(repr=False)
+    _view: L1TurnIR | None = field(default=None, init=False, repr=False)
+
+    def materialize(self) -> L1TurnIR:
+        if self._view is None:
+            view = self._read(self._pin)
+            if view.turn_id != self.turn_id:
+                raise RuntimeError("selected native record identity changed")
+            object.__setattr__(self, "_view", view)
+            return view
+        return self._view
+
+    @property
+    def materialized(self) -> bool:
+        return self._view is not None
+
+    def message_at(self, position: int) -> LLMMessageIR:
+        if self._view is not None:
+            return self._view.messages[position]
+        return self._read_message(self._pin, position)
+
+    def evidence_messages(self, tools: frozenset[str], fact_kind: str) -> tuple[LLMMessageIR, ...]:
+        positions = {position for name, position in self._tools if name in tools}
+        positions.update(position for name, position in self._facts if name == fact_kind)
+        return tuple(self.message_at(position) for position in sorted(positions))
+
+    def context_view(self) -> TurnView:
+        return TurnView(SelectedMessages(self), MappingProxyType(dict(self.facts.tool_results)))
+
+
+class SelectedMessages(Mapping[str, LLMMessageIR]):
+    """Identity membership and proof queries do not read message payloads."""
+
+    def __init__(self, selected: NativeSelectedTurn) -> None:
+        self._selected = selected
+        self._positions = dict(selected.facts.positions)
+        if len(self._positions) != len(selected.facts.positions):
+            raise RuntimeError("duplicate native visibility identity")
+
+    def __contains__(self, identity: object) -> bool:
+        return identity in self._positions
+
+    def __getitem__(self, identity: str) -> LLMMessageIR:
+        position = self._positions[identity]
+        value = self._selected.message_at(position)
+        if value.message_id != identity:
+            raise RuntimeError("native visibility position changed")
+        return value
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._positions)
+
+    def __len__(self) -> int:
+        return len(self._positions)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeSettledHistory(Sequence["L1TurnIR"]):
+    """Native projection receipt; iteration is the explicit legacy read view.
+
+    The raw and projected pins outlive table publication/replacement. The
+    common request compiler consumes batches and detached facts, not iteration.
+    """
+
+    records: tuple[NativeSelectedTurn, ...]
+    batches: tuple[NativeHistoryBatch, ...] = field(init=False)
+
+    def __post_init__(self) -> None:
+        if len({record.turn_id for record in self.records}) != len(self.records):
+            raise RuntimeError("duplicate native selected turn identity")
+        object.__setattr__(self, "batches", tuple(record.batch for record in self.records))
+
+    def __len__(self) -> int:
+        return len(self.records)
+
+    @overload
+    def __getitem__(self, index: int) -> L1TurnIR: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[L1TurnIR, ...]: ...
+    def __getitem__(self, index: int | slice) -> L1TurnIR | tuple[L1TurnIR, ...]:
+        if isinstance(index, slice):
+            return tuple(record.materialize() for record in self.records[index])
+        return self.records[index].materialize()
+
+    def __iter__(self) -> Iterator[L1TurnIR]:
+        return (record.materialize() for record in self.records)
+
+    def evidence_messages(self, tools: frozenset[str], fact_kind: str) -> tuple[LLMMessageIR, ...]:
+        return tuple(message for record in self.records for message in record.evidence_messages(tools, fact_kind))
+
+    def projected_left(self) -> tuple[LLMMessageIR, ...]:
+        """Compatibility materialization, never authority for the native pin."""
+        messages = []
+        for record in self.records:
+            projected = tuple(replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY)
+                for message in projected_messages(record.materialize(), settled=True)
+                if message.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE)
+            if tuple(m.message_id for m in projected) != record.batch.message_ids:
+                raise RuntimeError("native selected visibility differs from compatibility projection")
+            messages.extend(projected)
+        return tuple(messages)

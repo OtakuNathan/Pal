@@ -41,6 +41,11 @@ authority (`PAL_NATIVE_HISTORY_CUT_PILOT=1`). The optional
 `PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1` selects native cut/run authority and a
 native typed L1 base-record and streaming-round owner. Python uses weak
 immutable record/draft views, not a second owning table or round map.
+For admitted native-direct prompt requests, settled selection exposes
+immutable projection pins and detached visibility facts. Ordinary assembly
+does not construct settled Python records; explicit compatibility readers
+can materialize the exact selected record or projected L. Active R and
+continuity-specific assembly still use the facade.
 Compact candidate construction, continuity and visibility guards remain
 Python. When native mapped resident persistence is also selected, the table
 exports revision-tagged changed turn values and explicit result-reference

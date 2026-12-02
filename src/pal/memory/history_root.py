@@ -234,15 +234,15 @@ class HistoryRoot:
 
     def right_turns(self) -> tuple[L1TurnIR, ...]:
         cut = self._cut
-        turns = self._ordered_turns()
+        _, turns = self.store.read_range(cut.turn_count)
         if cut.intra_messages:
-            boundary = turns[cut.turn_count]
+            boundary = turns[0]
             suffix = self._boundary_suffix(boundary, cut.intra_messages)
             if suffix is not None:
-                return (suffix, *turns[cut.turn_count + 1:])
+                return (suffix, *turns[1:])
             # The intra cut consumed the whole boundary turn.
-            return tuple(turns[cut.turn_count + 1:])
-        return tuple(turns[cut.turn_count:])
+            return turns[1:]
+        return turns
 
     @staticmethod
     def _boundary_prefix(boundary: L1TurnIR, count: int) -> L1TurnIR | None:
@@ -447,13 +447,12 @@ class HistoryRoot:
         if self.active_run is not None:
             raise FrozenLeftDuringCompact("cannot submit during compaction")
         available = frozenset(message_ids)
-        turns = self._ordered_turns()
         owner = self._owner_state()
         whole, intra = owner.cut.turn_count, owner.cut.intra_messages
+        _, turns = self.store.read_range(whole)
         captured: list[LLMMessageIR] = []
         required: set[str] = set()
-        for index in range(whole, len(turns)):
-            turn = turns[index]
+        for index, turn in enumerate(turns, start=whole):
             start = intra if index == whole else 0
             limit = len(turn.messages)
             for offset in range(start, limit):
@@ -491,19 +490,18 @@ class HistoryRoot:
         only the advancing turn range (including the closed boundary
         protocol), never reserialize the frozen history.
         """
-        turns = self._ordered_turns()
         old_pos = (start.turn_count, start.intra_messages)
         new_pos = (target.turn_count, target.intra_messages)
         if min(*old_pos, *new_pos) < 0 or new_pos <= old_pos:
             return None
+        total, turns = self.store.read_range(start.turn_count, target.turn_count + 1)
         for whole, intra in (old_pos, new_pos):
-            if whole > len(turns) or (whole == len(turns) and intra):
+            if whole > total or (whole == total and intra):
                 return None
-            if intra and intra > len(turns[whole].messages):
+            if intra and intra > len(turns[whole - start.turn_count].messages):
                 return None
         selected: list[LLMMessageIR] = []
-        for index in range(start.turn_count, min(target.turn_count + 1, len(turns))):
-            turn = turns[index]
+        for index, turn in enumerate(turns, start=start.turn_count):
             begin = start.intra_messages if index == start.turn_count else 0
             end = target.intra_messages if index == target.turn_count else len(turn.messages)
             if index < target.turn_count and turn.state is L1TurnState.ACTIVE:

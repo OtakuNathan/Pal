@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from enum import IntEnum
+from functools import partial
 from typing import Callable, Protocol, cast
 from weakref import WeakValueDictionary
 
@@ -13,6 +14,7 @@ from pal.memory.turn_storage import L1TurnProtocolError, TurnChange, TurnReserva
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.native_selection import NativeSelectedTurn, NativeSettledHistory
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, RoundSafetyKind, portable_round_safety
 from pal.shared.json_values import freeze_json_mapping
 
@@ -48,6 +50,9 @@ class NativeTableBinding(Protocol):
     def project_settled(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None]: ...
     def project_settled_with_facts(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None,
         tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]]: ...
+    def select_history(self, input_id: str, known: int) -> tuple[int, str, int, bool, tuple[tuple[str,
+        tuple[int, str, int, int, tuple[str, ...], object | None, tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]],
+        tuple[int, str, tuple[tuple[str, int], ...], tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]], object, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]], ...]]: ...
     def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def lookup(self, turn_id: str) -> tuple[int, str, int]: ...
@@ -69,6 +74,9 @@ class NativeTableModule(Protocol):
     HISTORY_PREAMBLE_ENABLED: int
     HISTORY_CONTEXT_FACTS_ENABLED: int
     HistoryTable: Callable[[int], NativeTableBinding]
+    HISTORY_SELECTION_ENABLED: int
+    read_selected_turn: Callable[[object], tuple[int, str, str]]
+    read_selected_message: Callable[[object, int], tuple[int, str, str]]
 
 
 def _check(operation: str, code: int, diagnostic: str) -> None:
@@ -105,17 +113,31 @@ def _decode(payload: str) -> L1TurnIR:
     )
 
 
+def _read_selected_turn(read: Callable[[object], tuple[int, str, str]], pin: object) -> L1TurnIR:
+    code, diagnostic, payload = read(pin)
+    _check("read selected record", code, diagnostic)
+    return _decode(payload)
+
+
+def _read_selected_message(read: Callable[[object, int], tuple[int, str, str]], pin: object, position: int) -> LLMMessageIR:
+    code, diagnostic, payload = read(pin, position)
+    _check("read selected message", code, diagnostic)
+    return message_from_payload(json.loads(payload))
+
+
 class NativeTurnTable:
     """No owning Python copy of native history; weak views preserve identity
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
         self._preamble = preamble
         self._context_facts = context_facts
+        self._selection = selection
+        self._selected_cache: tuple[str, int, NativeSettledHistory] | None = None
         self._cached_preamble: tuple[str, int, PreamblePin] | None = None
         self._views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
         self._round_views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
@@ -205,6 +227,41 @@ class NativeTurnTable:
         if token != returned_token or handle is None:
             raise L1TurnProtocolError("native projection receipt changed its source token")
         return NativeHistoryBatch(table, token, ids, handle, facts)
+
+    def select_native_history(self, input_id: str) -> NativeSettledHistory | None:
+        if self._selection is None:
+            return None
+        cached = self._selected_cache
+        known = cached[1] if cached is not None and cached[0] == input_id else 0
+        code, diagnostic, token, unchanged, rows = self._native.select_history(input_id, known)
+        if code == TableCode.UNSUPPORTED:
+            self._selected_cache = None
+            return None  # explicit compatibility projection selected before request construction
+        _check("select history", code, diagnostic)
+        if unchanged:
+            if cached is None or not known or token != known or rows:
+                raise L1TurnProtocolError("invalid warm native selection receipt")
+            return cached[2]
+        if not token:
+            raise L1TurnProtocolError("native selection has no receipt identity")
+        records = []
+        read_turn = partial(_read_selected_turn, self._selection[0])
+        read_message = partial(_read_selected_message, self._selection[1])
+        for turn_id, projection, context, pin, tools, facts_index in rows:
+            status, detail, table, record_token, ids, handle, facts = projection
+            _check("selected projection", status, detail)
+            status, detail, positions, results, coverage = context
+            _check("selected visibility", status, detail)
+            if handle is None or pin is None:
+                raise L1TurnProtocolError("native selection has no immutable pin")
+            batch = NativeHistoryBatch(table, record_token, ids, handle, NativeHistoryFacts(*facts))
+            record_facts = ContextRecordFacts(positions, results, tuple(
+                (owner, key, freeze_json_mapping(json.loads(proof))) for owner, key, proof in coverage))
+            records.append(NativeSelectedTurn(turn_id, batch, record_facts, pin, read_turn,
+                read_message, tools, facts_index))
+        value = NativeSettledHistory(tuple(records))
+        self._selected_cache = (input_id, token, value)
+        return value
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         code, diagnostic, table, keys, payload, raw_refs = self._native.checkpoint(prior)
@@ -319,7 +376,12 @@ class NativeTurnTable:
             abort()
             raise
 
-        return TurnReservation(lambda: _check("publish", *self._native.publish(ticket)), abort)
+        def publish() -> None:
+            _check("publish", *self._native.publish(ticket))
+            if kind is TurnChange.REPLACE_ALL:
+                self._selected_cache = None
+
+        return TurnReservation(publish, abort)
 
 
 def native_turn_table_factory(module: object) -> TurnTableFactory:
@@ -347,5 +409,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         context_facts = binding.HISTORY_CONTEXT_FACTS_ENABLED == 1
     except AttributeError:
         context_facts = False
+    try:
+        selection_enabled = binding.HISTORY_SELECTION_ENABLED == 1
+    except AttributeError:
+        selection_enabled = False
+    selection = (binding.read_selected_turn, binding.read_selected_message) if selection_enabled else None
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts)
+                                   preamble=preamble, context_facts=context_facts, selection=selection)

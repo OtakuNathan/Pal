@@ -195,12 +195,13 @@ class MemoryPackRequest:
     work_order_id: str | None = None
     active_input_id: str | None = None
     include_l1_recent_context: bool = True
+    native_history_projection: bool = False
 
 
 @dataclass(frozen=True)
 class MemoryPack:
     l1_recent_context: list[L1TranscriptMessage] = field(default_factory=list)
-    l1_turns: list["L1TurnIR"] = field(default_factory=list)
+    l1_turns: Sequence["L1TurnIR"] = field(default_factory=list)
     current_summary: L2Entry | None = None
     l2_working_memory: list[L2Entry] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)

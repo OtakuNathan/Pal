@@ -639,7 +639,7 @@ class ShapeEndpointInvoker:
                     request_id=request_id,
                     endpoint_id=str(endpoint.endpoint_id),
                     model_id=str(endpoint.model_id),
-                    message_ids=tuple(message.message_id for message in request.messages),
+                    message_ids=request.message_ids(),
                 ))
 
         scope_id = request.logical_scope_id or request.metadata.get("prompt_cache_scope_id")

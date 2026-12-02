@@ -141,6 +141,61 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableContext
                                                     positions.release(), results.release(), coverage.release()));
   }
 };
+namespace table_py_detail {
+inline constexpr char selection_capsule[] = "pal.native.history_selection.v1";
+using SelectionPin = ::pal::native_v1::history::TableSelectionPin;
+inline void destroy_selection(PyObject* capsule) noexcept {
+  auto* pin = static_cast<SelectionPin*>(PyCapsule_GetPointer(capsule, selection_capsule));
+  if(pin) delete pin;
+  else PyErr_Clear();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::TableSelectionPin> {
+  static optional<::pal::native_v1::history::TableSelectionPin> from(context_t&, PyObject* value) {
+    using namespace table_py_detail;
+    if(!PyCapsule_IsValid(value, selection_capsule)) return {};
+    auto* pin = static_cast<SelectionPin*>(PyCapsule_GetPointer(value, selection_capsule));
+    if(!pin || !pin->value) return {};
+    return *pin;
+  }
+  static PyObject* to(context_t&, ::pal::native_v1::history::TableSelectionPin value) {
+    using namespace table_py_detail;
+    if(!value.value) return Py_NewRef(Py_None);
+    auto pin = std::unique_ptr<SelectionPin>(new(std::nothrow) SelectionPin(std::move(value)));
+    if(!pin) return PyErr_NoMemory();
+    auto* out = PyCapsule_New(pin.get(), selection_capsule, destroy_selection);
+    if(out) (void)pin.release();
+    return out;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableSelection> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSelection const& value) {
+    using namespace ::pal::native_v1::history;
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(value.records.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.records.size(); ++i) {
+      auto const& record = value.records[i];
+      py_backend::object_ref row(history_py_detail::checked(PyTuple_New(6)), py_backend::ref_policy::owned);
+      PyTuple_SET_ITEM(row.get(), 0, history_py_detail::checked(converter<std::string>::to(ctx, record.id)));
+      PyTuple_SET_ITEM(row.get(), 1, history_py_detail::checked(table_py_detail::projection(ctx, record.projection, true)));
+      PyTuple_SET_ITEM(row.get(), 2, history_py_detail::checked(converter<TableContext>::to(ctx, record.context)));
+      PyTuple_SET_ITEM(row.get(), 3, history_py_detail::checked(converter<TableSelectionPin>::to(ctx, record.raw)));
+      auto named = [&](auto const& facts) {
+        py_backend::object_ref values(history_py_detail::checked(PyTuple_New(facts.size())), py_backend::ref_policy::owned);
+        for(std::size_t j = 0; j < facts.size(); ++j) {
+          PyTuple_SET_ITEM(values.get(), j,
+                           history_py_detail::checked(Py_BuildValue("(NN)", history_py_detail::checked(converter<std::string>::to(ctx, facts[j].name)),
+                                                                    table_py_detail::number(facts[j].position))));
+        }
+        return values.release();
+      };
+      PyTuple_SET_ITEM(row.get(), 4, named(record.context.facts.tool_names));
+      PyTuple_SET_ITEM(row.get(), 5, named(record.context.facts.history_facts));
+      PyTuple_SET_ITEM(rows.get(), i, row.release());
+    }
+    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    table_py_detail::number(value.token.value), PyBool_FromLong(value.unchanged), rows.release()));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableRoundSafety> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRoundSafety const& r) {
     return history_py_detail::checked(Py_BuildValue("(iNiN)", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome),

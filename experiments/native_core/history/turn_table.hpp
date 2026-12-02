@@ -122,6 +122,25 @@ struct Turn {
   ir::Json metadata;
   ir::MessageBatch messages;
 };
+// A cold compatibility reader can outlive replacement of the table record.
+// The pin owns one immutable Turn value (message batch already pinned),
+// cached once per exact settled record. It is not a mutable table borrow.
+struct TableSelectionPin {
+  std::shared_ptr<Turn const> value;
+  std::thread::id owner;
+};
+struct TableSelectedRecord {
+  std::string id;
+  TableProjectionBatch projection;
+  TableContext context;
+  TableSelectionPin raw;
+};
+struct TableSelection {
+  TableOutcome outcome{};
+  TableNumber token{};
+  bool unchanged = false;
+  std::vector<TableSelectedRecord> records{};
+};
 struct TurnTxn final : jacquard::TurnPublication::Machine<TurnTxn> {
   struct Rules {
     template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, TurnTxn&) const noexcept { return true; }
@@ -247,6 +266,8 @@ class TurnTable final {
     std::set<std::string, std::less<>> successful_tools{};
     std::string preamble_epoch{};
     std::optional<visibility::Facts> settled_view{};
+    TableSelectionPin selected_raw{};
+    std::uint64_t selected_token = 0;
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
@@ -282,6 +303,9 @@ class TurnTable final {
   Data current_;
   std::map<std::uint64_t, Candidate> pending_;
   std::uint64_t epoch_ = 0, next_ticket_ = 1, next_token_ = 1;
+  // Derived closed-record revision, independent of active R mutations.
+  std::uint64_t settled_epoch_ = 0, selection_epoch_ = 0, selection_token_ = 0, next_selection_ = 1;
+  std::string selection_input_;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   using BatchResult = std::variant<ir::MessageBatch, TableOutcome>;
   template <class F> static void visit_visible(Record const& record, F visit) {
@@ -658,6 +682,54 @@ public:
     record.projection_token = record.token;
     return {{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
   }
+  // The selected projection and compatibility pin are issued by the same
+  // native record authority; no Python L1 view is required as evidence.
+  static std::variant<bool, TableOutcome> select_record(Record const& record, std::string const& input) {
+    if(record.turn.state == TurnState::active) return false;
+    if(input.empty()) return true;
+    auto field = record.turn.metadata.find("_pal_input_id");
+    if(field == record.turn.metadata.end() || field->is_null()) return true;
+    if(!field->is_string()) return TableOutcome{TableCode::unsupported, "input identity requires compatibility normalization"};
+    auto const& id = field->get_ref<std::string const&>();
+    auto ascii = [](std::string_view text) {
+      return std::all_of(text.begin(), text.end(), [](unsigned char c) { return (c >= 0x20 && c < 0x7f) || (c >= 9 && c <= 13); });
+    };
+    if(!ascii(id) || !ascii(input)) return TableOutcome{TableCode::unsupported, "input identity requires compatibility normalization"};
+    auto begin = id.find_first_not_of(" \t\n\r\v\f");
+    if(begin == id.npos) return true;
+    return std::string_view(id).substr(begin, id.find_last_not_of(" \t\n\r\v\f") - begin + 1) != input;
+  }
+  [[nodiscard]] std::optional<TableSelection> cached_selection(std::string const& input, TableNumber known) const {
+    if(!on_owner()) return TableSelection{{TableCode::wrong_owner, "foreign turn owner"}};
+    if(known.value && known.value == selection_token_ && selection_epoch_ == settled_epoch_ && selection_input_ == input)
+      return TableSelection{{}, known, true, {}};
+    return {};
+  }
+  [[nodiscard]] TableSelection select_history(std::string const& input) {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(!next_selection_) return {{TableCode::exhausted, "selection identity exhausted"}};
+    TableSelection result;
+    result.records.reserve(current_.records.size());
+    for(auto& record : current_.records) {
+      auto include = select_record(record, input);
+      if(auto* error = std::get_if<TableOutcome>(&include)) return {*error};
+      if(!std::get<bool>(include)) continue;
+      auto batch = project_settled(record.turn.id, {record.token});
+      if(!batch.outcome) return {batch.outcome};
+      auto facts = view_context(record.turn.id, {record.token}, true);
+      if(!facts.outcome) return {facts.outcome};
+      if(record.selected_token != record.token || !record.selected_raw.value) {
+        record.selected_raw = {std::make_shared<Turn const>(record.turn), std::this_thread::get_id()};
+        record.selected_token = record.token;
+      }
+      result.records.push_back({record.turn.id, std::move(batch), std::move(facts), record.selected_raw});
+    }
+    selection_input_ = input;
+    selection_epoch_ = settled_epoch_;
+    selection_token_ = next_selection_++;
+    result.token = {selection_token_};
+    return result;
+  }
   [[nodiscard]] TableRead read(std::string const& id, TableNumber token) const {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome, {}};
@@ -813,6 +885,12 @@ public:
       for(auto const& old : current_.records)
         if(!coherent(old)) return {TableCode::invalid, "incoherent round retirement"};
     }
+    bool closed_change = p.kind == TableChange::replace_all;
+    if(p.kind != TableChange::replace_all) {
+      auto const& incoming = p.data.records.front().turn;
+      closed_change = incoming.state != TurnState::active;
+      if(p.kind == TableChange::replace) closed_change |= current_.index.find(incoming.id)->second->turn.state != TurnState::active;
+    }
     if(!p.txn.dispatch<TurnTxn::Event::Publish>()) return {TableCode::invalid, "illegal turn publication"};
     if(p.kind == TableChange::append) {
       current_.records.splice(current_.records.end(), p.data.records);
@@ -842,6 +920,7 @@ public:
       current_.preambles.swap(p.data.preambles);
     }
     ++epoch_;
+    if(closed_change) settled_epoch_ = epoch_;
     pending_.erase(pos);
     return {};
   }
