@@ -2554,8 +2554,8 @@ increased by 9,280 bytes to 3,046,584 bytes. No hardware I-cache measurement
 was available.
 
 A separate installed compact probe promoted one settled turn, retained 256
-settled turns on R and committed a new seed. Native history returned one
-352-character record read during commit. Afterwards, the Python conversation
+settled turns on R and committed a new seed. Commit decoded one 352-character
+seed during encoding validation. Afterwards, the Python conversation
 timestamp cleanup reconstructed 257 records (1,158,684 serialized characters)
 to prune its turn and message ID collections, even with both collections
 empty. This cost belongs to post-commit tracking and is separate from date
@@ -2581,3 +2581,77 @@ ordered history. Python/native settled resident PSS measured 195,795/171,189
 KiB and resident CPU was 0.68/0.32 seconds. Client median latency was
 56.48/63.97 ms and p95 was 77.08/68.15 ms. These single-run measurements
 exclude sidecar memory.
+
+## Conversation tracking during compact and restore
+
+The installed Python 3.13 Linux wheel was built from development commit
+`91b2599a`. The comparison image was the previous installed wheel from
+`0a0a2eae`. Both used the native history table and compact cut owner.
+
+An instrumented service committed a new summary after freezing one settled
+turn and adding 256 settled turns to R. Each user message contained 4 KiB of
+ASCII. The prior timestamp cleanup decoded 257 full records containing
+1,158,684 serialized characters. The new cleanup decoded zero. This held
+with an empty cache and with timestamps for all 257 turns plus a stale
+message ID. Both versions kept the exact same 256 timestamp pairs. The
+separate 352-character decode on both images checked that encoding the new
+seed was lossless. Its caller was the facade encoder.
+
+Restoring a snapshot of 257 turns with a one-turn frozen prefix and a
+tracked final turn gave the following counts. The probes counted full
+Python record decodes and distinguished encoding validation from table
+reads by caller.
+
+| Restore phase | Previous table reads | Current table reads |
+| --- | ---: | ---: |
+| Prepare the replacement history and repair its cut | 512 | 1 |
+| Install the replacement | 514 | 0 |
+
+Both versions separately performed 257 encode/decode equivalence checks
+when admitting the restored Python records. The persisted cut and tracking
+IDs matched. Focused tests also exercised same-ID messages in different
+turns, a visible draft, an empty tracked turn, foreign owners, older native
+table bindings, failed post-commit cleanup, and replay.
+
+The installed integration suite passed 172 tests. Private processes restored
+three settled turns in both Python/native/Python and native/Python/native
+order. Pairing new Python with the previous extension and the previous Python
+with the new extension passed both real-HTTP restore cases in each direction.
+All 13 external demo traces matched their Python oracle. All 41 CTest cases,
+the resident developer and verifier suites, the contract type check and the
+compact format check passed. Seven existing TLC models passed and their 15
+mutants produced the expected counterexamples. Membership is a read of the
+existing published round and introduces no new transitions.
+
+Unsuppressed Memcheck on both standalone resident and L1 table drivers
+reported zero errors and freed every block. Three installed tests passed
+their assertions under Memcheck, including real SSE, multipart interjection
+and compact tracking. The integrated process exited 99 with 2,544 definitely
+lost bytes, zero indirectly lost bytes, and 1,384 possibly lost bytes.
+Definite-loss stacks accounted for 2,240 bytes in cryptography, 240 in
+pydantic-core and 64 in the dynamic loader. No invalid reads or writes
+were reported. ELF text grew by 8,960 bytes to 3,055,544. Hardware I-cache
+effects were not measured.
+
+The final logic passed all four pytest batches with 9,341 passes and 109
+skips. The minimal extension build also advertised the new capability as disabled.
+
+The local `history/benchmark_compact_tracking.py` benchmark used normal turn
+admission, streaming and settlement. It promoted the first turn and retained
+256 turns on R, each with a 4 KiB user message and an assistant reply. Each
+sample used a fresh history. The table reports the median of 15 calls to
+`compact_left` after one warmup. Setup and post-commit assertions are
+outside the timed interval.
+
+| Conversation tracking | Previous native (ms) | Current native (ms) | Previous Python (ms) | Current Python (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Disabled | 9.263 | 0.445 | 0.682 | 0.565 |
+| Enabled for all turns | 9.418 | 0.627 | 0.714 | 0.796 |
+
+The Python fallback took longer with dense tracking on this workload.
+The native path eliminated the previous record round trip in both cases.
+
+A separate 12-turn loopback SSE run produced identical ordered histories.
+Python/native resident PSS settled at 195,749/168,926 KiB with resident CPU
+of 0.68/0.31 seconds. Median client latency was 56.06/64.22 ms and p95 was
+71.40/68.79 ms. These single-run metrics exclude sidecars.

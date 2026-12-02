@@ -1130,3 +1130,26 @@ message decoder for just the selected prefix. Borrowed prompts and explicit
 control reads can request the portable instructions. Earlier ABI-v2 modules
 use the existing portable search. The normal epoch freeze and compact
 retirement rules continue to govern the installed prefix.
+
+## Conversation tracking across compact and restore
+
+After installing a compact seed, the history table answers one membership
+request for the turns and message IDs in the conversation timestamp cache.
+A turn survives tracking only if it has a visible message. A timestamp
+survives only if its exact turn and message pair is visible. The table reads
+the current round's visible prefix and draft, including replacements. An
+empty cache requires no table access. Python and older extensions use the
+same membership contract and read only the candidate turns.
+
+The timestamp cache still belongs to the streaming facade. Repeated fragments
+reuse the first timestamp. Restore rebuilds tracked turn IDs from validated
+input and clears the process-local timestamps. Saved cut validation reads
+the repaired frozen prefix. Reinstalling the cut needs the total turn count
+and, for an intra-turn cut, its one boundary record. A failure in post-commit
+membership preserves the prior cache, the published generation, and the
+diagnostic. Other post-commit cleanup still runs.
+
+The higher-level compaction operation still enumerates result call IDs around
+retirement. The turn executor also enumerates surviving artifacts to refresh
+their leases. Both currently request complete history through the compatibility
+view. These remain distinct from timestamp pruning.
