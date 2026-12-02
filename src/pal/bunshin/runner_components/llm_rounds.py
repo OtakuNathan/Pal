@@ -224,10 +224,8 @@ class LlmRounds:
                 message_id = str(getattr(message, "message_id", "") or "").strip()
                 if not message_id:
                     raise RuntimeError("truncated LLM response has no message id for atomic L1 discard")
-                state.memory_service.discard_l1_assistant(
-                    continuation.turn_id,
-                    message_id,
-                )
+                if not state.memory_service.publish_native_l1_discard(continuation.turn_id, message_id):
+                    state.memory_service.discard_l1_assistant(continuation.turn_id, message_id)
             recovery_limit = max(
                 0,
                 int(

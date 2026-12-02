@@ -343,7 +343,10 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     from pal.memory.history_root import HistoryRoot
     from pal.memory.native_submission import NativeSubmissionMessages
     from pal.memory import prompt_context
+    from pal.memory.service import MemoryService
+    from pal.memory.contracts import L1CloseKind
     selected_requests, selected_reads, settled_reads = [], [], []
+    native_closures, native_replies = [], []
     native_context_plans, portable_context_plans = [], []
     active_reads, active_materializations, active_records = [], [], []
     right_reads, right_budgets, right_sends = [], [], []
@@ -394,6 +397,42 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     submitting = 0
     old_context_plan = NativeTurnTable.prepare_prompt_plan
     old_portable_context_plan = prompt_context.prepare_context
+    old_close_record = MemoryService.publish_native_l1_close
+    old_record_reply = MemoryService.record_conversation_reply
+    old_record_action = NativeTurnTable.prepare_record_action
+
+    def forbidden_history(*args, **kwargs):
+        raise AssertionError("native record effect used Python history payload")
+
+    def close_record(service, turn_id, kind, **kwargs):
+        if not getattr(native_module, "HISTORY_RECORD_ACTION_ENABLED", False):
+            return old_close_record(service, turn_id, kind, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden_history)
+            patch.setattr(NativeTurnTable, "prepare", forbidden_history)
+            receipt = old_close_record(service, turn_id, kind, **kwargs)
+        if receipt:
+            native_closures.append((turn_id, kind))
+        return receipt
+
+    def record_reply(service, *args, **kwargs):
+        if not getattr(native_module, "HISTORY_RECORD_ACTION_ENABLED", False):
+            return old_record_reply(service, *args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden_history)
+            patch.setattr(NativeTurnTable, "prepare", forbidden_history)
+            return old_record_reply(service, *args, **kwargs)
+
+    def record_action(table, turn_id, action, **kwargs):
+        from pal.memory.turn_storage import ConversationReply
+        receipt = old_record_action(table, turn_id, action, **kwargs)
+        if receipt is not None and isinstance(action, ConversationReply):
+            native_replies.append((turn_id, action.text))
+        return receipt
+
+    monkeypatch.setattr(MemoryService, "publish_native_l1_close", close_record)
+    monkeypatch.setattr(MemoryService, "record_conversation_reply", record_reply)
+    monkeypatch.setattr(NativeTurnTable, "prepare_record_action", record_action)
 
     def native_context_plan(table, turn_id, request, **kwargs):
         receipt = old_context_plan(table, turn_id, request, **kwargs)
@@ -589,6 +628,9 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             assert not settled_reads, "\n".join(trace for _, trace in settled_reads)
         if getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
             assert len(native_context_plans) >= 2 and not portable_context_plans
+        if getattr(native_module, "HISTORY_RECORD_ACTION_ENABLED", False):
+            assert len(native_closures) == 2 and all(kind is L1CloseKind.SETTLE for _, kind in native_closures)
+            assert native_replies  # delivered output was recorded without reconstructing L1
         if getattr(native_module, "HISTORY_ACTIVE_RECORD_ENABLED", False):
             assert active_records and all(not record.materialized for record in active_records)
             assert not active_materializations, "\n".join(trace for _, trace in active_materializations)

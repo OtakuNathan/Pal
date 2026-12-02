@@ -1931,6 +1931,8 @@ class TurnExecutor:
         message_id: str,
     ) -> None:
         memory_service = self.memory.current
+        if memory_service.publish_native_l1_discard(str(continuation.turn_id), str(message_id), if_present=True):
+            return
         active = memory_service.active_l1_turn(str(continuation.turn_id))
         if active is None or not any(
             item.role == MessageRole.ASSISTANT
@@ -1980,7 +1982,7 @@ class TurnExecutor:
         if (assembly_context.core_mode != "bunshin"
                 and not self.borrows_history
                 and continuation.turn_settings_snapshot.get("think_levels")
-                and memory_service.active_l1_turn(str(continuation.turn_id)) is None):
+                and not memory_service.has_active_l1_turn(str(continuation.turn_id))):
             facts = self._resolve_llm_capabilities(continuation)
             levels = continuation.turn_settings_snapshot.get("think_levels") or {}
             desired = levels.get(facts.get("endpoint_id"))

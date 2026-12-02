@@ -114,6 +114,40 @@ template <> struct py_backend::converter<::pal::native_v1::history::TurnInputs> 
     return optional<::pal::native_v1::history::TurnInputs>(std::move(input));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::RecordAction> {
+  static optional<::pal::native_v1::history::RecordAction> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) < 1) return {};
+    auto tag = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    if(!tag) return {};
+    if(*tag == 1 && PyTuple_GET_SIZE(value) == 3) {
+      auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+      auto* required = PyTuple_GET_ITEM(value, 2);
+      if(!id || !PyBool_Check(required)) return {};
+      return RecordAction{DiscardAction{std::move(*id), required == Py_True}};
+    }
+    if(*tag == 2 && PyTuple_GET_SIZE(value) == 4) {
+      auto text = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+      auto stamp = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+      auto* partial = PyTuple_GET_ITEM(value, 3);
+      if(!text || !stamp || !PyBool_Check(partial)) return {};
+      return RecordAction{ReplyAction{std::move(*text), std::move(*stamp), partial == Py_True}};
+    }
+    if(*tag == 3 && PyTuple_GET_SIZE(value) == 8) {
+      auto kind = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+      auto keep = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+      auto reason = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+      auto root = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 4));
+      auto messages = converter<TurnInputs>::from(ctx, PyTuple_GET_ITEM(value, 5));
+      auto* filter = PyTuple_GET_ITEM(value, 6);
+      auto* rollback = PyTuple_GET_ITEM(value, 7);
+      if(!kind || *kind < 1 || *kind > 3 || !keep || !reason || !root || !messages || !PyBool_Check(filter) || !PyBool_Check(rollback)) return {};
+      return RecordAction{CloseAction{static_cast<CloseKind>(*kind), *keep, std::move(*reason), std::move(*root), std::move(*messages), filter == Py_True,
+                                      rollback == Py_True}};
+    }
+    return {};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::ContextAppend> {
   static optional<::pal::native_v1::history::ContextAppend> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1::history;
@@ -376,6 +410,33 @@ template <> struct py_backend::converter<::pal::native_v1::history::PromptPlanIn
   }
 };
 namespace table_py_detail {
+inline constexpr char record_rollback_capsule[] = "pal.native.record_rollback.v1";
+using RecordRollbackPin = ::pal::native_v1::history::RecordRollbackPin;
+inline void destroy_record_rollback(PyObject* capsule) noexcept {
+  auto* pin = static_cast<RecordRollbackPin*>(PyCapsule_GetPointer(capsule, record_rollback_capsule));
+  if(pin) delete pin;
+  else PyErr_Clear();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::RecordRollbackPin> {
+  static optional<::pal::native_v1::history::RecordRollbackPin> from(context_t&, PyObject* value) {
+    using namespace table_py_detail;
+    if(!PyCapsule_IsValid(value, record_rollback_capsule)) return {};
+    auto* pin = static_cast<RecordRollbackPin*>(PyCapsule_GetPointer(value, record_rollback_capsule));
+    if(!pin || !pin->value) return {};
+    return *pin;
+  }
+  static PyObject* to(context_t&, ::pal::native_v1::history::RecordRollbackPin value) {
+    using namespace table_py_detail;
+    if(!value.value) return Py_NewRef(Py_None);
+    auto pin = std::unique_ptr<RecordRollbackPin>(new(std::nothrow) RecordRollbackPin(std::move(value)));
+    if(!pin) return PyErr_NoMemory();
+    auto* out = PyCapsule_New(pin.get(), record_rollback_capsule, destroy_record_rollback);
+    if(out) (void)pin.release();
+    return out;
+  }
+};
+namespace table_py_detail {
 inline constexpr char tool_rollback_capsule[] = "pal.native.tool_rollback.v1";
 using ToolRollbackPin = ::pal::native_v1::history::ToolRollbackPin;
 inline void destroy_tool_rollback(PyObject* capsule) noexcept {
@@ -522,6 +583,23 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableToolPre
     PyTuple_SET_ITEM(out.get(), 5, history_py_detail::checked(converter<ToolReferencePin>::to(ctx, r.references)));
     PyTuple_SET_ITEM(out.get(), 6, Py_NewRef(refs && !refs->legacy ? Py_True : Py_False));
     PyTuple_SET_ITEM(out.get(), 7, number(refs ? (refs->legacy ? refs->legacy->size() : refs->refs.size()) : 0));
+    return out.release();
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableRecordPrepared> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRecordPrepared const& r) {
+    using namespace table_py_detail;
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(9)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, number(r.ticket.value));
+    PyTuple_SET_ITEM(out.get(), 3, number(r.token.value));
+    PyTuple_SET_ITEM(out.get(), 4, Py_NewRef(r.changed ? Py_True : Py_False));
+    PyTuple_SET_ITEM(out.get(), 5, history_py_detail::checked(converter<RecordRollbackPin>::to(ctx, r.rollback)));
+    auto const& refs = r.references.value;
+    PyTuple_SET_ITEM(out.get(), 6, history_py_detail::checked(converter<ToolReferencePin>::to(ctx, r.references)));
+    PyTuple_SET_ITEM(out.get(), 7, Py_NewRef(refs && !refs->legacy ? Py_True : Py_False));
+    PyTuple_SET_ITEM(out.get(), 8, number(refs ? (refs->legacy ? refs->legacy->size() : refs->refs.size()) : 0));
     return out.release();
   }
 };

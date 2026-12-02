@@ -8,6 +8,7 @@ from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping, Sequence
 from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
+from pal.memory.contracts import L1CloseKind
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
@@ -103,6 +104,44 @@ class NativePromptPlanReceipt:
     frozen: tuple[LLMMessageIR, ...] | None
 
 
+@dataclass(frozen=True, slots=True)
+class RecordDiscard:
+    message_id: str
+    if_present: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationReply:
+    text: str
+    timestamp: str
+    partial: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CloseRecord:
+    kind: L1CloseKind
+    keep_prefix: int = 0
+    reason: str = ""
+    contexts: tuple[LLMMessageIR, ...] = ()
+    filter_committed: bool = False
+    capture_rollback: bool = False
+
+
+RecordAction = RecordDiscard | ConversationReply | CloseRecord
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRecordReceipt:
+    mutation: NativeToolMutation | None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRecordPublication:
+    turn_id: str
+    changed: bool
+    rollback: object | None = field(repr=False, compare=False, default=None)
+
+
 class TurnTable(Protocol):
     def active_record(self, turn_id: str) -> NativeActiveRead | None: ...
     def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None: ...
@@ -118,10 +157,15 @@ class TurnTable(Protocol):
     def round_safety(self, turn_id: str) -> RoundSafetyEvidence: ...
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None: ...
     def ids(self) -> tuple[str, ...]: ...
+    def identity_at(self, position: int) -> str | None: ...
+    def is_active(self, turn_id: str) -> bool: ...
+    def contains_message(self, turn_id: str, identity: str) -> bool: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation: ...
     def prepare_context(self, turn_id: str, request: ContextAppend, *, references: bool) -> NativeContextReceipt | None: ...
     def prepare_prompt_plan(self, turn_id: str, request: PromptPlanRequest, *, references: bool) -> NativePromptPlanReceipt | None: ...
+    def prepare_record_action(self, turn_id: str, action: RecordAction, *, references: bool) -> NativeRecordReceipt | None: ...
+    def prepare_record_rollback(self, publication: NativeRecordPublication, *, references: bool) -> NativeToolMutation: ...
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool) -> NativeToolMutation | None: ...
     def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation: ...
@@ -312,6 +356,16 @@ class PythonTurnTable:
     def ids(self) -> tuple[str, ...]:
         return tuple(turn.turn_id for turn in self._records)
 
+    def identity_at(self, position: int) -> str | None:
+        return self._records[position].turn_id if 0 <= position < len(self._records) else None
+
+    def is_active(self, turn_id: str) -> bool:
+        value = self.get(turn_id)
+        return value is not None and value.state.value == "active"
+
+    def contains_message(self, turn_id: str, identity: str) -> bool:
+        return self.message(turn_id, identity) is not None
+
     def get(self, turn_id: str) -> L1TurnIR | None:
         current = self._rounds.get(turn_id)
         if current is not None:
@@ -324,6 +378,12 @@ class PythonTurnTable:
 
     def prepare_prompt_plan(self, turn_id: str, request: PromptPlanRequest, *, references: bool) -> NativePromptPlanReceipt | None:
         return None
+
+    def prepare_record_action(self, turn_id: str, action: RecordAction, *, references: bool) -> NativeRecordReceipt | None:
+        return None
+
+    def prepare_record_rollback(self, publication: NativeRecordPublication, *, references: bool) -> NativeToolMutation:
+        raise L1TurnProtocolError("native record rollback unavailable")
 
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool) -> NativeToolMutation | None:

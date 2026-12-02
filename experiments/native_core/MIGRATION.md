@@ -626,3 +626,40 @@ explicit compatibility selections. General prompt fragment composition,
 compatibility preamble views, contiguous native active-batch publication,
 other TurnExecutor business logic and compact orchestration remain
 migration obligations.
+
+## Follow-up: resident native record closure and replay repair
+
+Native history now performs discard, delivered conversation-reply
+metadata, and normal/interrupted/aborted terminal closure. Owner-issued
+scalar existence/membership and position identity avoid touching Python
+history views just to decide whether to discard, acknowledge or close.
+The native FF resident-close effect uses these facts and the native
+publication receipt; it does not request a legacy returned L1 record.
+The public Python methods keep their explicit compatibility return views.
+
+The close transaction preserves the frozen normal-settlement prefix,
+checks complete tool protocol, filters completed tool contexts against
+the recorded results, retains unfinished draft evidence outside the
+replayable transcript, and uses exact owner-bound rollback proofs after a
+dependent retirement callback refusal. Unchanged message vectors are
+reused for metadata-only replies, appended-draft discard and closures
+that require no message rewrite. Actual changed contiguous batches still
+have local copy costs.
+
+Revoked call repair is shape-owned: all four images export a shared
+stateless typed descriptor, and the history owner performs a scoped
+trusted-image invocation on the cold closure path. The core does not
+dispatch by provider or reconstruct native replay in Python. The
+portable repair and complete L1 return views remain differential/cold
+compatibility paths; a payload-only build lacking images selects that
+path before admission. Native repairs never silently fall back after
+failure. The generated publication relation's new guarded
+RecordClosureRollback model exercises token/authority/closed-protocol
+safety with negative mutants, in addition to actual record tests.
+
+Remaining native migration includes the rest of TurnExecutor business
+effects and state ownership, resident lifecycle/bootstrap, compact
+construction and installation, model policy surfaces, and segmented
+active storage. The existing Responses shape-specific DFA is the initial
+specialized parsing route; the other shape decoders still need their
+own equivalent compiled field/event recognition where measured useful.

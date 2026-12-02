@@ -21,7 +21,8 @@ from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_report
 from pal.llm.ir import LLMMessageIR
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
-from pal.memory.prompt_context import completed_tool_contexts
+from pal.memory.prompt_context import completed_tool_contexts, completed_tool_context_candidates
+from pal.memory.contracts import L1CloseKind
 from pal.shared import ChannelStreamUpdateKind, EventKind, LLMFinishReason, LLMPreflightStatus, PromptAssemblyContext, RuntimeStatus
 from pal.shared.agent_io import ChannelEnvelope, ChannelStreamUpdate, TurnDeliveryBinding
 from pal.shared.payloads import extract_text_from_payload
@@ -465,7 +466,7 @@ class NativeRoundEffects:
     async def _close(self, turn: str, active: _Active | None, exit_kind: str, reason: str) -> Mapping[str, Any]:
         memory = self.executor.memory.current
         if active is None:
-            if memory.active_l1_turn(turn) is not None:
+            if memory.has_active_l1_turn(turn):
                 return {"status": "close", "memory": "unconfirmed", "checkpoint": "not_attempted",
                         "diagnostic": {"kind": "stale", "diagnostic": "close has no matching business context"}}
             return {"status": "close", "memory": "closed", "checkpoint": "not_attempted", "diagnostic": None}
@@ -477,16 +478,24 @@ class NativeRoundEffects:
             except Exception as error:
                 self.agent.state.diagnostics.append({"kind": "native.preview.close_failed", "error": exception_report(error)})
         try:
-            live = memory.active_l1_turn(turn)
-            if live is not None:
+            if memory.has_active_l1_turn(turn):
                 if exit_kind == "completed":
-                    memory.settle_l1_turn(turn)
-                elif exit_kind == "aborted":
-                    memory.abort_l1_turn(turn, reason=reason, context_messages=completed_tool_contexts(ctx, live))
+                    if not memory.publish_native_l1_close(turn, L1CloseKind.SETTLE):
+                        memory.settle_l1_turn(turn)
                 else:
-                    memory.interrupt_l1_turn(turn, reason=reason, context_messages=completed_tool_contexts(ctx, live))
+                    kind = L1CloseKind.ABORT if exit_kind == "aborted" else L1CloseKind.INTERRUPT
+                    if not memory.publish_native_l1_close(turn, kind, reason=reason,
+                            context_messages=completed_tool_context_candidates(ctx), filter_committed=True):
+                        portable = memory.active_l1_turn(turn)
+                        if portable is None:
+                            raise RuntimeError("active turn disappeared before portable closure")
+                        contexts = completed_tool_contexts(ctx, portable)
+                        if kind is L1CloseKind.ABORT:
+                            memory.abort_l1_turn(turn, reason=reason, context_messages=contexts)
+                        else:
+                            memory.interrupt_l1_turn(turn, reason=reason, context_messages=contexts)
         except Exception as error:
-            if memory.active_l1_turn(turn) is not None:
+            if memory.has_active_l1_turn(turn):
                 return {"status": "close", "memory": "pending", "checkpoint": "not_attempted",
                         "diagnostic": {"kind": "closure_pending", "diagnostic": exception_report(error)}}
             self.agent.state.diagnostics.append({"kind": "native.close.after_commit", "error": exception_report(error)})

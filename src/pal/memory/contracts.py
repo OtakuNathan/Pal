@@ -8,7 +8,7 @@ from pal.memory.backend_contracts import SqliteGenerationPort
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 if False:  # pragma: no cover - typing-only names without runtime import cycles
@@ -306,6 +306,12 @@ class L3ProviderPort(Protocol):
 L3ProviderResolver = Callable[[str], L3ProviderPort]
 
 
+class L1CloseKind(IntEnum):
+    SETTLE = 1
+    INTERRUPT = 2
+    ABORT = 3
+
+
 class MemoryServicePort(Protocol):
     def remember_case(self, case: MemoryCase) -> L3MutationResult: ...
 
@@ -383,6 +389,8 @@ class MemoryServicePort(Protocol):
 
     def active_l1_record(self, turn_id: str) -> "L1TurnIR | NativeActiveTurn | None": ...
 
+    def has_active_l1_turn(self, turn_id: str) -> bool: ...
+
     def active_l1_turn(self, turn_id: str) -> "L1TurnIR | None":
         ...
 
@@ -447,6 +455,15 @@ class MemoryServicePort(Protocol):
         ...
 
     def discard_l1_assistant(self, turn_id: str, message_id: str) -> "L1TurnIR":
+        ...
+
+    def publish_native_l1_discard(self, turn_id: str, message_id: str, *, if_present: bool = False) -> bool:
+        ...
+
+    def publish_native_l1_close(self, turn_id: str, kind: L1CloseKind, *, reason: str = "",
+                                context_messages: tuple["LLMMessageIR", ...] = (),
+                                filter_committed: bool = False,
+                                after_commit: Callable[[], None] | None = None) -> bool:
         ...
 
     def publish_native_l1_tool_result(self, turn_id: str, result: "ToolResultIR",

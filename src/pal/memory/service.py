@@ -28,6 +28,7 @@ from pal.memory.contracts import (
     DEFAULT_HOT_TTL,
     L1Store,
     L1MessageKind,
+    L1CloseKind,
     L1TranscriptMessage,
     L2Entry,
     L2HeatLevel,
@@ -64,7 +65,7 @@ from pal.memory.visibility_values import RoundSafetyEvidence
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
-from pal.memory.turn_storage import ContextAppend, ContextAppendKind, PromptPlanRequest, NativeToolPublication
+from pal.memory.turn_storage import ContextAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
 from pal.memory.native_selection import NativeActiveTurn
 from pal.memory.turn_ir import (
     L1TurnIR,
@@ -807,6 +808,9 @@ class MemoryService:
         receipt = self.l1_store.turns.native_active_record(turn_id)
         return receipt.value if receipt is not None else self.active_l1_turn(turn_id)
 
+    def has_active_l1_turn(self, turn_id: str) -> bool:
+        return self.l1_store.turns.is_active(turn_id)
+
     def active_l1_turn(self, turn_id: str) -> L1TurnIR | None:
         turn = self.l1_store.turns.get(turn_id)
         return turn if turn is not None and turn.state == L1TurnState.ACTIVE else None
@@ -821,7 +825,7 @@ class MemoryService:
         normalized = str(message_id or "").strip()
         if not normalized:
             return False
-        return self.l1_store.turns.message(str(turn_id), normalized) is not None
+        return self.l1_store.turns.contains_message(str(turn_id), normalized)
 
     def l1_context_view(self, active_turn_id: str, settled_turns=None) -> L1ContextView:
         if settled_turns is None:
@@ -874,6 +878,8 @@ class MemoryService:
         self.l1_store.turns.stream_assistant(turn_id, message)
 
     def record_conversation_reply(self, turn_id: str, text: str, *, timestamp: str, partial: bool = False) -> None:
+        if self.l1_store.turns.publish_native_record_action(turn_id, ConversationReply(text, timestamp, partial)) is not None:
+            return
         current = self.active_l1_turn(turn_id)
         if current is None or not current.metadata.get("conversation_tracking") or not text:
             return
@@ -895,7 +901,13 @@ class MemoryService:
         self.l1_store.replace(updated)
         return updated
 
+    def publish_native_l1_discard(self, turn_id: str, message_id: str, *, if_present: bool = False) -> bool:
+        return self.l1_store.turns.publish_native_record_action(turn_id, RecordDiscard(
+            str(message_id or ""), if_present)) is not None
+
     def discard_l1_assistant(self, turn_id: str, message_id: str) -> L1TurnIR:
+        if self.publish_native_l1_discard(turn_id, message_id):
+            return self.l1_store.active(turn_id)  # explicit compatibility return
         current = self.l1_store.active(turn_id)
         updated = current.discard_assistant(message_id)
         self.l1_store.replace(updated)
@@ -1028,12 +1040,40 @@ class MemoryService:
         self.l1_store.turns.restore_turn(previous, expected=current)
         return previous
 
+    def publish_native_l1_close(self, turn_id: str, kind: L1CloseKind, *, reason: str = "",
+                                context_messages: tuple[LLMMessageIR, ...] = (),
+                                filter_committed: bool = False,
+                                after_commit: Callable[[], None] | None = None) -> bool:
+        kind = L1CloseKind(kind)
+        keep_prefix = self.history_root.boundary_keep_prefix(turn_id) if kind is L1CloseKind.SETTLE else 0
+        publication = self.l1_store.turns.publish_native_record_action(turn_id, CloseRecord(
+            kind, keep_prefix, str(reason or ""), tuple(context_messages), filter_committed, after_commit is not None))
+        if publication is None:
+            return False
+        if not publication.changed:
+            raise L1TurnProtocolError("native close did not publish a terminal record")
+        try:
+            if after_commit is not None:
+                after_commit()
+        except Exception:
+            self.l1_store.turns.rollback_native_record(publication)
+            raise
+        return True
+
+    def _closed_l1_record(self, turn_id: str, state: L1TurnState) -> L1TurnIR:
+        value = self.l1_store.turns.get(turn_id)
+        if value is None or value.state != state:
+            raise L1TurnProtocolError("native closure lost its terminal record")
+        return value
+
     def settle_l1_turn(
         self,
         turn_id: str,
         *,
         after_commit: Callable[[], None] | None = None,
     ) -> L1TurnIR:
+        if self.publish_native_l1_close(turn_id, L1CloseKind.SETTLE, after_commit=after_commit):
+            return self._closed_l1_record(turn_id, L1TurnState.SETTLED)
         # F2: settlement must not rewrite messages the root's cut already
         # froze into L; consult the owner for the boundary freeze count.
         keep_prefix = self.history_root.boundary_keep_prefix(turn_id)
@@ -1051,6 +1091,9 @@ class MemoryService:
         context_messages: tuple[LLMMessageIR, ...] = (),
         after_commit: Callable[[], None] | None = None,
     ) -> L1TurnIR:
+        if self.publish_native_l1_close(turn_id, L1CloseKind.INTERRUPT, reason=reason,
+                                        context_messages=context_messages, after_commit=after_commit):
+            return self._closed_l1_record(turn_id, L1TurnState.INTERRUPTED)
         return self._close_l1_turn_transactionally(
             turn_id,
             close=lambda current: current.append_user_contexts(context_messages).interrupt(reason=reason),
@@ -1065,6 +1108,9 @@ class MemoryService:
         context_messages: tuple[LLMMessageIR, ...] = (),
         after_commit: Callable[[], None] | None = None,
     ) -> L1TurnIR:
+        if self.publish_native_l1_close(turn_id, L1CloseKind.ABORT, reason=reason,
+                                        context_messages=context_messages, after_commit=after_commit):
+            return self._closed_l1_record(turn_id, L1TurnState.ABORTED)
         return self._close_l1_turn_transactionally(
             turn_id,
             close=lambda current: current.append_user_contexts(context_messages).abort(reason=reason),

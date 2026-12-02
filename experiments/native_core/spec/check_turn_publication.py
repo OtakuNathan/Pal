@@ -57,6 +57,21 @@ def main() -> int:
         cas = SPEC / "TurnPublicationCAS.tla"
         check(phase, "phase")
         check(cas, "cas", phase)
+        closure = SPEC / "RecordClosureRollback.tla"
+        check(closure, "closure_rollback", phase)
+        original_closure = closure.read_text()
+        for name, guard, invariant in (
+            ("stale_close", r"  /\ token = 1" + "\n", "NoStaleClose"),
+            ("stale_closure_rollback", r"  /\ proofToken = token" + "\n", "ExactRollbackAuthority"),
+            ("foreign_closure_rollback", r'  /\ proofOwner = "owner" /\ proofTurn = "turn"' + "\n", "ExactRollbackAuthority"),
+            ("pending_settlement", r"""  /\ (recordState' # "settled" \/ ~pending)""" + "\n", "ClosedProtocol"),
+        ):
+            mutant = work / name
+            mutant.mkdir()
+            assert original_closure.count(guard) == 1, (name, guard)
+            (mutant / closure.name).write_text(original_closure.replace(guard, ""))
+            (mutant / closure.with_suffix(".cfg").name).write_text(closure.with_suffix(".cfg").read_text())
+            check(mutant / closure.name, name, phase, invariant)
 
         # Dropping the CAS guard permits an older prepared value to overwrite
         # a winner, even though each individual state machine is legal.

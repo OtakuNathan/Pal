@@ -1,3 +1,4 @@
+#include "replay_repair.hpp"
 #include "tool_wire.hpp"
 #include "anthropic_decoder.hpp"
 namespace pal::native_v1::model::shapes {
@@ -150,5 +151,16 @@ extern "C" __attribute__((visibility("default"))) pal::native_v1::model::ModuleV
   using namespace pal::native_v1::model;
   using namespace pal::native_v1::model::shapes;
   static const ModuleV1 descriptor{module_abi, sizeof(ModuleV1), AnthropicConverter::shape, create_service<AnthropicConverter>, destroy_service};
+  return &descriptor;
+}
+
+extern "C" __attribute__((visibility("default"))) pal::native_v1::model::ReplayRepairV1 const* pal_model_replay_repair_v1() noexcept {
+  using namespace pal::native_v1::model;
+  using namespace pal::native_v1::model::shapes;
+  static const ReplayRepairV1 descriptor{replay_repair_abi, sizeof(ReplayRepairV1), AnthropicConverter::shape,
+                                         [](pal::native_v1::ir::Replay source, std::vector<std::string> ids) noexcept -> ReplayRepairResult {
+                                           if(source.shape.value != AnthropicConverter::shape) return {};
+                                           return repair::sequence(std::move(source), ids, "content", "tool_use", "id");
+                                         }};
   return &descriptor;
 }

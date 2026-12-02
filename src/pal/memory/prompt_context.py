@@ -359,12 +359,21 @@ def projected_context(turn: "L1TurnIR") -> list[LLMMessageIR]:
 
 def completed_tool_contexts(continuation: Any, turn: "L1TurnIR") -> tuple[LLMMessageIR, ...]:
     """Recover sidecars from committed results when a batch is interrupted."""
-    from pal.llm.ir import ArtifactRefPartIR
     from pal.shared.tool_protocol import ToolResultIR
     committed = {part.call_id for message in turn.messages for part in message.parts if isinstance(part, ToolResultIR)}
+    return _tool_context_candidates(continuation, committed)
+
+
+def completed_tool_context_candidates(continuation: Any) -> tuple[LLMMessageIR, ...]:
+    """Authored context candidates; the native history owner filters committed calls."""
+    return _tool_context_candidates(continuation, None)
+
+
+def _tool_context_candidates(continuation: Any, committed: set[str] | None) -> tuple[LLMMessageIR, ...]:
+    from pal.llm.ir import ArtifactRefPartIR
     contexts = []
     for call, result in zip(continuation.pending_tool_call_batch, continuation.pending_tool_results):
-        if call.call_id not in committed:
+        if committed is not None and call.call_id not in committed:
             continue
         for index, context in enumerate(result.context_messages):
             contexts.append(LLMMessageIR(

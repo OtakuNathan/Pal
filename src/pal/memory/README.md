@@ -52,6 +52,12 @@ Native history owns their digest/revision, event, preamble, checklist and
 visibility decisions, and publishes typed records without round-tripping
 history payloads through Python. Continuity-specific assembly remains a
 facade boundary.
+Native record actions also own discard, conversation-reply metadata and
+turn closure, including exact predecessor rollback proofs. The native
+resident effect consumes the terminal receipt directly; the old public
+L1-returning APIs remain compatibility readers. Incomplete closure
+delegates revoked replay-call repair to the shape image; no native
+history payload round-trips through Python.
 Compact candidate construction, continuity and visibility guards remain
 Python. When native mapped resident persistence is also selected, the table
 exports revision-tagged changed turn values and explicit result-reference

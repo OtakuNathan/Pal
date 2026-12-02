@@ -75,6 +75,15 @@ public:
   auto has_successful_tool(std::string const& alias) const {
     return read_owner([&alias](Table const& table) { return table.has_successful_tool(alias); });
   }
+  auto is_active(std::string const& id) const {
+    return read_owner([&id](Table const& table) { return table.is_active(id); });
+  }
+  auto contains_message(std::string const& id, std::string const& identity) const {
+    return read_owner([&id, &identity](Table const& table) { return table.contains_message(id, identity); });
+  }
+  auto identity_at(TableNumber position) const {
+    return read_owner([position](Table const& table) { return table.identity_at(position); });
+  }
   auto lookup(std::string const& id) const {
     return read_owner([&id](Table const& table) { return table.lookup(id); });
   }
@@ -153,6 +162,13 @@ public:
   }
   auto prepare_context(std::string const& id, ::pal::native_v1::history::ContextAppend input, bool references) {
     return write_owner([&id, input = std::move(input), references](Table& table) mutable { return table.prepare_context(id, std::move(input), references); });
+  }
+  auto prepare_record_action(std::string const& id, ::pal::native_v1::history::RecordAction action, bool references) {
+    return write_owner(
+        [&id, action = std::move(action), references](Table& table) mutable { return table.prepare_record_action(id, std::move(action), references); });
+  }
+  auto prepare_record_rollback(std::string const& id, ::pal::native_v1::history::RecordRollbackPin pin, bool references) {
+    return write_owner([&id, pin = std::move(pin), references](Table& table) mutable { return table.prepare_record_rollback(id, std::move(pin), references); });
   }
   auto prepare_tool_result(std::string const& id, std::string message_id, std::string const& payload, std::string timestamp, bool rollback, bool references) {
     return write_owner([&id, message_id = std::move(message_id), &payload, timestamp = std::move(timestamp), rollback, references](Table& table) mutable {

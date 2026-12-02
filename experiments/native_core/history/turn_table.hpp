@@ -4,6 +4,8 @@
 #include "round_phase.hpp"
 #include "submission.hpp"
 #include "prompt_context.hpp"
+#include "replay_repair_loader.hpp"
+#include <openssl/rand.h>
 #include <array>
 #include <atomic>
 #include <limits>
@@ -144,6 +146,34 @@ struct ToolRollbackPin {
   std::shared_ptr<ToolRollbackProof const> value{};
   std::thread::id owner{};
 };
+// Record actions are typed value transformations, not independent
+// lifecycle machines. All changed values enter the same generated
+// publication/round retirement transaction.
+struct DiscardAction {
+  std::string message_id;
+  bool if_present = false;
+};
+struct ReplyAction {
+  std::string text, timestamp;
+  bool partial = false;
+};
+enum class CloseKind : int { settle = 1, interrupt = 2, abort = 3 };
+struct CloseAction {
+  CloseKind kind;
+  std::uint64_t keep_prefix = 0;
+  std::string reason, repair_root;
+  TurnInputs contexts;
+  bool filter_committed = false, capture_rollback = false;
+};
+using RecordAction = std::variant<DiscardAction, ReplyAction, CloseAction>;
+struct RecordRollbackProof {
+  std::uint64_t table, successor;
+  Turn previous;
+};
+struct RecordRollbackPin {
+  std::shared_ptr<RecordRollbackProof const> value{};
+  std::thread::id owner{};
+};
 struct ToolReferenceValue {
   std::string turn_id;
   std::vector<ir::SnapshotRef> refs;
@@ -162,6 +192,13 @@ struct TableContextPrepared {
   TableOutcome outcome{};
   TableNumber ticket{}, token{};
   bool changed = false;
+  ToolReferencePin references{};
+};
+struct TableRecordPrepared {
+  TableOutcome outcome{};
+  TableNumber ticket{}, token{};
+  bool changed = false;
+  RecordRollbackPin rollback{};
   ToolReferencePin references{};
 };
 // A cold compatibility reader can outlive replacement of the table record.
@@ -813,6 +850,25 @@ public:
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     if(alias.empty()) return {{TableCode::invalid, "empty tool alias"}};
     return {{}, current_.successes.contains(alias)};
+  }
+  [[nodiscard]] TableSuccess is_active(std::string const& id) const noexcept {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto found = current_.index.find(id);
+    return {{}, found != current_.index.end() && found->second->turn.state == TurnState::active};
+  }
+  [[nodiscard]] TableSuccess contains_message(std::string const& id, std::string const& identity) const noexcept {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto found = current_.index.find(id);
+    if(found == current_.index.end() || identity.empty()) return {{}, false};
+    auto const& record = *found->second;
+    for(auto n = visible_extent(record); n > 0; --n)
+      if(visible_at(record, n - 1).message_id == identity) return {{}, true};
+    return {{}, false};
+  }
+  [[nodiscard]] TableRead identity_at(TableNumber position) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(position.value >= current_.records.size()) return {{TableCode::missing, "turn position absent"}};
+    return {{}, position_at(static_cast<std::size_t>(position.value))->turn.id};
   }
   [[nodiscard]] TableLookup lookup(std::string const& id) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
@@ -1604,6 +1660,306 @@ public:
         [&](std::size_t i) -> ContextMessageResult { return std::move(plan.additions[i]); });
     if(!mutation.outcome) return {mutation.outcome};
     return {{}, std::move(mutation), std::move(frozen)};
+  }
+
+private:
+  [[nodiscard]] TableRecordPrepared prepare_record_value(Turn next, RecordRollbackPin rollback, bool include_refs) {
+    auto prepared = prepare_owned_value(std::move(next), {}, include_refs);
+    if(!prepared.outcome) return {prepared.outcome};
+    return {{}, prepared.ticket, prepared.token, true, std::move(rollback), std::move(prepared.references)};
+  }
+  [[nodiscard]] static std::variant<std::string, TableOutcome> closure_identity() {
+    std::array<unsigned char, 16> bytes{};
+    if(RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1) return TableOutcome{TableCode::invalid, "closure identity generation failed"};
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    constexpr char hex[] = "0123456789abcdef";
+    std::string id;
+    id.reserve(36);
+    for(std::size_t i = 0; i < bytes.size(); ++i) {
+      if(i == 4 || i == 6 || i == 8 || i == 10) id += '-';
+      id += hex[bytes[i] >> 4];
+      id += hex[bytes[i] & 15];
+    }
+    return id;
+  }
+  [[nodiscard]] static TableOutcome append_closure(std::vector<ir::Message>& messages) {
+    if(messages.empty() || messages.back().role != ir::Role::tool) return {};
+    auto id = closure_identity();
+    if(auto* error = std::get_if<TableOutcome>(&id)) return *error;
+    ir::Message message;
+    message.role = ir::Role::assistant;
+    message.message_id = std::get<std::string>(std::move(id));
+    message.semantic_kind = "runtime_generated_closure";
+    message.parts.emplace_back(ir::Text{"Tool interaction closed without a further assistant reply."});
+    message.metadata["pal_authored"] = true;
+    messages.push_back(std::move(message));
+    return {};
+  }
+  [[nodiscard]] TableRecordPrepared prepare_discard(Record const& record, DiscardAction action, bool include_refs) {
+    auto id = prompt_context::strip(action.message_id);
+    if(id.empty()) {
+      if(action.if_present) return {{}, {}, {record.token}, false};
+      return {{TableCode::schema, "assistant message id is required"}};
+    }
+    bool present = false;
+    std::size_t count = 0, target = 0;
+    std::set<std::string_view> calls, results;
+    visit_visible(record, [&](ir::Message const& message, std::size_t position) {
+      present |= message.role == ir::Role::assistant && message.message_id == action.message_id;
+      if(message.role == ir::Role::assistant && message.message_id == id) {
+        ++count;
+        target = position;
+        for(auto const& part : message.parts)
+          if(auto* call = std::get_if<ir::ToolCall>(&part)) calls.insert(call->call_id);
+      }
+      for(auto const& part : message.parts)
+        if(auto* result = std::get_if<ir::ToolResult>(&part)) results.insert(result->call_id);
+    });
+    if(action.if_present && !present) return {{}, {}, {record.token}, false};
+    if(count != 1) return {{TableCode::schema, "assistant message id must identify exactly one L1 message"}};
+    if(std::any_of(calls.begin(), calls.end(), [&](auto call) { return results.contains(call); }))
+      return {{TableCode::schema, "cannot discard assistant response with consumed tool calls"}};
+    if(auto allowed = fragment_admission(record); !allowed) return {allowed};
+    auto revision = record.draft ? record.draft->revision : record.turn.revision;
+    if(revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}};
+    ir::MessageBatch batch;
+    if(record.draft && target == record.draft->prefix_count && target == record.turn.messages->size()) {
+      // Revoking an appended live draft restores the already sealed base.
+      batch = record.turn.messages;
+    } else {
+      std::vector<ir::Message> messages;
+      messages.reserve(visible_extent(record) - 1);
+      visit_visible(record, [&](ir::Message const& message, std::size_t position) {
+        if(position != target) messages.push_back(message);
+      });
+      auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+      if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+      batch = std::get<ir::MessageBatch>(std::move(sealed));
+    }
+    return prepare_record_value({record.turn.id, TurnState::active, revision + 1, record.turn.metadata, std::move(batch)}, {}, include_refs);
+  }
+  [[nodiscard]] TableRecordPrepared prepare_reply(Record const& record, ReplyAction action, bool include_refs) {
+    auto tracking = record.turn.metadata.find("conversation_tracking");
+    if(action.text.empty() || tracking == record.turn.metadata.end() || !visibility::truthy(*tracking)) return {{}, {}, {record.token}, false};
+    std::string source;
+    for(auto n = visible_extent(record); n > 0; --n) {
+      auto const& message = visible_at(record, n - 1);
+      if(message.role == ir::Role::assistant) {
+        source = message.message_id;
+        break;
+      }
+    }
+    if(source.empty() && visible_extent(record)) source = visible_at(record, 0).message_id;
+    auto metadata = record.turn.metadata;
+    if(!metadata.contains("conversation_replies")) metadata["conversation_replies"] = ir::Json::array();
+    auto& replies = metadata["conversation_replies"];
+    if(!replies.is_array()) return {{TableCode::schema, "invalid conversation reply ledger"}};
+    if(!replies.empty()) {
+      auto const& prior = replies.back();
+      if(!prior.is_object() || !prior.contains("source_message_id") || !prior.contains("text"))
+        return {{TableCode::schema, "invalid conversation reply record"}};
+      if(prior["source_message_id"] == source && prior["text"] == action.text) return {{}, {}, {record.token}, false};
+    }
+    if(auto allowed = fragment_admission(record); !allowed) return {allowed};
+    auto revision = record.draft ? record.draft->revision : record.turn.revision;
+    if(revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}};
+    replies.push_back({{"message_id", "reply:" + record.turn.id + ":" + std::to_string(replies.size())},
+                       {"source_message_id", std::move(source)},
+                       {"timestamp", std::move(action.timestamp)},
+                       {"partial", action.partial},
+                       {"text", std::move(action.text)}});
+    auto raw = visible_batch(record);
+    if(auto* error = std::get_if<TableOutcome>(&raw)) return {*error};
+    // Metadata-only publication pins the existing immutable message batch.
+    return prepare_record_value({record.turn.id, TurnState::active, revision + 1, std::move(metadata), std::get<ir::MessageBatch>(std::move(raw))}, {},
+                                include_refs);
+  }
+  [[nodiscard]] TableRecordPrepared prepare_close(Record const& record, CloseAction action, bool include_refs) {
+    if(action.kind != CloseKind::settle && action.kind != CloseKind::interrupt && action.kind != CloseKind::abort)
+      return {{TableCode::invalid, "unknown turn closure kind"}};
+    bool settled = action.kind == CloseKind::settle;
+    if((settled && (!action.contexts.payloads.empty() || action.filter_committed || !action.reason.empty())) || (!settled && action.keep_prefix))
+      return {{TableCode::invalid, "invalid turn closure contract"}};
+    if(auto allowed = fragment_admission(record); !allowed) return {allowed};
+    auto revision = record.draft ? record.draft->revision : record.turn.revision;
+    if(revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}};
+    if(settled && !closed_at(record, visible_extent(record))) return {{TableCode::schema, "cannot settle L1 turn with unresolved tool calls"}};
+    auto raw = visible_batch(record);
+    if(auto* error = std::get_if<TableOutcome>(&raw)) return {*error};
+    auto batch = std::get<ir::MessageBatch>(std::move(raw));
+    auto metadata = record.turn.metadata;
+    RecordRollbackPin rollback;
+    if(action.capture_rollback)
+      rollback = {std::make_shared<RecordRollbackProof const>(
+                      RecordRollbackProof{table_id_, next_token_, {record.turn.id, TurnState::active, revision, record.turn.metadata, batch}}),
+                  owner_};
+    if(settled) {
+      auto frozen = static_cast<std::size_t>(std::min<std::uint64_t>(action.keep_prefix, batch->size()));
+      bool rewrite = (!batch->empty() && batch->back().role == ir::Role::tool) ||
+                     (complete_extent(record) < batch->size() &&
+                      std::any_of(batch->begin() + frozen, batch->end(), [](ir::Message const& message) { return message.state != ir::State::complete; }));
+      if(rewrite) {
+        std::vector<ir::Message> messages;
+        messages.reserve(batch->size() + 1);
+        for(std::size_t i = 0; i < batch->size(); ++i) {
+          auto message = (*batch)[i];
+          if(i >= frozen) message.state = ir::State::complete;
+          messages.push_back(std::move(message));
+        }
+        if(auto result = append_closure(messages); !result) return {result};
+        auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+        if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+        batch = std::get<ir::MessageBatch>(std::move(sealed));
+      }
+      return prepare_record_value({record.turn.id, TurnState::settled, revision + 1, std::move(metadata), std::move(batch)}, std::move(rollback), include_refs);
+    }
+    std::set<std::string_view> committed;
+    for(auto const& message : *batch)
+      for(auto const& part : message.parts)
+        if(auto* result = std::get_if<ir::ToolResult>(&part)) committed.insert(result->call_id);
+    std::vector<ir::Message> contexts;
+    contexts.reserve(action.contexts.payloads.size());
+    for(auto const& payload : action.contexts.payloads) {
+      auto parsed = ir::parse_json(payload);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return {table_error(*error)};
+      auto decoded = ir::decode_message(std::get<ir::Json>(std::move(parsed)));
+      if(auto* error = std::get_if<ir::Error>(&decoded)) return {table_error(*error)};
+      auto message = std::get<ir::Message>(std::move(decoded));
+      if(message.role != ir::Role::user) return {{TableCode::schema, "only user messages can use append_user_once"}};
+      if(action.filter_committed) {
+        auto call = message.metadata.find("source_tool_call_id");
+        if(call == message.metadata.end() || !call->is_string()) return {{TableCode::schema, "invalid completed tool context identity"}};
+        if(!committed.contains(call->get_ref<std::string const&>())) continue;
+      }
+      std::size_t count = 0;
+      bool equal = true;
+      auto check = [&](ir::Message const& prior) {
+        if(prior.message_id != message.message_id) return;
+        ++count;
+        equal &= submission_detail::message_equal(prior, message);
+      };
+      for(auto const& prior : *batch) check(prior);
+      for(auto const& prior : contexts) check(prior);
+      if(count > 1) return {{TableCode::schema, "user message id is duplicated in L1"}};
+      if(count && !equal) return {{TableCode::schema, "user message id already belongs to different L1 content"}};
+      if(count) continue;
+      contexts.push_back(std::move(message));
+    }
+    if(contexts.size() > std::numeric_limits<std::uint64_t>::max() - revision - 1) return {{TableCode::exhausted, "turn revision exhausted"}};
+    auto terminal = action.kind == CloseKind::interrupt ? TurnState::interrupted : TurnState::aborted;
+    // A provider failure before any mutable response, or an interruption
+    // after an already closed reply, changes only the terminal header.
+    bool rewrite = !contexts.empty() || (!batch->empty() && batch->back().role == ir::Role::tool);
+    if(!rewrite) {
+      for(auto const& message : *batch) {
+        if(message.state != ir::State::complete) {
+          rewrite = true;
+          break;
+        }
+        if(message.role != ir::Role::assistant) continue;
+        bool calls = false;
+        for(auto const& part : message.parts) {
+          if(auto* call = std::get_if<ir::ToolCall>(&part)) {
+            calls = true;
+            if(!committed.contains(call->call_id)) {
+              rewrite = true;
+              break;
+            }
+          }
+        }
+        bool native_window = message.replay && message.replay->payload.contains("_pal_compaction");
+        if(rewrite || (message.parts.empty() && !native_window) || (!calls && message.semantic_kind != "assistant_reply")) {
+          rewrite = true;
+          break;
+        }
+      }
+    }
+    if(!rewrite) {
+      if(!action.reason.empty()) metadata["settlement_reason"] = std::move(action.reason);
+      return prepare_record_value({record.turn.id, terminal, revision + 1, std::move(metadata), std::move(batch)}, std::move(rollback), include_refs);
+    }
+    std::vector<ir::Message> closed;
+    closed.reserve(batch->size() + contexts.size() + 1);
+    for(auto const& old : *batch) {
+      if(old.role == ir::Role::assistant && old.state == ir::State::in_progress) {
+        for(auto const& part : old.parts)
+          if(auto* call = std::get_if<ir::ToolCall>(&part); call && committed.contains(call->call_id))
+            return {{TableCode::schema, "unaccepted response has consumed tool calls"}};
+        auto encoded = ir::encode_message(old);
+        if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
+        if(!metadata.contains("discarded_assistant_drafts")) metadata["discarded_assistant_drafts"] = ir::Json::array();
+        auto& drafts = metadata["discarded_assistant_drafts"];
+        if(!drafts.is_array()) return {{TableCode::schema, "invalid discarded assistant draft ledger"}};
+        drafts.push_back(std::get<ir::Json>(std::move(encoded)));
+        continue;
+      }
+      auto message = old;
+      if(message.role == ir::Role::assistant) {
+        auto removed = std::erase_if(message.parts, [&](ir::Part const& part) {
+          auto* call = std::get_if<ir::ToolCall>(&part);
+          return call && !committed.contains(call->call_id);
+        });
+        bool native_window = message.replay && message.replay->payload.contains("_pal_compaction");
+        if(message.parts.empty() && !native_window) continue;
+        std::vector<std::string> surviving;
+        for(auto const& part : message.parts)
+          if(auto* call = std::get_if<ir::ToolCall>(&part)) surviving.push_back(call->call_id);
+        if(removed && message.replay) {
+          auto repaired = replay_repair::repair(action.repair_root, std::move(*message.replay), surviving);
+          if(auto* error = std::get_if<replay_repair::Failure>(&repaired))
+            return {{error->code == replay_repair::Code::invalid ? TableCode::schema : TableCode::unsupported, error->diagnostic}};
+          message.replay = std::get<ir::Replay>(std::move(repaired));
+        }
+        if(surviving.empty()) message.semantic_kind = "assistant_reply";
+      }
+      message.state = ir::State::complete;
+      closed.push_back(std::move(message));
+    }
+    for(auto& message : contexts) {
+      message.state = ir::State::complete;
+      closed.push_back(std::move(message));
+    }
+    if(auto result = append_closure(closed); !result) return {result};
+    if(!action.reason.empty()) metadata["settlement_reason"] = std::move(action.reason);
+    auto sealed = ir::NativeValues::seal_messages(std::move(closed));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+    return prepare_record_value({record.turn.id, terminal, revision + contexts.size() + 1, std::move(metadata), std::get<ir::MessageBatch>(std::move(sealed))},
+                                std::move(rollback), include_refs);
+  }
+
+public:
+  [[nodiscard]] TableRecordPrepared prepare_record_action(std::string const& id, RecordAction action, bool include_refs) {
+    auto key = lookup(id);
+    bool optional =
+        std::holds_alternative<ReplyAction>(action) || (std::holds_alternative<DiscardAction>(action) && std::get<DiscardAction>(action).if_present);
+    if(!key.outcome) {
+      if(optional && key.outcome.code == TableCode::missing) return {};
+      return {key.outcome};
+    }
+    auto const& record = *current_.index.find(id)->second;
+    if(record.turn.state != TurnState::active) {
+      if(optional) return {{}, {}, key.token, false};
+      return {{TableCode::invalid, "late update rejected on closed turn"}};
+    }
+    if(record.phase.open() != record.draft.has_value()) return {{TableCode::invalid, "incoherent streaming round"}};
+    return std::visit(
+        [&](auto value) -> TableRecordPrepared {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr(std::is_same_v<T, DiscardAction>) return prepare_discard(record, std::move(value), include_refs);
+          else if constexpr(std::is_same_v<T, ReplyAction>) return prepare_reply(record, std::move(value), include_refs);
+          else return prepare_close(record, std::move(value), include_refs);
+        },
+        std::move(action));
+  }
+  [[nodiscard]] TableRecordPrepared prepare_record_rollback(std::string const& id, RecordRollbackPin pin, bool include_refs) {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome};
+    auto const& record = *current_.index.find(id)->second;
+    if(!pin.value || pin.owner != owner_ || pin.value->table != table_id_ || pin.value->successor != key.token.value || pin.value->previous.id != id ||
+       pin.value->previous.state != TurnState::active || record.turn.state == TurnState::active || record.draft)
+      return {{TableCode::stale, "L1 changed during closure rollback"}};
+    return prepare_record_value(pin.value->previous, {}, include_refs);
   }
   [[nodiscard]] TableToolPrepared prepare_tool_result(std::string const& id, std::string message_id, std::string_view payload, std::string timestamp,
                                                       bool capture_rollback, bool include_refs) {

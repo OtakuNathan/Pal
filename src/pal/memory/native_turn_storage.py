@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from uuid import uuid4
 from enum import IntEnum
 from functools import partial
@@ -11,13 +12,14 @@ from weakref import WeakValueDictionary
 from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
-from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeContextReceipt, NativePromptPlanReceipt, PromptPlanRequest, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
+from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeContextReceipt, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, ResultSnapshotRef
 from pal.shared.tool_protocol import ToolResultIR
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSelectedTurn, NativeSettledHistory
 from pal.memory.native_prompt_inputs import PromptPlanWire, encode_candidate, encode_checklist, encode_stable, _encode_message
+from pal.memory.contracts import L1CloseKind
 from pal.memory.context_view import projected_messages
 from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, RoundSafetyKind, portable_round_safety
@@ -47,6 +49,10 @@ class NativeTurnTableError(L1TurnProtocolError):
         self.operation = operation
 
 
+RecordActionWire = tuple[int, str, bool] | tuple[int, str, str, bool] | tuple[int, int, int, str, str, tuple[str, ...], bool, bool]
+RecordReceiptWire = tuple[int, str, int, int, bool, object | None, object | None, bool, int]
+
+
 class NativeTableBinding(Protocol):
     def has_successful_tool(self, alias: str) -> tuple[int, str, bool]: ...
     def frozen_preamble(self, epoch: str, known: int) -> tuple[int, str, int, str]: ...
@@ -71,6 +77,9 @@ class NativeTableBinding(Protocol):
         tuple[int, str, tuple[tuple[str, int], ...], tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]], object, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]], ...]]: ...
     def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
+    def is_active(self, turn_id: str) -> tuple[int, str, bool]: ...
+    def contains_message(self, turn_id: str, identity: str) -> tuple[int, str, bool]: ...
+    def identity_at(self, position: int) -> tuple[int, str, str]: ...
     def lookup(self, turn_id: str) -> tuple[int, str, int]: ...
     def read(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
@@ -80,6 +89,8 @@ class NativeTableBinding(Protocol):
                         references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_prompt_plan(self, turn_id: str, request: PromptPlanWire, references: bool) -> tuple[int, str,
         tuple[int, str, int, int, bool, object | None, bool, int], str]: ...
+    def prepare_record_action(self, turn_id: str, action: RecordActionWire, references: bool) -> RecordReceiptWire: ...
+    def prepare_record_rollback(self, turn_id: str, pin: object, references: bool) -> RecordReceiptWire: ...
     def prepare_tool_result(self, turn_id: str, message_id: str, payload: str, timestamp: str, rollback: bool,
                             references: bool) -> tuple[int, str, int, int, object | None, object | None, bool, int]: ...
     def prepare_tool_rollback(self, turn_id: str, call_id: str, pin: object, references: bool) -> tuple[int, str, int, int, object | None, object | None, bool, int]: ...
@@ -105,6 +116,9 @@ class NativeTableModule(Protocol):
     HISTORY_ACTIVE_RECORD_ENABLED: int
     HISTORY_CONTEXT_MUTATION_ENABLED: int
     HISTORY_PROMPT_PLAN_ENABLED: int
+    HISTORY_RECORD_ACTION_ENABLED: int
+    HISTORY_REPLAY_REPAIR_ENABLED: int
+    __file__: str
     HISTORY_TOOL_MUTATION_ENABLED: int
     read_tool_references: Callable[[object], tuple[int, str, str]]
     HISTORY_DELTA_PIN_ENABLED: int
@@ -171,7 +185,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, prompt_plan: bool = False, active_record: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -185,6 +199,8 @@ class NativeTurnTable:
         self._tool_reference_reader = tool_reference_reader
         self._context_mutation = context_mutation
         self._prompt_plan = prompt_plan
+        self._record_action = record_action
+        self._replay_repair_root = replay_repair_root
         self._active_record_enabled = active_record
         self._active_record_cache: NativeActiveTurn | None = None
         self._selected_cache: tuple[str, int, NativeSettledHistory] | None = None
@@ -411,6 +427,35 @@ class NativeTurnTable:
             references[ref.snapshot_id] = ref
         return NativeHistoryCapture((table, keys), payload, tuple(references.values()))
 
+    def identity_at(self, position: int) -> str | None:
+        if not 0 <= position < 2**64:
+            return None
+        if not self._record_action:
+            ids = self.ids()
+            return ids[position] if position < len(ids) else None
+        code, diagnostic, identity = self._native.identity_at(position)
+        if code == TableCode.MISSING:
+            return None
+        _check("identity_at", code, diagnostic)
+        if not identity:
+            raise L1TurnProtocolError("missing native turn identity")
+        return identity
+
+    def is_active(self, turn_id: str) -> bool:
+        if not self._record_action:
+            value = self.get(turn_id)
+            return value is not None and value.state == L1TurnState.ACTIVE
+        code, diagnostic, active = self._native.is_active(turn_id)
+        _check("is_active", code, diagnostic)
+        return active
+
+    def contains_message(self, turn_id: str, identity: str) -> bool:
+        if not self._record_action:
+            return self.message(turn_id, identity) is not None
+        code, diagnostic, contained = self._native.contains_message(turn_id, identity)
+        _check("contains_message", code, diagnostic)
+        return contained
+
     def ids(self) -> tuple[str, ...]:
         code, diagnostic, keys = self._native.index()
         _check("index", code, diagnostic)
@@ -562,6 +607,58 @@ class NativeTurnTable:
                 with receipt.mutation.reservation:
                     pass
             raise
+
+    def _record_receipt(self, operation: str, value: RecordReceiptWire, *, rollback: bool,
+                        references: bool) -> NativeRecordReceipt:
+        code, diagnostic, ticket, token, changed, pin, reference_pin, canonical, count = value
+        _check(operation, code, diagnostic)
+        if not changed:
+            if ticket or token < 0 or pin is not None or reference_pin is not None or canonical or count or rollback:
+                raise L1TurnProtocolError("invalid unchanged native record receipt")
+            return NativeRecordReceipt(None)
+        return NativeRecordReceipt(self._tool_mutation_receipt(
+            operation, (code, diagnostic, ticket, token, pin, reference_pin, canonical, count),
+            rollback=rollback, references=references))
+
+    def prepare_record_action(self, turn_id: str, action: RecordAction, *, references: bool) -> NativeRecordReceipt | None:
+        if not self._record_action:
+            return None
+        rollback = False
+        wire: RecordActionWire
+        if isinstance(action, RecordDiscard):
+            wire = (1, action.message_id, action.if_present)
+        elif isinstance(action, ConversationReply):
+            wire = (2, action.text, action.timestamp, action.partial)
+        else:
+            # A payload-only compatibility build has no shape images.
+            # Select that old incomplete-closing route before admission;
+            # a native repair refusal never retries through Python.
+            if action.kind is not L1CloseKind.SETTLE and not self._replay_repair_root:
+                return None
+            if not 0 <= action.keep_prefix < 2**64:
+                raise L1TurnProtocolError("invalid native close prefix")
+            rollback = action.capture_rollback
+            try:
+                payloads = tuple(_encode_message(message) for message in action.contexts)
+            except ValueError as exc:
+                raise L1TurnProtocolError("closure context is not canonical IR") from exc
+            wire = (3, int(action.kind), action.keep_prefix, action.reason, self._replay_repair_root,
+                    payloads, action.filter_committed, rollback)
+        receipt = self._record_receipt("prepare_record_action", self._native.prepare_record_action(turn_id, wire, references),
+            rollback=rollback, references=references)
+        if isinstance(action, CloseRecord) and receipt.mutation is None:
+            raise L1TurnProtocolError("native close did not publish a terminal candidate")
+        return receipt
+
+    def prepare_record_rollback(self, publication: NativeRecordPublication, *, references: bool) -> NativeToolMutation:
+        if not self._record_action or publication.rollback is None:
+            raise L1TurnProtocolError("native record rollback proof missing")
+        receipt = self._record_receipt("prepare_record_rollback",
+            self._native.prepare_record_rollback(publication.turn_id, publication.rollback, references),
+            rollback=False, references=references)
+        if receipt.mutation is None:
+            raise L1TurnProtocolError("native record rollback did not prepare a candidate")
+        return receipt.mutation
 
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool) -> NativeToolMutation | None:
@@ -726,8 +823,17 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         prompt_plan = False
     try:
+        record_action = binding.HISTORY_RECORD_ACTION_ENABLED == 1
+    except AttributeError:
+        record_action = False
+    try:
+        repair_enabled = binding.HISTORY_REPLAY_REPAIR_ENABLED == 1
+    except AttributeError:
+        repair_enabled = False
+    repair_root = str(Path(binding.__file__).resolve().parent) if repair_enabled else ""
+    try:
         active_record = binding.HISTORY_ACTIVE_RECORD_ENABLED == 1
     except AttributeError:
         active_record = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, prompt_plan=prompt_plan, active_record=active_record)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record)

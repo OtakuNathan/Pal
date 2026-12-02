@@ -333,7 +333,94 @@ void prompt_plan_publication() {
   auto data = pc::first_object("prefix {\"active\":false,\"active\":true} trailing");
   check(data.at("active") == true);
 }
+void record_actions() {
+  TurnTable table;
+  auto base = ir::Json::parse(turn("record", "active", 0, "request"), nullptr, false);
+  base["metadata"]["conversation_tracking"] = true;
+  auto initial = table.prepare(TableChange::append, {{base.dump()}});
+  check(bool(initial.outcome) && bool(table.publish(initial.ticket)));
+  auto first = table.active_record("record", table.lookup("record").token);
+  check(table.is_active("record").seen && !table.is_active("absent").seen);
+  check(table.contains_message("record", "m").seen && !table.contains_message("record", "absent").seen);
+  check(table.identity_at({0}).payload == "record" && table.identity_at({1}).outcome.code == TableCode::missing);
+  auto reply = table.prepare_record_action("record", ReplyAction{"reply", "stamp", false}, true);
+  check(reply.changed && bool(reply.outcome) && reply.references.value && bool(table.publish(reply.ticket)));
+  auto second = table.active_record("record", reply.token);
+  check(second.revision == 1 && second.raw.value->messages == first.raw.value->messages);
+  auto duplicate = table.prepare_record_action("record", ReplyAction{"reply", "different", true}, true);
+  check(bool(duplicate.outcome) && !duplicate.changed && duplicate.token.value == reply.token.value && !duplicate.references.value);
+  auto missing = table.prepare_record_action("missing", DiscardAction{"absent", true}, false);
+  check(bool(missing.outcome) && !missing.changed && !missing.token.value);
+  auto streamed = table.stream_assistant("record", fragment("draft", "unaccepted", ir::Role::assistant));
+  check(bool(streamed.outcome));
+  auto discarded = table.prepare_record_action("record", DiscardAction{"draft", false}, false);
+  check(discarded.changed && bool(table.publish(discarded.ticket)));
+  auto third = table.active_record("record", discarded.token);
+  check(third.revision == 3 && third.raw.value->messages == second.raw.value->messages);
+  auto close = table.prepare_record_action("record", CloseAction{CloseKind::settle, 0, "", "", {}, false, true}, true);
+  check(close.changed && close.rollback.value && close.references.value && table.is_active("record").seen);
+  check(bool(table.publish(close.ticket)) && !table.is_active("record").seen);
+  auto closed = table.read_messages("record", close.token);
+  check(std::get<ir::MessageBatch>(closed) == third.raw.value->messages);
+  auto rollback = table.prepare_record_rollback("record", close.rollback, true);
+  check(rollback.changed && rollback.references.value && bool(table.publish(rollback.ticket)));
+  auto restored = table.active_record("record", rollback.token);
+  check(restored.revision == third.revision && restored.raw.value->messages == third.raw.value->messages);
+  check(table.prepare_record_rollback("record", close.rollback, false).outcome.code == TableCode::stale);
+  auto pending = ir::Message{};
+  pending.role = ir::Role::assistant;
+  pending.message_id = "pending";
+  pending.state = ir::State::in_progress;
+  pending.parts.emplace_back(ir::ToolCall{"call", "probe", ir::Json::object()});
+  auto round = table.stream_assistant("record", std::get<ir::Json>(ir::encode_message(pending)).dump());
+  check(bool(round.outcome));
+  check(table.prepare_record_action("record", CloseAction{CloseKind::settle}, false).outcome.code == TableCode::schema);
+  auto interrupted = table.prepare_record_action("record", CloseAction{CloseKind::interrupt, 0, "cancel"}, false);
+  check(interrupted.changed && bool(table.publish(interrupted.ticket)));
+  auto payload = ir::Json::parse(table.read("record", interrupted.token).payload, nullptr, false);
+  check(payload.at("state") == "interrupted" && payload.at("metadata").at("settlement_reason") == "cancel");
+  check(payload.at("metadata").at("discarded_assistant_drafts").at(0).at("message_id") == "pending");
+  auto early = table.prepare(TableChange::append, {{turn("early", "active", 0, "input")}});
+  check(bool(early.outcome) && bool(table.publish(early.ticket)));
+  auto early_before = table.active_record("early", table.lookup("early").token);
+  auto aborted = table.prepare_record_action("early", CloseAction{CloseKind::abort, 0, "provider failed"}, false);
+  check(aborted.changed && bool(table.publish(aborted.ticket)));
+  check(std::get<ir::MessageBatch>(table.read_messages("early", aborted.token)) == early_before.raw.value->messages);
+}
+void shape_repair_contract(std::string root) {
+  namespace rr = replay_repair;
+  for(auto shape : {"openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"}) {
+    ir::Replay replay{{shape}, "endpoint", "model", ir::Json::object()};
+    if(std::string_view(shape) == "openai_completion") {
+      replay.payload["message"] = {{"role", "assistant"}, {"content", "text"}, {"tool_calls", ir::Json::array({{{"id", "a"}}, {{"id", "b"}}})}};
+    } else {
+      auto key = std::string_view(shape) == "openai_response" ? "output" : std::string_view(shape) == "anthropic_messages" ? "content" : "steps";
+      auto kind = std::string_view(shape) == "anthropic_messages" ? "tool_use" : "function_call";
+      auto id_key = std::string_view(shape) == "openai_response" ? "call_id" : "id";
+      replay.payload[key] = ir::Json::array({{{"type", "reasoning"}, {"text", "private"}}, {{"type", kind}, {id_key, "a"}}, {{"type", kind}, {id_key, "b"}}});
+    }
+    auto original = replay.payload;
+    auto repaired = rr::repair(root, replay, {"a"});
+    check(std::holds_alternative<ir::Replay>(repaired));
+    auto value = std::get<ir::Replay>(std::move(repaired));
+    check(value.source_payload && *value.source_payload == original && value.payload != original);
+    if(std::string_view(shape) == "openai_completion") check(value.payload.at("message").at("tool_calls").size() == 1);
+    else {
+      auto key = std::string_view(shape) == "openai_response" ? "output" : std::string_view(shape) == "anthropic_messages" ? "content" : "steps";
+      check(value.payload.at(key).size() == 2 && value.payload.at(key).at(0).at("type") == "reasoning");
+    }
+    auto no_op = rr::repair(root, value, {"a"});
+    check(std::holds_alternative<ir::Replay>(no_op) && std::get<ir::Replay>(no_op).payload == value.payload);
+    auto refused = rr::repair("/pal-nonexistent-repair-root", std::move(replay), {"a"});
+    check(std::holds_alternative<rr::Failure>(refused));
+  }
+  std::cout << "four stateless shape replay repair images passed after unload\n";
+}
 int main(int argc, char** argv) {
+  if(argc == 3 && std::string_view(argv[1]) == "--repair-root") {
+    shape_repair_contract(argv[2]);
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-deltas") {
     delta_benchmark();
     return 0;
@@ -342,6 +429,7 @@ int main(int argc, char** argv) {
   tool_result_publication();
   context_publication_and_active_facts();
   prompt_plan_publication();
+  record_actions();
 
   TurnTable table;
   auto a = table.prepare(TableChange::append, {{turn("L", "settled", 0, "original")}});

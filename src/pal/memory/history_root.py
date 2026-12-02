@@ -412,9 +412,7 @@ class HistoryRoot:
 
         if self._cut.intra_messages <= 0:
             return 0
-        turns = self._ordered_turns()
-        index = self._cut.turn_count
-        if index < len(turns) and turns[index].turn_id == str(turn_id):
+        if self.store.turn_identity_at(self._cut.turn_count) == str(turn_id):
             return self._cut.intra_messages
         return 0
 

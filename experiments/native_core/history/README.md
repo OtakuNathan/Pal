@@ -419,3 +419,37 @@ the original JSON digest spelling and legacy part coercion); other
 PromptCompiler fragment assembly and the returned cold preamble/read
 views are still separate migration boundaries. The mutable active batch
 still copies the locally owned prefix for actual publication.
+
+### Owner-local record actions and terminal closure
+
+The record-action port is a typed sum of assistant discard, conversation
+reply, and terminal settle/interruption/abort. Optional discard and reply
+have explicit unchanged receipts (including an absent active record).
+A normal closure preserves the cut-covered prefix and reuses the sealed
+message batch when no closure rewrite is necessary. Reply metadata and
+revocation of an appended draft also reuse the sealed batch. Only the
+affected native record is changed; no compatibility IR is read back to
+perform these decisions. Status, membership and physical-position identity
+have separate scalar/index readers.
+
+Incomplete closure removes only unresolved tool calls, preserves accepted
+results and reasoning, retains unaccepted assistant drafts as canonical
+private diagnostics, filters authored tool context by actually committed
+call identity, and appends a generated assistant closure only when required
+by the closed tool protocol. It delegates replay repair to the exact
+shape's stateless image operation (`pal_model_replay_repair_v1`), using
+the trusted package image root. The typed descriptor is validated before
+the call and its image is held only for the synchronous pure conversion;
+no endpoint, HTTP credentials, live service or module-owned view enters
+history. Missing/incompatible/invalid images refuse before publication.
+The payload-only compatibility build without shape images selects the
+portable incomplete-close path before admission.
+
+All changed values and predecessor rollback proofs are detached; existing
+Jacquard TurnPublication and round retirement own physical publication.
+A rollback proof binds table, turn, successor token and prior immutable
+record; an intervening publication or foreign proof refuses. The guarded
+RecordClosureRollback formal model imports the generated publication
+relation and checks stale closure, stale/foreign rollback and pending-call
+settlement mutants. No separate mutable native lifecycle machine is
+introduced.

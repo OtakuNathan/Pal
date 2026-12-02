@@ -1155,3 +1155,218 @@ def test_native_prompt_plan_randomized_portable_state_sequences(native_module, t
         two, actual = native.prepare_l1_prompt_context_record("fuzz", stable, candidates, boundary=boundary)
         assert one == two and expected.revision == actual.revision and expected.metadata == actual.metadata, i
         assert native.active_l1_turn("fuzz") == expected, i
+
+
+def test_native_record_reply_and_discard_reuse_owned_batches(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.native_selection import NativeActiveTurn
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+    if not getattr(native_module, "HISTORY_RECORD_ACTION_ENABLED", False):
+        pytest.skip("native record actions required")
+    base = L1TurnIR.begin("record", user_text="work", metadata={"conversation_tracking": True})
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,), table_factory=table_factory)))
+    portable = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,))))
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native record action used compatibility history payload")
+    def run_native(action):
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden)
+            patch.setattr(NativeTurnTable, "prepare", forbidden)
+            patch.setattr(NativeActiveTurn, "materialize", forbidden)
+            return action()
+    assert run_native(lambda: native.has_active_l1_turn("record"))
+    assert not run_native(lambda: native.has_active_l1_turn("missing"))
+    assert run_native(lambda: native.contains_l1_message("record", base.messages[0].message_id))
+    assert not run_native(lambda: native.contains_l1_message("record", "missing"))
+    assert native.history.turn_identity_at(0) == "record" and native.history.turn_identity_at(1) is None
+    for service in (native, portable):
+        service.stream_l1_assistant("record", LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("draft"),),
+            message_id="draft", state=MessageState.IN_PROGRESS, metadata={"conversation_timestamp": "stamp"}))
+    for text, stamp, partial in (("partial", "a", True), ("partial", "b", False), ("final", "c", False)):
+        portable.record_conversation_reply("record", text, timestamp=stamp, partial=partial)
+        run_native(lambda: native.record_conversation_reply("record", text, timestamp=stamp, partial=partial))
+        assert native.active_l1_turn("record") == portable.active_l1_turn("record")
+    assert len(native.active_l1_turn("record").metadata["conversation_replies"]) == 2
+    assert run_native(lambda: native.publish_native_l1_discard("record", "missing", if_present=True))
+    assert run_native(lambda: native.publish_native_l1_discard("missing", "draft", if_present=True))
+    with pytest.raises(L1TurnProtocolError, match="exactly one"):
+        run_native(lambda: native.publish_native_l1_discard("record", "missing"))
+    portable.discard_l1_assistant("record", "draft")
+    assert run_native(lambda: native.publish_native_l1_discard("record", "draft"))
+    assert native.active_l1_turn("record") == portable.active_l1_turn("record")
+    call = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("done", "probe", {}),), message_id="call")
+    for service in (native, portable):
+        service.upsert_l1_assistant("record", call)
+    # Identical authored results, including ID and timestamp, for a consumed-call refusal.
+    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("done", "probe", "done"),), message_id="result")
+    for service in (native, portable):
+        old = service.active_l1_turn("record")
+        service.history.replace(replace(old, messages=(*old.messages, result), revision=old.revision + 1))
+    before = native.active_l1_turn("record")
+    with pytest.raises(L1TurnProtocolError, match="consumed tool calls"):
+        run_native(lambda: native.publish_native_l1_discard("record", "call"))
+    assert native.active_l1_turn("record") == before
+
+
+def test_native_settlement_and_callback_rollback_keep_exact_frozen_record(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
+    from pal.memory.contracts import L1CloseKind
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.native_selection import NativeActiveTurn
+    from pal.memory.turn_storage import CloseRecord
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_RECORD_ACTION_ENABLED", False):
+        pytest.skip("native record actions required")
+    base = L1TurnIR("t", (
+        LLMMessageIR(MessageRole.USER, (TextPartIR("left user"),), message_id="u"),
+        LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("frozen reply"),), message_id="left"),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("right"),), message_id="r"),
+        LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("partial"),), message_id="draft", state=MessageState.INCOMPLETE),
+    ), revision=7)
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,), table_factory=table_factory)))
+    portable = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,))))
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native close materialized Python history")
+    def fail():
+        raise RuntimeError("retirement failed")
+    old = native.active_l1_record("t")
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeTurnTable, "get", forbidden)
+        patch.setattr(NativeTurnTable, "prepare", forbidden)
+        patch.setattr(NativeActiveTurn, "materialize", forbidden)
+        with pytest.raises(RuntimeError, match="retirement failed"):
+            native.publish_native_l1_close("t", L1CloseKind.SETTLE, after_commit=fail)
+        assert native.has_active_l1_turn("t")
+    assert native.active_l1_turn("t") == base
+    # Direct owner-issued closure proof has exact predecessor authority and
+    # cannot restore after a different publication.
+    planned = native.history.publish_native_record_action("t", CloseRecord(L1CloseKind.SETTLE, keep_prefix=2, capture_rollback=True))
+    assert planned is not None and planned.changed and planned.rollback is not None
+    closed = native.history.get("t")
+    assert closed == base.settle(keep_prefix=2) and closed.state is L1TurnState.SETTLED
+    assert not native.has_active_l1_turn("t") and native.contains_l1_message("t", "left")
+    replacement = replace(closed, metadata={"changed": True}, revision=closed.revision + 1)
+    native.history.replace(replacement)
+    with pytest.raises(L1TurnProtocolError, match="closure rollback"):
+        native.history.rollback_native_record(planned)
+    assert native.history.get("t") == replacement
+    assert old.materialize() == base
+    assert portable.settle_l1_turn("t") == base.settle()
+
+
+@pytest.mark.parametrize("shape", ["openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"])
+@pytest.mark.parametrize("kind", ["interrupt", "abort"])
+def test_native_incomplete_closure_delegates_shape_repair_and_filters_committed_context(
+        native_module, table_factory, monkeypatch, shape, kind):
+    from pal.llm.ir import LLMMessageIR, MessageRole, ReasoningPartIR, ReplayEnvelope, TextPartIR, WireShape
+    from pal.memory.contracts import L1CloseKind
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.native_selection import NativeActiveTurn
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+    from pal.llm import replay_acceptance
+    if not getattr(native_module, "HISTORY_REPLAY_REPAIR_ENABLED", False):
+        pytest.skip("shape replay repair images required")
+    ids = ("done", "pending")
+    if shape == "openai_completion":
+        payload = {"message": {"role": "assistant", "content": "partial", "reasoning_content": "thought",
+            "tool_calls": [{"id": call, "type": "function", "function": {"name": "probe", "arguments": "{}"}} for call in ids]}}
+    elif shape == "openai_response":
+        payload = {"output": [{"type": "reasoning", "id": "reason", "encrypted_content": "opaque"}] +
+            [{"type": "function_call", "call_id": call, "name": "probe", "arguments": "{}"} for call in ids]}
+    elif shape == "anthropic_messages":
+        payload = {"content": [{"type": "thinking", "thinking": "thought", "signature": "signed"}] +
+            [{"type": "tool_use", "id": call, "name": "probe", "input": {}} for call in ids]}
+    else:
+        payload = {"steps": [{"type": "thought", "id": "reason"}] +
+            [{"type": "function_call", "id": call, "name": "probe", "arguments": {}} for call in ids]}
+    if kind == "abort" and shape == "openai_completion":
+        payload = {"messages": [payload["message"]]}
+    replay = ReplayEnvelope(WireShape(shape), "endpoint", "model", payload,
+        source_payload={"previous_repair": True} if kind == "abort" else None)
+    assistant = LLMMessageIR(MessageRole.ASSISTANT, (ReasoningPartIR("thought"), TextPartIR("partial"),
+        *(ToolCallIR(call, "probe", {}) for call in ids)), message_id="assistant", replay=replay, semantic_kind="assistant_tool_call")
+    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("done", "probe", "result"),), message_id="result")
+    base = L1TurnIR("t", (LLMMessageIR(MessageRole.USER, (TextPartIR("work"),), message_id="u"), assistant, result), revision=5)
+    context = tuple(LLMMessageIR(MessageRole.USER, (TextPartIR(call),), message_id=f"tool-context:{call}:0",
+        semantic_kind="runtime_context_skill", metadata={"source_tool_call_id": call}) for call in ids)
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,), table_factory=table_factory)))
+    portable = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,))))
+    if kind == "interrupt":
+        expected = portable.interrupt_l1_turn("t", reason="stop", context_messages=context[:1])
+        close = L1CloseKind.INTERRUPT
+    else:
+        expected = portable.abort_l1_turn("t", reason="stop", context_messages=context[:1])
+        close = L1CloseKind.ABORT
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native close routed replay or history through Python")
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeTurnTable, "get", forbidden)
+        patch.setattr(NativeTurnTable, "prepare", forbidden)
+        patch.setattr(NativeActiveTurn, "materialize", forbidden)
+        patch.setattr(replay_acceptance, "repair_replay_calls", forbidden)
+        assert native.publish_native_l1_close("t", close, reason="stop",
+            context_messages=context, filter_committed=True)
+        assert not native.has_active_l1_turn("t")
+    actual = native.history.get("t")
+    assert actual == expected and actual.revision == 7
+    assert actual.messages[1].replay.source_payload == (replay.source_payload if replay.source_payload is not None else replay.payload)
+    assert [part.call_id for part in actual.messages[1].tool_calls] == ["done"]
+    assert actual.messages[-1] == context[0]
+
+
+def test_native_incomplete_closure_retains_drafts_and_refuses_unavailable_repair(native_module, table_factory, tmp_path):
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, ReplayEnvelope, TextPartIR, WireShape
+    from pal.llm.serde import message_to_payload
+    from pal.memory.contracts import L1CloseKind
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.shared.tool_protocol import ToolCallIR
+    if not getattr(native_module, "HISTORY_REPLAY_REPAIR_ENABLED", False):
+        pytest.skip("shape replay repair images required")
+    draft = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("unaccepted"), ToolCallIR("pending", "probe", {})),
+        message_id="draft", state=MessageState.IN_PROGRESS,
+        replay=ReplayEnvelope(WireShape.OPENAI_RESPONSE, "e", "m", {"output": []}))
+    base = L1TurnIR("t", (LLMMessageIR(MessageRole.USER, (TextPartIR("work"),), message_id="u"), draft), revision=3)
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,), table_factory=table_factory)))
+    assert native.publish_native_l1_close("t", L1CloseKind.INTERRUPT, reason="cancel")
+    actual = native.history.get("t")
+    assert actual == base.interrupt(reason="cancel")
+    assert actual.metadata["discarded_assistant_drafts"][0]["message_id"] == message_to_payload(draft)["message_id"]
+    # An admitted native mutation must not silently run the portable replay
+    # repair when the selected shape image is missing.
+    accepted = replace(draft, state=MessageState.COMPLETE)
+    next_base = L1TurnIR("next", (base.messages[0], accepted), revision=1)
+    native.history.append(next_base)
+    native.history._records._replay_repair_root = "/nonexistent/pal-replay-repair"
+    with pytest.raises(L1TurnProtocolError, match="repair root unavailable"):
+        native.publish_native_l1_close("next", L1CloseKind.ABORT)
+    assert native.active_l1_turn("next") == next_base
+    # A valid local image without the independent repair entry is an ABI
+    # refusal, not permission to use the portable shape switch.
+    import shutil
+    from pathlib import Path
+    source = next(Path(native_module.__file__).parent.glob("libpal_native_ir.*"))
+    shutil.copyfile(source, tmp_path / "pal_model_openai_response.so")
+    native.history._records._replay_repair_root = str(tmp_path)
+    with pytest.raises(L1TurnProtocolError, match="repair entry unavailable"):
+        native.publish_native_l1_close("next", L1CloseKind.ABORT)
+    assert native.active_l1_turn("next") == next_base
+
+
+def test_native_generated_closure_preserves_tool_protocol_and_uuid(native_module, table_factory):
+    from uuid import UUID
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.memory.contracts import L1CloseKind
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+    if not getattr(native_module, "HISTORY_RECORD_ACTION_ENABLED", False):
+        pytest.skip("native record actions required")
+    base = L1TurnIR("t", (LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("c", "probe", {}),), message_id="a"),
+        LLMMessageIR(MessageRole.TOOL, (ToolResultIR("c", "probe", "ok"),), message_id="r")), revision=1)
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,), table_factory=table_factory)))
+    assert memory.publish_native_l1_close("t", L1CloseKind.SETTLE)
+    actual = memory.history.get("t")
+    expected = base.settle()
+    assert UUID(actual.messages[-1].message_id).version == 4
+    assert replace(actual.messages[-1], message_id=expected.messages[-1].message_id) == expected.messages[-1]
+    assert actual.messages[:-1] == expected.messages[:-1]
