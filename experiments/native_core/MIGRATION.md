@@ -956,3 +956,27 @@ Summary seeds, whole-turn observers and extension images without the opening
 capability use the existing materializing operation. Explicit readers can
 still request an L1TurnIR. The endpoint effort selection and channel input
 identity remain authored facts at this boundary.
+
+## Frozen instructions across preflight and generation
+
+History seals the epoch's system/developer instructions once at first
+publication. Detached table candidates share the immutable epoch value.
+The table's budget batch retains the authored metadata. Its wire batch
+retains provider-facing metadata and strips recognized local fields.
+The same batch serves both readers when there is nothing to strip.
+A token check rejects reads against a replaced epoch. An already
+acquired batch stays alive for its request after replacement.
+
+The resident prompt recipe binds these handles to the exact tuple supplied
+by history. Preflight and Generate still evaluate their current dynamic
+input. Both budget measurement and frozen-left synchronization can consume
+the sealed instructions through the existing native batch interface.
+Simple complete, persistent text instructions carry an admission fact
+computed at freeze time. Other cases retain the ordinary route checks.
+A host using an older history image can still supply instruction JSON.
+
+For a warm epoch, the native context planner edits the surrounding ledger
+with a placeholder at the stable field's original position. An unchanged
+ledger and empty additions produce a typed unchanged result. A changed
+ledger restores the exact frozen field before detached publication.
+Scoped-instruction submission remains a Generate-time decision.

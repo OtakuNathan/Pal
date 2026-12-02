@@ -2039,3 +2039,62 @@ recovered histories matched. These are measurements of the full resident
 configurations in one sequential run. The previous installed Release
 extension from `c9de7aec` had 2,939,448 bytes of ELF .text and the new
 extension had 2,955,064 bytes with the same compiler and Release flags.
+
+## History-owned preamble in budget and wire admission
+
+The installed wheel from `3d54d25a` exercised two real streamed requests
+and a portable checkpoint restore. Both wire synchronizations used the
+same frozen instruction receipt. Every native recipe observed at budget
+measurement sent the table's raw batch handle with an empty instruction
+JSON list. R remained a separate native batch. Both private three-process
+restart orders restored three settled turns, and six loopback SSE requests
+produced equal ordered L1 histories. The 13-case observable corpus matched
+on every scenario/wire pair. The strict trace comparison still differed
+on internal operations.
+
+Parity tests compared native budget receipts with compatibility input for
+plain instructions, local metadata, effort metadata and extension-defined
+metadata. They checked source-tuple identity, old batch lifetime after epoch
+replacement, and missing wire eligibility for unknown metadata. The
+exception-disabled driver checked the actual sanitized and unsanitized
+messages, pointer reuse across record mutation, rejection of stale epoch
+tokens and reads through a detached pin after turnover.
+
+Release and minimal builds succeeded, 41 CTest cases passed and the table
+driver passed UBSan. The generated publication relation matched and the
+phase, CAS and closure rollback models passed TLC with six expected mutant
+counterexamples. Focused source checks passed 115 tests and mypy accepted
+102 checked files. Unsuppressed Memcheck reported zero errors and zero
+live blocks in the standalone table driver. The installed two-turn real
+HTTP test passed under Memcheck. Its process reported 2,664 bytes definite
+(2,360 in cryptography, 240 in pydantic_core, 64 in the loader), zero
+indirect and 1,264 possible bytes, with exit status 99.
+
+In an installed decorated-tool and interjection run, instrumentation
+counted four budget encodes and one model request encode of the same
+nonempty tool definition tuple. Its 19 definitions occupied 40,991 bytes
+as compact JSON. This identifies a remaining recurring serialization
+of the process-lifetime execution surface.
+
+All four regression batches at the tested revision passed 9,295 tests with
+109 skips (core 3,123 and 2,715, Bunshin 1,833 and 1,624). The installed
+wheel passed all 130 focused cases. Mixed installations also passed the
+real two-turn/restore case in both directions with the preceding release
+wheel from `6a366b6a`.
+
+After the batches finished, `history/benchmark_frozen_preamble.py` alternated
+the compatibility and pinned paths for 101 warm samples on the same native
+model host, comparing budget receipts, left count and right content. Median
+budget-plus-left time fell from 58.28 to 40.19 µs for a 1 KiB preamble and
+from 360.33 to 45.37 µs for 64 KiB. The payload included local metadata.
+A separate unchanged-context plan with two candidates and 101 samples on
+the previous/current installed wheels took 21.73/22.38 µs at 1 KiB,
+25.04/23.13 µs at 64 KiB and 62.84/26.88 µs at 1 MiB. Each invocation
+preserved the opening revision of the context plan and its instructions.
+
+In the subsequent 12-request private SSE run, Python/native settled PSS was
+195,551/171,114 KiB, resident CPU time 0.68/0.42 s, and median client latency
+55.56/72.00 ms (p95 80.63/79.65 ms). Ordered recovered histories matched.
+These process-level figures compare complete backends in one sequential run.
+The resident extension's Release ELF .text grew from 2,955,064 to 2,965,560
+bytes.
