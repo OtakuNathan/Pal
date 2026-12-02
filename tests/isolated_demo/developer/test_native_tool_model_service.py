@@ -335,7 +335,9 @@ def test_native_tool_round(build, shape, case):
             return
         response = output["response"]
         if case == "length":
-            assert len(seen) == 1 and response["finish_reason"] == "length"
+            assert len(seen) == 2 and response["finish_reason"] == "length"
+            assert seen[1]["messages"][-1] == response["message"]["replay"]["payload"]["message"]
+            assert "tool_calls" not in seen[1]["messages"][-1]
             assert not any(part["kind"] == "tool_call" for part in response["message"]["parts"])
             assert "tool_calls" in response["message"]["replay"]["source_payload"]["message"]
             assert "tool_calls" not in response["message"]["replay"]["payload"]["message"]

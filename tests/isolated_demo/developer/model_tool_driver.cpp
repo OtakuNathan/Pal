@@ -110,13 +110,18 @@ int main(int argc, char** argv) {
         if(mode == "length") {
           check(response->finish_reason == ir::Finish::length);
           check(response->message.replay && response->message.replay->source_payload);
-          // Truncated evidence is not admitted as accepted replay.
+          // The accepted replay is a clean, separately validated payload.
+          // Truncated raw evidence remains diagnostic and is never sent.
           auto follow = *request;
           auto messages = *follow.messages;
           messages.push_back(response->message);
           follow.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
-          auto refused = run(loop, service.generate({ir_test::take(ir::NativeValues::seal_request(std::move(follow))), "not-accepted", false, 3000}));
-          check(std::get<m::Failure>(refused).kind == m::FailureKind::unsupported);
+          auto follow_ref = ir_test::take(ir::NativeValues::seal_request(std::move(follow)));
+          auto follow_id = opened(loop, service, follow_ref, "accepted", false);
+          m::Observation next;
+          do { next = run(loop, service.next({follow_id})); } while(!terminal(next));
+          check(std::holds_alternative<m::Completed>(next));
+          check(std::holds_alternative<m::Joined>(run(loop, service.close({follow_id}))));
         } else {
           check(response->finish_reason == ir::Finish::tool_calls);
           auto follow = *request;
