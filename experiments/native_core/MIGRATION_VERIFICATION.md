@@ -427,3 +427,73 @@ verified unique test count to 9,146. The strengthened settled-read assertion
 was separately rerun on both default profiles and included in the installed
 wheel loopback run. Formal inventory and compact formatting checks passed.
 No user runtime activation, configuration change or resident restart.
+
+## Native R submission proof and cut planning
+
+Implementation `4937a31a`. The closed-prefix candidate receipt exports
+only relevant physical suffix IDs and the table epoch, never L/R message
+payloads. The native proof pins immutable batch ranges and an optional
+selected draft, exact table/fence/target, and accepted-ID obligations.
+The owner checks equality of an unchanged or replaced semantic prefix
+without Python IR (including every native content alternative, replay,
+metadata, result effect and snapshot reference). The derived protocol
+index is built in the canonical record validation pass, not by rescanning
+frozen history during a request. Explicit promotion planning consumes the
+same index. Publication stays on the existing generated cut transaction.
+
+The differential test compares all 32 transport-ID subsets across active,
+settled and interrupted histories (96 cases), including empty leading
+records, authored context, paired tool calls, incomplete responses and
+promotable positions before and after admission. Other tests exercise a
+late R append that must not invalidate an unchanged proof, modified
+captured payload, numeric/object-order equality, old proof lifetime,
+foreign owners, forged target/required IDs and cut fence, stale candidate
+epoch and native streaming advance. The real default two-turn HTTP/SSE
+regression verifies that both accepted submissions move their exact cut,
+with zero Python record reads and zero lazy proof materialization for the
+native and the explicitly selected compatibility-model profile.
+
+The isolated `history/benchmark_submission.py` workload retains warm
+portable Python views atop the same native L1/cut owners. It measures
+capture plus validation (not cut publication or whole-turn latency), while
+passing the full request identity manifest and selecting just four R
+messages. 200 rotated samples on the Ryzen 5 7640HS:
+
+| Workload (256 settled turns, each 8 messages) | Previous proof median | Native proof median |
+|---|---:|---:|
+| Active turn 512 messages; 2,560 request IDs | 147.416 µs | 56.940 µs |
+| Active turn 16 messages; 2,064 request IDs | 74.667 µs | 47.076 µs |
+
+An initial full-ID native conversion was slower; the final R-only
+candidate/acceptance boundary removes that overhead. Remaining Python
+identity manifest and membership sets still have a cost, and model-host
+R JSON handoff and active prompt-context authoring are separate next
+migration targets. The native proof is not a claim of an entirely
+Python-free request path.
+
+Actual Release CTest 39/39, exception-disabled ASan/UBSan and Lease-checked
+UBSan driver passed. The actual generated round/publication/cut/compact
+relations were checked by TLC (19/19 outcomes: 9 safety, 10 required mutant
+counterexamples). These check lifecycle topology, not every runtime
+payload guard; the differential/driver tests cover those obligations.
+Mypy checked 102 contract files; formal inventory and formatting passed.
+
+The later test-only commit `3937ae26` adds a deterministic differential
+sweep of 1,000 randomized physical histories and 4,000 consecutive
+submission captures/validations, including mixed active/closed records,
+incomplete messages, empty turns, tool order and partial cuts. All agreed
+with the portable owner. The exact `4937a31a` source-archive wheel passed
+29 installed table/HTTP tests with the final test assertions (23
+deselected by the focused filter); both legacy-root and mapped-root
+native/portable restore sequences retained all three settled turns.
+
+The installed resident extension's `.text` grew from 2,334,776 to
+2,376,120 bytes and `.rodata` from 58,024 to 58,568 bytes. No instruction
+cache reduction is inferred from source layout or the proof speedup.
+
+The final implementation's four-batch regression passed core-a 2,986/1,
+core-b 2,718/12, bunshin-a 1,832/44 and bunshin-b 1,614/52
+(passed/skipped): **9,150 passed, 109 skipped, zero failures**. The
+subsequent generated-history regression ran separately against the
+development and exact installed wheel, for 9,151 independently verified
+unique tests. No user runtime activation, restart or configuration change.
