@@ -361,3 +361,25 @@ def test_native_selected_evidence_reads_only_matching_messages(native_module, ta
     assert view.tool_result("closed", "c") == "result"
     assert view.turns["closed"].messages["u"] == u
     assert not selection.records[0].materialized
+
+
+def test_native_selection_refuses_unported_projection_before_admission(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
+        pytest.skip("native history selection required")
+    store = L1TurnStore(table_factory=table_factory)
+    authored = L1TurnIR("extension",
+        (LLMMessageIR(MessageRole.USER, (TextPartIR("retained extension value"),),
+                      message_id="u", metadata={"extension_policy": True}),),
+        L1TurnState.SETTLED, 1, {"_pal_input_id": "input"})
+    store.append(authored)
+    skipped = store.select_native_history("input")
+    assert skipped is not None and not skipped
+    assert store.select_native_history("other") is None
+    assert store.get("extension") == authored
+    # Unsupported projection never authorizes an empty or stale native L.
+    assert store._records._selected_cache is None
+    selected = store.select_native_history("input")
+    assert selected is not None and not selected
+    assert store.select_native_history("input") is selected
