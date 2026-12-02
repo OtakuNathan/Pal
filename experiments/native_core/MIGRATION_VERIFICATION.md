@@ -1765,3 +1765,69 @@ images cover the boundary after host shutdown.
   99). A private native process completed two local SSE turns, restored
   both from its checkpoint and reported 240 bytes definite, zero indirect,
   1,216 possible and three errors (exit 99).
+
+## Accepted response through the scheduled presentation — `8bc86657`
+
+A real default-profile tool round handed its sealed assistant response to
+the native Accept operation. The FF launch carried the pin to the scheduled
+channel write. Typed and JSON readers agreed for empty, redacted, Unicode
+and embedded-NUL output. A stale draft produced an explicit failure before
+an Invoke or Reply could launch.
+
+- Release and minimal native builds passed, alongside all 41 CTest cases.
+  The four pytest batches passed 2,984/2 skipped, 2,823/11 skipped,
+  1,833/44 skipped and 1,624/52 skipped (9,264 passed, 109 skipped).
+  Architecture checks passed 21 tests and mypy checked 102 files.
+- The installed wheel passed 69 targeted tests and three-turn restarts in
+  both backend orders. All 13 demo scenario/shape pairs matched Python's
+  observable behavior. The separate loopback SSE run recovered identical
+  six-turn message histories on native and Python.
+- The generated turn and resident phase models passed conformance and TLC.
+  Both direct Memcheck drivers freed every allocation, 355 in the resident
+  and 2,166,209 in the shape driver. The unsuppressed private SSE process
+  settled two turns and reported 160 bytes definite, zero indirect and
+  1,296 possible. The integrated pytest presentation run passed three
+  scenarios and reported 2,664 bytes definite, zero indirect and 1,264
+  possible. Both integrated Memcheck runs reported errors.
+- Instrumenting a tool call followed by an answer exposed a remaining
+  compatibility route on the second request. It carried the owner's
+  `preferred_model_id` hint. The next change addresses this boundary.
+
+## Native follow-up after a real tool — `42296ffc`
+
+The previous preferred model is a routing hint consumed before encoding.
+With the hint admitted, the real OpenAI Completion tool round returns two
+native Accept receipts. The second request carries the addressed tool
+result and the selected model. Its complete provider payload matched the
+compatibility encoder after normalizing the two private runtime paths
+and the independently generated snapshot names. The referenced snapshot
+files were compared byte for byte.
+
+The terminal index computes the nonblank-answer fact over text parts
+while recording their byte extents. The typed observation carries the
+fact with its existing response pin. Computing response mode after a
+tool does not open the answer in Python. Coverage includes old and
+malformed observations, empty or redacted parts, multisegment Unicode
+whitespace and embedded NUL. An exhaustive scalar check reproduced the
+29 whitespace code points recognized by the reference interpreter.
+
+- Release and minimal builds passed, alongside 41 CTest cases, 21
+  architecture tests and mypy on 102 files. The fresh observable matrix
+  matched on all 13 pairs. The installed wheel passed 72 targeted tests
+  and both three-turn cross-backend restarts. A further 39 native tool
+  driver cases passed with the separately built test executable. The
+  initial wheel harness looked for that executable inside the package.
+- A private native and a private Python SSE process recovered identical
+  six-turn histories. The native and portable follow-up payload comparison
+  used a real decorated tool returning over 100,000 characters.
+- Unsuppressed Memcheck freed all allocations in both standalone drivers
+  (355 resident, 2,167,559 shape) with zero errors. The installed real
+  tool tests passed twice under Memcheck, which reported 2,664 definite,
+  zero indirect and 1,264 possible bytes (exit 99). The definite stacks
+  sum to 64 bytes in the loader, 240 in pydantic_core and 2,360 in
+  cryptography. The separate private SSE process settled two turns and
+  reported 240 bytes definite in pydantic_core, zero indirect and 1,216
+  possible (exit 99).
+- The final development revision passed all four regression batches,
+  2,984/2 skipped, 2,823/11 skipped, 1,833/44 skipped and 1,624/52
+  skipped (9,264 passed, 109 skipped).

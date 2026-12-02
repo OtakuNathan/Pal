@@ -869,3 +869,19 @@ external snapshot may retain its own immutable pin. Initial semantic
 compact source construction and physical install still use compatibility
 record views; segmented active storage and native source/installation
 ownership are distinct follow-up work, not hidden by this proof.
+
+## Scheduled presentation and tool follow-up ownership
+
+A completed, shape-certified assistant response remains sealed between
+Accept and presentation. Accept validates the outstanding draft and moves
+the pin into the FF turn program. The scheduled channel operation reads
+the answer from that pin. The decorated tool Facade reads its addressed
+call, and the existing execution and sidecar contracts supply the result.
+
+Endpoint selection can reuse the previous model on a tool follow-up.
+The request metadata carries that preference as an owner hint. The
+selected endpoint codec still owns the provider body. The classified
+terminal observation carries a boolean alongside the answer byte extent
+and call locators, so response-mode inference can distinguish whitespace
+after tools without reading the text. Earlier receipt versions retain
+their existing text access.
