@@ -92,7 +92,8 @@ releases the gate.
 
 At `accepted_round_saved` the first incarnation seals the matching evidence cut
 and atomically publishes `restart-ready.v1` (lowercase corpus SHA-256 plus LF)
-only after the durable round point, then waits for supervised termination before
+only after the durable round point and after arming its termination signal
+handlers, then waits for supervised termination before
 the next generate or turn closure. Incarnation 2 restores the same point through
 the existing restore (which normalizes the in-flight turn to interrupted),
 verifies the interrupted history keeps its original ordered tool pairs, records

@@ -321,3 +321,34 @@ def test_secondary_scope_acknowledgement_presents_without_a_reply_slot() -> None
     assert endpoint.queue_reply(object(), _Message()) is None
     assert session.presented == 1
     assert session.accepted == 0
+
+
+def test_restart_marker_publication_is_after_signal_handlers_are_armed(monkeypatch, tmp_path):
+    import signal
+    from types import SimpleNamespace
+    import reference_resident
+
+    handlers = {signal.SIGTERM: signal.SIG_DFL, signal.SIGINT: signal.SIG_DFL}
+
+    def install(number, handler):
+        previous = handlers[number]
+        handlers[number] = handler
+        return previous
+
+    notified = []
+    def publish(directory, digest):
+        assert directory == tmp_path and digest == "d" * 64
+        assert callable(handlers[signal.SIGTERM]) and callable(handlers[signal.SIGINT])
+        # Mimic a supervisor that sends the signal at the publication boundary,
+        # even before the child reaches Event.wait().
+        handlers[signal.SIGTERM](signal.SIGTERM, None)
+        notified.append(True)
+
+    monkeypatch.setattr(reference_resident.signal, "signal", install)
+    monkeypatch.setattr(reference_resident, "publish_restart_ready", publish)
+    session = object.__new__(ReferenceSession)
+    session._arguments = SimpleNamespace(evidence_dir=tmp_path, sha256="d" * 64)
+    session._restart_cut_done = False
+    session._publish_restart_and_wait()
+    assert notified == [True] and session._restart_cut_done
+    assert handlers == {signal.SIGTERM: signal.SIG_DFL, signal.SIGINT: signal.SIG_DFL}

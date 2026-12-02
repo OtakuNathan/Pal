@@ -565,28 +565,30 @@ class ReferenceSession:
         self._evidence.seal_restart_cut()
         # Close only the sealed evidence writer before the driver can crash us.
         self._evidence.abort()
-        try:
-            publish_restart_ready(self._arguments.evidence_dir, self._arguments.sha256)
-        except RestartMarkerError as error:
-            raise ReferenceRunError(str(error)) from error
-        self._restart_cut_done = True
-        self._await_termination()
+        self._publish_restart_and_wait()
         raise _Terminated()
 
-    def _await_termination(self) -> None:
-        """Wait for the supervising driver; the sealed cut stays recoverable."""
+    def _publish_restart_and_wait(self) -> None:
+        """Publish readiness only after the supervising driver's signal is armed."""
         released = threading.Event()
 
         def _release(_signum: int, _frame: Any) -> None:
             released.set()
 
         previous: dict[int, Any] = {}
-        for number in (signal.SIGTERM, signal.SIGINT):
-            try:
-                previous[number] = signal.signal(number, _release)
-            except (ValueError, OSError):
-                continue
         try:
+            for number in (signal.SIGTERM, signal.SIGINT):
+                try:
+                    previous[number] = signal.signal(number, _release)
+                except (ValueError, OSError) as error:
+                    raise ReferenceRunError("restart signal handler unavailable") from error
+            # A driver may send SIGTERM immediately after observing the marker.
+            # Publish only after both handlers can settle that notification.
+            try:
+                publish_restart_ready(self._arguments.evidence_dir, self._arguments.sha256)
+            except RestartMarkerError as error:
+                raise ReferenceRunError(str(error)) from error
+            self._restart_cut_done = True
             released.wait()
         finally:
             for number, handler in previous.items():
