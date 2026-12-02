@@ -172,3 +172,62 @@ the pinned Jacquard source and approved TLC jar. Use
 `persistence/benchmark_history_delta.py --turns 32 256 --repeats 8`.
 The installed-package roundtrip tool supports `--first-native` for the
 mapped rollback direction. No existing runtime root is needed.
+
+
+## Follow-up: frozen surface, prompt epochs and owning mailbox
+
+The frozen surface/prompt epoch snapshot is `22872051`; the owning
+resident mailbox snapshot is `1e0275ab`. These are additional
+development-worktree checks, not replacements for the historical installed
+wheel measurements above.
+
+| Check | Result |
+|---|---|
+| Frozen surface/prompt and visibility stage, four CI batches | 9,116 passed, 109 skipped |
+| Owning mailbox stage, core-a (rerun after removing dynamic ABI probing) | 2,978 passed, 1 skipped |
+| Owning mailbox stage, core-b | 2,715 passed, 12 skipped |
+| Owning mailbox stage, bunshin-a | 1,831 passed, 44 skipped |
+| Owning mailbox stage, bunshin-b | 1,614 passed, 52 skipped |
+| Subsequently added UTF-8, malformed terminal and typed/legacy observable-parity tests | 3 passed (25-test focused file) |
+| Actual native CTest suite | 39/39 |
+| Relevant owner-loop focused suite | 63 passed |
+| Architecture and new receipt tests after declaration-table correction | 46 passed |
+| Domain mypy | 102 source files, no issues |
+
+The actual Jacquard/TLC history-round, turn-publication and turn-program
+checkers regenerated/compared their relations, passed their declared
+baseline models and detected all expected mutations (18 checks across the
+three checker runs). The mailbox representation does not change the
+generated turn topology. Payload/domain conditions are tested directly;
+they are not claims made by the TLA+ model.
+
+Three consecutive incremental extension builds including the large Portal
+binding translation unit completed in approximately 40.4 seconds each on
+the Ryzen 5 7640HS workstation. This is measured by build log creation and
+completion timestamps, not a controlled previous-workstation comparison.
+
+The same private 40-turn loopback SSE workload, now running against the
+current source and compiled extension, reproduced identical settled L1
+content on the Python and native paths:
+
+| Metric | Python | Native |
+|---|---:|---:|
+| Resident CPU seconds | 4.36 | 2.47 |
+| Settled resident PSS MiB | 192.09 | 174.27 |
+| Response median ms | 111.75 | 92.43 |
+| Response p95 ms | 182.28 | 112.52 |
+
+This is one paired run of the complete system, not an isolated effect
+mailbox microbenchmark. The previous native run was slightly faster in
+some metrics; the new representation must not be described as a measured
+incremental speedup from that earlier snapshot. Plugin owners, some full
+history materialization paths and explicit compatibility-provider policies
+remain. The live user runtime was not restarted or modified.
+
+The native wheel was also built from an exact archive of `1e0275ab` with
+the pinned local dependencies and all four shape images. The private
+installed-wheel import declared all three owning mailbox ABI capabilities.
+Both installed-package rollback/recovery directions passed:
+Python → native → Python on a legacy root and native → Python → native on
+a mapped root, each retaining three exact settled turns. No live root or
+installed user interpreter was changed.
