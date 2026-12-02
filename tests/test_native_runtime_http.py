@@ -1006,7 +1006,8 @@ def test_default_native_tool_context_batch_keeps_user_authority(native_module, t
     assert any("native authored context 继续" in part.get("text", "") for part in messages[index + 1]["content"])
 
 
-def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_module, tmp_path, monkeypatch):
+@pytest.mark.parametrize("input_path", ["registered", "mixed", "multipart", "cold"])
+def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_module, tmp_path, monkeypatch, input_path):
     import pal.core.native_effects as effects
     from pal.memory.persistence.journal import ResidentJournalStore
     from pal.shared import EventKind
@@ -1055,6 +1056,43 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         return value
 
     monkeypatch.setattr(NativeModelHost, "_request", staticmethod(encode))
+    pinned = getattr(native_module, "REGISTERED_INTERJECTION_BODY_ENABLED", False)
+    published = []
+    if pinned:
+        publish = MemoryService.publish_registered_interjection
+        def observe_publication(memory, turn_id, prefix, members, *, track_sources):
+            published.append((turn_id, prefix, members))
+            if input_path == "cold":
+                return False  # A memory observer requires portable L1 publication.
+            return publish(memory, turn_id, prefix, members, track_sources=track_sources)
+        monkeypatch.setattr(MemoryService, "publish_registered_interjection", observe_publication)
+        portable_input = effects.interjection_input
+        def read_compatibility(envelope):
+            assert input_path == "mixed" and envelope.event.payload.text == "second interjection"
+            return portable_input(envelope)
+        monkeypatch.setattr(effects, "interjection_input", read_compatibility)
+        if input_path != "cold":
+            monkeypatch.setattr(effects._RegisteredUserRoute, "restore", lambda *_: pytest.fail("read registered body into Python"))
+    if input_path == "mixed":
+        from pal.core.native_bridge import NativeResidentBridge
+        pin = NativeResidentBridge.pin_user_body
+        def mixed(bridge, envelope):
+            return None if envelope.event.payload.text == "second interjection" else pin(bridge, envelope)
+        monkeypatch.setattr(NativeResidentBridge, "pin_user_body", mixed)
+    if input_path == "multipart":
+        from dataclasses import replace
+        from pal.channel.ingress import ChannelIngressCompiler
+        from pal.llm.ir import TextPartIR
+        compile_input = ChannelIngressCompiler.compile
+        def multipart(compiler, envelope):
+            envelope = compile_input(compiler, envelope)
+            message = envelope.event.payload
+            if getattr(message, "text", None) == "second interjection":
+                message = replace(message, parts=(TextPartIR("second "), TextPartIR("interjection")),
+                                  metadata={"source_metadata": {"route": "测试"}})
+                return replace(envelope, event=replace(envelope.event, payload=message))
+            return envelope
+        monkeypatch.setattr(ChannelIngressCompiler, "compile", multipart)
     original = effects.NativeRoundEffects._invoke
     async def interject(owner, active, *args):
         channel = owner.agent.context.require_port("channel:channel")
@@ -1064,15 +1102,39 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         async with asyncio.timeout(5):
             while len(owner._users) != 2:
                 await asyncio.sleep(.001)
+        if pinned:
+            routes = [entry for entry in owner._users.values() if isinstance(entry, effects._RegisteredUserRoute)]
+            assert len(routes) == (1 if input_path == "mixed" else 2)
         return await original(owner, active, *args)
     monkeypatch.setattr(effects.NativeRoundEffects, "_invoke", interject)
-    monkeypatch.setattr(effects, "prepare_interjection_batch", lambda *_: pytest.fail("Python assembled the native prefix"))
+    if input_path != "cold":
+        monkeypatch.setattr(effects, "prepare_interjection_batch", lambda *_: pytest.fail("Python assembled the native prefix"))
     wire = []
     test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True, native_streaming=True,
         native_tool_round=True, default_profile=True, capture_wire=wire)
     assert [text for text, _ in registered] == ["offline native HTTP test", "first interjection", "second interjection"]
     assert all(binding is not None for _, binding in registered)
+    if pinned:
+        (turn_id, prefix, inline), = published
+        assert prefix.count == 2 and len(inline) == (1 if input_path == "mixed" else 0)
+        # Keep the detached snapshot beyond teardown. A different turn cannot consume it.
+        table = native_module.HistoryTable(8)
+        compatibility = ((inline[0][1], inline[0][0].message_id, inline[0][0].text, "{}"),) if inline else ()
+        receipt = table.prepare_interjection(turn_id + "-foreign", (compatibility, True, "now", prefix.handle, 2), False)
+        from pal.memory.native_turn_storage import TableCode
+        assert receipt[0] == TableCode.STALE and "another turn" in receipt[1]
+        from pal.memory.contracts import RegisteredInterjectionPrefix
+        from pal.memory.native_turn_storage import native_turn_table_factory
+        from pal.memory.turn_ir import L1TurnStore
+        from pal.memory.turn_storage import InterjectionAppend
+        store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+        store.begin(turn_id, user_text="opening")
+        assert store.publish_native_context(turn_id, InterjectionAppend((), True, "now",
+            RegisteredInterjectionPrefix(prefix.handle, 1)))
+        assert store.get(turn_id).messages[-1].text == "first interjection"
+        with pytest.raises(TypeError):
+            table.prepare_interjection(turn_id, ((), True, "now", prefix.handle, 3), False)
     if getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False):
         assert sends and len(wire) == 2
         if getattr(native_module, "HISTORY_INTERJECTION_PROJECTION_ENABLED", False):
@@ -1101,5 +1163,7 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         merged, = (m for turn in turns for m in turn["messages"] if m["semantic_kind"] == "user_interjection")
         assert "".join(p["text"] for p in merged["parts"]) == expected
         assert [s["conversation_text"] for s in merged["metadata"]["interjection_sources"]] == expected.split("\n\n")
+        if input_path == "multipart":
+            assert merged["metadata"]["interjection_sources"][1]["metadata"]["source_metadata"] == {"route": "测试"}
     finally:
         journal.close()

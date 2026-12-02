@@ -49,6 +49,18 @@ class OpeningPublishedError(RuntimeError):
     """The opening reached L1 before its reference observer failed."""
 
 
+@dataclass(frozen=True, slots=True)
+class RegisteredInterjectionPrefix:
+    handle: object
+    count: int
+
+
+@runtime_checkable
+class RegisteredInterjectionPublisher(Protocol):
+    def publish_registered_interjection(self, turn_id: str, prefix: RegisteredInterjectionPrefix,
+        members: tuple[tuple["LLMMessageIR", str], ...], *, track_sources: bool) -> bool: ...
+
+
 class InterjectionRejectedError(RuntimeError):
     """The native owner refused to prepare the prefix before any L1 publication."""
 

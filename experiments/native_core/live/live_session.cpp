@@ -866,6 +866,11 @@ std::string LiveSession::post_user_reference(std::string const& id, std::string 
   if(!number) return "invalid";
   return std::string(name(state_->resident().post_registered_user(id, *number)));
 }
+std::string LiveSession::post_registered_body(std::string const& reference, history::RegisteredBody body) {
+  auto number = canonical_reference(reference);
+  if(!number) return "invalid";
+  return std::string(name(state_->resident().post_registered_body(std::move(body), *number)));
+}
 std::string LiveSession::offer_background(std::string const& turn, std::string const& reference) {
   try {
     return std::string(name(state_->offer(turn, wire::decimal_id(reference))));

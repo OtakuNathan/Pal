@@ -11,7 +11,7 @@ from functools import partial
 from typing import Any, Mapping, Callable, Protocol, cast
 from weakref import WeakValueDictionary
 
-from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, MessageState, PromptRegionIR, TextPartIR, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
+from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
 from pal.memory.turn_storage import ContextAppend, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
@@ -21,6 +21,7 @@ from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSelectedTurn, NativeSettledHistory
+from pal.memory.native_ingress import InterjectionMemberWire, _interjection_member, _metadata_payload, _plain_user_text
 from pal.memory.native_prompt_inputs import PromptPlanWire, encode_candidate, encode_checklist, encode_stable, _encode_message
 from pal.memory.contracts import InterjectionRejectedError, L1CloseKind
 from pal.memory.context_view import projected_messages
@@ -56,31 +57,7 @@ RecordActionWire = tuple[int, str, bool] | tuple[int, str, str, bool] | tuple[in
 RecordReceiptWire = tuple[int, str, int, int, bool, object | None, object | None, bool, int]
 
 
-InterjectionMemberWire = tuple[str, str] | tuple[str, str, str, str]
-
-
-def _metadata_payload(value: Mapping[str, Any]) -> str:
-    if not value:
-        return "{}"
-    payload = json.dumps(thaw_json(value), separators=(",", ":"), allow_nan=False)
-    if freeze_json_mapping(json.loads(payload)) != freeze_json_mapping(value):
-        raise L1TurnProtocolError("user input metadata is not a lossless canonical IR value")
-    return payload
-
-
-def _plain_user_text(message: LLMMessageIR) -> TextPartIR | None:
-    parts = message.parts
-    if (message.role == MessageRole.USER and message.state == MessageState.COMPLETE
-            and message.prompt_region == PromptRegionIR.UNSPECIFIED and message.replay is None
-            and len(parts) == 1 and type(parts[0]) is TextPartIR):
-        return parts[0]
-    return None
-
-
-def _interjection_member(message: LLMMessageIR, created_at: str) -> InterjectionMemberWire:
-    if (part := _plain_user_text(message)) is not None:
-        return created_at, message.message_id, part.text, _metadata_payload(message.metadata)
-    return created_at, _encode_message(message)
+InterjectionWire = tuple[tuple[InterjectionMemberWire, ...], bool, str] | tuple[tuple[InterjectionMemberWire, ...], bool, str, object, int]
 
 
 class NativeTableBinding(Protocol):
@@ -126,7 +103,7 @@ class NativeTableBinding(Protocol):
                               references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_opening(self, turn_id: str, request: tuple[str, str | tuple[str, str, str, str] | None, str | None, str],
                         references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
-    def prepare_interjection(self, turn_id: str, request: tuple[tuple[InterjectionMemberWire, ...], bool, str],
+    def prepare_interjection(self, turn_id: str, request: InterjectionWire,
                              references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_context(self, turn_id: str, request: tuple[int, tuple[str, ...], int | None, str, str, str],
                         references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
@@ -729,7 +706,10 @@ class NativeTurnTable:
                 members = tuple(_interjection_member(message, stamp) for message, stamp in request.members)
             except (L1TurnProtocolError, TypeError, ValueError, OverflowError) as error:
                 raise InterjectionRejectedError("schema", "invalid interjection member") from error
-            receipt = self._native.prepare_interjection(turn_id, (members, request.track_sources, request.timestamp), references)
+            wire: InterjectionWire = (members, request.track_sources, request.timestamp)
+            if request.prefix is not None:
+                wire = (members, request.track_sources, request.timestamp, request.prefix.handle, request.prefix.count)
+            receipt = self._native.prepare_interjection(turn_id, wire, references)
             try:
                 return self._context_receipt("prepare_interjection", receipt, references)
             except NativeTurnTableError as error:

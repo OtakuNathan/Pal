@@ -375,6 +375,15 @@ public:
     });
   }
 
+  Enqueue post_registered_body(history::RegisteredBody body, std::uint64_t reference) {
+    if(!body || body->event_id.empty() || !reference) return Enqueue::invalid;
+    return post_checked(body->event_id, [&] {
+      return ingress_task([this, body = std::move(body), reference]() mutable noexcept {
+        ingest(UserInput{body->event_id, std::nullopt, std::to_string(reference), std::move(body)});
+      });
+    });
+  }
+
   template <class BuildTask> Enqueue post_checked(std::string_view user_id, BuildTask build_task) {
     if(closing_.load(std::memory_order_acquire)) return Enqueue::closed;
     std::set<std::string, std::less<>>::iterator identity;
@@ -812,7 +821,8 @@ private:
         [](auto const& value) {
           using T = std::decay_t<decltype(value)>;
           if constexpr(std::is_same_v<T, UserInput>) {
-            return !value.message_id.empty() && (value.text || !value.binding.empty());
+            return !value.message_id.empty() && (value.text || !value.binding.empty()) &&
+                   (!value.body || (!value.text && value.body->event_id == value.message_id));
           } else if constexpr(std::is_same_v<T, Barrier>) {
             return !value.name.empty();
           } else if constexpr(std::is_same_v<T, BackgroundOffer>) {
@@ -2266,6 +2276,9 @@ Resident::Resident(Limits limits, EffectPort& port, Observer& observer, OwnerWor
 Resident::~Resident() = default;
 
 Enqueue Resident::post_registered_user(std::string id, std::uint64_t reference) { return state_->post_registered_user(std::move(id), reference); }
+Enqueue Resident::post_registered_body(history::RegisteredBody body, std::uint64_t reference) {
+  return state_->post_registered_body(std::move(body), reference);
+}
 Enqueue Resident::post(Event event) { return state_->post(std::move(event)); }
 
 bool Resident::notify_sources() { return state_->notify_sources(); }

@@ -118,6 +118,39 @@ inline void append_presentation(py_backend::context_t& ctx, List& args, Accepted
   }
 #endif
 }
+// The Python effect owner can return a slice of this immutable native snapshot
+// after checking the route bindings. The snapshot may outlive the resident.
+struct RegisteredPrefix {
+  std::string turn;
+  std::vector<history::RegisteredBody> members;
+};
+inline constexpr char prefix_name[] = "pal.native.registered_interjection.v1";
+inline void destroy_prefix(PyObject* capsule) noexcept { delete static_cast<RegisteredPrefix*>(PyCapsule_GetPointer(capsule, prefix_name)); }
+inline void append_prefix(List& args, Interject const& request, std::string const& turn) {
+  if(!std::any_of(request.prefix.begin(), request.prefix.end(), [](auto const& input) { return bool(input.body); })) {
+    List prefix;
+    for(auto const& item : request.prefix) prefix.push(input(item));
+    args.push(prefix.release());
+    return;
+  }
+  auto snapshot = std::make_unique<RegisteredPrefix>();
+  snapshot->turn = turn;
+  snapshot->members.reserve(request.prefix.size());
+  auto routes = owned(PyTuple_New(static_cast<Py_ssize_t>(request.prefix.size())));
+  for(std::size_t i = 0; i < request.prefix.size(); ++i) {
+    auto const& item = request.prefix[i];
+    snapshot->members.push_back(item.body);
+    auto row = owned(PyTuple_New(3));
+    PyTuple_SET_ITEM(row.get(), 0, text(item.message_id));
+    PyTuple_SET_ITEM(row.get(), 1, text(item.binding));
+    PyTuple_SET_ITEM(row.get(), 2, PyBool_FromLong(bool(item.body)));
+    PyTuple_SET_ITEM(routes.get(), static_cast<Py_ssize_t>(i), row.release());
+  }
+  auto capsule = owned(PyCapsule_New(snapshot.get(), prefix_name, destroy_prefix));
+  (void)snapshot.release();
+  args.push(routes.release());
+  args.push(capsule.release());
+}
 inline void effect(py_backend::context_t& ctx, Dict& d, EffectNoticeValue const& value) {
   d.str("type", "effect");
   d.put("attempt", identity(value.attempt));
@@ -139,9 +172,7 @@ inline void effect(py_backend::context_t& ctx, Dict& d, EffectNoticeValue const&
         } else if constexpr(std::is_same_v<Op, Preflight>) d.str("operation", "preflight");
         else if constexpr(std::is_same_v<Op, Interject>) {
           d.str("operation", "interject");
-          List prefix;
-          for(auto const& item : op.prefix) prefix.push(input(item));
-          args.push(prefix.release());
+          append_prefix(args, op, value.ticket.owner.turn_id);
         } else if constexpr(std::is_same_v<Op, Generate>) {
           d.str("operation", "generate");
           args.push(number(value.round));

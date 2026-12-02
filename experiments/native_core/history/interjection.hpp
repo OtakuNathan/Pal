@@ -1,24 +1,22 @@
 #pragma once
+#include <concepts>
+#include "pal_native/ingress.hpp"
 #include "prompt_context.hpp"
 #include "pal_native/json_values.hpp"
 
 namespace pal::native_v1::history {
-struct IngressText {
-  std::string id, text, metadata;
-  std::string semantic_kind{};
-};
-using IngressMessage = std::variant<IngressText, std::string>;
-struct InterjectionMember {
-  IngressMessage input;
-  std::string created_at;
-};
+using InterjectionSource = std::variant<InterjectionMember, RegisteredBody>;
 struct InterjectionAppend {
-  std::vector<InterjectionMember> members;
+  std::vector<InterjectionSource> members;
   bool track_sources;
   std::string timestamp;
+  std::optional<std::string> opening_turn{};
 };
 
-inline ir::Result<ir::Message> read_ingress_message(IngressMessage input) {
+template <class Input>
+  requires std::same_as<std::remove_cvref_t<Input>, IngressMessage>
+inline ir::Result<ir::Message> read_ingress_message(Input&& input) {
+  if(std::holds_alternative<InvalidIngress>(input)) return ir::Error{ir::ErrorKind::schema, "invalid interjection member"};
   ir::Message message;
   if(auto* text = std::get_if<IngressText>(&input)) {
     if(text->id.find_first_not_of(" \t\r\n\v\f") == std::string::npos || !ir::valid_utf8(text->id) || !ir::valid_utf8(text->text) ||
@@ -43,7 +41,9 @@ inline ir::Result<ir::Message> read_ingress_message(IngressMessage input) {
   }
   return message;
 }
-inline ir::Result<ir::Message> read_interjection_member(InterjectionMember member, bool track_sources) {
+template <class Member>
+  requires std::same_as<std::remove_cvref_t<Member>, InterjectionMember>
+inline ir::Result<ir::Message> read_interjection_member(Member&& member, bool track_sources) {
   auto value = read_ingress_message(std::move(member.input));
   if(auto* error = std::get_if<ir::Error>(&value)) return *error;
   auto message = std::get<ir::Message>(std::move(value));
@@ -57,9 +57,16 @@ inline ir::Result<ir::Message> read_interjection_member(InterjectionMember membe
   return message;
 }
 
-inline ir::Result<ir::Message> merge_interjection(std::vector<InterjectionMember> members, bool track_sources) {
+inline ir::Result<ir::Message> read_interjection_source(InterjectionSource source, bool tracking) {
+  if(auto* input = std::get_if<InterjectionMember>(&source)) return read_interjection_member(std::move(*input), tracking);
+  auto const& registered = std::get<RegisteredBody>(source);
+  if(!registered) return ir::Error{ir::ErrorKind::schema, "missing registered interjection"};
+  return read_interjection_member(registered->message, tracking);
+}
+
+inline ir::Result<ir::Message> merge_interjection(std::vector<InterjectionSource> members, bool track_sources) {
   if(members.empty()) return ir::Error{ir::ErrorKind::schema, "empty interjection"};
-  if(members.size() == 1) return read_interjection_member(std::move(members.front()), track_sources);
+  if(members.size() == 1) return read_interjection_source(std::move(members.front()), track_sources);
   ir::Message merged;
   merged.semantic_kind = "user_interjection";
   merged.parts.reserve(members.size());
@@ -68,7 +75,7 @@ inline ir::Result<ir::Message> merge_interjection(std::vector<InterjectionMember
   // Existing journals identify a batch by SHA256 of Python json.dumps(ids).
   std::string identities{"["};
   for(auto& member : members) {
-    auto decoded = read_interjection_member(std::move(member), track_sources);
+    auto decoded = read_interjection_source(std::move(member), track_sources);
     if(auto* error = std::get_if<ir::Error>(&decoded)) return *error;
     auto current = std::get<ir::Message>(std::move(decoded));
     if(!merged.parts.empty()) {

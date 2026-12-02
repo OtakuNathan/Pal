@@ -1,8 +1,6 @@
 """Selected physical base/round owner; prepared table writes are detached."""
 from __future__ import annotations
 
-from pal.memory.contracts import OpeningInput
-
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping, Sequence
@@ -11,7 +9,7 @@ from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHi
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
-from pal.memory.contracts import L1CloseKind
+from pal.memory.contracts import L1CloseKind, OpeningInput, RegisteredInterjectionPrefix
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
@@ -110,6 +108,7 @@ class InterjectionAppend:
     members: tuple[tuple[LLMMessageIR, str], ...]
     track_sources: bool
     timestamp: str
+    prefix: RegisteredInterjectionPrefix | None = None
 
 
 @dataclass(frozen=True, slots=True)

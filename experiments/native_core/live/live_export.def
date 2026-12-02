@@ -11,6 +11,9 @@ BEGIN_CLASS(pal_live, LiveSession)
     BEGIN_MEMBER_CALLABLE_GROUP(post_user_reference)
         DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(post_registered_body)
+        DECL_MEMBER_FUNCTION(std::string, const std::string&, ::pal::native_v1::history::RegisteredBody)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(offer_background)
         DECL_MEMBER_FUNCTION(std::string, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP
@@ -185,6 +188,12 @@ BEGIN_CLASS(pal_live, HistoryCut)
 END_CLASS
 
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
+BEGIN_CALLABLE_GROUP(pin_interjection_body)
+    DECL_CALLABLE(::portal::pal_live::PinnedBody, std::string, ::pal::native_v1::history::InterjectionMember)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_interjection_body)
+    DECL_CALLABLE(::portal::pal_live::BodyRead, ::pal::native_v1::history::RegisteredBody)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_submission)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::SubmissionPin)
 END_CALLABLE_GROUP

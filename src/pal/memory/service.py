@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 from pal.foundation import HeatPolicy, HeatStateMachine, utc_now
 from pal.memory.contracts import (
-    OpeningInput, OpeningPublishedError,
+    OpeningInput, OpeningPublishedError, RegisteredInterjectionPrefix,
     DEFAULT_GHOST_TTL,
     DEFAULT_HOT_TTL,
     L1Store,
@@ -972,6 +972,10 @@ class MemoryService:
     def publish_native_l1_user(self, turn_id: str, message: LLMMessageIR) -> bool:
         return self.l1_store.turns.publish_native_context(
             turn_id, ContextAppend(ContextAppendKind.USER, (message,), timestamp=utc_now()))
+
+    def publish_registered_interjection(self, turn_id: str, prefix: RegisteredInterjectionPrefix,
+            members: tuple[tuple[LLMMessageIR, str], ...], *, track_sources: bool) -> bool:
+        return self.l1_store.turns.publish_native_context(turn_id, InterjectionAppend(members, track_sources, utc_now(), prefix))
 
     def publish_native_interjection(self, turn_id: str, members: tuple[tuple[LLMMessageIR, str], ...], *, track_sources: bool) -> bool:
         return self.l1_store.turns.publish_native_context(turn_id, InterjectionAppend(members, track_sources, utc_now()))

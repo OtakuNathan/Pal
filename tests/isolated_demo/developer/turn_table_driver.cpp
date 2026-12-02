@@ -639,13 +639,15 @@ void interjection_publication() {
   TurnTable table;
   auto open = table.prepare(TableChange::append, {{turn("i")}});
   check(bool(open.outcome) && bool(table.publish(open.ticket)));
-  InterjectionAppend request{{{IngressText{"a", "one", "{}"}, "first"}, {fragment("b", "two", ir::Role::user), "second"}}, true, "now"};
+  auto first = std::make_shared<const RegisteredIngress>("event-a", InterjectionMember{IngressText{"a", "one", "{}"}, "first"});
+  InterjectionAppend request{{first, InterjectionMember{fragment("b", "two", ir::Role::user), "second"}}, true, "now", "i"};
+  check(table.prepare_interjection("another", request, false).outcome.code == TableCode::stale);
   auto initial = table.lookup("i").token;
   auto pending = table.prepare_interjection("i", request, true);
   check(bool(pending.outcome) && pending.changed && table.lookup("i").token.value == initial.value);
   check(bool(table.abort(pending.ticket)));
   auto bad = request;
-  bad.members[1].input = IngressText{std::string(1, char(0xff)), "bad", "{}"};
+  bad.members[1] = InterjectionMember{IngressText{std::string(1, char(0xff)), "bad", "{}"}, "second"};
   check(table.prepare_interjection("i", std::move(bad), false).outcome.code == TableCode::schema);
   check(table.lookup("i").token.value == initial.value);
   pending = table.prepare_interjection("i", request, false);

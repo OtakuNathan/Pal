@@ -1840,6 +1840,7 @@ public:
         });
   }
   [[nodiscard]] TableContextPrepared prepare_interjection(std::string const& id, InterjectionAppend input, bool include_refs) {
+    if(input.opening_turn && *input.opening_turn != id) return {{TableCode::stale, "interjection belongs to another turn"}};
     return prepare_context_values(
         id, ContextAppendKind::user, 1, {}, {}, input.timestamp, include_refs, []() -> ContextMetadataResult { return ir::Json(nullptr); },
         [&](std::size_t) -> ContextMessageResult {

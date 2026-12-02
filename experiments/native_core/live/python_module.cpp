@@ -27,6 +27,19 @@
 // Portal's generated native class namespace is nested in portal. Keep that
 // adapter detail out of the actual transport and resident contracts.
 namespace portal::pal_live {
+using ::pal::native_v1::history::InterjectionMember;
+using ::pal::native_v1::history::RegisteredBody;
+struct PinnedBody {
+  RegisteredBody value;
+};
+struct BodyRead {
+  RegisteredBody value;
+};
+// Allocate the detached value before any FF offer can transfer the input.
+inline PinnedBody pin_interjection_body(std::string event_id, InterjectionMember input) {
+  return {std::make_shared<const ::pal::native_v1::history::RegisteredIngress>(std::move(event_id), std::move(input))};
+}
+inline BodyRead read_interjection_body(RegisteredBody body) { return {std::move(body)}; }
 class ChannelPreview : public ::pal::native_v1::presentation::ChannelPreview {
 public:
   using ::pal::native_v1::presentation::ChannelPreview::ChannelPreview;
@@ -77,6 +90,9 @@ public:
   int wake_fd() const { return session_.wake_fd(); }
   std::string post_user(std::string const& id, std::string const& text, std::string const& binding) { return session_.post_user(id, text, binding); }
   std::string post_user_reference(std::string const& id, std::string const& reference) { return session_.post_user_reference(id, reference); }
+  std::string post_registered_body(std::string const& reference, ::pal::native_v1::history::RegisteredBody body) {
+    return session_.post_registered_body(reference, std::move(body));
+  }
   std::string offer_background(std::string const& turn, std::string const& ref) { return session_.offer_background(turn, ref); }
   std::string interrupt(std::string const& turn, std::string const& kind, std::string const& generation) { return session_.interrupt(turn, kind, generation); }
   std::string barrier(std::string const& name, bool enabled) { return session_.barrier(name, enabled); }
@@ -198,6 +214,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "native_batch_converters.hpp"
 #endif
 #include "effect_value_converters.hpp"
+#include "ingress_converters.hpp"
 #include "notice_value_converters.hpp"
 #include "prompt_layout_converters.hpp"
 #include "execution_rank_converters.hpp"
@@ -508,6 +525,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
     portal::exports::CompactCheckpoint::register_all(*state->context, module);
+    portal::export_pin_interjection_body(*state->context, module, portal::pal_live::pin_interjection_body);
+    portal::export_read_interjection_body(*state->context, module, portal::pal_live::read_interjection_body);
     portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
     portal::export_read_tool_references(*state->context, module, portal::pal_live::read_tool_references);
     portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
@@ -556,6 +575,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_DELTA_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TOOL_MUTATION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_OPENING_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "REGISTERED_INTERJECTION_BODY_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_INTERJECTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CONTEXT_MUTATION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||

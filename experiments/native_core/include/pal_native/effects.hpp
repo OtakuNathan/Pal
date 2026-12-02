@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pal_native/ir_ref.hpp"
+#include "pal_native/ingress.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -32,6 +33,8 @@ struct UserInput {
   // An explicitly supplied empty text is still inline content.
   std::optional<std::string> text{std::in_place};
   std::string binding;
+  // Immutable channel IR may outlive the pending FIFO through its history receipt.
+  history::RegisteredBody body{};
 };
 // A prepared internal runtime observation and its opening delivery authority
 // are kept by the business owner, not turned into a synthetic user message.

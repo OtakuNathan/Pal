@@ -202,29 +202,39 @@ template <> struct py_backend::converter<::pal::native_v1::history::OpeningInput
 template <> struct py_backend::converter<::pal::native_v1::history::InterjectionAppend> {
   static optional<::pal::native_v1::history::InterjectionAppend> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1::history;
-    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 3) return {};
+    if(!PyTuple_CheckExact(value)) return {};
+    auto width = PyTuple_GET_SIZE(value);
+    if(width != 3 && width != 5) return {};
     auto* members = PyTuple_GET_ITEM(value, 0);
     auto* tracking = PyTuple_GET_ITEM(value, 1);
     auto timestamp = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
     if(!PyTuple_CheckExact(members) || !PyBool_Check(tracking) || !timestamp) return {};
     InterjectionAppend out{{}, tracking == Py_True, std::move(*timestamp)};
-    out.members.reserve(PyTuple_GET_SIZE(members));
-    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(members); ++i) {
-      auto* row = PyTuple_GET_ITEM(members, i);
-      if(!PyTuple_CheckExact(row)) return {};
-      auto width = PyTuple_GET_SIZE(row);
-      if(width != 2 && width != 4) return {};
-      auto stamp = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 0));
-      auto body = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 1));
-      if(!stamp || !body) return {};
-      if(width == 2) out.members.push_back({std::move(*body), std::move(*stamp)});
-      else {
-        auto text = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 2));
-        auto meta = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 3));
-        if(!text || !meta) return {};
-        out.members.push_back({IngressText{std::move(*body), std::move(*text), std::move(*meta)}, std::move(*stamp)});
-      }
+    notice_py_detail::RegisteredPrefix const* prefix = nullptr;
+    auto rows = static_cast<std::size_t>(PyTuple_GET_SIZE(members));
+    auto count = rows;
+    if(width == 5) {
+      auto* capsule = PyTuple_GET_ITEM(value, 3);
+      auto limit = history_py_detail::integer(PyTuple_GET_ITEM(value, 4));
+      if(!limit || !*limit || !PyCapsule_IsValid(capsule, notice_py_detail::prefix_name)) return {};
+      prefix = static_cast<notice_py_detail::RegisteredPrefix const*>(PyCapsule_GetPointer(capsule, notice_py_detail::prefix_name));
+      if(*limit > prefix->members.size()) return {};
+      out.opening_turn = prefix->turn;
+      count = static_cast<std::size_t>(*limit);
     }
+    out.members.reserve(count);
+    std::size_t consumed = 0;
+    for(std::size_t i = 0; i < count; ++i) {
+      if(prefix && prefix->members[i]) {
+        out.members.emplace_back(prefix->members[i]);
+        continue;
+      }
+      if(consumed >= rows) return {};
+      auto member = converter<InterjectionMember>::from(ctx, PyTuple_GET_ITEM(members, static_cast<Py_ssize_t>(consumed++)));
+      if(!member) return {};
+      out.members.push_back(std::move(*member));
+    }
+    if(consumed != rows) return {};
     return out;
   }
 };

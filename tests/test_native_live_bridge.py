@@ -28,6 +28,65 @@ def native_module():
             sys.path.remove(str(Path(build)))
 
 
+@pytest.mark.parametrize("rich", [False, True])
+def test_registered_channel_input_can_open_a_later_turn(native_module, rich):
+    from types import SimpleNamespace
+    from weakref import ref
+    from pal.core.native_effects import NativeRoundEffects
+    from pal.llm.ir import ArtifactRefPartIR
+    from pal.shared import ChannelEnvelope, EventKind
+
+    if not getattr(native_module, "REGISTERED_INTERJECTION_BODY_ENABLED", False):
+        pytest.skip("registered channel bodies required")
+
+    async def run():
+        owner = NativeRoundEffects(SimpleNamespace(executor=None))
+        bridge = NativeResidentBridge(owner, queued_users=2, queued_events=4)
+        try:
+            assert bridge.barrier("pause", True) == "queued"
+            owner._active = SimpleNamespace(lease=SimpleNamespace(kind="chat"))
+            binding = TurnDeliveryBinding(EndpointConfig("origin", "fixture", "route"), ResponseHandle("origin", {"request_id": "r"}), "scope")
+            parts = (TextPartIR("你好\0"), ArtifactRefPartIR("a")) if rich else (TextPartIR("你好\0"),)
+            message = LLMMessageIR(MessageRole.USER, parts, message_id="ir-identity", semantic_kind="authored",
+                                   metadata={"nested": [2, "中"]})
+            weak = ref(message)
+            event = EventEnvelope(EventKind.USER_MESSAGE, "channel", message, "same-correlation", "stamp", "event-identity")
+            envelope = ChannelEnvelope(event, binding.endpoint, binding.response_handle, binding)
+            assert owner.post_user(bridge, envelope) == "queued"
+            assert owner.post_user(bridge, envelope) == "duplicate"
+            del event, envelope, message
+            assert weak() is None and len(owner._users) == 1
+
+            owner._active = None
+            async def opened(lease, event, actual_binding, correlation, consume):
+                assert actual_binding is binding and correlation == "same-correlation"
+                assert event.event_id == lease.turn == "event-identity" and event.created_at == "stamp"
+                assert event.payload == LLMMessageIR(MessageRole.USER, parts, message_id="ir-identity",
+                    semantic_kind="authored", metadata={"nested": [2, "中"]})
+                consume()
+                return {"status": "ok", "point": "saved"}
+            owner._open = opened
+            # The barrier keeps the next input in the actual FF FIFO until the check below.
+            reference, = owner._users
+            assert (await owner.execute_effect("open", ["wrong", 1, 1, "wrong", None, reference]))["kind"] == "stale"
+            fixture = AsyncOwner()
+            dispatch = owner.execute_effect
+            async def execute(operation, args):
+                if operation == "open":
+                    return await dispatch(operation, args)
+                return await fixture.execute_effect(operation, args)
+            owner.execute_effect = execute
+            assert bridge.barrier("pause", False) == "queued"
+            await asyncio.wait_for(fixture.closed.wait(), 5)
+            await until(bridge, lambda view: view["phase"] == "idle")
+            assert not owner._users and fixture.generating.is_set()
+        finally:
+            owner._active = None
+            await bridge.close()
+            owner.release_unadmitted_inputs()
+    asyncio.run(run())
+
+
 def observation(name="background"):
     return BackgroundObservation(EventEnvelope(event_kind="packages.job.completed", source_kind="packages",
         event_id=name, payload=LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR("job complete"),),

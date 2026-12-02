@@ -25,7 +25,8 @@ from pal.core.native_effect_values import read_accepted_output
 from pal.llm.ir import LLMMessageIR, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeToolCallSequence
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.prompt_context import completed_tool_contexts, completed_tool_context_candidates
-from pal.memory.contracts import InterjectionPublishedError, InterjectionRejectedError, L1CloseKind
+from pal.memory.native_ingress import InterjectionMemberWire, restore_registered_message
+from pal.memory.contracts import InterjectionPublishedError, InterjectionRejectedError, L1CloseKind, RegisteredInterjectionPrefix, RegisteredInterjectionPublisher
 from pal.shared import ChannelStreamUpdateKind, EventKind, LLMFinishReason, LLMPreflightStatus, PromptAssemblyContext, RuntimeStatus
 from pal.shared.agent_io import ChannelEnvelope, ChannelStreamUpdate, TurnDeliveryBinding
 
@@ -54,6 +55,25 @@ class _Active:
     accepted_output: tuple[str, int, str] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _RegisteredUserRoute:
+    event_id: str
+    source_kind: str
+    correlation_id: str | None
+    semantic_kind: str
+    opening_delivery_binding: TurnDeliveryBinding
+    body: object
+
+    def restore(self, read: Callable[[object], InterjectionMemberWire] | None) -> ChannelEnvelope:
+        if read is None:
+            raise RuntimeError("registered channel body reader is unavailable")
+        wire = read(self.body)
+        event = EventEnvelope(EventKind.USER_MESSAGE, self.source_kind, restore_registered_message(wire, self.semantic_kind),
+                              self.correlation_id, wire[0], self.event_id)
+        binding = self.opening_delivery_binding
+        return ChannelEnvelope(event, binding.endpoint, binding.response_handle, binding)
+
+
 class NativeRoundEffects:
     """One live Python business composition, accessed only on its owning loop."""
 
@@ -75,12 +95,13 @@ class NativeRoundEffects:
         self.transient = transient
         self.context_factory = context_factory
         self._serial = 0
-        self._users: dict[str, ChannelEnvelope] = {}
+        self._users: dict[str, ChannelEnvelope | _RegisteredUserRoute] = {}
         self._background: dict[int, BackgroundObservation] = {}
         self._active: _Active | None = None
         self._draft: tuple[str, PreparedLLMRound] | None = None
         self._batch: str | None = None
         module = load_native_extension()
+        self._read_registered_body = module.__dict__.get("read_interjection_body")
         self._native_output = module.__dict__.get("NATIVE_ACCEPTED_OUTPUT_ENABLED", 0) == 1
         self._native_batch_pins = module.__dict__.get("NATIVE_BATCH_PIN_ENABLED", 0) == 1
         self._preview_factory = module.ChannelPreview if module.__dict__.get("CHANNEL_PREVIEW_ENABLED", 0) == 1 else None
@@ -93,16 +114,22 @@ class NativeRoundEffects:
         return str(self._serial)
 
     def post_user(self, bridge: NativeResidentBridge, envelope: ChannelEnvelope) -> str:
-        """Retain the original event and binding; the native enqueue decides transfer."""
+        """Claim the reply route before FF admission and release it on refusal."""
         if (envelope.opening_delivery_binding is None or not envelope.event.event_id
                 or envelope.event.event_kind != EventKind.USER_MESSAGE):
             raise ValueError("native ingress requires a normalized user envelope and opening binding")
         if len(self._users) + len(self._background) >= self.capacity:
             return "full"
         ref = self._next()
-        self._users[ref] = envelope
+        pin = bridge.pin_user_body(envelope) if self._active is not None and self._active.lease.kind == "chat" else None
+        event = envelope.event
+        if pin is not None and pin[1]:
+            self._users[ref] = _RegisteredUserRoute(event.event_id, event.source_kind, event.correlation_id,
+                event.payload.semantic_kind, envelope.opening_delivery_binding, pin[0])
+        else:
+            self._users[ref] = envelope
         try:
-            result = bridge.post_registered_user(envelope, ref)
+            result = bridge.post_registered_user(envelope, ref, pin[0] if pin is not None else None)
         except BaseException:
             del self._users[ref]
             raise
@@ -167,9 +194,13 @@ class NativeRoundEffects:
         turn, generation, _sequence, *fields = args
         if operation == "open":
             message_id, _text, reference = fields
-            envelope = self._users.get(reference)
-            if envelope is None or envelope.event.event_id != message_id or message_id != turn:
+            entry = self._users.get(reference)
+            if entry is None or message_id != turn:
                 return _fault("stale", "not_applied", "unbound user envelope")
+            event_id = entry.event_id if isinstance(entry, _RegisteredUserRoute) else entry.event.event_id
+            if event_id != message_id:
+                return _fault("stale", "not_applied", "unbound user envelope")
+            envelope = entry.restore(self._read_registered_body) if isinstance(entry, _RegisteredUserRoute) else entry
             binding = envelope.opening_delivery_binding
             assert binding is not None
             return await self._open(NativeLease(turn, "chat", str(generation)), envelope.event, binding,
@@ -202,7 +233,7 @@ class NativeRoundEffects:
                            reserved_output_tokens=advice.payload.reserved_output_tokens)
             return _ok(advice="prepared")
         if operation == "interject":
-            return await self._interject(active, fields[0])
+            return await self._interject(active, *fields)
         if operation == "generate":
             return await self._generate(active, fields[0])
         if operation == "compact":
@@ -481,34 +512,51 @@ class NativeRoundEffects:
         result = await self.executor.invoke_tool_effect(ToolCallEffect(tool_call=call), ctx, deferred_seal=True)
         return _ok(call_id=call_id, tool_ok=bool(result.payload.ok), stop_after_batch=bool(ctx.stop_after_tool_batch))
 
-    async def _interject(self, active: _Active, prefix: list[dict[str, Any]]) -> Mapping[str, Any]:
+    async def _interject(self, active: _Active, prefix: list[dict[str, Any]] | tuple[tuple[str, str, bool], ...],
+                         snapshot: object | None = None) -> Mapping[str, Any]:
         if active.lease.kind != "chat":
             return _fault("schema", "not_applied", "background turn cannot consume user input")
+        memory = self.executor.memory.current
+        publisher = memory if snapshot is not None and isinstance(memory, RegisteredInterjectionPublisher) else None
         batch = []
         members = []
-        for item in prefix:
-            envelope = self._users.get(item["binding"])
-            if envelope is None or envelope.event.event_id != item["message_id"]:
+        bindings = []
+        routes = (((item["message_id"], item["binding"], False) for item in prefix)
+                  if isinstance(prefix, list) else iter(prefix))
+        for message_id, binding, registered in routes:
+            envelope = self._users.get(binding)
+            if envelope is None:
                 break
-            message = interjection_input(envelope)
-            if message is None:
+            event_id = envelope.event_id if isinstance(envelope, _RegisteredUserRoute) else envelope.event.event_id
+            if event_id != message_id:
                 break
+            if not registered or publisher is None:
+                if isinstance(envelope, _RegisteredUserRoute):
+                    envelope = envelope.restore(self._read_registered_body)
+                message = interjection_input(envelope)
+                if message is None:
+                    break
+                members.append((message, envelope.event.created_at))
             batch.append(envelope)
-            members.append((message, envelope.event.created_at))
-        if not members:
+            bindings.append(binding)
+        if not batch:
             return _ok(acknowledged_prefix=0)
-        memory = self.executor.memory.current
         ctx = active.context
         tracking = self.agent.context.port_registry.get(RESIDENT_HISTORY.name) is not None
         # Keep publication and prefix acknowledgement together across caller cancellation.
         async def commit() -> None:
             try:
-                published = memory.publish_native_interjection(ctx.turn_id, tuple(members), track_sources=tracking)
+                if publisher is not None and snapshot is not None:
+                    prefix_receipt = RegisteredInterjectionPrefix(snapshot, len(batch))
+                    published = publisher.publish_registered_interjection(ctx.turn_id, prefix_receipt, tuple(members), track_sources=tracking)
+                else:
+                    published = memory.publish_native_interjection(ctx.turn_id, tuple(members), track_sources=tracking)
             except InterjectionPublishedError as error:
                 self.agent.state.diagnostics.append({"kind": "native.interjection.after_commit", "error": exception_report(error)})
                 published = True
             if not published:
-                _, merged = prepare_interjection_batch(self.agent.context, tuple(batch))
+                portable = tuple(item.restore(self._read_registered_body) if isinstance(item, _RegisteredUserRoute) else item for item in batch)
+                _, merged = prepare_interjection_batch(self.agent.context, portable)
                 if merged is None:
                     raise RuntimeError("accepted interjection prefix became empty")
                 existed = memory.contains_l1_message(ctx.turn_id, merged.message_id)
@@ -519,8 +567,8 @@ class NativeRoundEffects:
                     self.agent.state.diagnostics.append({"kind": "native.interjection.compatibility", "error": exception_report(error)})
                     if existed or not memory.contains_l1_message(ctx.turn_id, merged.message_id):
                         raise
-            for item, envelope in zip(prefix, batch):
-                self._users.pop(item["binding"])
+            for reference, envelope in zip(bindings, batch, strict=True):
+                self._users.pop(reference)
                 source = envelope.opening_delivery_binding
                 binding = ctx.delivery_binding
                 if source is not None and binding is not None:
