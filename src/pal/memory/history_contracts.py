@@ -1,13 +1,13 @@
 """History ownership data and read/transaction ports, independent of storage."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Callable, Iterable, Mapping, Protocol, TYPE_CHECKING
 from uuid import uuid4
 
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
-from pal.memory.native_submission import NativeSubmissionMessages
+from pal.memory.native_submission import NativeFrozenSpan, NativeSubmissionMessages
 from pal.shared.tool_protocol import ToolResultIR
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts
 
@@ -109,6 +109,7 @@ class LeftSnapshot:
     cut: CutPosition
     turns: tuple[L1TurnIR, ...]
     stamp: str
+    native_span: NativeFrozenSpan | None = field(default=None, repr=False, compare=False)
 
     def message_ids(self) -> tuple[str, ...]:
         return tuple(message.message_id for turn in self.turns for message in turn.messages)

@@ -844,3 +844,28 @@ contract, including all proposal diagnostics. Native host configuration
 selects this route before any compaction; the portable host and sidecar
 implementation remain unchanged. The existing compaction-run lifecycle
 and capture/commit owners are not replaced by a second state machine.
+
+## Follow-up: frozen compact L span proof
+
+Compact capture now reads only the selected physical L range, not the
+unselected R records. It computes the existing diagnostic stamp once
+from that capture and binds it, the exact cut and owner identity to a
+native detached immutable span proof. The ordinary validation/commit
+checks consume that pin rather than reconstructing Python messages and
+rehashing their representations. An unchanged sealed base pin proves
+its whole selected prefix without inspecting the content. When the
+intra-turn boundary's base is replaced by R-side growth, the native
+owner compares the exact selected typed prefix with ordered replay and
+metadata values, distinguishing integer/float/bool and signed zero. It
+never reads unselected R payloads or falls back after native refusal.
+The portable diagnostic stamp now includes instruction scope, which was
+previously omitted, so changing a same-ID instruction's authority is
+also a stale fence on either backend.
+
+The existing Jacquard compact/cut lifecycle and its ownership
+reservations are unchanged. Terminal retirement/reset releases the
+proof as well as the captured Python compatibility values; an explicit
+external snapshot may retain its own immutable pin. Initial semantic
+compact source construction and physical install still use compatibility
+record views; segmented active storage and native source/installation
+ownership are distinct follow-up work, not hidden by this proof.

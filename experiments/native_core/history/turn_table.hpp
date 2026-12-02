@@ -266,6 +266,10 @@ struct TableSubmission {
   TableOutcome outcome{};
   SubmissionPin pin{};
 };
+struct TableFrozenSpan {
+  TableOutcome outcome{};
+  FrozenSpanPin pin{};
+};
 struct TableSelection {
   TableOutcome outcome{};
   TableNumber token{};
@@ -1240,6 +1244,46 @@ public:
       }
     }
     return {{}, span == proof.spans.size()};
+  }
+  [[nodiscard]] TableFrozenSpan capture_frozen_span(SubmissionPosition cut, std::string stamp) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign frozen span owner"}};
+    if(!table_id_) return {{TableCode::exhausted, "history table identity exhausted"}};
+    if(cut.whole > current_.records.size() || (cut.intra && cut.whole == current_.records.size()))
+      return {{TableCode::invalid, "frozen span cut outside history"}};
+    if(stamp.empty()) return {{TableCode::invalid, "frozen span stamp missing"}};
+    FrozenSpanProof proof{table_id_, cut, std::move(stamp), {}};
+    auto count = static_cast<std::size_t>(cut.whole) + bool(cut.intra);
+    proof.turns.reserve(count);
+    auto it = current_.records.cbegin();
+    for(std::size_t i = 0; i < count; ++i, ++it) {
+      auto extent = visible_extent(*it);
+      if(i >= cut.whole && cut.intra > extent) return {{TableCode::invalid, "frozen span cut outside record"}};
+      auto end = i < cut.whole ? extent : static_cast<std::size_t>(cut.intra);
+      if(end > extent || !closed_at(*it, end)) return {{TableCode::schema, "frozen span contains open protocol"}};
+      proof.turns.push_back({it->turn.id, pin_span(*it, 0, end)});
+    }
+    return {{}, {std::make_shared<FrozenSpanProof const>(std::move(proof)), owner_}};
+  }
+  [[nodiscard]] TableSuccess validate_frozen_span(FrozenSpanPin pin, SubmissionPosition expected, std::string const& stamp) const {
+    if(!on_owner() || pin.owner != owner_) return {{TableCode::wrong_owner, "foreign frozen span owner"}};
+    if(!pin.value || pin.value->table != table_id_ || pin.value->cut != expected || pin.value->stamp != stamp) return {{}, false};
+    auto const& proof = *pin.value;
+    auto cut = proof.cut;
+    if(cut.whole > current_.records.size() || (cut.intra && cut.whole == current_.records.size())) return {{}, false};
+    if(proof.turns.size() != static_cast<std::size_t>(cut.whole) + bool(cut.intra)) return {{}, false};
+    auto it = current_.records.cbegin();
+    for(std::size_t i = 0; i < proof.turns.size(); ++i, ++it) {
+      auto const& frozen = proof.turns[i];
+      auto extent = visible_extent(*it);
+      auto count = frozen.messages.size();
+      if(frozen.turn_id != it->turn.id || count > extent || (i < cut.whole && count != extent) || !closed_at(*it, count)) return {{}, false};
+      // An unchanged sealed base already proves the entire selected prefix;
+      // verify only a detached draft or the prefix of a replaced base.
+      auto start = it->turn.messages == frozen.messages.base ? frozen.messages.end : 0;
+      for(auto n = start; n < count; ++n)
+        if(!submission_detail::frozen_message_equal(visible_at(*it, n), frozen.messages.at(n))) return {{}, false};
+    }
+    return {{}, true};
   }
   [[nodiscard]] TableRead read(std::string const& id, TableNumber token) const {
     auto key = lookup(id);

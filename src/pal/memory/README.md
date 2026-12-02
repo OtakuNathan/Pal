@@ -201,3 +201,10 @@ Native L1 verifies the committed result order and constructs the user-role
 messages, immutable source identities and artifact references itself.
 The existing prepare/publish checks preserve idempotence and refusal;
 Python tool authors retain only their own content/metadata contracts.
+
+Compact snapshots on the native table bind their diagnostic stamp/cut to
+an immutable span pin. Validation proves unchanged L on the native owner;
+unchanged sealed bases are never rehashed, and a replaced intra-turn base
+compares exactly its selected prefix. Capture selects only L records and
+retires both payload and proof on completion/reset. The portable stamp
+also includes instruction scope.

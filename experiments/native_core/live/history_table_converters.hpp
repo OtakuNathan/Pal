@@ -279,6 +279,40 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSubmiss
                                                     history_py_detail::checked(converter<SubmissionPin>::to(ctx, value.pin))));
   }
 };
+namespace frozen_span_py_detail {
+using Pin = ::pal::native_v1::history::FrozenSpanPin;
+inline constexpr char capsule_name[] = "pal.native.frozen_span.v1";
+inline void destroy(PyObject* value) noexcept {
+  auto* pin = static_cast<Pin*>(PyCapsule_GetPointer(value, capsule_name));
+  if(pin) delete pin;
+  else PyErr_Clear();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::FrozenSpanPin> {
+  static optional<::pal::native_v1::history::FrozenSpanPin> from(context_t&, PyObject* value) {
+    using namespace frozen_span_py_detail;
+    if(!PyCapsule_IsValid(value, capsule_name)) return {};
+    auto* pin = static_cast<Pin*>(PyCapsule_GetPointer(value, capsule_name));
+    if(!pin || !pin->value) return {};
+    return *pin;
+  }
+  static PyObject* to(context_t&, ::pal::native_v1::history::FrozenSpanPin value) {
+    using namespace frozen_span_py_detail;
+    if(!value.value) return Py_NewRef(Py_None);
+    auto pin = std::unique_ptr<Pin>(new(std::nothrow) Pin(std::move(value)));
+    if(!pin) return PyErr_NoMemory();
+    auto* capsule = PyCapsule_New(pin.get(), capsule_name, destroy);
+    if(capsule) (void)pin.release();
+    return capsule;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableFrozenSpan> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableFrozenSpan value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                      history_py_detail::checked(converter<::pal::native_v1::history::FrozenSpanPin>::to(ctx, std::move(value.pin)))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableOutcome> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableOutcome const& o) {
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(o.code), table_py_detail::diagnostic(ctx, o)));

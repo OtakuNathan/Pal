@@ -377,6 +377,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_CONTEXT_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SELECTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SUBMISSION_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_FROZEN_SPAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ACTIVE_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "NATIVE_BATCH_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RIGHT_PIN_ENABLED", model_enabled) != 0 ||

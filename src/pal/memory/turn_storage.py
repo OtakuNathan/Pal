@@ -12,7 +12,7 @@ from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.contracts import L1CloseKind
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
-from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
+from pal.memory.native_submission import NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
 from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR, ToolResultIR, invoked_tool_alias
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts
@@ -149,6 +149,8 @@ class TurnTable(Protocol):
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
     def select_native_history(self, input_id: str) -> NativeSettledHistory | None: ...
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None: ...
+    def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None: ...
+    def validate_frozen_span(self, proof: NativeFrozenSpan) -> bool: ...
     def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None: ...
     def validate_native_submission(self, proof: NativeSubmissionMessages, fence: SubmissionFence,
                                    whole: int, intra: int, ids: tuple[str, ...]) -> bool: ...
@@ -345,6 +347,12 @@ class PythonTurnTable:
 
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None:
         return None
+
+    def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
+        return None
+
+    def validate_frozen_span(self, proof: NativeFrozenSpan) -> bool:
+        raise L1TurnProtocolError("native frozen span cannot be validated by the portable owner")
 
     def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None:
         return None

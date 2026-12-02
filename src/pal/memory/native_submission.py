@@ -58,3 +58,13 @@ class NativeSubmissionSelection:
     target_intra: int
     messages: NativeSubmissionMessages
     required_ids: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeFrozenSpan:
+    """Detached immutable compact L fence, without a Python record or callback."""
+
+    whole: int
+    intra: int
+    stamp: str
+    _pin: object = field(repr=False)

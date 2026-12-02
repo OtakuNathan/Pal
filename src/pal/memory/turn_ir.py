@@ -20,7 +20,7 @@ from typing import Callable, Any, Iterable, Mapping, TYPE_CHECKING
 if TYPE_CHECKING:
     from pal.memory.context_view import L1ContextView
     from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
-    from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
+    from pal.memory.native_submission import NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 
 from pal.llm.ir import (
     LLMMessageIR, NativeAssistantDelta, NativeHistoryBatch,
@@ -365,6 +365,12 @@ class L1TurnStore:
 
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None:
         return self._records.native_promotable(whole, intra, include_active)
+
+    def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
+        return self._records.capture_frozen_span(whole, intra, stamp)
+
+    def validate_frozen_span(self, proof: NativeFrozenSpan) -> bool:
+        return self._records.validate_frozen_span(proof)
 
     def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None:
         return self._records.prepare_native_submission(fence, ids)
@@ -801,7 +807,7 @@ def left_span_stamp(turns: Iterable["L1TurnIR"]) -> str:
                 f"{message.role}|{message.state}|{message.parts!r}"
                 f"|{message.semantic_kind}"
                 f"|{message.prompt_region}|{message.replay!r}"
-                f"|{message.metadata!r}".encode("utf-8")
+                f"|{message.metadata!r}|{message.instruction_scope}".encode("utf-8")
             ).hexdigest()
             lines.append(f"{message.message_id}:{content}")
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()

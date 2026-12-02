@@ -224,6 +224,42 @@ void tool_result_publication() {
   std::thread foreign([&] { check(table.prepare_tool_result("t", "late", part.dump(), "now", false, false).outcome.code == TableCode::wrong_owner); });
   foreign.join();
 }
+void frozen_span_contract() {
+  TurnTable direct, foreign;
+  auto left = ir::Json::parse(turn("L", "settled", 1, "left"), nullptr, false);
+  auto active = ir::Json::parse(turn("A", "active", 2, "active"), nullptr, false);
+  auto assistant = ir::Json::parse(fragment("a", "accepted"), nullptr, false);
+  assistant["metadata"] = {{"first", 1}, {"second", 2}};
+  active["messages"].push_back(assistant);
+  left["messages"].push_back(ir::Json::parse(fragment("L-a", "settled answer"), nullptr, false));
+  for(auto const& value : {left.dump(), active.dump()}) {
+    auto opened = direct.prepare(TableChange::append, {{value}});
+    check(bool(opened.outcome) && bool(direct.publish(opened.ticket)));
+  }
+  auto proof = direct.capture_frozen_span({1, 2}, "stamp");
+  check(bool(proof.outcome) && proof.pin.value && direct.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
+  check(!direct.validate_frozen_span(proof.pin, {1, 1}, "stamp").seen);
+  check(!direct.validate_frozen_span(proof.pin, {1, 2}, "wrong").seen);
+  check(!foreign.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
+  check(direct.capture_frozen_span({1, 3}, "stamp").outcome.code == TableCode::invalid);
+  active["messages"].push_back(ir::Json::parse(fragment("tail", "R-only", ir::Role::user), nullptr, false));
+  active["revision"] = 3;
+  auto grown = direct.prepare(TableChange::replace, {{active.dump()}});
+  check(bool(grown.outcome) && bool(direct.publish(grown.ticket)));
+  check(direct.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
+  active["messages"][1]["metadata"] = {{"second", 2}, {"first", 1}};
+  active["revision"] = 4;
+  auto reordered = direct.prepare(TableChange::replace, {{active.dump()}});
+  check(bool(reordered.outcome) && bool(direct.publish(reordered.ticket)));
+  check(!direct.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
+  check(!submission_detail::frozen_json_equal(ir::Json(true), ir::Json(1)));
+  check(!submission_detail::frozen_json_equal(ir::Json(0.0), ir::Json(-0.0)));
+  check(!submission_detail::frozen_json_equal(ir::Json(1), ir::Json(1.0)));
+  check(submission_detail::frozen_json_equal(ir::Json(std::int64_t(1)), ir::Json(std::uint64_t(1))));
+  auto reset = direct.prepare(TableChange::replace_all, {});
+  check(bool(reset.outcome) && bool(direct.publish(reset.ticket)));
+  check(!direct.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
+}
 void semantic_checkpoint_contract() {
   namespace checkpoint = pal::native_v1::history::checkpoint;
   std::string raw =
@@ -519,6 +555,7 @@ int main(int argc, char** argv) {
   }
   delta_round_parity();
   tool_result_publication();
+  frozen_span_contract();
   semantic_checkpoint_contract();
   tool_context_pin_publication();
   context_publication_and_active_facts();

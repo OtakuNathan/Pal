@@ -224,14 +224,15 @@ class HistoryRoot:
         return self._turns_through(self._cut)
 
     def _turns_through(self, cut: CutPosition) -> tuple[L1TurnIR, ...]:
-        turns = self._ordered_turns()
-        whole = turns[: cut.turn_count]
-        if cut.intra_messages:
-            boundary = turns[cut.turn_count]
-            prefix = self._boundary_prefix(boundary, cut.intra_messages)
-            if prefix is not None:
-                whole = [*whole, prefix]
-        return tuple(whole)
+        # Capture only the selected L range; a growing R is neither part of
+        # the source nor permission to materialize its native records.
+        _, turns = self.store.read_range(0, cut.turn_count + bool(cut.intra_messages))
+        if not cut.intra_messages:
+            return turns
+        whole = turns[:cut.turn_count]
+        boundary = turns[cut.turn_count]
+        prefix = self._boundary_prefix(boundary, cut.intra_messages)
+        return (*whole, prefix) if prefix is not None else whole
 
     def right_turns(self) -> tuple[L1TurnIR, ...]:
         cut = self._cut
@@ -730,12 +731,7 @@ class HistoryRoot:
                 "left is already the minimal summary seed", run_id=key,
                 left_turn_count=len(left),
             )
-        snapshot = LeftSnapshot(
-            run_id=key,
-            cut=captured_cut,
-            turns=tuple(left),
-            stamp=self._snapshot_stamp(captured_cut),
-        )
+        snapshot = self._capture_snapshot(key, captured_cut, left)
         run = CompactRun(
             run_id=key,
             reason=str(reason or "unspecified"),
@@ -751,7 +747,7 @@ class HistoryRoot:
     def restrict_compaction_to_left(self, run_id: str) -> LeftSnapshot:
         """Narrow the prospective capture to L, or a shorter complete prefix when L is a seed."""
         run = self._require_current_run(run_id)
-        if run.phase != CompactPhase.RUNNING or run.snapshot.stamp != self._snapshot_stamp(run.snapshot.cut):
+        if run.phase != CompactPhase.RUNNING or not self._snapshot_unchanged(run.snapshot):
             raise StaleRun("captured history changed before source selection", run_id=run_id)
         cut = self._cut
         turns = self._turns_through(cut)
@@ -779,8 +775,27 @@ class HistoryRoot:
             whole, intra = candidates[len(candidates) // 2]
             cut = replace(cut, turn_count=whole, intra_messages=intra)
             turns = self._turns_through(cut)
-        run.snapshot = LeftSnapshot(run_id, cut, turns, self._snapshot_stamp(cut))
+        run.snapshot = self._capture_snapshot(run_id, cut, turns)
         return run.snapshot
+
+    def _capture_snapshot(self, run_id: str, cut: CutPosition, turns: tuple[L1TurnIR, ...]) -> LeftSnapshot:
+        current = self._cut
+        # Use the captured value once for the existing diagnostic stamp. The
+        # native proof pins exactly this span on the same owner loop.
+        stamp = left_span_stamp(turns) + f"@{current.revision}:{current.cut_id}"
+        proof = self.store.capture_frozen_span(cut.turn_count, cut.intra_messages, stamp)
+        return LeftSnapshot(run_id, cut, turns, stamp, proof)
+
+    def _snapshot_unchanged(self, snapshot: LeftSnapshot) -> bool:
+        proof = snapshot.native_span
+        if proof is None:
+            return self._snapshot_stamp(snapshot.cut) == snapshot.stamp
+        current = self._cut
+        if (current.revision != snapshot.cut.revision or current.cut_id != snapshot.cut.cut_id
+                or proof.stamp != snapshot.stamp
+                or (proof.whole, proof.intra) != (snapshot.cut.turn_count, snapshot.cut.intra_messages)):
+            return False
+        return self.store.validate_frozen_span(proof)
 
     def _snapshot_stamp(self, cut: CutPosition) -> str:
         current = self._cut
@@ -994,7 +1009,7 @@ class HistoryRoot:
         if not isinstance(seed_turn, L1TurnIR) or not seed_turn.messages:
             raise HistoryRootError("summary builder must return a non-empty L1TurnIR",
                                    run_id=key)
-        if self._snapshot_stamp(run.snapshot.cut) != run.snapshot.stamp:
+        if not self._snapshot_unchanged(run.snapshot):
             raise LeftChangedSinceCapture(
                 "left changed since capture",
                 run_id=key,
@@ -1014,7 +1029,7 @@ class HistoryRoot:
                 run_id=key,
                 phase=current.phase.value,
             )
-        if self._snapshot_stamp(run.snapshot.cut) != run.snapshot.stamp:
+        if not self._snapshot_unchanged(run.snapshot):
             raise LeftChangedSinceCapture(
                 "left changed since capture",
                 run_id=key,
@@ -1042,7 +1057,7 @@ class HistoryRoot:
             current = self._require_current_run(key)
             if current is not run or current.phase is not CompactPhase.READY:
                 raise HistoryRootError("run lost commit eligibility before publication", run_id=key)
-            if self._snapshot_stamp(run.snapshot.cut) != run.snapshot.stamp:
+            if not self._snapshot_unchanged(run.snapshot):
                 raise LeftChangedSinceCapture("left changed before publication", run_id=key)
             if run.deadline_at is not None and time.monotonic() >= float(run.deadline_at):
                 self.fail(key, reason="deadline")
@@ -1155,7 +1170,7 @@ class HistoryRoot:
                     # Seal the authoritative reset disposition before releasing
                     # any Python payload that could invoke finalizers.
                     run._seal_terminal(retired)
-                    run.snapshot = replace(run.snapshot, turns=())
+                    run.snapshot = replace(run.snapshot, turns=(), native_span=None)
                     run.candidate = None
             self.store.replace_all((), before_publish=before_publish, after_publish=after_publish)
         return replacement.incarnation

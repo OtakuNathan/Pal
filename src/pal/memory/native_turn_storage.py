@@ -22,7 +22,7 @@ from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection,
 from pal.memory.native_prompt_inputs import PromptPlanWire, encode_candidate, encode_checklist, encode_stable, _encode_message
 from pal.memory.contracts import L1CloseKind
 from pal.memory.context_view import projected_messages
-from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
+from pal.memory.native_submission import NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, RoundSafetyKind, portable_round_safety
 from pal.shared.json_values import freeze_json_mapping
 
@@ -86,6 +86,8 @@ class NativeTableBinding(Protocol):
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
     def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
+    def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> tuple[int, str, object | None]: ...
+    def validate_frozen_span(self, pin: object, whole: int, intra: int, stamp: str) -> tuple[int, str, bool]: ...
     def prepare_tool_contexts(self, turn_id: str, request: tuple[object, tuple[tuple[tuple[str, str, str, tuple[str, ...]], ...], ...]],
                               references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_context(self, turn_id: str, request: tuple[int, tuple[str, ...], int | None, str, str, str],
@@ -114,6 +116,7 @@ class NativeTableModule(Protocol):
     HISTORY_CONTEXT_FACTS_ENABLED: int
     HistoryTable: Callable[[int], NativeTableBinding]
     HISTORY_SUBMISSION_ENABLED: int
+    HISTORY_FROZEN_SPAN_ENABLED: int
     read_submission: Callable[[object], tuple[int, str, str]]
     HISTORY_RESPONSE_PIN_ENABLED: int
     HISTORY_ACTIVE_RECORD_ENABLED: int
@@ -189,13 +192,14 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
         self._preamble = preamble
         self._context_facts = context_facts
         self._submission = submission
+        self._frozen_span = frozen_span
         self._selection = selection
         self._active_projection = active_projection
         self._response_pin = response_pin
@@ -364,6 +368,30 @@ class NativeTurnTable:
         code, diagnostic, target_whole, target_intra = self._native.promotable(whole, intra, include_active)
         _check("promotable position", code, diagnostic)
         return target_whole, target_intra
+
+    def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
+        if not self._frozen_span:
+            return None
+        if (type(whole) is not int or type(intra) is not int or type(stamp) is not str or not stamp
+                or not (0 <= whole < 2**64 and 0 <= intra < 2**64)):
+            raise L1TurnProtocolError("invalid frozen span cut or stamp")
+        code, diagnostic, pin = self._native.capture_frozen_span(whole, intra, stamp)
+        _check("capture_frozen_span", code, diagnostic)
+        if pin is None:
+            raise L1TurnProtocolError("native frozen span receipt has no proof")
+        return NativeFrozenSpan(whole, intra, stamp, pin)
+
+    def validate_frozen_span(self, proof: NativeFrozenSpan) -> bool:
+        if (not self._frozen_span or type(proof) is not NativeFrozenSpan
+                or type(proof.whole) is not int or type(proof.intra) is not int
+                or type(proof.stamp) is not str or not proof.stamp
+                or not (0 <= proof.whole < 2**64 and 0 <= proof.intra < 2**64)):
+            raise L1TurnProtocolError("native frozen span proof unavailable")
+        code, diagnostic, same = self._native.validate_frozen_span(proof._pin, proof.whole, proof.intra, proof.stamp)
+        _check("validate_frozen_span", code, diagnostic)
+        if type(same) is not bool:
+            raise L1TurnProtocolError("invalid native frozen span verdict")
+        return same
 
     def prepare_native_submission(self, fence: SubmissionFence, ids: frozenset[str]) -> NativeSubmissionSelection | None:
         if self._submission is None:
@@ -861,8 +889,12 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         repair_enabled = False
     repair_root = str(Path(binding.__file__).resolve().parent) if repair_enabled else ""
     try:
+        frozen_span = binding.HISTORY_FROZEN_SPAN_ENABLED == 1
+    except AttributeError:
+        frozen_span = False
+    try:
         active_record = binding.HISTORY_ACTIVE_RECORD_ENABLED == 1
     except AttributeError:
         active_record = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span)
