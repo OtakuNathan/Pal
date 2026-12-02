@@ -60,6 +60,9 @@ public:
   auto checkpoint(::pal::native_v1::history::CheckpointCursor prior) {
     return write_owner([prior = std::move(prior)](Table& table) mutable { return table.checkpoint(std::move(prior)); });
   }
+  auto index_range(::pal::native_v1::history::RecordRange range) const {
+    return read_owner([range](Table const& table) { return table.index_range(range); });
+  }
   auto index() const {
     return read_owner([](Table const& table) { return table.index(); });
   }
@@ -155,6 +158,9 @@ public:
   }
   auto open_round(std::string const& id) const {
     return read_owner([&id](Table const& table) { return table.open_round(id); });
+  }
+  auto read_boundary(std::string const& id, TableNumber token, TableNumber count, bool prefix) const {
+    return read_owner([&id, token, count, prefix](Table const& table) { return table.read_boundary(id, token, count, prefix); });
   }
   auto read_base(std::string const& id, TableNumber token) const {
     return read_owner([&id, token](Table const& table) { return table.read_base(id, token); });

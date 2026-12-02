@@ -12,7 +12,7 @@ from weakref import WeakValueDictionary
 from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
-from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
+from pal.memory.turn_storage import ContextAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReplacementFacts, NativeHistoryReferenceFacts, ResultSnapshotRef
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR
@@ -85,6 +85,8 @@ class NativeTableBinding(Protocol):
     def lookup(self, turn_id: str) -> tuple[int, str, int]: ...
     def read(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
+    def read_boundary(self, turn_id: str, token: int, count: int, prefix: bool) -> tuple[int, str, str | None]: ...
+    def index_range(self, selection: slice) -> tuple[int, str, int, tuple[str, ...]]: ...
     def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
     def prepare_compact_install(self, pin: object, whole: int, intra: int, stamp: str, seed: str, references: bool) -> tuple[int, str, int, int, tuple[tuple[str, object, bool, int], ...], tuple[str, ...]]: ...
@@ -119,6 +121,7 @@ class NativeTableModule(Protocol):
     HistoryTable: Callable[[int], NativeTableBinding]
     HISTORY_SUBMISSION_ENABLED: int
     HISTORY_FROZEN_SPAN_ENABLED: int
+    HISTORY_BOUNDARY_READ_ENABLED: int
     HISTORY_COMPACT_RESTRICTION_ENABLED: int
     HISTORY_COMPACT_INSTALL_ENABLED: int
     read_submission: Callable[[object], tuple[int, str, str]]
@@ -196,7 +199,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -204,6 +207,7 @@ class NativeTurnTable:
         self._context_facts = context_facts
         self._submission = submission
         self._frozen_span = frozen_span
+        self._boundary_read = boundary_read
         self._compact_restriction = compact_restriction
         self._compact_install = compact_install
         self._selection = selection
@@ -543,10 +547,30 @@ class NativeTurnTable:
         _check("contains_message", code, diagnostic)
         return contained
 
+    def id_range(self, start: int, stop: int | None) -> tuple[int, tuple[str, ...]]:
+        if not self._boundary_read:
+            ids = self.ids()
+            return len(ids), ids[start:stop]
+        code, diagnostic, total, ids = self._native.index_range(slice(start, stop))
+        _check("turn index range", code, diagnostic)
+        return total, ids
+
     def ids(self) -> tuple[str, ...]:
         code, diagnostic, keys = self._native.index()
         _check("index", code, diagnostic)
         return tuple(key for key, _ in keys)
+
+    def read_boundary(self, turn_id: str, count: int, *, prefix: bool) -> L1TurnIR | None:
+        if not self._boundary_read:
+            return boundary_slice(self.get(turn_id), count, prefix=prefix)
+        code, diagnostic, token = self._native.lookup(turn_id)
+        _check("boundary lookup", code, diagnostic)
+        view = self._views.get(token)
+        if view is not None:
+            return boundary_slice(view, count, prefix=prefix)
+        code, diagnostic, payload = self._native.read_boundary(turn_id, token, count, prefix)
+        _check("read boundary", code, diagnostic)
+        return _decode(payload) if payload is not None else None
 
     def get(self, turn_id: str) -> L1TurnIR | None:
         code, diagnostic, token = self._native.lookup(turn_id)
@@ -943,6 +967,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         repair_enabled = False
     repair_root = str(Path(binding.__file__).resolve().parent) if repair_enabled else ""
     try:
+        boundary_read = binding.HISTORY_BOUNDARY_READ_ENABLED == 1
+    except AttributeError:
+        boundary_read = False
+    try:
         compact_restriction = binding.HISTORY_COMPACT_RESTRICTION_ENABLED == 1
     except AttributeError:
         compact_restriction = False
@@ -959,4 +987,4 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         active_record = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, compact_install=compact_install, compact_restriction=compact_restriction)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read)

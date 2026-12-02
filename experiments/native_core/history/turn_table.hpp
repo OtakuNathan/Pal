@@ -57,6 +57,14 @@ struct TableCheckpoint {
   std::vector<std::uint8_t> payload{};
   std::string references{};
 };
+struct RecordRange {
+  std::ptrdiff_t start, stop;
+};
+struct TableIdRange {
+  TableOutcome outcome;
+  std::size_t total{};
+  std::vector<std::string> ids{};
+};
 struct TableIndex {
   TableOutcome outcome;
   std::vector<TurnKey> keys;
@@ -81,6 +89,10 @@ struct TablePreamble {
 struct TableSuccess {
   TableOutcome outcome;
   bool seen = false;
+};
+struct TableBoundaryRead {
+  TableOutcome outcome;
+  std::optional<std::string> payload{};
 };
 struct TableRead {
   TableOutcome outcome;
@@ -360,9 +372,7 @@ using TurnResult = std::variant<DecodedTurn, TableOutcome>;
   return validate_turn({std::move(id), phase, v["revision"].get<std::uint64_t>(), std::move(v["metadata"]), std::move(batch)});
 }
 using EncodedTurn = std::variant<ir::Json, TableOutcome>;
-[[nodiscard]] inline EncodedTurn encode_turn_value(Turn const& turn) {
-  auto messages = ir::encode_messages(turn.messages);
-  if(auto* e = std::get_if<ir::Error>(&messages)) return table_error(*e);
+[[nodiscard]] inline ir::Json encode_turn_fields(Turn const& turn, std::uint64_t revision, ir::Json messages) {
   std::string_view state;
   switch(turn.state) {
   case TurnState::active:
@@ -378,9 +388,13 @@ using EncodedTurn = std::variant<ir::Json, TableOutcome>;
     state = "aborted";
     break;
   }
-  ir::Json value = {
-      {"turn_id", turn.id}, {"state", state}, {"revision", turn.revision}, {"metadata", turn.metadata}, {"messages", std::move(std::get<ir::Json>(messages))}};
+  ir::Json value = {{"turn_id", turn.id}, {"state", state}, {"revision", revision}, {"metadata", turn.metadata}, {"messages", std::move(messages)}};
   return value;
+}
+[[nodiscard]] inline EncodedTurn encode_turn_value(Turn const& turn) {
+  auto messages = ir::encode_messages(turn.messages);
+  if(auto* e = std::get_if<ir::Error>(&messages)) return table_error(*e);
+  return encode_turn_fields(turn, turn.revision, std::move(std::get<ir::Json>(messages)));
 }
 [[nodiscard]] inline TableRead encode_turn(Turn const& turn) {
   auto value = encode_turn_value(turn);
@@ -839,6 +853,20 @@ public:
   explicit TurnTable(TableNumber initial = {}) noexcept : epoch_(initial.value) {}
   TurnTable(TurnTable const&) = delete;
   TurnTable& operator=(TurnTable const&) = delete;
+  [[nodiscard]] TableIdRange index_range(RecordRange range) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto total = current_.records.size();
+    auto bound = [size = static_cast<std::ptrdiff_t>(total)](std::ptrdiff_t x) {
+      return static_cast<std::size_t>(x < 0 ? std::max(std::ptrdiff_t{0}, size + x) : std::min(size, x));
+    };
+    auto first = bound(range.start), last = bound(range.stop);
+    TableIdRange result{{}, total};
+    if(first >= last) return result;
+    result.ids.reserve(last - first);
+    auto it = position_at(first);
+    for(auto n = first; n < last; ++n, ++it) result.ids.push_back(it->turn.id);
+    return result;
+  }
   [[nodiscard]] TableIndex index() const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
     TableIndex result;
@@ -1294,6 +1322,25 @@ public:
         if(!submission_detail::frozen_message_equal(visible_at(*it, n), frozen.messages.at(n))) return {{}, false};
     }
     return {{}, true};
+  }
+  [[nodiscard]] TableBoundaryRead read_boundary(std::string const& id, TableNumber token, TableNumber count, bool prefix) const {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome, {}};
+    if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}, {}};
+    auto const& record = *current_.index.find(id)->second;
+    auto extent = visible_extent(record);
+    if(!count.value) return {{TableCode::invalid, "empty intra-turn cut"}, {}};
+    if(count.value > extent || (!prefix && count.value == extent)) return {{}, {}};
+    auto begin = prefix ? 0 : static_cast<std::size_t>(count.value);
+    auto end = prefix ? static_cast<std::size_t>(count.value) : extent;
+    auto messages = ir::Json::array();
+    messages.get_ref<ir::Json::array_t&>().reserve(end - begin);
+    for(auto i = begin; i < end; ++i) {
+      auto encoded = ir::encode_message(visible_at(record, i));
+      if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error), {}};
+      messages.push_back(std::move(std::get<ir::Json>(encoded)));
+    }
+    return {{}, encode_turn_fields(record.turn, record.draft ? record.draft->revision : record.turn.revision, std::move(messages)).dump()};
   }
   [[nodiscard]] TableRead read(std::string const& id, TableNumber token) const {
     auto key = lookup(id);

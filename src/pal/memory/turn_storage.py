@@ -25,6 +25,16 @@ class L1TurnProtocolError(RuntimeError):
     pass
 
 
+def boundary_slice(turn: L1TurnIR | None, count: int, *, prefix: bool) -> L1TurnIR | None:
+    if turn is None:
+        raise L1TurnProtocolError("indexed boundary record disappeared")
+    if count <= 0:
+        raise L1TurnProtocolError("empty intra-turn cut")
+    if count > len(turn.messages) or (not prefix and count == len(turn.messages)):
+        return None
+    return replace(turn, messages=turn.messages[:count] if prefix else turn.messages[count:])
+
+
 class TurnChange(IntEnum):
     APPEND = 1
     REPLACE = 2
@@ -169,7 +179,9 @@ class TurnTable(Protocol):
     def context_facts(self, turn: L1TurnIR, *, settled: bool) -> ContextRecordFacts | None: ...
     def round_safety(self, turn_id: str) -> RoundSafetyEvidence: ...
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None: ...
+    def id_range(self, start: int, stop: int | None) -> tuple[int, tuple[str, ...]]: ...
     def ids(self) -> tuple[str, ...]: ...
+    def read_boundary(self, turn_id: str, count: int, *, prefix: bool) -> L1TurnIR | None: ...
     def identity_at(self, position: int) -> str | None: ...
     def is_active(self, turn_id: str) -> bool: ...
     def contains_message(self, turn_id: str, identity: str) -> bool: ...
@@ -384,8 +396,14 @@ class PythonTurnTable:
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None:
         return None  # Explicitly unsupported on the Python table.
 
+    def id_range(self, start: int, stop: int | None) -> tuple[int, tuple[str, ...]]:
+        return len(self._records), tuple(turn.turn_id for turn in self._records[start:stop])
+
     def ids(self) -> tuple[str, ...]:
         return tuple(turn.turn_id for turn in self._records)
+
+    def read_boundary(self, turn_id: str, count: int, *, prefix: bool) -> L1TurnIR | None:
+        return boundary_slice(self.get(turn_id), count, prefix=prefix)
 
     def identity_at(self, position: int) -> str | None:
         return self._records[position].turn_id if 0 <= position < len(self._records) else None

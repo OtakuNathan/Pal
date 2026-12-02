@@ -224,39 +224,19 @@ class HistoryRoot:
         return self._turns_through(self._cut)
 
     def _turns_through(self, cut: CutPosition) -> tuple[L1TurnIR, ...]:
-        # Capture only the selected L range; a growing R is neither part of
-        # the source nor permission to materialize its native records.
-        _, turns = self.store.read_range(0, cut.turn_count + bool(cut.intra_messages))
+        whole = self.store.read_range(0, cut.turn_count)[1] if cut.turn_count else ()
         if not cut.intra_messages:
-            return turns
-        whole = turns[:cut.turn_count]
-        boundary = turns[cut.turn_count]
-        prefix = self._boundary_prefix(boundary, cut.intra_messages)
+            return whole
+        prefix = self.store.read_boundary(cut.turn_count, cut.intra_messages, prefix=True)
         return (*whole, prefix) if prefix is not None else whole
 
     def right_turns(self) -> tuple[L1TurnIR, ...]:
         cut = self._cut
-        _, turns = self.store.read_range(cut.turn_count)
-        if cut.intra_messages:
-            boundary = turns[0]
-            suffix = self._boundary_suffix(boundary, cut.intra_messages)
-            if suffix is not None:
-                return (suffix, *turns[1:])
-            # The intra cut consumed the whole boundary turn.
-            return turns[1:]
-        return turns
-
-    @staticmethod
-    def _boundary_prefix(boundary: L1TurnIR, count: int) -> L1TurnIR | None:
-        if count <= 0 or count > len(boundary.messages):
-            return None
-        return replace(boundary, messages=boundary.messages[:count])
-
-    @staticmethod
-    def _boundary_suffix(boundary: L1TurnIR, count: int) -> L1TurnIR | None:
-        if count <= 0 or count >= len(boundary.messages):
-            return None
-        return replace(boundary, messages=boundary.messages[count:])
+        _, tail = self.store.read_range(cut.turn_count + bool(cut.intra_messages))
+        if not cut.intra_messages:
+            return tail
+        suffix = self.store.read_boundary(cut.turn_count, cut.intra_messages, prefix=False)
+        return (suffix, *tail) if suffix is not None else tail
 
     def left_messages(self) -> tuple[LLMMessageIR, ...]:
         return tuple(m for t in self.left_turns() for m in t.messages)

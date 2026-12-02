@@ -613,6 +613,32 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableLookup>
         Py_BuildValue("(iNK)", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome), static_cast<unsigned long long>(r.token.value)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::RecordRange> {
+  static optional<::pal::native_v1::history::RecordRange> from(context_t&, PyObject* value) {
+    Py_ssize_t start, stop, step;
+    if(!PySlice_Check(value) || PySlice_Unpack(value, &start, &stop, &step) < 0 || step != 1) return {};
+    return ::pal::native_v1::history::RecordRange{start, stop};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableIdRange> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableIdRange const& r) {
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(4)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(r.total));
+    PyTuple_SET_ITEM(out.get(), 3, history_py_detail::checked(catalog_py_detail::strings_to(ctx, r.ids)));
+    return out.release();
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableBoundaryRead> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableBoundaryRead const& r) {
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(3)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, r.payload ? history_py_detail::checked(converter<std::string>::to(ctx, *r.payload)) : Py_NewRef(Py_None));
+    return out.release();
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableRead> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRead const& r) {
     py_backend::object_ref out(history_py_detail::checked(PyTuple_New(3)), py_backend::ref_policy::owned);

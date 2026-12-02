@@ -446,14 +446,20 @@ class L1TurnStore:
 
     def read_range(self, start: int, stop: int | None = None) -> tuple[int, tuple[L1TurnIR, ...]]:
         """Detached index extent plus only the requested physical records."""
-        ids = self._records.ids()
+        total, selected = self._records.id_range(start, stop)
         values = []
-        for identity in ids[start:stop]:
+        for identity in selected:
             value = self.get(identity)
             if value is None:
                 raise L1TurnProtocolError("indexed L1 record disappeared")
             values.append(value)
-        return len(ids), tuple(values)
+        return total, tuple(values)
+
+    def read_boundary(self, position: int, count: int, *, prefix: bool) -> L1TurnIR | None:
+        identity = self._records.identity_at(position)
+        if identity is None:
+            raise L1TurnProtocolError("intra-turn cut outside history")
+        return self._records.read_boundary(identity, count, prefix=prefix)
 
     def turn_identity_at(self, position: int) -> str | None:
         """Read the physical identity index, not the frozen record payload."""
