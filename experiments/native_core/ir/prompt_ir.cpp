@@ -454,12 +454,13 @@ Status scan_json(std::string_view input, JsonTokenSink& sink) {
   return sink.error();
 }
 
-Result<Json> parse_json(std::string_view input) {
+Result<Json> parse_json(std::string_view input, JsonScanMode mode) {
   Builder builder;
-  if(auto error = scan_json(input, builder)) return *error;
+  if(auto error = scan_json(input, builder, mode)) return *error;
   if(!builder.have_root || !builder.stack.empty()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
   return std::move(builder.root);
 }
+Result<Json> parse_json(std::string_view input) { return parse_json(input, JsonScanMode::automatic); }
 Result<Message> decode_message(Json v) {
   IR_STATUS(fields(v, {"role", "parts", "message_id", "state", "semantic_kind", "prompt_region", "replay", "metadata"}, {"instruction_scope"}));
   Message m;

@@ -134,14 +134,21 @@ accepted, using direct scalar for frames shorter than one batch or for
 machines without supported vector instructions. There is no replay through
 another parser after a failure, and no global AVX compiler flag.
 
-Only Responses' compiled SSE envelope uses the new automatic mode at this
-stage. The existing two-argument canonical DOM parser stays on its original
-reference lexer. Other shapes and relaxed/open payload contracts are not
-silently migrated. The shared IR library adds the scanner entrypoint; deploy
-it together with the new Responses image.
+The first admission selected automatic mode only for the compiled Responses
+envelope. After token and unchanged DOM-sink differential validation, the
+canonical `parse_json(input)` entrypoint also selects it. This gives the
+other provider codecs and open extension/argument values the fast lexer
+without changing their DOM representation or semantic validators.
+`parse_json(input, JsonScanMode::reference)` retains the explicit comparison
+route, and the original two-argument `scan_json` remains the reference token
+entrypoint. No fallback is selected after refusal. The shared IR library
+adds the scanner entrypoint; deploy it together with the new Responses image.
 
 The shape validation driver compares all available modes against the
 reference token grammar, including all byte values at all batch positions,
 Unicode, numeric edge cases, randomized valid/mutated envelopes, truncation
-and a protected page immediately after the last byte. Run the CPU benchmark
-with `native_shape_validation_noexcept_driver --benchmark-json-scanners`.
+and a protected page immediately after the last byte. The same corpus also
+compares canonical DOM values and serialized order across all scanner modes.
+Run the CPU benchmarks with
+`native_shape_validation_noexcept_driver --benchmark-json-scanners` and
+`native_shape_validation_noexcept_driver --benchmark-dom-scanners`.

@@ -114,7 +114,21 @@ bool equal_events(ir::Result<rw::Event> const& a, ir::Result<rw::Event> const& b
          x->content == y->content && x->summary == y->summary && x->delta == y->delta && x->text == y->text && x->arguments == y->arguments &&
          x->payload == y->payload;
 }
+void compare_dom_scanners(std::string_view wire) {
+  auto expected = ir::parse_json(wire, ScanMode::reference);
+  for(auto mode : scanner_modes) {
+    if(!ir::json_scan_available(mode) || mode == ScanMode::reference) continue;
+    auto actual = ir::parse_json(wire, mode);
+    auto* a = std::get_if<ir::Json>(&expected);
+    auto* b = std::get_if<ir::Json>(&actual);
+    if((a == nullptr) != (b == nullptr) || (a && (*a != *b || a->dump() != b->dump()))) {
+      std::fprintf(stderr, "canonical DOM scanner parity mismatch mode=%d bytes=%zu\n", int(mode), wire.size());
+      std::abort();
+    }
+  }
+}
 void compare_scanners(std::string_view wire) {
+  compare_dom_scanners(wire);
   auto expected = rw::parse(wire, ScanMode::reference);
   for(auto mode : scanner_modes) {
     if(!ir::json_scan_available(mode) || mode == ScanMode::reference) continue;
@@ -151,6 +165,7 @@ struct TokenTrace final : ir::JsonTokenSink {
   ir::Status error() const noexcept override { return {}; }
 };
 void compare_tokens(std::string_view wire) {
+  compare_dom_scanners(wire);
   TokenTrace expected;
   auto reference = ir::scan_json(wire, expected, ScanMode::reference);
   for(auto mode : scanner_modes) {
@@ -279,6 +294,37 @@ int scanner_benchmark() {
   }
   return 0;
 }
+int dom_scanner_benchmark() {
+  const auto short_wire =
+      std::string(R"({"type":"message_delta","delta":{"type":"text_delta","text":"hello"},"sequence_number":3,"usage":{"output_tokens":1}})");
+  auto parsed = ir::parse_json(short_wire, ScanMode::reference);
+  check(std::holds_alternative<ir::Json>(parsed));
+  auto value = std::move(std::get<ir::Json>(parsed));
+  value["delta"]["text"] = std::string(4096, 'a');
+  const auto long_wire = value.dump();
+  auto measure = [](std::string_view wire, std::size_t count, ScanMode mode) {
+    std::size_t checksum = 0;
+    auto start = std::clock();
+    for(std::size_t i = 0; i < count; ++i) {
+      auto parsed = ir::parse_json(wire, mode);
+      auto* root = std::get_if<ir::Json>(&parsed);
+      check(root);
+      checksum += root->at("delta").at("text").get_ref<std::string const&>().size();
+    }
+    return std::pair{1000. * (std::clock() - start) / CLOCKS_PER_SEC, checksum};
+  };
+  for(unsigned round = 0; round < 5; ++round) {
+    for(unsigned i = 0; i < 2; ++i) {
+      auto selected = (round + i) % 2;
+      auto mode = selected ? ScanMode::automatic : ScanMode::reference;
+      auto a = measure(short_wire, 150'000, mode);
+      auto b = measure(long_wire, 12'000, mode);
+      std::printf("round=%u mode=%s short_ms=%.3f long_ms=%.3f short_sum=%zu long_sum=%zu\n", round, selected ? "automatic" : "reference", a.first, b.first,
+                  a.second, b.second);
+    }
+  }
+  return 0;
+}
 int responses_parser_benchmark() {
   constexpr std::array<std::string_view, 3> samples{
       R"({"type":"response.output_text.delta","item_id":"msg_1234567890","output_index":0,"content_index":0,"sequence_number":13,"delta":"hello","logprobs":[]})",
@@ -296,7 +342,7 @@ int responses_parser_benchmark() {
         check(event);
         bytes += event->delta.size() + static_cast<std::size_t>(event->output) + event->name.size();
       } else {
-        auto result = ir::parse_json(wire);
+        auto result = ir::parse_json(wire, ScanMode::reference);
         auto* event = std::get_if<ir::Json>(&result);
         check(event);
         auto type = event->at("type").get<std::string>();
@@ -318,6 +364,7 @@ int responses_parser_benchmark() {
 int main(int argc, char** argv) {
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-responses-parser") return responses_parser_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-json-scanners") return scanner_benchmark();
+  if(argc == 2 && std::string_view(argv[1]) == "--benchmark-dom-scanners") return dom_scanner_benchmark();
   response_scanner_contract();
   responses_parser_contract();
   m::EndpointConfig config{"endpoint", "model", "http://example.invalid", {"openai_completion"}, {}, ir::Json::object()};

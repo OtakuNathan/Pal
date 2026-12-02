@@ -475,7 +475,8 @@ endif()
 if(PAL_NATIVE_BUILD_IR)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     find_package(nlohmann_json 3.11 REQUIRED)
-    add_library(pal_native_ir SHARED ir/prompt_ir.cpp ir/json_scanner.cpp)
+    set(PAL_NATIVE_IR_SOURCES ir/prompt_ir.cpp ir/json_scanner.cpp)
+    add_library(pal_native_ir SHARED ${PAL_NATIVE_IR_SOURCES})
     set_target_properties(pal_native_ir PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
     target_link_libraries(pal_native_ir PUBLIC nlohmann_json::nlohmann_json)
@@ -510,7 +511,7 @@ if(PAL_NATIVE_BUILD_IR)
             target_link_libraries(native_ir_driver PRIVATE pal_native_model_compile_mode)
         endif()
         if(PAL_NATIVE_JACQUARD_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            add_executable(native_turn_table_noexcept_driver ir/prompt_ir.cpp
+            add_executable(native_turn_table_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/turn_table_driver.cpp)
             target_include_directories(native_turn_table_noexcept_driver PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR}
@@ -540,7 +541,7 @@ if(PAL_NATIVE_BUILD_IR)
         # Separate all-no-exceptions IR evidence target. Do not mix nlohmann
         # inline exception modes across the existing shape image ABI.
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            add_executable(native_ir_noexcept_driver ir/prompt_ir.cpp
+            add_executable(native_ir_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/prompt_ir_driver.cpp)
             target_include_directories(native_ir_noexcept_driver PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
@@ -604,7 +605,7 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_definitions(native_model_observation_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
         add_test(NAME native_model_observation_noexcept_test COMMAND native_model_observation_noexcept_driver)
-        add_executable(native_model_left_noexcept_driver ir/prompt_ir.cpp
+        add_executable(native_model_left_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_left_noexcept_driver.cpp)
         target_include_directories(native_model_left_noexcept_driver PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/history
@@ -616,7 +617,7 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_definitions(native_model_left_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
         add_test(NAME native_model_left_noexcept_test COMMAND native_model_left_noexcept_driver)
-        add_executable(native_budget_book_noexcept_driver ir/prompt_ir.cpp
+        add_executable(native_budget_book_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/native_budget_book_driver.cpp)
         target_include_directories(native_budget_book_noexcept_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
@@ -627,7 +628,7 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_definitions(native_budget_book_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
         add_test(NAME native_budget_book_noexcept_test COMMAND native_budget_book_noexcept_driver)
-        add_executable(native_budget_noexcept_driver ir/prompt_ir.cpp
+        add_executable(native_budget_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/native_budget_driver.cpp)
         target_include_directories(native_budget_noexcept_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_LEASE_INCLUDE_DIR})
@@ -637,7 +638,7 @@ if(PAL_NATIVE_BUILD_IR)
         if(PAL_NATIVE_LEASE_CHECKING)
             target_compile_definitions(native_budget_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
-        add_executable(native_shape_validation_noexcept_driver ir/prompt_ir.cpp ir/json_scanner.cpp
+        add_executable(native_shape_validation_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/shape_validation_noexcept_driver.cpp)
         target_include_directories(native_shape_validation_noexcept_driver PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/model/shapes

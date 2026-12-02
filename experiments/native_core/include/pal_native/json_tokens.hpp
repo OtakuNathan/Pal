@@ -32,5 +32,7 @@ public:
 enum class JsonScanMode { reference, scalar, scalar_batch, avx2, avx512, automatic };
 [[nodiscard]] bool json_scan_available(JsonScanMode mode) noexcept;
 [[nodiscard]] Status scan_json(std::string_view input, JsonTokenSink& sink, JsonScanMode mode);
+// Explicit scanner selection for canonical DOM differential verification.
+[[nodiscard]] Result<Json> parse_json(std::string_view input, JsonScanMode mode);
 [[nodiscard]] Status scan_json(std::string_view input, JsonTokenSink& sink);
 }

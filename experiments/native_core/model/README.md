@@ -524,6 +524,8 @@ automatic mode. Its scalar, AVX2 and AVX-512BW classifiers feed exactly the
 same shape sink and lifecycle. Each 64-byte batch is compressed into masks,
 including a bounded tail; accepted token values, required fields and typed
 refusals remain unchanged. The reference scanner remains explicitly
-selectable for tests. Completion and the other two shapes are unchanged,
-as are non-streaming body decode and retained replay JSON. No provider-specific
+selectable for tests. The shared canonical parser now uses the same scanner
+for Completion, Anthropic, Gemini, non-streaming bodies and retained replay
+JSON. Their DOM sinks and semantic contracts remain unchanged; only Responses
+has the compiled event-envelope sink at this point. No provider-specific
 SIMD or HTTP business rule has been added to the resident.
