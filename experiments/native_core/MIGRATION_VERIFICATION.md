@@ -2371,3 +2371,65 @@ equal ordered L1 history. Python/native settled resident PSS was
 195,700/168,958 KiB and CPU was 0.67/0.34 seconds. Client median latency
 was 56.58/67.55 ms and p95 was 71.56/73.20 ms. This single run measures
 the resident process and excludes sidecar memory.
+
+## Native history effort and admission
+
+The native wheel built from `dc9710c4` passed 161 installed tests spanning
+the history table, endpoint identity, effort updates, the live bridge, SSE
+and the process host. The Python oracle and native owner produced identical
+opening messages, pins and replay behavior across endpoint aliases, visible
+updates, stale epochs and disabled settings. Invalid prior epoch metadata
+returned a schema error before publication. A stale detached publication
+could be retried against the surviving history. In the installed two-turn
+SSE run the native table admitted both effort settings. The two mixed
+previous/current wheel pairings also completed an opening and restore.
+Private Python/native/Python and native/Python/native restarts each recovered
+three settled turns.
+
+All 41 CTest cases, both exception-disabled builds, the developer tests,
+the resident verifier and the 102-file domain type check passed. Seven
+existing TLC models passed and all 15 mutants produced their expected
+counterexamples. The 13 scenario projections matched externally observable
+results. Their internal trace files differed. TSan emitted the existing
+atomic-fence instrumentation warning.
+
+Both standalone drivers freed all allocations under unsuppressed Memcheck.
+Two installed SSE, tool and checkpoint behavior tests passed under Memcheck.
+The process returned 99 with 2,664 bytes definitely lost in 23 allocations,
+zero indirectly lost bytes and 1,264 bytes possibly lost. The third-party
+import-only run reproduced 2,600 definite bytes in 22 allocations. The
+additional 64-byte allocation came from glibc's loader during Python import.
+No invalid reads or writes were reported. The release extension's ELF text
+grew from 2,992,376 to 3,015,288 bytes. Hardware I-cache counters were
+unavailable.
+
+All four regression batches completed with 9,321 passes and 109 skips.
+After the batches, separate processes loaded the previous and current
+installed images. Each history contained settled turns with 4 KiB of user
+text per turn and a matching low-effort pin on the newest turn. Each
+measurement used four warmups and 23 timed samples. The opening operation
+prepared a high-effort update on the same history, then discarded the
+reservation outside the timer. A final publication on each image verified
+the low root, effective high setting and authored high-effort update.
+
+| Settled turns | Operation | Previous median (µs) | Current median (µs) |
+| ---: | --- | ---: | ---: |
+| 8 | Read newest pin | 191.94 | 3.50 |
+| 8 | Prove retained update absent | 192.44 | 1.10 |
+| 8 | Prepare opening with changed effort | 238.15 | 7.77 |
+| 256 | Read newest pin | 6,079.52 | 3.44 |
+| 256 | Prove retained update absent | 6,131.47 | 1.90 |
+| 256 | Prepare opening with changed effort | 6,165.93 | 7.55 |
+
+At 256 turns each previous operation decoded 256 records totalling
+1,111,487 serialized characters. The new operations decoded zero records
+in Python. A separate instrumented two-turn loopback run observed two
+opening-policy calls, four generation-side calls to resolve pinned thinking
+levels and one legacy dated-preamble lookup. That fixture made zero calls
+to the portable opening planner.
+
+Twelve sequential private loopback SSE turns per backend produced matching
+ordered histories. Settled resident PSS measured 195,562 KiB for Python and
+171,091 KiB for native. Resident CPU was 0.67 and 0.33 seconds respectively.
+Client median latency was 54.65 and 64.32 ms, and p95 was 74.13 and
+66.75 ms. These single-run measurements exclude sidecar memory.

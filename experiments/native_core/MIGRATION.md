@@ -1069,3 +1069,22 @@ Legacy memory owners, compact summary seeds and whole-record observers
 retain their portable input. ABI-v2 images without the opening capability
 use their existing admission contract. Model effort selection, dynamic prompt
 contributors and channel delivery callbacks remain facade-owned.
+
+## Model effort at L1 admission
+
+On an image with `HISTORY_EFFORT_ENABLED`, the configured endpoint supplies
+its binding, allowed root settings and allowed transitions into the requested
+setting. L1 uses those facts to read its own newest matching pin, identify
+updates that survived compaction and stamp the opening turn. The optional
+update to the user message and the turn metadata share one publication.
+A refused or abandoned preparation leaves both unchanged. Endpoint aliases
+use the same configuration as replay. The portable owner and earlier ABI-v2
+images continue to use the Python effort planner.
+
+Closed turns record whether their metadata or messages can supply evidence.
+A query can skip ordinary closed bodies and inspects the current published
+draft of an active turn. Restore and compaction rebuild these flags from the
+retained records. A compact seed provides the prior settings; admission
+assigns the current history epoch. A cold status read can request the
+selected pin through the typed history reader. Dynamic prompt contributors,
+endpoint configuration and channel delivery callbacks still run in Python.
