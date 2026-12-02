@@ -2,6 +2,7 @@
 #include "worker_authority.hpp"
 #include "logical_state.hpp"
 #include "snapshot_capture_pool.hpp"
+#include "pal_native/static_flow.hpp"
 #include <uv.h>
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
 #include <flux_foundry/executor/uv_executor.h>
@@ -197,13 +198,11 @@ class GateLane final {
   }
   template <class Receiver> void start_file_operation(snapshots::files::Operation operation, Receiver receiver) noexcept {
     using namespace snapshots::files;
-    // Blueprint is immutable and reused by the single owner thread. FF
-    // owns the continuation through libuv's terminal resume.
-    static thread_local auto blueprint = [] {
-      auto value = flux_foundry::make_blueprint<Job, FlowFailure>() | flux_foundry::await<FileAwaitable>() | flux_foundry::end();
-      return flux_foundry::make_lite_ptr<decltype(value)>(std::move(value));
-    }();
-    auto runner = flux_foundry::make_runner(blueprint, std::move(receiver));
+    // The immutable blueprint has resident image lifetime; every physical
+    // FF receipt joins before that owner can be torn down. Borrow its view
+    // without allocating or reference-counting a blueprint control block.
+    static constexpr auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() | ff_static::await_inline<FileAwaitable>() | flux_foundry::end();
+    auto runner = flux_foundry::make_runner_view(blueprint, std::move(receiver));
     runner(Job{&loop_, std::move(operation)});
   }
   [[nodiscard]] CaptureReply join_capture_work(CaptureWork work) noexcept {

@@ -1,4 +1,5 @@
 #include "pal_native/http_awaitable.hpp"
+#include "pal_native/static_flow.hpp"
 #include <flow/flow.h>
 #include <executor/uv_executor.h>
 #include <uv.h>
@@ -73,15 +74,16 @@ struct Consumer final : Receiver {
   }
   void pull() noexcept {
     using namespace flux_foundry;
-    auto bp = make_blueprint<Pull, NextFailure>() | await<NextAwaitable>() | then([this](result_t<Observation, NextFailure>&& r) noexcept {
-                check(r.has_value());
-                resume(std::move(r).value());
-                return result_t<int, NextFailure>(value_tag, 0);
-              }) |
-              end();
-    auto owner = make_lite_ptr<decltype(bp)>(std::move(bp));
-    auto runner = make_runner(std::move(owner));
-    runner(Pull{&pool, id});
+    struct PullCompletion {
+      using value_type = result_t<Observation, NextFailure>;
+      Consumer* owner;
+      void emplace(value_type&& result) noexcept {
+        check(result.has_value());
+        owner->resume(std::move(result).value());
+      }
+    };
+    static constexpr auto blueprint = make_blueprint<Pull, NextFailure>() | pal::native_v1::ff_static::await_inline<NextAwaitable>() | end();
+    make_runner_view(blueprint, PullCompletion{this})(Pull{&pool, id});
   }
   void resume(Observation&& o) noexcept override {
     if(auto* h = std::get_if<Head>(&o)) {

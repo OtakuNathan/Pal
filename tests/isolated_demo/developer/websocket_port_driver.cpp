@@ -1,4 +1,5 @@
 #include "pal_native/websocket_awaitable.hpp"
+#include "pal_native/static_flow.hpp"
 #include <flow/flow.h>
 #include <executor/uv_executor.h>
 #include <uv.h>
@@ -55,14 +56,16 @@ struct Test {
   }
   void issue(Action action) noexcept {
     using namespace flux_foundry;
-    auto bp = make_blueprint<Command, WaitFailure>() | await<Awaitable>() | then([this](result_t<Result, WaitFailure>&& r) noexcept {
-                check(r.has_value());
-                receive(std::move(r).value());
-                return result_t<int, WaitFailure>(value_tag, 0);
-              }) |
-              end();
-    auto owner = make_lite_ptr<decltype(bp)>(std::move(bp));
-    make_runner(std::move(owner))(Command{socket.port(), std::move(action)});
+    struct CommandCompletion {
+      using value_type = result_t<Result, WaitFailure>;
+      Test* owner;
+      void emplace(value_type&& result) noexcept {
+        check(result.has_value());
+        owner->receive(std::move(result).value());
+      }
+    };
+    static constexpr auto blueprint = make_blueprint<Command, WaitFailure>() | pal::native_v1::ff_static::await_inline<Awaitable>() | end();
+    make_runner_view(blueprint, CommandCompletion{this})(Command{socket.port(), std::move(action)});
   }
   void receive(Result value) noexcept {
     using FailureKind = pal::native_v1::http::FailureKind;
