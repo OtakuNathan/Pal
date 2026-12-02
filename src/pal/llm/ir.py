@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 from collections.abc import Callable, Iterator, Sequence
 from typing import overload
 from enum import StrEnum
+import json
 from typing import Any, Literal, Mapping, TypeAlias, TYPE_CHECKING
 from uuid import uuid4
 
@@ -187,6 +188,59 @@ class NativePreviewParts(Sequence[ContentPartIR]):
         return f"NativePreviewParts(sequence={self.receipt.sequence}, parts={len(self)})"
 
 
+@dataclass(frozen=True, slots=True)
+class NativeReplayReceipt:
+    """Exact shape-certified replay identity backed by a detached native response."""
+    pin: NativeIRPin
+    wire_shape: WireShape
+    endpoint_id: str
+    model_id: str
+    has_source: bool
+
+    def __post_init__(self) -> None:
+        if (self.pin.kind is not NativeIRPinKind.RESPONSE or type(self.wire_shape) is not WireShape
+                or type(self.endpoint_id) is not str or not self.endpoint_id.strip()
+                or type(self.model_id) is not str or not self.model_id.strip()
+                or type(self.has_source) is not bool):
+            raise ValueError("invalid native replay receipt")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeReplayPayload(Mapping[str, Any]):
+    """Cold compatibility reader; the shape's immutable replay stays native."""
+    receipt: NativeReplayReceipt
+    source: bool
+    _payload: Mapping[str, Any] | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if type(self.source) is not bool or (self.source and not self.receipt.has_source):
+            raise ValueError("invalid native replay member")
+
+    @property
+    def materialized(self) -> bool:
+        return self._payload is not None
+
+    def _materialize(self) -> Mapping[str, Any]:
+        if self._payload is None:
+            payload = json.loads(self.receipt.pin.read_response_replay(self.source))
+            if not isinstance(payload, Mapping):
+                raise ValueError("native replay member is not an object")
+            object.__setattr__(self, "_payload", freeze_json_mapping(payload))
+        return self._payload
+
+    def __getitem__(self, key: str) -> Any:
+        return self._materialize()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._materialize())
+
+    def __len__(self) -> int:
+        return len(self._materialize())
+
+    def __repr__(self) -> str:
+        return f"NativeReplayPayload(shape={self.receipt.wire_shape.value!r}, source={self.source}, materialized={self.materialized})"
+
+
 @dataclass(frozen=True)
 class ReplayEnvelope:
     wire_shape: WireShape
@@ -203,6 +257,15 @@ class ReplayEnvelope:
             raise ValueError("replay model_id must be non-empty")
         if not isinstance(self.payload, Mapping):
             raise TypeError("replay payload must be an object")
+        if type(self.payload) is NativeReplayPayload:
+            receipt = self.payload.receipt
+            if (self.payload.source or receipt.wire_shape != self.wire_shape
+                    or receipt.endpoint_id != self.endpoint_id or receipt.model_id != self.model_id
+                    or (self.source_payload is not None) != receipt.has_source
+                    or (self.source_payload is not None and (type(self.source_payload) is not NativeReplayPayload
+                        or self.source_payload.receipt is not receipt or not self.source_payload.source))):
+                raise ValueError("native replay receipt identity changed")
+            return
         object.__setattr__(self, "payload", freeze_json_mapping(self.payload))
         if self.source_payload is not None:
             object.__setattr__(self, "source_payload", freeze_json_mapping(self.source_payload))
@@ -264,6 +327,12 @@ class LLMMessageIR:
                 raise ValueError("artifact references are only valid on user messages")
         if self.replay is not None and self.role != MessageRole.ASSISTANT:
             raise ValueError("wire replay is only valid on assistant messages")
+
+    @property
+    def has_certified_native_replay(self) -> bool:
+        return (self.native_response_pin is not None and self.replay is not None
+                and type(self.replay.payload) is NativeReplayPayload
+                and self.replay.payload.receipt.pin is self.native_response_pin)
 
     @property
     def text(self) -> str:

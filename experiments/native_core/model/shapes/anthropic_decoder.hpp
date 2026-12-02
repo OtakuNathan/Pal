@@ -268,10 +268,10 @@ public:
     if(auto* error = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*error);
     return std::move(std::get<0>(result));
   }
-  Observation finish(EndpointConfig const& config) && { return response_observation(std::move(*this).finish_result(config)); }
+  Observation finish(EndpointConfig const& config) && { return response_observation(std::move(*this).finish_result(config), ReplayProof::exact); }
   static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
     if(present(value, "error") || (present(value, "type") && value.at("type") == "error")) return provider_failure(std::move(value));
-    return response_observation(decode_result(config, std::move(value), std::move(id)));
+    return response_observation(decode_result(config, std::move(value), std::move(id)), ReplayProof::exact);
   }
 };
 #undef ANTHROPIC_REQUIRE

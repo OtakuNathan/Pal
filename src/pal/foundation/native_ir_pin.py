@@ -30,3 +30,13 @@ class NativeIRPin:
     def is_detached(self) -> bool:
         import _pal_native_resident
         return _pal_native_resident.verify_ir_pin(self.handle, int(self.kind)) is True
+
+    def read_response_replay(self, source: bool) -> str:
+        """Read only the requested immutable replay member on a cold compatibility path."""
+        import _pal_native_resident
+        if self.kind is not NativeIRPinKind.RESPONSE or type(source) is not bool:
+            raise ValueError("invalid native response replay read")
+        code, diagnostic, payload = _pal_native_resident.read_response_replay(self.handle, source)
+        if code != 0:
+            raise RuntimeError(f"native replay read refused: {diagnostic}")
+        return payload

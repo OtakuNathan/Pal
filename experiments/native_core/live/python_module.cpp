@@ -216,8 +216,34 @@ PyObject* read_preview_parts(PyObject*, PyObject* value) {
 #endif
   return Py_BuildValue("(iss)", 1, "invalid assistant preview pin", "");
 }
-PyMethodDef module_methods[] = {
-    {"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr}, {"read_preview_parts", read_preview_parts, METH_O, nullptr}, {nullptr, nullptr, 0, nullptr}};
+PyObject* read_response_replay(PyObject*, PyObject* args) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  using namespace portal::native_response_py_detail;
+  PyObject* value = nullptr;
+  PyObject* source = nullptr;
+  if(!PyArg_ParseTuple(args, "OO", &value, &source)) return nullptr;
+  if(PyBool_Check(source) && PyCapsule_IsValid(value, capsule_name)) {
+    auto* pin = static_cast<Response*>(PyCapsule_GetPointer(value, capsule_name));
+    if(pin && *pin && (*pin)->message.replay) {
+      auto const& replay = *(*pin)->message.replay;
+      if(source == Py_False || replay.source_payload) {
+        try {
+          auto encoded = (source == Py_True ? *replay.source_payload : replay.payload).dump();
+          return Py_BuildValue("(iss)", 0, "", encoded.c_str());
+        } catch(std::exception const& error) {
+          PyErr_SetString(PyExc_RuntimeError, error.what());
+          return nullptr;
+        }
+      }
+    }
+  }
+#endif
+  return Py_BuildValue("(iss)", 1, "invalid native response replay receipt", "");
+}
+PyMethodDef module_methods[] = {{"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
+                                {"read_preview_parts", read_preview_parts, METH_O, nullptr},
+                                {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},
+                                {nullptr, nullptr, 0, nullptr}};
 PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_native_resident", nullptr, sizeof(ModuleState), module_methods, nullptr, traverse, nullptr, free_module};
 } // namespace
 

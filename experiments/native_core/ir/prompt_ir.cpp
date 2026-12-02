@@ -506,12 +506,14 @@ Result<Message> decode_message(Json v) {
   IR_STATUS(validate_message(m));
   return m;
 }
-Result<Json> encode_message(Message const& m) {
+namespace {
+enum class ReplayEncoding { full, omitted };
+Result<Json> encode_message_fields(Message const& m, ReplayEncoding replay_encoding) {
   IR_STATUS(validate_message(m));
   Json parts = Json::array();
   for(auto const& p : m.parts) parts.push_back(encode_part(p));
   Json replay = nullptr;
-  if(m.replay)
+  if(replay_encoding == ReplayEncoding::full && m.replay)
     replay = {{"wire_shape", m.replay->shape.value},
               {"endpoint_id", m.replay->endpoint_id},
               {"model_id", m.replay->model_id},
@@ -524,6 +526,8 @@ Result<Json> encode_message(Message const& m) {
   if(m.instruction_scope != Scope::persistent) v["instruction_scope"] = *name(m.instruction_scope, Scope_names);
   return v;
 }
+}
+Result<Json> encode_message(Message const& m) { return encode_message_fields(m, ReplayEncoding::full); }
 Result<AssistantDeltaRef> NativeValues::seal_assistant_delta(AssistantDelta delta) {
   auto checked = std::visit(
       [](auto const& value) -> Status {
@@ -906,9 +910,10 @@ Result<ResponseRef> decode_response(Json v) {
   IR_ASSIGN(r.attempt_ids, texts(v, "attempt_ids"));
   return NativeValues::seal_response(std::move(r));
 }
-Result<Json> encode_response(Response const& r) {
+namespace {
+Result<Json> encode_response_fields(Response const& r, ReplayEncoding replay_encoding) {
   IR_STATUS(validate_response(r));
-  IR_TRY(message, encode_message(r.message));
+  IR_TRY(message, encode_message_fields(r.message, replay_encoding));
   return Json{{"message", std::move(message)},
               {"finish_reason", *name(r.finish_reason, Finish_names)},
               {"usage", encode_usage(r.usage)},
@@ -919,6 +924,14 @@ Result<Json> encode_response(Response const& r) {
               {"service_tier", r.service_tier},
               {"reasoning_context", r.reasoning_context},
               {"attempt_ids", r.attempt_ids}};
+}
+}
+Result<Json> encode_response(Response const& r) { return encode_response_fields(r, ReplayEncoding::full); }
+Result<ResponseFacts> encode_response_facts(ResponseRef response) {
+  IR_REQUIRE(response && response->message.replay, "missing response replay facts");
+  IR_TRY(semantic, encode_response_fields(*response, ReplayEncoding::omitted));
+  auto const& replay = *response->message.replay;
+  return ResponseFacts{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}};
 }
 #undef IR_REQUIRE
 #undef IR_STATUS

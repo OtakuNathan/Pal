@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pal.shared.result_snapshot import ResultSnapshotRef
+from pal.foundation.native_ir_pin import NativeIRPin
 
 from typing import Any, Mapping
 
@@ -15,6 +16,7 @@ from pal.llm.ir import (
     LLMUsageIR,
     MessageRole,
     MessageState,
+    NativeReplayPayload,
     PromptRegionIR,
     ReasoningPartIR,
     ReplayEnvelope,
@@ -64,10 +66,27 @@ def response_to_payload(response: LLMResponseIR) -> dict[str, Any]:
 
 
 def response_from_payload(payload: Mapping[str, Any]) -> LLMResponseIR:
+    return _response_from_payload(payload, None)
+
+
+def response_from_native_facts(payload: Mapping[str, Any], replay: ReplayEnvelope,
+                               pin: NativeIRPin) -> LLMResponseIR:
+    """Construct the facade once from an exact native semantic receipt."""
+    message_payload = payload.get("message")
+    if (not isinstance(message_payload, Mapping) or "replay" not in message_payload
+            or message_payload["replay"] is not None
+            or type(replay.payload) is not NativeReplayPayload or replay.payload.receipt.pin is not pin):
+        raise ValueError("invalid native response facts receipt")
+    message = _message_from_payload(message_payload, replay)
+    object.__setattr__(message, "native_response_pin", pin)
+    return _response_from_payload(payload, message)
+
+
+def _response_from_payload(payload: Mapping[str, Any], message: LLMMessageIR | None) -> LLMResponseIR:
     usage = dict(payload.get("usage") or {})
     raw_provider_response_count = payload.get("provider_response_count")
     return LLMResponseIR(
-        message=message_from_payload(dict(payload.get("message") or {})),
+        message=message if message is not None else message_from_payload(dict(payload.get("message") or {})),
         finish_reason=LLMFinishReason(str(payload.get("finish_reason") or "error")),
         usage=LLMUsageIR(**{key: usage[key] for key in LLMUsageIR.__dataclass_fields__ if key in usage}),
         provider_generation_id=str(payload.get("provider_generation_id") or ""),
@@ -122,6 +141,10 @@ def message_from_payload(payload: Mapping[str, Any]) -> LLMMessageIR:
             payload=dict(replay_payload.get("payload") or {}),
             source_payload=replay_payload.get("source_payload"),
         )
+    return _message_from_payload(payload, replay)
+
+
+def _message_from_payload(payload: Mapping[str, Any], replay: ReplayEnvelope | None) -> LLMMessageIR:
     return LLMMessageIR(
         role=MessageRole(str(payload.get("role") or "user")),
         parts=tuple(part_from_payload(item) for item in payload.get("parts") or ()),

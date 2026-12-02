@@ -612,3 +612,31 @@ scanner, with matching checksums:
 ```sh
 build/native-http-live-noexcept/native_shape_validation_noexcept_driver --benchmark-three-shape-parsers
 ```
+
+### Shape-certified native terminal replay
+
+In model image ABI 13, `Completed` carries an explicit shape-owned
+`ReplayProof`. The packaged shapes prove the semantic replay inventory
+during settlement. Interactions also performs the prior native endpoint
+normalization for absent/null function arguments with original source
+evidence. The common host does not dispatch on shape identity.
+
+A proved terminal carries a distinct `ResponseFacts` value (semantic
+fields with replay omitted, plus locator) and the detached native
+response pin. The Python mapping view of either accepted or source
+replay invokes an explicit cold member read on that pin. That pin owns
+immutable IR independently of the stream, generation and dynamic image.
+No callback is stored in the detached Python view; it meets the existing
+fd boundary's ordinary detached-value contract. The endpoint verifies
+the receipt's selected shape/endpoint/model binding before accepting it
+without replay materialization. Authored replacements lose proof;
+unproven images use the complete compatibility receipt selected before
+serialization. An invalid certified receipt fails rather than retrying
+the complete path.
+
+Rebuild all images and host together after the ABI change; old images
+are rejected by dynamic registry admission. The ordinary runtime tests
+track cold reads and assert zero replay materializations in native two-
+turn generation, while direct shape tests read exact replay after host
+shutdown and compare it with the reference. The full durable JSON
+encoder remains unchanged.

@@ -90,8 +90,13 @@ struct ItemCommitted {
   // argument JSON. This is a provider commitment, not L1 acceptance.
   std::optional<std::string> tool_call_id = {};
 };
+// The selected shape, not the HTTP/host layer, certifies that the replay
+// already has the accepted semantic inventory and requires no adapter
+// rewrite. Unproven responses retain the explicit compatibility path.
+enum class ReplayProof : std::uint8_t { unproven, exact };
 struct Completed {
   ir::ResponseRef response;
+  ReplayProof replay = ReplayProof::unproven;
 };
 struct Cancelled {};
 // A compact proposal is a value, not L1 installation authority.

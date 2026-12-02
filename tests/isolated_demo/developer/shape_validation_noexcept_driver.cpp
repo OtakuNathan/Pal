@@ -619,7 +619,55 @@ int three_shape_parser_benchmark() {
       });
   return 0;
 }
+int terminal_facts_benchmark() {
+  // Identical immutable semantic response, with provider-owned opaque
+  // replay of representative sizes. Only the output contract differs.
+  for(auto bytes : {4096u, 65536u}) {
+    ir::Response response;
+    response.message.role = ir::Role::assistant;
+    response.message.message_id = "terminal";
+    response.message.state = ir::State::complete;
+    response.message.parts.emplace_back(ir::Reasoning{"reason", false});
+    response.message.parts.emplace_back(ir::Text{"answer"});
+    response.message.replay = ir::Replay{
+        {"openai_response"}, "endpoint", "model", {{"output", ir::Json::array({{{"type", "reasoning"}, {"encrypted_content", std::string(bytes, 'x')}}})}}, {}};
+    response.finish_reason = ir::Finish::stop;
+    auto sealed = ir::NativeValues::seal_response(std::move(response));
+    auto* pin = std::get_if<ir::ResponseRef>(&sealed);
+    check(pin);
+    constexpr std::size_t count = 12'000;
+    auto measure = [&](bool facts) {
+      std::size_t wire = 0, semantics = 0;
+      auto start = std::chrono::steady_clock::now();
+      for(std::size_t i = 0; i < count; ++i) {
+        if(facts) {
+          auto encoded = ir::encode_response_facts(*pin);
+          auto* value = std::get_if<ir::ResponseFacts>(&encoded);
+          check(value);
+          semantics += value->semantic.at("message").at("parts").size();
+          wire += value->semantic.dump().size();
+        } else {
+          auto encoded = ir::encode_response(**pin);
+          auto* value = std::get_if<ir::Json>(&encoded);
+          check(value);
+          semantics += value->at("message").at("parts").size();
+          wire += value->dump().size();
+        }
+      }
+      return std::tuple{std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), wire, semantics};
+    };
+    for(unsigned round = 0; round < 5; ++round) {
+      auto first = measure(round % 2 != 0), second = measure(round % 2 == 0);
+      auto full = round % 2 ? second : first, facts = round % 2 ? first : second;
+      check(std::get<2>(full) == std::get<2>(facts));
+      std::printf("opaque_bytes=%u round=%u full_ms=%.3f facts_ms=%.3f full_bytes=%zu facts_bytes=%zu checksum=%zu\n", bytes, round, std::get<0>(full),
+                  std::get<0>(facts), std::get<1>(full), std::get<1>(facts), std::get<2>(facts));
+    }
+  }
+  return 0;
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--benchmark-terminal-facts") return terminal_facts_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-three-shape-parsers") return three_shape_parser_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-responses-parser") return responses_parser_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-json-scanners") return scanner_benchmark();
@@ -700,6 +748,18 @@ int main(int argc, char** argv) {
     auto end = decoder.feed(config, frame("[DONE]"));
     auto* done = std::get_if<m::Completed>(&end.first);
     check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hello" && done->response->usage.input_tokens == 12);
+    check(done->replay == m::ReplayProof::exact);
+    auto facts = ir::encode_response_facts(done->response);
+    auto* view = std::get_if<ir::ResponseFacts>(&facts);
+    check(view && view->semantic.at("message").at("replay").is_null() && view->replay.shape.value == "openai_completion" &&
+          view->replay.endpoint_id == "endpoint" && view->replay.model_id == "model" && !view->replay.has_source);
+    auto full = ir::encode_response(*done->response);
+    auto* complete = std::get_if<ir::Json>(&full);
+    check(complete && complete->at("message").at("replay").is_object());
+    (*complete)["message"]["replay"] = nullptr;
+    check(complete->dump() == view->semantic.dump());
+    check(std::holds_alternative<ir::Error>(ir::encode_response_facts({})));
+    check(m::Completed{done->response}.replay == m::ReplayProof::unproven);
   }
   {
     s::CompletionDecoder decoder("assistant");
@@ -871,6 +931,17 @@ int main(int argc, char** argv) {
     auto result = decoder.feed(config2, frame(complete));
     auto* done = std::get_if<m::Completed>(&result.first);
     check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hi");
+    for(auto raw : {R"({"status":"requires_action","steps":[{"type":"function_call","id":"c","name":"f"}]})",
+                    R"({"status":"requires_action","steps":[{"type":"function_call","id":"c","name":"f","arguments":null}]})"}) {
+      auto outcome = s::GeminiDecoder::decode(config2, parse(raw), "assistant");
+      auto* done = std::get_if<m::Completed>(&outcome);
+      check(done && done->replay == m::ReplayProof::exact && done->response->message.replay);
+      auto const& replay = *done->response->message.replay;
+      check(replay.payload.at("steps").at(0).at("arguments") == ir::Json::object() && replay.source_payload &&
+            replay.source_payload->at("steps").dump() == parse(raw).at("steps").dump());
+      auto facts = ir::encode_response_facts(done->response);
+      check(std::get<ir::ResponseFacts>(facts).replay.has_source);
+    }
     auto length = s::GeminiDecoder::decode(config2, parse(R"({"status":"incomplete","steps":[]})"), "assistant");
     check(std::get<m::Completed>(length).response->finish_reason == ir::Finish::length);
     auto provider = s::GeminiDecoder::decode(config2, parse(R"({"status":"failed","error":{"message":"refused"}})"), "assistant");

@@ -69,9 +69,9 @@ inline ir::Result<std::string> required_text(ir::Json const& object, char const*
   if(found == object.end() || !found->is_string()) return semantic_error("missing or invalid provider text field");
   return found->get<std::string>();
 }
-inline Observation response_observation(ir::Result<ir::ResponseRef> result) {
+inline Observation response_observation(ir::Result<ir::ResponseRef> result, ReplayProof proof) {
   if(auto* error = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*error);
-  return Completed{std::move(std::get<0>(result))};
+  return Completed{std::move(std::get<0>(result)), proof};
 }
 inline ir::Result<ir::Json> decode_arguments_result(ir::Json const& wire) {
   if(wire.is_string()) return parse_arguments_result(wire.get_ref<std::string const&>());

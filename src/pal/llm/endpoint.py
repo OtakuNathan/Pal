@@ -35,7 +35,7 @@ from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endp
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
 from pal.llm.response_hooks import ProviderResponseHookRegistry
-from pal.llm.response_hook_contracts import ProviderResponseHookContext
+from pal.llm.response_hook_contracts import ProviderResponseHookContext, ProviderResponseHookError
 from pal.llm.response_blocks import decode_response_blocks, materialize_replay
 from pal.llm.request_hooks import apply_provider_request_hooks
 from pal.llm.shapes.base import EncodedRequest, ShapeDecodeError
@@ -762,7 +762,15 @@ class ShapeEndpointInvoker:
                     evidence.actual_provider = response.actual_provider
                     evidence.service_tier = response.service_tier
                     evidence.reasoning_context = response.reasoning_context
-                if (response.message.state == MessageState.COMPLETE
+                if response.message.has_certified_native_replay:
+                    # The selected native shape already accepted replay
+                    # against its exact semantic result. No Python replay
+                    # decode or hook repair is authorized on this path.
+                    replay = response.message.replay
+                    if native_host is None or replay is None or not replay.matches(
+                            wire_shape=shape, endpoint_id=str(endpoint.endpoint_id), model_id=str(endpoint.model_id)):
+                        raise ProviderResponseHookError("native accepted replay belongs to a different endpoint")
+                elif (response.message.state == MessageState.COMPLETE
                         and response.finish_reason not in {LLMFinishReason.ERROR, LLMFinishReason.CONTENT_FILTER}):
                     from pal.llm.replay_acceptance import bind_accepted_replay
 
@@ -782,7 +790,7 @@ class ShapeEndpointInvoker:
                 raise RuntimeError("LLM stream completed without semantic output")
             status = "failed" if last.response.finish_reason == LLMFinishReason.ERROR else "success"
             replay = last.response.message.replay
-            if (chain and status == "success" and replay and not replay.source_payload and
+            if (chain and capture is not None and status == "success" and replay and not replay.source_payload and
                     last.response.finish_reason in {LLMFinishReason.STOP, LLMFinishReason.TOOL_CALLS} and
                     request.metadata.get("purpose") != "memory_compaction_engine" and
                     capture.replay and capture.replay.payload == replay.payload):

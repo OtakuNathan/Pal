@@ -15,8 +15,8 @@ import re
 from typing import Any, Mapping, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativePreviewReceipt, NativeRightMessages
-from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_to_payload, response_from_payload
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_to_payload, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
 
@@ -259,6 +259,7 @@ def read_native_preview(pin: NativeIRPin) -> tuple[ContentPartIR, ...]:
     if code != 0:
         raise LLMTransportError(f"native preview read refused: {diagnostic}")
     return tuple(part_from_payload(part) for part in json.loads(payload))
+
 
 
 NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeCompactionProposal
@@ -547,11 +548,22 @@ class NativeModelHost:
             return NativeItem(*view, pin, preview)
         if kind == 5:
             if isinstance(payload, tuple):
-                raw, pin = payload
-                response = response_from_payload(json.loads(raw))
-                if pin is None:
+                if len(payload) not in (2, 3):
+                    raise LLMTransportError("invalid native terminal receipt")
+                raw, raw_pin = payload[:2]
+                if raw_pin is None:
                     raise LLMTransportError("native terminal has no response pin")
-                object.__setattr__(response.message, "native_response_pin", NativeIRPin(NativeIRPinKind.RESPONSE, pin))
+                pin = NativeIRPin(NativeIRPinKind.RESPONSE, raw_pin)
+                fields = json.loads(raw)
+                if len(payload) == 3:
+                    shape, endpoint, model, has_source = payload[2]
+                    receipt = NativeReplayReceipt(pin, WireShape(shape), endpoint, model, has_source)
+                    replay = ReplayEnvelope(receipt.wire_shape, endpoint, model,
+                        NativeReplayPayload(receipt, False),
+                        NativeReplayPayload(receipt, True) if has_source else None)
+                    return NativeComplete(response_from_native_facts(fields, replay, pin))
+                response = response_from_payload(fields)
+                object.__setattr__(response.message, "native_response_pin", pin)
                 return NativeComplete(response)
             return NativeComplete(response_from_payload(json.loads(payload)))
         if kind == 6:

@@ -689,3 +689,39 @@ main turn's window. The portable process remains available in explicit
 Python/sidecar paths. The authored plugin payload and its canonical
 fingerprint creation are still Facade work; this is not a claim that
 the entire TurnExecutor or those Facades have been migrated.
+
+## Follow-up: shape-certified terminal replay pin
+
+The native model service ABI advances to 13 (retaining the JSON exception
+mode bit). A terminal shape observation explicitly declares whether its
+replay already represents exactly the accepted semantic contribution.
+The resident/model host remains provider-neutral. For a certified
+response, its terminal Portal receipt carries semantic/scalar facts, the
+replay locator and an exact detached native response pin, not a second
+serialized copy of the replay or its source evidence. A custom/unproven
+image chooses the explicit complete compatibility receipt; a failure
+encoding certified facts does not fall back.
+
+The Python compatibility envelope is a read-only mapping backed by that
+pin. Reading either payload member explicitly materializes only that
+member; constructing, passing, accepting and publishing an ordinary
+native response does not. No callback, fd, stream or mutable borrow is
+stored in the detached receipt. An authored message transformation loses
+its native response authority as before. Native endpoint acceptance
+checks exact replay identity and does not run the Python replay repair
+pass on the already certified result.
+
+The existing native Interactions contract admits missing/null function
+arguments as an empty object. Its former Python acceptance pass added
+the object and retained the original ordered evidence; the shape now
+does that repair on its own only when needed. This preserves the
+previous accepted native result (the bare portable codec normalizes
+missing arguments without source evidence and refuses explicit null).
+These preexisting wire-boundary differences remain documented rather
+than silently changing either reference policy.
+
+This removes the replay-specific terminal round trip in addition to the
+earlier native accepted-response publication. Python still receives
+semantic facts for channel/tool Facades and other current compatibility
+consumers. It is not yet a fully native TurnExecutor or a claim that
+every terminal consumer is native.

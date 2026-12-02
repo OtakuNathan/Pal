@@ -395,7 +395,7 @@ from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 
 @pytest.mark.parametrize("shape", list(WireShape))
 def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
-    from pal.llm.ir import NativePreviewParts, TextPartIR
+    from pal.llm.ir import NativePreviewParts, NativeReplayPayload, TextPartIR
     from pal.llm.native_model_service import (
         NativeActivity, NativeComplete, NativeEndpointConfig, NativeItem,
         NativeModelHost, NativeReasoning, NativeText, NativeTool, read_native_preview,
@@ -439,6 +439,9 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
             if isinstance(observation, NativeComplete):
                 terminal = observation.response
                 assert terminal.message.native_response_pin is not None
+                assert terminal.message.has_certified_native_replay
+                assert type(terminal.message.replay.payload) is NativeReplayPayload
+                assert not terminal.message.replay.payload.materialized
                 host.close_stream(receipt.stream_id)
                 break
             if isinstance(observation, NativeText):
@@ -481,4 +484,118 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
     for preview, parts in snapshots:
         assert not preview.materialized
         assert tuple(preview) == parts
-    assert replace(terminal.message, message_id="authored").native_response_pin is None
+    from pal.foundation.fd_lease import _require_detached_value
+    _require_detached_value(terminal.message)
+    assert not terminal.message.replay.payload.materialized
+    with pytest.raises(ValueError, match="native replay receipt identity changed"):
+        replace(terminal.message.replay, endpoint_id="other")
+    assert native_module.read_response_replay(terminal.message.native_response_pin.handle, True)[0] != 0
+    replay = response_to_payload(terminal)["message"]["replay"]
+    context = ShapeContext(shape, "endpoint", "offline")
+    reference = response_to_payload(list(codec_for_shape(shape).decode(
+        [_JSONFrame(i, frame) for i, frame in enumerate(frames)], context))[-1].response)
+    assert replay == reference["message"]["replay"]
+    assert terminal.message.replay.payload.materialized
+    altered = replace(terminal.message, message_id="authored")
+    assert altered.native_response_pin is None and not altered.has_certified_native_replay
+
+
+@pytest.mark.parametrize("case", ["completion_length_source", "gemini_missing_arguments", "gemini_null_arguments"])
+def test_native_terminal_replay_proof_preserves_source_evidence(native_module, case):
+    from pal.llm.ir import NativeReplayPayload
+    from pal.llm.native_model_service import NativeActivity, NativeComplete, NativeEndpointConfig, NativeModelHost
+    from pal.llm.replay_acceptance import bind_accepted_replay
+    from pal.llm.response_blocks import materialize_replay
+    from pal.shared.json_values import thaw_json
+
+    if case == "completion_length_source":
+        shape = WireShape.OPENAI_COMPLETION
+        frames = event_frames(False)
+        frames[3]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] = "1"
+        frames[4]["choices"][0]["finish_reason"] = "length"
+        wire = b"".join(f"data: {json.dumps(frame)}\n\n".encode() for frame in frames) + b"data: [DONE]\n\n"
+        content_type = "text/event-stream"
+    else:
+        shape = WireShape.GEMINI_INTERACTIONS
+        step = {"type": "function_call", "id": "call-a", "name": "lookup"}
+        if case == "gemini_null_arguments":
+            step["arguments"] = None
+        wire = json.dumps({"id": "g", "status": "requires_action", "steps": [step]}).encode()
+        content_type = "application/json"
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(wire)))
+            self.end_headers()
+            self.wfile.write(wire)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        host.mount(NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                       shape.value, "terminal-proof", direct=True))
+        stream = host.generate("endpoint", tool_request(), "assistant", stream=case == "completion_length_source", timeout_ms=3000)
+        for _ in range(200):
+            observation = host.next(stream.stream_id)
+            if isinstance(observation, NativeComplete):
+                terminal = observation.response
+                host.close_stream(stream.stream_id)
+                break
+        else:
+            raise AssertionError("native terminal not received")
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+    message = terminal.message
+    replay = message.replay
+    assert replay is not None and message.native_response_pin is not None
+    if case == "completion_length_source":
+        assert message.has_certified_native_replay
+        assert type(replay.payload) is NativeReplayPayload and type(replay.source_payload) is NativeReplayPayload
+        assert not replay.payload.materialized and not replay.source_payload.materialized
+        source = thaw_json(replay.source_payload)
+        assert "tool_calls" in source["message"] and not replay.payload.materialized
+        assert "tool_calls" not in thaw_json(replay.payload)["message"]
+    else:
+        # Missing Gemini arguments are normalized by the shape itself,
+        # retaining the exact original input as source evidence.
+        assert message.has_certified_native_replay
+        assert type(replay.payload) is NativeReplayPayload and type(replay.source_payload) is NativeReplayPayload
+        assert not replay.payload.materialized and not replay.source_payload.materialized
+        # Compare the previous native draft + Python acceptance, which
+        # preserves raw missing/null wire arguments as source. The bare
+        # portable decoder normalizes missing arguments without source
+        # evidence and refuses explicit null; those preexisting differences
+        # are not hidden by changing the accepted native result.
+        from pal.llm.ir import ReplayEnvelope
+        from pal.llm.decode_contracts import ShapeDecodeError
+        if case == "gemini_null_arguments":
+            with pytest.raises(ShapeDecodeError):
+                list(codec_for_shape(shape).decode(
+                    [_JSONFrame(0, json.loads(wire))], ShapeContext(shape, "endpoint", "offline")))
+        else:
+            portable = list(codec_for_shape(shape).decode(
+                [_JSONFrame(0, json.loads(wire))], ShapeContext(shape, "endpoint", "offline")))[-1].response.message
+            assert thaw_json(replay.payload) == thaw_json(portable.replay.payload)
+        reference = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("call-a", "lookup", {}),),
+            message_id="assistant", replay=ReplayEnvelope(shape, "endpoint", "offline",
+            {"steps": json.loads(wire)["steps"]}))
+        accepted = bind_accepted_replay(reference, materialize_replay(reference.replay, reference.tool_calls), provider_id="fixture")
+        assert thaw_json(replay.payload) == thaw_json(accepted.replay.payload)
+        assert thaw_json(replay.source_payload) == thaw_json(accepted.replay.source_payload)
+        assert replay.payload["steps"][0]["arguments"] == {}
+        if case == "gemini_null_arguments":
+            assert replay.source_payload["steps"][0]["arguments"] is None
+        else:
+            assert "arguments" not in replay.source_payload["steps"][0]

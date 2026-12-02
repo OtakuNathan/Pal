@@ -259,7 +259,8 @@ class ResponsesDecoder final {
       RESP_TRY(status, required_text(value, "status"));
       RESP_REQUIRE(status == "completed" || status == "incomplete", "unsupported responses terminal status");
       RESP_REQUIRE(status != "completed" || !responses_evidence(value, "incomplete_details"), "contradictory response status");
-      return ObservationBatchCore(response_observation(settle(config, value, status == "completed" ? ir::Finish::stop : ir::Finish::length)));
+      return ObservationBatchCore(
+          response_observation(settle(config, value, status == "completed" ? ir::Finish::stop : ir::Finish::length), ReplayProof::exact));
     }
     RESP_REQUIRE(frame.event.empty() || frame.event == "message" || frame.event == event.name, "SSE event identity mismatch");
     auto provider_error = [&]() -> ir::Result<ObservationBatchCore> {
@@ -283,7 +284,8 @@ class ResponsesDecoder final {
       if(present(response, "error")) return provider_error();
       RESP_REQUIRE(!present(response, "status") || response.at("status") == status, "responses terminal status mismatch");
       RESP_REQUIRE(kind != completed || !responses_evidence(response, "incomplete_details"), "contradictory response status");
-      return ObservationBatchCore(response_observation(settle(config, response, kind == completed ? ir::Finish::stop : ir::Finish::length)));
+      return ObservationBatchCore(
+          response_observation(settle(config, response, kind == completed ? ir::Finish::stop : ir::Finish::length), ReplayProof::exact));
     }
     RESP_REQUIRE(phase.state() != Phase::State::Waiting && phase.state() != Phase::State::Settled, "responses item event outside active response");
     if(kind == item_added) {
@@ -403,7 +405,7 @@ public:
   Observation finish(EndpointConfig const&) && { return ir_protocol_failure(semantic_error("responses stream missing semantic terminal")); }
   static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
     if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) return provider_failure(std::move(value));
-    return response_observation(decode_result(config, std::move(value), std::move(id)));
+    return response_observation(decode_result(config, std::move(value), std::move(id)), ReplayProof::exact);
   }
 };
 #undef RESP_REQUIRE

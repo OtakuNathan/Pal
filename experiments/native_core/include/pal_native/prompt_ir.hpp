@@ -253,5 +253,17 @@ public:
 [[nodiscard]] Result<Json> encode_request(Request const&);
 [[nodiscard]] Result<ResponseRef> decode_response(Json);
 [[nodiscard]] Result<Json> encode_response(Response const&);
+// Detached semantic/scalar receipt. It is intentionally a distinct type
+// from the complete durable response encoding.
+struct ReplayLocator {
+  ShapeId shape;
+  std::string endpoint_id, model_id;
+  bool has_source;
+};
+struct ResponseFacts {
+  Json semantic;
+  ReplayLocator replay;
+};
+[[nodiscard]] Result<ResponseFacts> encode_response_facts(ResponseRef);
 [[nodiscard]] Result<Json> encode_assistant_preview_parts(AssistantPreviewRef);
 } // namespace pal::native_v1::ir

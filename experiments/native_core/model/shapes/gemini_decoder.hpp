@@ -175,11 +175,22 @@ class GeminiDecoder final {
     }
     GEMINI_REQUIRE(status != "requires_action" || draft.has_tools(), "interaction requires action without tool");
     GEMINI_STATUS(draft.mark_result(status == "incomplete" ? ir::Finish::length : draft.has_tools() ? ir::Finish::tool_calls : ir::Finish::stop));
+    // The portable acceptance layer adds an empty object for missing/null
+    // function arguments. The shape already proved those semantic arguments
+    // are empty. Perform this exact repair here, preserving the original
+    // ordered replay as source evidence only when a field actually changes.
+    std::optional<ir::Json> source;
+    for(auto& step : steps)
+      if(step.at("type") == "function_call" && !present(step, "arguments")) {
+        if(!source) source = ir::Json{{"steps", steps}};
+        step["arguments"] = ir::Json::object();
+      }
     GEMINI_TRY(accounting, usage.finish_result());
-    auto result = status == "incomplete" && !draft.has_parts() ? std::move(draft).seal_empty_length_result(config, std::move(steps), std::move(accounting))
-                                                               : std::move(draft).seal_result(config, {{"steps", std::move(steps)}}, std::move(accounting));
+    auto result = status == "incomplete" && !draft.has_parts()
+                      ? std::move(draft).seal_empty_length_result(config, std::move(steps), std::move(accounting))
+                      : std::move(draft).seal_result(config, {{"steps", std::move(steps)}}, std::move(accounting), std::move(source));
     if(std::holds_alternative<ir::ResponseRef>(result)) transition<Phase::Event::Settle>();
-    return response_observation(std::move(result));
+    return response_observation(std::move(result), ReplayProof::exact);
   }
   ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& frame) {
     GEMINI_REQUIRE(frame.data != "[DONE]", "interaction stream lacks semantic terminal");

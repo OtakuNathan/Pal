@@ -351,6 +351,14 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     active_reads, active_materializations, active_records = [], [], []
     right_reads, right_budgets, right_sends = [], [], []
     submitted, submission_reads, accepted_proofs = [], [], []
+    from pal.llm.ir import NativeReplayPayload
+    native_replays, replay_reads = [], []
+    old_replay_read = NativeReplayPayload._materialize
+    def read_replay(payload):
+        import traceback
+        replay_reads.append("".join(traceback.format_stack(limit=12)))
+        return old_replay_read(payload)
+    monkeypatch.setattr(NativeReplayPayload, "_materialize", read_replay)
     native_writes, legacy_writes, budget_writes, preview_reads, preview_updates = [], [], [], [], []
     old_native_write = NativeTurnTable.stream_native_response
     old_legacy_write = NativeTurnTable.stream_assistant
@@ -361,6 +369,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     def write_native(table, turn_id, message, provisional, timestamp):
         accepted = old_native_write(table, turn_id, message, provisional, timestamp)
         native_writes.append((accepted, message.native_response_pin, provisional))
+        if message.has_certified_native_replay:
+            native_replays.append(message.replay.payload)
         return accepted
 
     def write_legacy(table, turn_id, message):
@@ -622,6 +632,10 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                 assert tuple(m["message_id"] for m in json.loads(value[1])["messages"]) == tuple(
                     m.message_id for m in request.messages.tail)
             assert not right_reads, "\n".join(right_reads)
+        if expected_native:
+            assert native_replays
+            assert not replay_reads and all(not payload.materialized for payload in native_replays), "\n".join(replay_reads)
+
         if getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
             assert selected_requests, "ordinary second turn must consume native selected history"
             assert not selected_reads and all(not messages.materialized for messages in selected_requests), "\n".join(trace for _, trace in selected_reads)
