@@ -173,7 +173,8 @@ class NativeProjectionBridge:
             return replace(request, messages=_sanitize_right(right), native_history_projection=None), None
         if exact_recipe:
             assert recipe is not None
-            preamble = tuple(_sanitize_message(m) for m in request.messages[:recipe.preamble_count])
+            preamble = (recipe.frozen_preamble if recipe.frozen_preamble is not None and recipe.frozen_preamble.wire_handle is not None
+                        else tuple(_sanitize_message(m) for m in request.messages[:recipe.preamble_count]))
             right = _sanitize_right(recipe.right_messages())
             token = self.host.synchronize_left(endpoint, scope, preamble, recipe.batches,
                 base=previous.token if previous is not None else None)
@@ -325,7 +326,8 @@ class NativeRouteAdmission:
 
         recipe = request.native_history_projection
         if recipe is not None and recipe.source_messages is request.messages:
-            if not all(message_ok(message) for message in request.messages[:recipe.preamble_count]):
+            if ((recipe.frozen_preamble is None or not recipe.frozen_preamble.plain_instruction)
+                    and not all(message_ok(message) for message in request.messages[:recipe.preamble_count])):
                 return NativeRouteReason.HISTORY
             offset = recipe.preamble_count
             for batch in recipe.batches:

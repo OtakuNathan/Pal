@@ -654,6 +654,17 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableRoundSa
                                                     static_cast<int>(r.evidence.code), catalog_py_detail::strings_to(ctx, r.evidence.unpaired)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TablePreambleBatch> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TablePreambleBatch const& r) {
+    auto* batch = r.messages ? py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, r.messages) : Py_NewRef(Py_None);
+    if(!batch) return nullptr;
+    py_backend::object_ref raw(batch, py_backend::ref_policy::owned);
+    auto* wire = r.wire ? py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, r.wire) : Py_NewRef(Py_None);
+    if(!wire) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome), raw.release(),
+                                                    wire, PyBool_FromLong(r.plain_instruction)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TablePreamble> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TablePreamble const& r) {
     return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome),

@@ -661,6 +661,15 @@ class NativeHistoryFacts:
     replay_bindings: tuple[tuple[str, str, str], ...]
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeFrozenPreamble:
+    """Raw budget input and sanitized wire input for the same immutable epoch."""
+    messages: tuple[LLMMessageIR, ...]
+    handle: object = field(repr=False)
+    wire_handle: object | None = field(repr=False)
+    plain_instruction: bool
+
+
 @dataclass(frozen=True, slots=True)
 class NativeHistoryBatch:
     """Exact immutable native table value, not a Python-owned message copy."""
@@ -853,11 +862,16 @@ class NativeHistoryProjection:
     preamble_count: int
     batches: tuple[NativeHistoryBatch, ...]
     source_messages: tuple[LLMMessageIR, ...] | NativeProjectedMessages = field(compare=False, repr=False)
+    frozen_preamble: NativeFrozenPreamble | None = field(default=None, compare=False, repr=False)
     _prefix_count: int = field(init=False, compare=False, repr=False)
     prefix_has_image: bool = field(init=False, compare=False, repr=False)
     prefix_has_native_window: bool = field(init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.frozen_preamble is not None and (
+                not isinstance(self.source_messages, NativeProjectedMessages)
+                or self.source_messages.preamble is not self.frozen_preamble.messages):
+            raise ValueError("native preamble does not own the projected instructions")
         if self.preamble_count < 0:
             raise ValueError("invalid native projection preamble")
         object.__setattr__(self, "batches", tuple(self.batches))
@@ -866,12 +880,13 @@ class NativeHistoryProjection:
             if (self.preamble_count != len(source.preamble) or len(self.batches) != len(source.batches)
                     or any(a is not b for a, b in zip(self.batches, source.batches))):
                 raise ValueError("native projection does not own the selected message view")
-            if any(m.prompt_region != PromptRegionIR.STABLE_SYSTEM for m in source.preamble):
+            inspect = () if self.frozen_preamble is not None and self.frozen_preamble.plain_instruction else source.preamble
+            if any(m.prompt_region != PromptRegionIR.STABLE_SYSTEM for m in inspect):
                 raise ValueError("native projection preamble region")
             tail = source.right.tail if isinstance(source.right, NativeRightMessages) else source.right
             if any(m.prompt_region in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY} for m in tail):
                 raise ValueError("native projection has uncovered stable prefix")
-            if any(isinstance(part, ArtifactRefPartIR) for m in source.preamble for part in m.parts):
+            if any(isinstance(part, ArtifactRefPartIR) for m in inspect for part in m.parts):
                 raise ValueError("unresolved artifact in native projection preamble")
             facts = []
             for batch in self.batches:
@@ -880,9 +895,9 @@ class NativeHistoryProjection:
                 facts.append(batch.facts)
             object.__setattr__(self, "_prefix_count", len(source) - len(source.right))
             object.__setattr__(self, "prefix_has_image", any(isinstance(part, ImagePartIR)
-                for m in source.preamble for part in m.parts) or any(fact.has_image for fact in facts))
+                for m in inspect for part in m.parts) or any(fact.has_image for fact in facts))
             object.__setattr__(self, "prefix_has_native_window", any(m.replay is not None and "_pal_compaction" in m.replay.payload
-                for m in source.preamble) or any(fact.has_native_window for fact in facts))
+                for m in inspect) or any(fact.has_native_window for fact in facts))
             return
         object.__setattr__(self, "source_messages", tuple(self.source_messages))
         count = self.preamble_count + sum(len(batch.message_ids) for batch in self.batches)

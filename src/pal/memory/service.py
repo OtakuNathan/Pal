@@ -64,7 +64,7 @@ from pal.memory.providers import L3PluginRegistry
 from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
-from pal.memory.visibility_values import RoundSafetyEvidence
+from pal.memory.visibility_values import PreamblePin, RoundSafetyEvidence
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
@@ -715,6 +715,9 @@ class MemoryService:
     def round_safety(self, turn_id: str) -> RoundSafetyEvidence:
         return self.l1_store.turns.round_safety(turn_id)
 
+    def frozen_preamble_value(self) -> PreamblePin | None:
+        return self.l1_store.turns.frozen_preamble_value(self._prompt_epoch())
+
     def frozen_preamble(self) -> tuple[LLMMessageIR, ...] | None:
         return self.l1_store.turns.frozen_preamble(self._prompt_epoch())
 
@@ -726,7 +729,7 @@ class MemoryService:
             checklist=checklist, settled_turns=settled_turns, freeze_preamble=freeze_preamble)
         return frozen, self.l1_store.active(turn_id) if isinstance(record, NativeActiveTurn) else record
 
-    def prepare_l1_prompt_context_record(self, turn_id: str, stable: list[LLMMessageIR],
+    def prepare_l1_prompt_context_record(self, turn_id: str, stable: Sequence[LLMMessageIR],
         candidates: list[dict[str, Any]], *, boundary: str,
         checklist: dict[str, Any] | None = None,
         settled_turns: Sequence[L1TurnIR] = (), freeze_preamble: bool = False) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR | NativeActiveTurn]:

@@ -589,6 +589,32 @@ void shape_repair_contract(std::string root) {
   }
   std::cout << "four stateless shape replay repair images passed after unload\n";
 }
+void frozen_preamble_batches() {
+  TurnTable table;
+  auto source = std::get<ir::Json>(ir::parse_json(turn("t")));
+  auto message = std::get<ir::Json>(ir::parse_json(fragment("s", "system", ir::Role::system)));
+  message["prompt_region"] = "stable_system";
+  message["metadata"]["conversation_origin"] = "facade";
+  source["metadata"]["prompt_context_state"] = {{"preamble_epoch", "a"}, {"stable", ir::Json::array({message})}};
+  auto initial = table.prepare(TableChange::append, {{source.dump()}});
+  check(bool(initial.outcome) && bool(table.publish(initial.ticket)));
+  auto token = table.frozen_preamble("a", {}).token;
+  auto pinned = table.preamble_batch("a", token);
+  check(bool(pinned.outcome) && pinned.plain_instruction && pinned.messages->size() == 1 && pinned.wire->size() == 1);
+  check(pinned.messages->front().metadata.contains("conversation_origin") && pinned.wire->front().metadata.empty());
+  source["revision"] = 1u;
+  auto revised = table.prepare(TableChange::replace, {{source.dump()}});
+  check(bool(revised.outcome) && bool(table.publish(revised.ticket)));
+  auto warm = table.preamble_batch("a", token);
+  check(bool(warm.outcome) && warm.messages == pinned.messages && warm.wire == pinned.wire);
+  source["metadata"]["prompt_context_state"]["preamble_epoch"] = "b";
+  auto rotated = table.prepare(TableChange::replace, {{source.dump()}});
+  check(bool(rotated.outcome) && bool(table.publish(rotated.ticket)));
+  check(table.preamble_batch("a", token).outcome.code == TableCode::stale);
+  check(table.preamble_batch("b", token).outcome.code == TableCode::stale);
+  check(pinned.messages->front().message_id == "s" && pinned.wire->front().metadata.empty());
+}
+
 void opening_publication() {
   TurnTable table;
   OpeningInput input{"{}", IngressText{"initial", "body", "{}", ""}, "stamp", R"({"selected":"high"})"};
@@ -643,6 +669,7 @@ int main(int argc, char** argv) {
   semantic_checkpoint_contract();
   tool_context_pin_publication();
   context_publication_and_active_facts();
+  frozen_preamble_batches();
   opening_publication();
   interjection_publication();
   prompt_plan_publication();

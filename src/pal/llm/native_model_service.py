@@ -15,7 +15,7 @@ import re
 from typing import Any, Mapping, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_to_payload, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -399,17 +399,22 @@ class NativeModelHost:
         return NativeLeftToken(endpoint, scope, token, count)
 
     def synchronize_left(
-        self, endpoint: str, scope: str, preamble: tuple[LLMMessageIR, ...],
+        self, endpoint: str, scope: str, preamble: tuple[LLMMessageIR, ...] | NativeFrozenPreamble,
         batches: tuple[NativeHistoryBatch, ...], *, base: NativeLeftToken | None = None,
     ) -> NativeLeftToken:
         if base is not None and (base.endpoint, base.scope) != (endpoint, scope):
             raise NativeLeftError(LeftCode.INVALID, "left token belongs to another scope")
         access = endpoint, scope, base.token if base is not None else 0
-        payload = json.dumps([message_to_payload(message) for message in preamble],
-                             ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        code, diagnostic, token, count = self._require().synchronize_left(
-            (access, payload, tuple(batch.handle for batch in batches))
-        )
+        pins = tuple(batch.handle for batch in batches)
+        if isinstance(preamble, NativeFrozenPreamble):
+            if preamble.wire_handle is None:
+                raise NativeLeftError(LeftCode.INVALID, "missing wire preamble")
+            payload = "[]"
+            pins = (preamble.wire_handle, *pins)
+        else:
+            payload = json.dumps([message_to_payload(message) for message in preamble],
+                                 ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        code, diagnostic, token, count = self._require().synchronize_left((access, payload, pins))
         if code != LeftCode.OK:
             raise NativeLeftError(LeftCode(code), diagnostic)
         if token <= 0 or count <= 0:
@@ -427,11 +432,15 @@ class NativeModelHost:
         else:
             if recipe.source_messages is not request.messages:
                 raise NativeBudgetError(BudgetCode.INVALID, "native budget source identity changed")
-            preamble = request.messages[:recipe.preamble_count]
+            preamble = () if recipe.frozen_preamble is not None else request.messages[:recipe.preamble_count]
             pins = tuple(batch.handle for batch in recipe.batches)
             right = replace(request, messages=recipe.right_messages(), native_history_projection=None)
-        payload = json.dumps([message_to_payload(message) for message in preamble],
-                             ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        if recipe is not None and recipe.frozen_preamble is not None:
+            payload = "[]"
+            pins = (recipe.frozen_preamble.handle, *pins)
+        else:
+            payload = json.dumps([message_to_payload(message) for message in preamble],
+                                 ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         right_messages = right.messages
         if isinstance(right_messages, NativeRightMessages):
             right = replace(right, messages=right_messages.tail, native_history_projection=None)

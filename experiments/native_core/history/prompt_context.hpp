@@ -45,6 +45,8 @@ struct Plan {
   ir::Json state;
   std::vector<ir::Message> additions;
 };
+struct Unchanged {};
+using PlanResult = std::variant<Plan, Unchanged, Failure>;
 inline ir::Json const& none() noexcept {
   static const ir::Json value;
   return value;
@@ -322,9 +324,20 @@ inline bool valid_sources(ir::Json const& sources) noexcept { return sources.is_
 // the existing generated publication transaction only after the plan is
 // validated; no state/index is modified here.
 template <class ObserveSettled>
-Result<Plan> prepare(std::string_view turn_id, ir::Json const& old_metadata, ir::MessageBatch const& active, ActiveIndex const& visible, Request input,
-                     ir::Json const* pinned_stable, ir::Json const* pinned_sources, ObserveSettled observe_settled) {
-  auto state = field(old_metadata, state_key);
+PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, ir::MessageBatch const& active, ActiveIndex const& visible, Request input,
+                   ir::Json const* pinned_stable, ir::Json const* pinned_sources, ObserveSettled observe_settled) {
+  auto const& previous = field(old_metadata, state_key);
+  // In the same admitted epoch the planner can only edit the surrounding
+  // ledger. Keep the stable slot in its original JSON order for publication.
+  bool retain_stable = pinned_stable && !input.epoch.empty() && field(previous, "preamble_epoch") == input.epoch && field(previous, "stable").is_array();
+  ir::Json state;
+  if(retain_stable) {
+    state = ir::Json::object();
+    for(auto it = previous.begin(); it != previous.end(); ++it) {
+      if(it.key() == "stable") state[it.key()] = ir::Json::array();
+      else state[it.key()] = it.value();
+    }
+  } else state = previous;
   if(!visibility::truthy(state)) state = {{"version", 1}, {"stable", input.stable}, {"sources", ir::Json::object()}, {"events", ir::Json::object()}};
   if(!state.is_object() || field(state, "version") != 1) return Failure{"unsupported prompt context state version"};
   if(!valid_sources(field(state, "sources")) || !field(state, "events").is_object() || !field(state, "stable").is_array() ||
@@ -548,6 +561,17 @@ Result<Plan> prepare(std::string_view turn_id, ir::Json const& old_metadata, ir:
   }
   state["sources"] = std::move(sources);
   state["initialized"] = true;
+  if(retain_stable) {
+    if(plan.additions.empty() && state.size() == previous.size()) {
+      bool same = true;
+      for(auto it = state.begin(); it != state.end() && same; ++it) {
+        auto old = previous.find(it.key());
+        same = old != previous.end() && (it.key() == "stable" || submission_detail::json_equal(it.value(), *old));
+      }
+      if(same) return Unchanged{};
+    }
+    state["stable"] = previous.at("stable");
+  }
   plan.state = std::move(state);
   return plan;
 }

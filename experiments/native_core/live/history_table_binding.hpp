@@ -72,6 +72,9 @@ public:
   auto round_safety(std::string const& id) const {
     return read_owner([&id](Table const& table) { return table.round_safety(id); });
   }
+  auto preamble_batch(std::string const& epoch, TableNumber token) const {
+    return read_owner([&epoch, token](Table const& table) { return table.preamble_batch(epoch, token); });
+  }
   auto frozen_preamble(std::string const& epoch, TableNumber known) const {
     return read_owner([&epoch, known](Table const& table) { return table.frozen_preamble(epoch, known); });
   }

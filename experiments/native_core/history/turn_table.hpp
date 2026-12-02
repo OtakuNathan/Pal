@@ -81,6 +81,11 @@ struct TableRoundSafety {
   TableOutcome outcome;
   visibility::RoundSafety evidence{};
 };
+struct TablePreambleBatch {
+  TableOutcome outcome;
+  ir::MessageBatch messages{}, wire{};
+  bool plain_instruction = false;
+};
 struct TablePreamble {
   TableOutcome outcome;
   TableNumber token{};
@@ -514,8 +519,13 @@ class TurnTable final {
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
   static_assert(std::is_nothrow_move_assignable_v<RoundDraft>);
   static_assert(std::is_nothrow_destructible_v<Record>);
-  struct Preamble {
+  struct PreambleValue {
     ir::Json stable, sources;
+    ir::MessageBatch messages, wire;
+    bool plain_instruction;
+  };
+  struct Preamble {
+    std::shared_ptr<PreambleValue const> value;
     std::size_t count;
     std::uint64_t token;
   };
@@ -632,7 +642,8 @@ class TurnTable final {
       return {TableCode::schema, "invalid frozen prompt epoch"};
     record.preamble_epoch = epoch->get_ref<std::string const&>();
     auto baseline = state->find("preamble_sources");
-    auto sources = baseline == state->end() ? ir::Json::object() : *baseline;
+    static const auto empty_sources = ir::Json::object();
+    auto const& sources = baseline == state->end() ? empty_sources : *baseline;
     if(!sources.is_object()) return {TableCode::schema, "invalid frozen prompt source baseline"};
     for(auto const& source : sources) {
       if(!source.is_object() || !source.contains("digest") || !source.at("digest").is_string() || !source.contains("instruction") ||
@@ -641,24 +652,52 @@ class TurnTable final {
     }
 
     auto old = current_.preambles.find(record.preamble_epoch);
-    if(old != current_.preambles.end() && (!equivalent_json(old->second.stable, *stable) || !equivalent_json(old->second.sources, sources)))
+    if(old != current_.preambles.end() && (!equivalent_json(old->second.value->stable, *stable) || !equivalent_json(old->second.value->sources, sources)))
       return {TableCode::invalid, "frozen prompt changed within its epoch"};
     auto local = candidate.preambles.find(record.preamble_epoch);
     if(local != candidate.preambles.end()) {
-      if(!equivalent_json(local->second.stable, *stable) || !equivalent_json(local->second.sources, sources))
+      if(!equivalent_json(local->second.value->stable, *stable) || !equivalent_json(local->second.value->sources, sources))
         return {TableCode::invalid, "conflicting frozen prompt epoch"};
       ++local->second.count;
     } else {
       // Validate the advertised values using the native IR schema on first
       // admission. A warm immutable pin does not decode the stable messages.
-      if(old == current_.preambles.end()) {
+      if(old != current_.preambles.end()) {
+        candidate.preambles.emplace(record.preamble_epoch, Preamble{old->second.value, 1, old->second.token});
+      } else {
         auto decoded = ir::decode_messages(*stable);
         if(auto* error = std::get_if<ir::Error>(&decoded)) return table_error(*error);
-        for(auto const& message : *std::get<ir::MessageBatch>(decoded))
+        auto messages = std::get<ir::MessageBatch>(std::move(decoded));
+        for(auto const& message : *messages)
           if(message.role != ir::Role::system && message.role != ir::Role::developer) return {TableCode::schema, "non-instruction in frozen prompt"};
+        auto wire = messages;
+        if(std::any_of(messages->begin(), messages->end(), [](auto const& message) { return !message.metadata.empty(); })) {
+          std::vector<ir::Message> projected;
+          projected.reserve(messages->size());
+          ProjectionFacts facts;
+          for(auto const& message : *messages) {
+            auto result = wire_projection(message, message.prompt_region, facts);
+            if(auto* failure = std::get_if<TableOutcome>(&result)) {
+              if(failure->code != TableCode::unsupported) return *failure;
+              wire = {};
+              break;
+            }
+            projected.emplace_back(std::get<ir::Message>(std::move(result)));
+          }
+          if(wire) {
+            auto sealed = ir::NativeValues::seal_messages(std::move(projected));
+            if(auto* error = std::get_if<ir::Error>(&sealed)) return table_error(*error);
+            wire = std::get<ir::MessageBatch>(std::move(sealed));
+          }
+        }
+        bool plain = wire && std::all_of(messages->begin(), messages->end(), [](auto const& m) {
+                       return m.prompt_region == ir::Region::stable_system && m.state == ir::State::complete && m.instruction_scope == ir::Scope::persistent &&
+                              !m.replay && !m.metadata.contains("pal_effort_update") &&
+                              std::all_of(m.parts.begin(), m.parts.end(), [](auto const& part) { return std::holds_alternative<ir::Text>(part); });
+                     });
+        auto value = std::make_shared<const PreambleValue>(PreambleValue{*stable, sources, std::move(messages), std::move(wire), plain});
+        candidate.preambles.emplace(record.preamble_epoch, Preamble{std::move(value), 1, record.token});
       }
-      auto token = old == current_.preambles.end() ? record.token : old->second.token;
-      candidate.preambles.emplace(record.preamble_epoch, Preamble{*stable, std::move(sources), 1, token});
     }
     return {};
   }
@@ -895,6 +934,12 @@ public:
     if(found == current_.index.end() || found->second->turn.state != TurnState::active) return {{}, {visibility::RoundCode::missing_active, {}}};
     return {{}, visibility::round_safety([&](auto fn) { visit_visible(*found->second, fn); })};
   }
+  [[nodiscard]] TablePreambleBatch preamble_batch(std::string const& epoch, TableNumber expected) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto found = current_.preambles.find(epoch);
+    if(found == current_.preambles.end() || found->second.token != expected.value) return {{TableCode::stale, "frozen preamble token changed"}};
+    return {{}, found->second.value->messages, found->second.value->wire, found->second.value->plain_instruction};
+  }
   [[nodiscard]] TablePreamble frozen_preamble(std::string const& epoch, TableNumber known) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     if(epoch.empty()) return {{TableCode::invalid, "empty prompt epoch"}};
@@ -902,7 +947,8 @@ public:
     if(found == current_.preambles.end()) return {};
     return {{},
             {found->second.token},
-            found->second.token == known.value ? std::string{} : ir::Json{{"stable", found->second.stable}, {"sources", found->second.sources}}.dump()};
+            found->second.token == known.value ? std::string{}
+                                               : ir::Json{{"stable", found->second.value->stable}, {"sources", found->second.value->sources}}.dump()};
   }
   [[nodiscard]] TableSuccess has_successful_tool(std::string const& alias) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -1939,9 +1985,10 @@ public:
     };
     bool frozen_epoch = !input.request.epoch.empty();
     auto planned = prompt_context::prepare(id, record.turn.metadata, messages, *record.prompt_index, std::move(input.request),
-                                           pinned == current_.preambles.end() ? nullptr : &pinned->second.stable,
-                                           pinned == current_.preambles.end() ? nullptr : &pinned->second.sources, observe_settled);
+                                           pinned == current_.preambles.end() ? nullptr : &pinned->second.value->stable,
+                                           pinned == current_.preambles.end() ? nullptr : &pinned->second.value->sources, observe_settled);
     if(auto* error = std::get_if<prompt_context::Failure>(&planned)) return {{TableCode::plan, error->diagnostic}};
+    if(std::holds_alternative<prompt_context::Unchanged>(planned)) return {{}, {{}, {}, key.token, false, {}}, {}};
     auto plan = std::get<prompt_context::Plan>(std::move(planned));
     auto frozen = frozen_epoch ? std::string{} : plan.state["stable"].dump();
     auto revision = record.draft ? record.draft->revision : record.turn.revision;

@@ -134,3 +134,48 @@ def test_dynamic_instruction_change_is_not_mistaken_for_frozen_prefix(make_memor
     _, third = memory.prepare_l1_prompt_context("next", [newer], [candidate("Updated plugin guidance")],
                                                  boundary="same", freeze_preamble=True)
     assert third.revision == second.revision
+
+
+@pytest.mark.parametrize("metadata,plain,wire", [
+    ({}, True, True),
+    ({"conversation_origin": "system", "conversation_timestamp": "recorded"}, True, True),
+    ({"pal_effort_update": {"previous": "low"}}, False, True),
+    ({"extension_owned": "semantic"}, False, False),
+])
+def test_native_preamble_pin_survives_epoch_replacement(native_module, metadata, plain, wire):
+    from pal.llm.ir import GenerationPolicyIR, LLMRequestIR, NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR
+    from pal.llm.native_model_service import NativeModelHost
+
+    if not getattr(native_module, "HISTORY_PREAMBLE_BATCH_ENABLED", False):
+        pytest.skip("native preamble batch required")
+    store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    message = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("big system 中文" * 50),),
+        message_id="system", prompt_region=PromptRegionIR.STABLE_SYSTEM, metadata=metadata)
+    memory.begin_l1_turn("t", user_text="original")
+    stable, _ = memory.prepare_l1_prompt_context_record("t", [message], [], boundary="b", freeze_preamble=True)
+    pin = memory.frozen_preamble_value().native
+    assert pin.messages is stable and pin.plain_instruction is plain
+    assert (pin.wire_handle is not None) is wire
+    r = (LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="q", prompt_region=PromptRegionIR.ACTIVE_INPUT),)
+    host = NativeModelHost(native_module)
+    try:
+        view = NativeProjectedMessages(stable, (), r, lambda: ())
+        recipe = NativeHistoryProjection(len(stable), (), view, pin)
+        request = LLMRequestIR(view, (), GenerationPolicyIR(128), native_history_projection=recipe)
+        compatibility = replace(request, native_history_projection=replace(recipe, frozen_preamble=None))
+        value = host._budget_value("ep", "s", "b", request)
+        assert value[3] == "[]" and value[4] == (pin.handle,)
+        measured = host.measure_budget("ep", "s", "b", request)
+        expected = host.measure_budget("ep", "other", "b", compatibility)
+        assert measured == expected
+        with pytest.raises(ValueError, match="does not own"):
+            replace(recipe, source_messages=NativeProjectedMessages((replace(message),), (), r, lambda: ()))
+        token = host.synchronize_left("ep", "s", pin, ()) if wire else None
+        store.replace_all(())
+        assert memory.frozen_preamble_value() is None
+        assert host.measure_budget("ep", "s", "b", request).estimate == expected.estimate
+        if token is not None:
+            assert host.synchronize_left("ep", "s", pin, (), base=token) == token
+    finally:
+        host.close()

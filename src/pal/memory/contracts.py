@@ -20,7 +20,7 @@ if False:  # pragma: no cover - typing-only names without runtime import cycles
     from pal.memory.native_selection import NativeActiveTurn
     from pal.memory.turn_storage import NativeToolPublication
     from pal.memory.context_view import L1ContextView
-    from pal.memory.visibility_values import RoundSafetyEvidence
+    from pal.memory.visibility_values import PreamblePin, RoundSafetyEvidence
 
 from pal.foundation import (
     DEFAULT_GHOST_TTL,
@@ -371,7 +371,7 @@ class MemoryServicePort(Protocol):
 
     def interrupt_compaction_for_turn(self, turn_id: str | None) -> str: ...
 
-    def prepare_l1_prompt_context_record(self, turn_id: str, stable: list[LLMMessageIR],
+    def prepare_l1_prompt_context_record(self, turn_id: str, stable: Sequence[LLMMessageIR],
         candidates: list[dict[str, Any]], *, boundary: str,
         checklist: dict[str, Any] | None = None,
         settled_turns: Sequence[L1TurnIR] = (), freeze_preamble: bool = False) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR | NativeActiveTurn]: ...
@@ -410,6 +410,8 @@ class MemoryServicePort(Protocol):
         ...
 
     def has_successful_tool(self, alias: str) -> bool: ...
+
+    def frozen_preamble_value(self) -> PreamblePin | None: ...
 
     def frozen_preamble(self) -> tuple[LLMMessageIR, ...] | None: ...
 

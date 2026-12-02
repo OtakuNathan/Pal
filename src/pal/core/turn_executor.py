@@ -1503,7 +1503,9 @@ class TurnExecutor:
         freeze_preamble = bool(memory_service is not None and active_turn is not None
             and logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"
             and assembly_context.turn_kind != "failure" and not self.borrows_history)
-        pinned_preamble = memory_service.frozen_preamble() if freeze_preamble else None
+        preamble_value = memory_service.frozen_preamble_value() if freeze_preamble else None
+        pinned_preamble = preamble_value.messages if preamble_value is not None else None
+        frozen_native = None
         if freeze_preamble or self.borrowed_stable_prompt:
             metadata["prompt_epoch_pinned"] = True
             metadata["prompt_epoch_refresh"] = freeze_preamble and pinned_preamble is None
@@ -1527,18 +1529,16 @@ class TurnExecutor:
             max_output_tokens=max_output_tokens,
             model_hint=continuation.preferred_llm_model_id,
         )
-        stable_messages = [
-            replace(message, prompt_region=PromptRegionIR.STABLE_SYSTEM)
-            for message in prompt.messages
-            if message.role in {MessageRole.SYSTEM, MessageRole.DEVELOPER}
-        ]
         if self.borrowed_stable_prompt:
-            stable_messages = list(self.borrowed_stable_prompt)
+            stable_messages = tuple(self.borrowed_stable_prompt)
         elif pinned_preamble is not None:
-            stable_messages = list(pinned_preamble)
-        elif (memory_service is not None and active_turn is not None
-                and logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"):
-            stable_messages = list(legacy_dated_preamble(memory_service)) or stable_messages
+            stable_messages = pinned_preamble
+        else:
+            stable_messages = tuple(replace(message, prompt_region=PromptRegionIR.STABLE_SYSTEM)
+                for message in prompt.messages if message.role in {MessageRole.SYSTEM, MessageRole.DEVELOPER})
+            if (memory_service is not None and active_turn is not None
+                    and logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"):
+                stable_messages = tuple(legacy_dated_preamble(memory_service)) or stable_messages
         contextual_messages = [
             replace(message, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC)
             for message in prompt.messages
@@ -1572,7 +1572,12 @@ class TurnExecutor:
                                      continuation.preferred_llm_endpoint_id, continuation.preferred_llm_model_id]),
                 checklist=thaw_json(prompt.metadata.get("history_states", {}).get("checklist_state")),
                 settled_turns=selected_turns, freeze_preamble=freeze_preamble)
-            stable_messages = list(frozen)
+            stable_messages = frozen
+            if freeze_preamble:
+                if preamble_value is None:
+                    preamble_value = memory_service.frozen_preamble_value()
+                if preamble_value is not None and preamble_value.messages is frozen:
+                    frozen_native = preamble_value.native
             contextual_messages = []
             context_committed = True
         settled_messages: list[LLMMessageIR] = []
@@ -1703,17 +1708,16 @@ class TurnExecutor:
         # ACTIVE_HISTORY is immutable within this active turn and may advance
         # the same-turn cache frontier. Contextual compiler output and runtime
         # reminders remain ACTIVE_DYNAMIC after every reusable checkpoint.
-        prompt_messages = [
-            *stable_messages,
-            *settled_messages,
-            *active_messages,
-            *contextual_messages,
-            *tail_messages,
-            *((scoped_message,) if scoped_message is not None else ()),
-        ]
+        right = (*active_messages, *contextual_messages, *tail_messages, *((scoped_message,) if scoped_message is not None else ()))
         continuity_id = memory_pack.metadata.get("continuity_id", "") if memory_pack is not None else ""
-        if memory_service is not None and continuity_id:
-            prompt_messages = memory_service.project_continuity(prompt_messages)
+        if selected_history is not None:
+            source_messages = NativeProjectedMessages(stable_messages, tuple(native_batches),
+                NativeRightMessages(selected_active.batch, right, selected_active.projected_right) if selected_active is not None else right,
+                selected_history.projected_left)
+        else:
+            source_messages = (*stable_messages, *settled_messages, *right)
+            if memory_service is not None and continuity_id:
+                source_messages = tuple(memory_service.project_continuity(list(source_messages)))
         metadata = dict(prompt.metadata)
         metadata["continuity_id"] = continuity_id
         metadata["history_visibility"] = "resident"
@@ -1733,13 +1737,11 @@ class TurnExecutor:
             metadata["cache_policy_snapshot"] = continuation.turn_settings_snapshot["cache_policy_snapshot"]
         metadata["prompt_cache_scope_id"] = logical_scope_id
         metadata["llm_capabilities"] = self._resolve_llm_capabilities(continuation)
-        right = tuple(prompt_messages[len(stable_messages):])
-        source_messages = (NativeProjectedMessages(tuple(stable_messages), tuple(native_batches),
-            NativeRightMessages(selected_active.batch, right, selected_active.projected_right) if selected_active is not None else right,
-            selected_history.projected_left) if selected_history is not None else tuple(prompt_messages))
         recipe = None
-        if native_source and all(message.prompt_region == PromptRegionIR.STABLE_SYSTEM for message in stable_messages):
-            recipe = NativeHistoryProjection(len(stable_messages), tuple(native_batches), source_messages)
+        if native_source and ((frozen_native is not None and frozen_native.plain_instruction)
+                or all(message.prompt_region == PromptRegionIR.STABLE_SYSTEM for message in stable_messages)):
+            recipe = NativeHistoryProjection(len(stable_messages), tuple(native_batches), source_messages,
+                frozen_preamble=frozen_native if selected_history is not None else None)
         prompt = replace(
             prompt,
             messages=source_messages,

@@ -541,6 +541,12 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         selected_reads.append((record.turn_id, "".join(traceback.format_stack(limit=20))))
         return old_read(record)
 
+    preamble_sends = []
+    old_sync = NativeModelHost.synchronize_left
+    def observe_preamble(host, endpoint, scope, preamble, batches, **kwargs):
+        preamble_sends.append(preamble)
+        return old_sync(host, endpoint, scope, preamble, batches, **kwargs)
+    monkeypatch.setattr(NativeModelHost, "synchronize_left", observe_preamble)
     old_right = NativeRightMessages._materialize
     old_budget_value = NativeModelHost._budget_value
     old_request_value = NativeModelHost._request
@@ -654,6 +660,13 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                     assert altered.native_delta is None
         if getattr(native_module, "HISTORY_ACTIVE_PROJECTION_ENABLED", False):
             assert right_budgets and all(len(value) == 8 for _, value in right_budgets)
+            if getattr(native_module, "HISTORY_PREAMBLE_BATCH_ENABLED", False):
+                receipts = [(request.native_history_projection.frozen_preamble, value) for request, value in right_budgets
+                            if request.native_history_projection is not None]
+                assert receipts and all(pin is not None and value[3] == "[]" and value[4][0] is pin.handle
+                                        for pin, value in receipts)
+                assert len({id(pin.handle) for pin, _ in receipts}) == 1
+                assert len(preamble_sends) == 2 and all(pin is receipts[0][0] for pin in preamble_sends)
             assert len(right_sends) == 2 and all(len(value) == 4 for _, value in right_sends)
             for request, value in right_sends:
                 assert isinstance(request.messages, NativeRightMessages)

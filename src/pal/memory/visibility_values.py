@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any
 
-from pal.llm.ir import LLMMessageIR, MessageState
+from pal.llm.ir import LLMMessageIR, MessageState, NativeFrozenPreamble
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
 if TYPE_CHECKING:
@@ -62,6 +62,7 @@ def portable_round_safety(turn: L1TurnIR | None) -> RoundSafetyEvidence:
 class PreamblePin:
     messages: tuple[LLMMessageIR, ...]
     sources: Mapping[str, Any]
+    native: NativeFrozenPreamble | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
