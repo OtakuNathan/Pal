@@ -45,6 +45,7 @@ from pal.failure.contracts import FAILURE_RECOVERY
 from pal.foundation import EventEnvelope
 from pal.foundation.workers import join_owned_task
 from pal.llm.contracts import LLM_RUNTIME
+from pal.llm.ir import LLMMessageIR
 from pal.llm.native_compact_policy import bind_native_compaction_policy
 from pal.memory.contracts import MEMORY
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
@@ -157,10 +158,10 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
             raise RuntimeError("native resident could not activate service ownership")
         self._started = True
         if channel is not None:
-            channel.bind_ingress(self._offer_channel_event)
+            channel.bind_ingress(self._offer_channel_event, offer_user=self._offer_channel_event)
         self.notify_ready()
 
-    def _offer_channel_event(self, envelope: EventEnvelope) -> bool:
+    def _offer_channel_event(self, envelope: EventEnvelope | ChannelEnvelope) -> bool:
         result = self.bridge.post_event(envelope)
         if result == "queued":
             return True
@@ -182,6 +183,8 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         if channel is not None:
             channel.remember_user_route(self._route_from_channel_envelope(envelope))
         await self.control_runtime.user_activity()
+        if envelope.opening_delivery_binding is not None and isinstance(envelope.event.payload, LLMMessageIR):
+            return envelope
         return ChannelIngressCompiler(
             artifact_manager_provider=lambda: self.context.port_registry.get("artifact:artifact"),
             scope_key=self.state.resident_execution_lifetime_id,

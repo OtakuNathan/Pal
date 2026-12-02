@@ -296,6 +296,7 @@ class ChannelRuntime(ChannelRuntimePort):
         init=False,
         repr=False,
     )
+    _user_ingress_offer: Callable[[ChannelEnvelope], bool] | None = field(default=None, init=False, repr=False)
     _ingress_offer: Callable[[EventEnvelope], bool] | None = field(default=None, init=False, repr=False)
     _ingress_thread: int | None = field(default=None, init=False, repr=False)
     _loop: asyncio.AbstractEventLoop | None = field(default=None, init=False, repr=False)
@@ -308,8 +309,10 @@ class ChannelRuntime(ChannelRuntimePort):
     def __post_init__(self) -> None:
         self.mailbox.on_put = self._notify_ready
 
-    def bind_ingress(self, offer: Callable[[EventEnvelope], bool] | None) -> None:
+    def bind_ingress(self, offer: Callable[[EventEnvelope], bool] | None, *,
+                     offer_user: Callable[[ChannelEnvelope], bool] | None = None) -> None:
         self._ingress_offer = offer
+        self._user_ingress_offer = offer_user if offer is not None else None
         self._ingress_thread = get_ident() if offer is not None else None
         for endpoint in self.list_endpoints():
             self._bind_endpoint_ingress(endpoint)
@@ -1220,7 +1223,9 @@ class ChannelRuntime(ChannelRuntimePort):
             endpoint_id = endpoint.endpoint.endpoint_id
             hub = self._require_hub(endpoint_id)
             for envelope in endpoint.poll():
-                self.mailbox.put(self._compile_event(envelope))
+                if self.ingress_compiler is not None:
+                    envelope = self.ingress_compiler.compile(envelope)
+                self.mailbox.put(self._source_event(envelope))
             if hub.state == EndpointHubState.TRANSITIONING:
                 self._absorb_endpoint_outboxes(hub, endpoint)
                 continue
@@ -1237,17 +1242,21 @@ class ChannelRuntime(ChannelRuntimePort):
                 self.mailbox.put(event)
 
     def emit(self, envelope: ChannelEnvelope) -> None:
-        event = self._compile_event(envelope)
-        if (self._ingress_offer is not None and get_ident() == self._ingress_thread
-                and not self.mailbox.has_pending() and self._ingress_offer(event)):
-            return
-        # Full native admission retains the compiled event at its source. Later
-        # arrivals join the same FIFO until the bounded source scan takes it.
-        self.mailbox.put(event)
-
-    def _compile_event(self, envelope: ChannelEnvelope) -> EventEnvelope:
         if self.ingress_compiler is not None:
             envelope = self.ingress_compiler.compile(envelope)
+        if self._ingress_offer is not None and get_ident() == self._ingress_thread and not self.mailbox.has_pending():
+            if self._user_ingress_offer is not None and envelope.event.event_kind == EventKind.USER_MESSAGE:
+                if self._user_ingress_offer(envelope):
+                    return
+            else:
+                event = self._source_event(envelope)
+                if not self._ingress_offer(event):
+                    self.mailbox.put(event)
+                return
+        self.mailbox.put(self._source_event(envelope))
+
+    @staticmethod
+    def _source_event(envelope: ChannelEnvelope) -> EventEnvelope:
         return EventEnvelope(
             event_kind=envelope.event.event_kind,
             source_kind=SourceKind.CHANNEL,

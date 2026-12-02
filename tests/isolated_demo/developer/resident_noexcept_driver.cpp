@@ -64,7 +64,32 @@ template <class Predicate> void wait(Predicate ready) {
   while(!ready() && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   check(ready());
 }
+void check_user_transfer_capacity() {
+  // Pause only the verifier observer at the exact FF-to-ready-queue handoff.
+  struct TransferObserver final : Observer {
+    std::atomic<bool> entered{false}, resume{false};
+    void observe(Trace const& trace) noexcept override {
+      using Queued = TraceEvent<Mark::queued_user, std::monostate, std::string>;
+      if(std::holds_alternative<Queued>(trace.observation) && !entered.exchange(true))
+        while(!resume.load()) std::this_thread::yield();
+    }
+    void stopped() noexcept override {}
+  } trace;
+  Port port;
+  auto created = Resident::create({2, 4, 1}, port, trace);
+  auto& resident = *std::get<std::unique_ptr<Resident>>(created);
+  check(resident.post(Barrier{"hold", true}) == Enqueue::queued);
+  check(resident.post_registered_user("first", 1) == Enqueue::queued);
+  wait([&] { return trace.entered.load(); });
+  check(resident.post(UserInput{"first", std::nullopt, "2"}) == Enqueue::duplicate);
+  check(resident.post_registered_user("second", 3) == Enqueue::queued);
+  check(resident.post(UserInput{"third", std::nullopt, "4"}) == Enqueue::full);
+  trace.resume = true;
+  wait([&] { return resident.snapshot().pending_users == 2; });
+  check(resident.stop_and_join().clean);
+}
 int main() {
+  check_user_transfer_capacity();
   Port port;
   TraceSink trace;
   auto invalid = Resident::create({0, 2, 1}, port, trace);

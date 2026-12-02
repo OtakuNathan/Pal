@@ -1022,6 +1022,17 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
             pytest.fail("Python constructed the native opening turn")
         return portable_begin(service, turn_id, **kwargs)
     monkeypatch.setattr(MemoryService, "begin_l1_turn", guard_opening)
+    from pal.core.native_event_owner import NativeEventOwner
+    from pal.shared import ChannelEnvelope
+    registered = []
+    register = NativeEventOwner.register_event
+
+    def register_user(owner, event):
+        if isinstance(event, ChannelEnvelope):
+            registered.append((event.event.payload.text, event.opening_delivery_binding))
+        return register(owner, event)
+
+    monkeypatch.setattr(NativeEventOwner, "register_event", register_user)
     from pal.llm.native_model_service import NativeModelHost
     from pal.llm.ir import WireShape
     from pal.llm.native_model_invocation import NativeProjectionBridge
@@ -1060,6 +1071,8 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
     test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True, native_streaming=True,
         native_tool_round=True, default_profile=True, capture_wire=wire)
+    assert [text for text, _ in registered] == ["offline native HTTP test", "first interjection", "second interjection"]
+    assert all(binding is not None for _, binding in registered)
     if getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False):
         assert sends and len(wire) == 2
         if getattr(native_module, "HISTORY_INTERJECTION_PROJECTION_ENABLED", False):

@@ -17,7 +17,7 @@ from pal.control.runtime_contracts import (
 )
 from pal.foundation.diagnostics import exception_report
 from pal.foundation import EventEnvelope
-from pal.core.native_event_owner import NativeEventOwner, OwnerEventBatch
+from pal.core.native_event_owner import NativeEventOwner, OwnerDispatchResult, OwnerEventBatch
 from pal.core.native_control_admission import NativeControlAdmission, NativeControlLease, NativeControlTransport
 from pal.core.native_control_view import Activity, Busy, ControlProbe, ControlStatus, legacy_probe
 from pal.core.native_timers import NativeTimerScheduler, NativeTimerTransport
@@ -29,6 +29,9 @@ from pal.shared.timers import TimerScopePort
 if TYPE_CHECKING:
     from pal.shared.agent_io import ChannelEnvelope
     from pal.core.module_registry import ModuleHandle, ModuleRegistry
+
+
+OwnerResult = OwnerEventBatch | OwnerDispatchResult | None
 
 
 _OWNER_WORK_CONTEXT: ContextVar[tuple[object, str] | None] = ContextVar("native_owner_work", default=None)
@@ -148,7 +151,7 @@ class NativeResidentBridge:
         self.transport = transport
         self.event_owner = event_owner
         self.timers = NativeTimerScheduler(transport, self.loop, record_diagnostic, native_dispatch=event_owner is not None)
-        self._owner_task: asyncio.Task[Mapping[str, Any]] | None = None
+        self._owner_task: asyncio.Task[OwnerResult] | None = None
         self._owner_attempt: str = "0"
         self.controls = NativeControlAdmission(transport, self.loop, self._current_owner_attempt)
         self._effects: dict[str, _Effect] = {}
@@ -207,7 +210,7 @@ class NativeResidentBridge:
     def notify_sources(self) -> bool:
         return self.transport.notify_sources()
 
-    def post_event(self, event: EventEnvelope) -> str:
+    def post_event(self, event: EventEnvelope | ChannelEnvelope) -> str:
         if self.event_owner is None:
             raise RuntimeError("native owner work is not enabled")
         reference = self.event_owner.register_event(event)
@@ -407,17 +410,16 @@ class NativeResidentBridge:
         operation, attempt = notice["operation"], notice["attempt"]
         self._owner_attempt = attempt
 
-        async def run() -> Mapping[str, Any]:
+        async def run() -> OwnerResult:
             token = _OWNER_WORK_CONTEXT.set((self, attempt))
             try:
                 if operation == "scan_sources":
-                    return {"status": "ok", **self._batch(owner.scan(notice["capacity"]))}
+                    return owner.scan(notice["capacity"])
                 if operation == "dispatch_event":
-                    result = await owner.dispatch(notice["reference"], notice["capacity"])
-                    return {"status": "ok", "disposition": result.disposition, "derived": self._batch(result.derived)}
+                    return await owner.dispatch(notice["reference"], notice["capacity"])
                 if operation == "timer_callback":
                     await self.timers.run_native_callback(notice["reference"])
-                    return {"status": "ok"}
+                    return None
                 raise ValueError(f"unknown native owner operation {operation!r}")
             finally:
                 _OWNER_WORK_CONTEXT.reset(token)
@@ -425,28 +427,36 @@ class NativeResidentBridge:
         self._owner_task = self.loop.create_task(run(), name=f"native.owner.{operation}:{attempt}")
         self._owner_task.add_done_callback(lambda task: self._owner_done(attempt, operation, task))
 
-    def _owner_done(self, attempt: str, operation: str, task: asyncio.Task[Mapping[str, Any]]) -> None:
+    def _owner_done(self, attempt: str, operation: str, task: asyncio.Task[OwnerResult]) -> None:
         if self._owner_task is not task:
             raise RuntimeError("native owner task identity mismatch")
-        try:
-            terminal = task.result()
-        except (Exception, asyncio.CancelledError) as error:
-            terminal = _fault("transport", "uncertain", exception_report(error))
+        self._owner_task = None
+        self._owner_attempt = "0"
         if self._typed_owner:
             try:
-                value = owner_receipt(operation, terminal)
-            except (TypeError, ValueError, KeyError) as error:
-                value = fault_receipt("schema", "uncertain", exception_report(error))
-            self._owner_task = None
-            self._owner_attempt = "0"
+                result = task.result()
+            except (Exception, asyncio.CancelledError) as error:
+                value = fault_receipt("transport", "uncertain", exception_report(error))
+            else:
+                try:
+                    value = owner_receipt(operation, result)
+                except (TypeError, ValueError) as error:
+                    value = fault_receipt("schema", "uncertain", exception_report(error))
             accepted = self.transport.complete_owner_value(attempt, value)
         else:
             try:
+                result = task.result()
+                if isinstance(result, OwnerEventBatch):
+                    terminal = {"status": "ok", **self._batch(result)}
+                elif isinstance(result, OwnerDispatchResult):
+                    terminal = {"status": "ok", "disposition": result.disposition, "derived": self._batch(result.derived)}
+                elif result is None and operation == "timer_callback":
+                    terminal = {"status": "ok"}
+                else:
+                    raise ValueError("invalid owner work result")
                 encoded = json.dumps(terminal, ensure_ascii=True, allow_nan=False)
-            except (TypeError, ValueError) as error:
+            except (Exception, asyncio.CancelledError) as error:
                 encoded = json.dumps(_fault("transport", "uncertain", exception_report(error)))
-            self._owner_task = None
-            self._owner_attempt = "0"
             accepted = self.transport.complete_owner_work(attempt, encoded)
         if not accepted:
             raise RuntimeError("native resident rejected its unique owner work terminal")

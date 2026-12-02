@@ -43,12 +43,16 @@ class OwnerDispatchResult:
 
 @dataclass
 class _OwnedEvent:
-    envelope: EventEnvelope
+    envelope: EventEnvelope | ChannelEnvelope
     prepared_user: ChannelEnvelope | None = None
     prepared: bool = False
 
 
-def _kind(event: EventEnvelope) -> OwnerEventKind:
+def _kind(event: EventEnvelope | ChannelEnvelope) -> OwnerEventKind:
+    if isinstance(event, ChannelEnvelope):
+        if event.event.event_kind != EventKind.USER_MESSAGE:
+            raise ValueError("direct channel envelope must contain a user event")
+        return "user"
     if event.event_kind == EventKind.USER_MESSAGE:
         return "user"
     if event.event_kind in {EventKind.SLASH_COMMAND, EventKind.CONTROL_ACTION, EventKind.INTERACTION_RESULT}:
@@ -68,18 +72,19 @@ class NativeEventOwner:
         self._owned: dict[str, _OwnedEvent] = {}
         # Only legacy unbounded source/derived batches need owner-local spill
         # storage. No spill item is admitted until a native scan supplies room.
-        self._unoffered: deque[EventEnvelope] = deque()
+        self._unoffered: deque[EventEnvelope | ChannelEnvelope] = deque()
         self._last_source: str | None = None
 
-    def _reference(self, event: EventEnvelope) -> OwnerEventReference:
+    def _reference(self, event: EventEnvelope | ChannelEnvelope) -> OwnerEventReference:
         self._serial += 1
         if self._serial >= 1 << 64:
             raise RuntimeError("native event references exhausted")
         reference = str(self._serial)
+        value = OwnerEventReference(reference, _kind(event))
         self._owned[reference] = _OwnedEvent(event)
-        return OwnerEventReference(reference, _kind(event))
+        return value
 
-    def register_event(self, event: EventEnvelope) -> OwnerEventReference:
+    def register_event(self, event: EventEnvelope | ChannelEnvelope) -> OwnerEventReference:
         """Create a reference for a direct native ingress offer."""
         return self._reference(event)
 
@@ -151,15 +156,17 @@ class NativeEventOwner:
                                 any(_kind(event) == "user" for event in self._unoffered))
         if owned is None:
             return OwnerDispatchResult("refused", empty)
-        if owned.envelope.event_kind == EventKind.USER_MESSAGE:
-            if not isinstance(owned.envelope.payload, ChannelEnvelope):
+        event = owned.envelope
+        if isinstance(event, ChannelEnvelope) or event.event_kind == EventKind.USER_MESSAGE:
+            envelope = event if isinstance(event, ChannelEnvelope) else event.payload
+            if not isinstance(envelope, ChannelEnvelope):
                 del self._owned[reference]
                 return OwnerDispatchResult("refused", empty)
             if not owned.prepared:
                 # User activity, routing and content compilation belong to the
                 # business owner. They execute once across native queue retry.
                 try:
-                    owned.prepared_user = await self.prepare_user(owned.envelope.payload)
+                    owned.prepared_user = await self.prepare_user(envelope)
                 except BaseException:
                     del self._owned[reference]
                     raise
@@ -179,7 +186,7 @@ class NativeEventOwner:
         # A business handler may have effects before returning. Do not retry a
         # partially executed event on a later transport failure.
         del self._owned[reference]
-        derived = await self.dispatcher.dispatch_async(owned.envelope, self.context)
+        derived = await self.dispatcher.dispatch_async(event, self.context)
         refs = self._transfer(derived, capacity)
         return OwnerDispatchResult("settled", OwnerEventBatch(refs, bool(self._unoffered),
             any(_kind(event) == "user" for event in self._unoffered)))

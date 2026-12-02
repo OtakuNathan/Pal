@@ -319,6 +319,7 @@ public:
   // the live lease. Do not starve completion, cancellation or teardown behind
   // a full user queue. Bad identity/event ordering is diagnosed on reduction.
   Enqueue post(Event);
+  Enqueue post_registered_user(std::string message_id, std::uint64_t reference);
   // Producer readiness is a coalesced hint, not an owner scan. Direct
   // event references reserve the independent owner-event capacity before
   // crossing into FF; a refused enqueue retains producer ownership.

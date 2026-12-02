@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from enum import IntEnum
 from typing import Any, TypeAlias
 
+from pal.core.native_event_owner import OwnerDispatchResult, OwnerEventBatch, OwnerEventReference
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 
 
@@ -209,32 +210,26 @@ class OwnerReceiptKind(IntEnum):
     TIMER = 3
 
 
-def _owner_batch(value: Mapping[str, Any]) -> tuple[tuple[tuple[int, int], ...], bool, bool]:
-    if not isinstance(value, Mapping) or not isinstance(value.get("events"), (list, tuple)):
+def _owner_batch(batch: OwnerEventBatch) -> tuple[tuple[tuple[int, int], ...], bool, bool]:
+    if not isinstance(batch, OwnerEventBatch):
         raise ValueError("invalid owner event batch")
     events = []
-    for event in value["events"]:
-        if not isinstance(event, Mapping):
+    for event in batch.events:
+        if not isinstance(event, OwnerEventReference):
             raise ValueError("invalid owner event")
-        events.append((_handle(event.get("reference"), "reference"),
-                       _tag(("user", "control", "ordinary"), event.get("kind"), "kind")))
-    return tuple(events), _bool(value.get("more"), "more"), _bool(value.get("unscanned_users_possible"), "unscanned_users_possible")
+        events.append((_handle(event.reference, "reference"),
+                       _tag(("user", "control", "ordinary"), event.kind, "kind")))
+    return tuple(events), _bool(batch.more, "more"), _bool(batch.unscanned_users_possible, "unscanned_users_possible")
 
 
-def owner_receipt(operation: str, terminal: Mapping[str, Any]) -> Receipt:
-    if not isinstance(terminal, Mapping):
-        raise ValueError("owner terminal must be an authored mapping")
-    if terminal.get("status") == "fault":
-        return fault_receipt(terminal.get("kind"), terminal.get("extent"), terminal.get("diagnostic"))
-    if terminal.get("status") != "ok":
-        raise ValueError("invalid owner terminal status")
-    if operation == "scan_sources":
-        return int(OwnerReceiptKind.BATCH), _owner_batch(terminal)
-    if operation == "dispatch_event":
+def owner_receipt(operation: str, result: OwnerEventBatch | OwnerDispatchResult | None) -> Receipt:
+    if operation == "scan_sources" and isinstance(result, OwnerEventBatch):
+        return int(OwnerReceiptKind.BATCH), _owner_batch(result)
+    if operation == "dispatch_event" and isinstance(result, OwnerDispatchResult):
         return int(OwnerReceiptKind.DISPATCH), (
-            _tag(("settled", "retry", "refused"), terminal.get("disposition"), "disposition"),
-            _owner_batch(terminal["derived"]),
+            _tag(("settled", "retry", "refused"), result.disposition, "disposition"),
+            _owner_batch(result.derived),
         )
-    if operation == "timer_callback":
+    if operation == "timer_callback" and result is None:
         return int(OwnerReceiptKind.TIMER), ()
-    raise ValueError("unknown owner work operation")
+    raise ValueError("owner work result does not match its operation")

@@ -862,8 +862,9 @@ std::string LiveSession::post_user(std::string const& id, std::string const& tex
   return std::string(name(state_->resident().post(UserInput{id, text, binding})));
 }
 std::string LiveSession::post_user_reference(std::string const& id, std::string const& reference) {
-  if(!canonical_reference(reference)) return "invalid";
-  return std::string(name(state_->resident().post(UserInput{id, std::nullopt, reference})));
+  auto number = canonical_reference(reference);
+  if(!number) return "invalid";
+  return std::string(name(state_->resident().post_registered_user(id, *number)));
 }
 std::string LiveSession::offer_background(std::string const& turn, std::string const& reference) {
   try {

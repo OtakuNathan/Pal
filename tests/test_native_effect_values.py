@@ -102,6 +102,7 @@ def test_native_owner_mailbox_never_serializes_json(native_module, monkeypatch):
             pytest.fail("ordinary native owner terminal serialized JSON")
         return old(value, *args, **kwargs)
     monkeypatch.setattr(bridge_module.json, "dumps", no_terminal_json)
+    monkeypatch.setattr(NativeResidentBridge, "_batch", staticmethod(lambda *_: pytest.fail("owner result rebuilt as a mapping")))
 
     async def run():
         class Owner:

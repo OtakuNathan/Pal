@@ -349,50 +349,73 @@ public:
     return startup_failure_;
   }
 
+  template <class Deliver> static flux_foundry::task_wrapper_sbo ingress_task(Deliver deliver) {
+    using Task = flux_foundry::task_wrapper_sbo;
+    static_assert(std::is_nothrow_move_constructible_v<Deliver>);
+    if constexpr(sizeof(Deliver) <= Task::sbo_size && alignof(Deliver) <= Task::align) return Task{std::move(deliver)};
+    else {
+      auto held = std::unique_ptr<Deliver>(new(std::nothrow) Deliver(std::move(deliver)));
+      if(!held) return {};
+      return Task{[held = std::move(held)]() noexcept { (*held)(); }};
+    }
+  }
+
   Enqueue post(Event event) {
     if(!valid(event)) return Enqueue::invalid;
+    auto* user = std::get_if<UserInput>(&event);
+    return post_checked(user ? std::string_view(user->message_id) : std::string_view{},
+                        [&] { return ingress_task([this, value = std::move(event)]() mutable noexcept { ingest(std::move(value)); }); });
+  }
+
+  Enqueue post_registered_user(std::string id, std::uint64_t reference) {
+    if(id.empty() || !reference) return Enqueue::invalid;
+    return post_checked(id, [&] {
+      return ingress_task(
+          [this, id = std::move(id), reference]() mutable noexcept { ingest(UserInput{std::move(id), std::nullopt, std::to_string(reference)}); });
+    });
+  }
+
+  template <class BuildTask> Enqueue post_checked(std::string_view user_id, BuildTask build_task) {
     if(closing_.load(std::memory_order_acquire)) return Enqueue::closed;
-    bool const is_user = std::holds_alternative<UserInput>(event);
-    auto held = std::unique_ptr<Event>(new(std::nothrow) Event(std::move(event)));
-    if(!held) return Enqueue::full;
-    std::set<std::string>::iterator identity;
-    // A concurrent duplicate may only observe a transferred identity.
-    // Keep the short identity claim through FF queue admission; if event
-    // capacity rejects it, another producer can still transfer that ID.
+    std::set<std::string, std::less<>>::iterator identity;
+    // Serialize duplicate detection through queue transfer. The user credit
+    // remains claimed while FF moves the event into the owner-only FIFO.
     std::unique_lock<std::mutex> identity_lock;
-    if(is_user) {
+    if(!user_id.empty()) {
       identity_lock = std::unique_lock(user_identity_mutex_);
-      auto claimed = user_identities_.insert(std::get<UserInput>(*held).message_id);
-      if(!claimed.second) return Enqueue::duplicate;
-      identity = claimed.first;
-      std::size_t queued = queued_users_.load(std::memory_order_acquire);
-      for(;;) {
-        if(queued >= limits_.queued_users - std::min(limits_.queued_users, staged_users_.load(std::memory_order_acquire))) {
-          user_identities_.erase(identity);
-          return Enqueue::full;
-        }
-        if(queued_users_.compare_exchange_weak(queued, queued + 1, std::memory_order_acq_rel, std::memory_order_acquire)) { break; }
-      }
+      if(user_identities_.contains(user_id)) return Enqueue::duplicate;
+      if(pending_users_.load(std::memory_order_acquire) >= limits_.queued_users) return Enqueue::full;
+      identity = user_identities_.emplace(user_id).first;
+      pending_users_.fetch_add(1, std::memory_order_acq_rel);
     }
+    auto rollback_user = [&] {
+      if(identity_lock.owns_lock()) {
+        user_identities_.erase(identity);
+        pending_users_.fetch_sub(1, std::memory_order_acq_rel);
+      }
+    };
     std::size_t in_flight = events_in_flight_.load(std::memory_order_acquire);
     for(;;) {
       if(in_flight >= limits_.queued_events) {
-        release_user_quota(is_user);
-        if(is_user) user_identities_.erase(identity);
+        rollback_user();
         return Enqueue::full;
       }
       if(events_in_flight_.compare_exchange_weak(in_flight, in_flight + 1, std::memory_order_acq_rel, std::memory_order_acquire)) { break; }
     }
+    auto task = build_task();
+    if(!task) {
+      events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
+      rollback_user();
+      return Enqueue::full;
+    }
     // Wait for the loop's executor to exist; it is constructed once, immediately.
     while(!executor_ready_.load(std::memory_order_acquire) && !loop_done_.load(std::memory_order_acquire)) { std::this_thread::yield(); }
-    flux_foundry::task_wrapper_sbo task{[this, held = std::move(held)]() noexcept { ingest(std::move(*held)); }};
     // Even an owner-local callback may offer another event. FF's batch
     // admission is queue-only; single dispatch can reduce it reentrantly.
     bool const accepted = !loop_done_.load(std::memory_order_acquire) && executor_ && executor_->try_dispatch_batch(&task, 1) == 1;
     if(!accepted) {
       (void)events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
-      release_user_quota(is_user);
-      if(is_user) user_identities_.erase(identity);
+      rollback_user();
       return closing_.load(std::memory_order_acquire) ? Enqueue::closed : Enqueue::full;
     }
     return Enqueue::queued;
@@ -595,10 +618,6 @@ public:
     return drain();
   }
 
-  void release_user_quota(bool is_user) {
-    if(is_user) (void)queued_users_.fetch_sub(1, std::memory_order_acq_rel);
-  }
-
   void release_user_identity(std::string const& identity) {
     std::lock_guard lock(user_identity_mutex_);
     user_identities_.erase(identity);
@@ -696,12 +715,11 @@ private:
   // Posted events not yet reduced; their own quota, so the executor ring never has to
   // reject an event for a reason the caller cannot see.
   std::atomic<std::size_t> events_in_flight_{0};
-  std::atomic<std::size_t> queued_users_{0};
-  std::atomic<std::size_t> staged_users_{0};
+  std::atomic<std::size_t> pending_users_{0};
   // At most queued_users capacity plus the live chat. The producer registry
   // spans both FF arrival and staged queues and the active lease.
   std::mutex user_identity_mutex_;
-  std::set<std::string> user_identities_;
+  std::set<std::string, std::less<>> user_identities_;
   std::atomic<std::shared_ptr<PublishedView const>> view_{};
   // Deadline identity registration is separate from turn admission. The
   // registry owns an accepted timer until its only receipt is emitted.
@@ -734,7 +752,7 @@ private:
   std::optional<ResidentCreateFailure> startup_failure_; // published by startup latch
   bool worker_started_ = false;                          // immutable startup receipt
 
-  // Owner-loop input; staged_users_ mirrors its size for producers.
+  // Only the FF owner reads or mutates the ready FIFO.
   std::deque<UserInput> users_;
 
   // One caller-owned libuv loop; uv_run and the executor live on worker_ only. The
@@ -888,17 +906,10 @@ private:
     return std::monostate{};
   }
 
-  // ---- bounded queues (owner loop only; staged_users_ mirrors the size) ----
-  std::size_t user_count() const { return staged_users_.load(std::memory_order_acquire) + queued_users_.load(std::memory_order_acquire); }
-
-  // Only normalized users can open a turn or be folded into a prefix; one still
-  // sitting in the arrival queue is admitted after its own reduction.
-  std::size_t ready_user_count() const { return staged_users_.load(std::memory_order_acquire); }
-
   UserInput pop_user() {
     UserInput input = std::move(users_.front());
     users_.pop_front();
-    staged_users_.store(users_.size(), std::memory_order_release);
+    pending_users_.fetch_sub(1, std::memory_order_acq_rel);
     owner_retry_ready();
     return input;
   }
@@ -910,10 +921,14 @@ private:
 
   void drop_users(std::size_t count) {
     count = std::min(count, users_.size());
-    for(std::size_t i = 0; i < count; ++i) release_user_identity(users_[i].message_id);
+    if(!count) return;
+    {
+      std::lock_guard lock(user_identity_mutex_);
+      for(std::size_t i = 0; i < count; ++i) user_identities_.erase(users_[i].message_id);
+      pending_users_.fetch_sub(count, std::memory_order_acq_rel);
+    }
     users_.erase(users_.begin(), users_.begin() + static_cast<std::ptrdiff_t>(count));
-    staged_users_.store(users_.size(), std::memory_order_release);
-    if(count) owner_retry_ready();
+    owner_retry_ready();
   }
 
   View current_view() {
@@ -929,7 +944,7 @@ private:
     // The hold is not stored in the externally mutable barrier set.
     // A same-named toggle can neither acquire nor release its lease.
     if(control_hold_) view.barriers.insert(std::string(control_name(control_hold_->kind)));
-    view.pending_users = user_count() + owner_users_pending_.load(std::memory_order_acquire);
+    view.pending_users = pending_users_.load(std::memory_order_acquire) + owner_users_pending_.load(std::memory_order_acquire);
     view.other_work = other_work();
     view.pending_owner_events = owned_event_refs_.size();
     view.owner_work_active = owner_active_.has_value();
@@ -1100,7 +1115,6 @@ private:
           using T = std::decay_t<decltype(value)>;
           if constexpr(std::is_same_v<T, UserInput>) {
             users_.push_back(std::move(value));
-            staged_users_.store(users_.size(), std::memory_order_release);
             emit_queued(users_.back().message_id);
           } else if constexpr(std::is_same_v<T, Interrupt>) {
             interrupt(value.owner);
@@ -1233,7 +1247,7 @@ private:
         break;
       }
       bool const chat = program_->lease.kind == TurnKind::chat;
-      if(chat && program_->round >= 2 && !program_->injected && ready_user_count() > 0) {
+      if(chat && program_->round >= 2 && !program_->injected && !users_.empty()) {
         program_->advance<ProgramEvent::InterjectReady>();
       } else {
         program_->advance<ProgramEvent::GenerateReady>();
@@ -1287,7 +1301,7 @@ private:
         program_->injected = false;
         // After installing a new LEFT, fold waiting chat input
         // into the fresh context before the next budget decision.
-        if(program_->lease.kind == TurnKind::chat && ready_user_count() > 0) program_->advance<ProgramEvent::InterjectReady>();
+        if(program_->lease.kind == TurnKind::chat && !users_.empty()) program_->advance<ProgramEvent::InterjectReady>();
         else program_->advance<ProgramEvent::CompactInstalled>();
       }
       break;
@@ -1509,7 +1523,7 @@ private:
         if(!step()) return;
         continue;
       }
-      if(closing_ || ready_user_count() == 0) return;
+      if(closing_ || users_.empty()) return;
       Admission const reason = admission(current_view(), TurnKind::chat);
       if(reason != Admission::eligible) {
         emit_refused(reason);
@@ -2107,10 +2121,8 @@ private:
       send_control_claim(*control, ControlRefused{ControlUnavailable::closing});
     } else if(is_user) {
       release_user_identity(std::get<UserInput>(event).message_id);
+      pending_users_.fetch_sub(1, std::memory_order_acq_rel);
     }
-    // Move to the staged queue before releasing the ingress quota, so a
-    // producer cannot observe a gap and exceed the bounded user capacity.
-    release_user_quota(is_user);
     after_item();
   }
 
@@ -2253,6 +2265,7 @@ Resident::Resident(Limits limits, EffectPort& port, Observer& observer, OwnerWor
 #endif
 Resident::~Resident() = default;
 
+Enqueue Resident::post_registered_user(std::string id, std::uint64_t reference) { return state_->post_registered_user(std::move(id), reference); }
 Enqueue Resident::post(Event event) { return state_->post(std::move(event)); }
 
 bool Resident::notify_sources() { return state_->notify_sources(); }

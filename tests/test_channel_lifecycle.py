@@ -350,6 +350,35 @@ def test_direct_ingress_retains_compiled_fifo_under_backpressure() -> None:
     assert all(event.payload.opening_delivery_binding.endpoint.endpoint_id == "origin" for event in queued)
 
 
+def test_direct_user_ingress_wraps_only_source_queue_entries(monkeypatch) -> None:
+    from pal.channel.ingress import ChannelIngressCompiler
+    from pal.shared import EventKind
+
+    runtime = ChannelRuntime(ingress_compiler=ChannelIngressCompiler())
+    endpoint = _endpoint("origin")
+    runtime.register_endpoint(endpoint)
+    compiled, wrapped = [], []
+    wrap = runtime._source_event
+
+    def offer_user(envelope):
+        compiled.append(envelope)
+        return len(compiled) == 1
+
+    def source_event(envelope):
+        wrapped.append(envelope)
+        return wrap(envelope)
+
+    monkeypatch.setattr(runtime, "_source_event", source_event)
+    runtime.bind_ingress(lambda event: pytest.fail("unexpected direct source event"), offer_user=offer_user)
+    for text in ("first", "full", "after full"):
+        endpoint.accept_raw({"text": text}, event_kind=EventKind.USER_MESSAGE)
+    queued = runtime.mailbox.drain()
+    assert len(compiled) == len(queued) == len(wrapped) == 2
+    assert compiled[1] is queued[0].payload
+    assert wrapped == [event.payload for event in queued]
+    assert [item.event.payload.text for item in (compiled[0], *wrapped)] == ["first", "full", "after full"]
+
+
 def test_endpoint_ingress_preserves_worker_and_replacement_order() -> None:
     from pal.shared import EventKind
 
