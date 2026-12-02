@@ -941,6 +941,7 @@ Result<ResponseFacts> encode_response_facts(ResponseRef response) {
   auto const& replay = *response->message.replay;
   return ResponseFacts{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}};
 }
+std::optional<std::string_view> finish_name(Finish value) noexcept { return name(value, Finish_names); }
 Result<TerminalIndex> encode_terminal_index(ResponseRef response) {
   IR_REQUIRE(response && response->message.replay, "missing terminal replay facts");
   auto semantic = encode_validated_response(*response, ReplayEncoding::omitted, PartsEncoding::omitted);

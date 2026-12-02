@@ -2,7 +2,9 @@ from __future__ import annotations
 from pal.shared.tool_protocol import ToolCallIR
 from pal.execution.contracts import ExecutionRuntimePort
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, cast
+from pal.core.turns import PendingToolText
+from pal.llm.ir import NativeIndexedTerminalReceipt
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.runtime_state import RuntimeSnapshotCoordinator
 from pal.foundation import EventEnvelope
@@ -66,7 +68,8 @@ class BunshinAgentLoopState:
             response_handle=ResponseHandle(endpoint_id="bunshin:unknown"),
         )
     )
-    pending_assistant_tool_text: str = ""
+    pending_tool_text_source: str | NativeIndexedTerminalReceipt = field(default="", init=False, repr=False, compare=False)
+    pending_assistant_tool_text: str = cast(str, PendingToolText())
     pending_tool_call_batch: list[ToolCallIR] = field(default_factory=list)
     pending_tool_results: list[ToolExecutionResult] = field(default_factory=list)
     llm_round_count: int = 0

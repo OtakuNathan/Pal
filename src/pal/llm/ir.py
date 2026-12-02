@@ -555,6 +555,17 @@ class LLMMessageIR:
                 and self.replay.payload.receipt.pin is self.native_response_pin)
 
     @property
+    def answer_source(self) -> str | NativeIndexedTerminalReceipt:
+        """Retain the certified native answer until a presentation reader needs it."""
+        if type(self.parts) is NativeTerminalParts and self.native_response_pin is not None:
+            receipt = self.parts.receipt
+            if receipt.pin is not self.native_response_pin:
+                raise ValueError("accepted terminal parts pin changed")
+            if type(receipt) is NativeIndexedTerminalReceipt:
+                return receipt if receipt.answer_bytes else ""
+        return self.text
+
+    @property
     def text(self) -> str:
         if type(self.parts) is NativeTerminalParts:
             return self.parts.receipt.text

@@ -2,6 +2,9 @@
 
 #include "pal_native/effects.hpp"
 #include "json.hpp"
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+#include "pal_native/prompt_ir.hpp"
+#endif
 
 #include <initializer_list>
 #include <stdexcept>
@@ -158,6 +161,15 @@ inline std::uint64_t decimal_id(std::string_view token) {
   return result;
 }
 
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+inline std::string presentation(AcceptedText const& source, bool terminal) {
+  auto result = ir::present_terminal_text(source.response, source.bytes, terminal,
+                                          [](std::string_view body, std::string_view reason) { return "[" + quote(body) + "," + quote(reason) + "]"; });
+  if(auto* error = std::get_if<ir::Error>(&result))
+    return "{\"kind\":" + quote(error->kind == ir::ErrorKind::limit ? "unavailable" : "schema") + ",\"error\":" + quote(error->diagnostic) + "}";
+  return std::get<std::string>(std::move(result));
+}
+#endif
 template <class Op> EncodedEffect encode(Op const& op, Ticket const& t, std::uint64_t round) {
   if constexpr(std::is_same_v<Op, Open>) {
     return {"open", payload(t, {quote(op.opening.message_id), user_text(op.opening), quote(op.opening.binding)})};
@@ -179,8 +191,16 @@ template <class Op> EncodedEffect encode(Op const& op, Ticket const& t, std::uin
   } else if constexpr(std::is_same_v<Op, SealRound>) {
     return {"seal_round", payload(t, {std::to_string(round)})};
   } else if constexpr(std::is_same_v<Op, Reply>) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+    if(op.text.source.response)
+      return {"reply", payload(t, {std::to_string(round), quote(std::to_string(op.text.value)), "\"terminal\"", presentation(op.text.source, true)})};
+#endif
     return {"reply", payload(t, {std::to_string(round), quote(std::to_string(op.text.value)), "\"terminal\""})};
   } else if constexpr(std::is_same_v<Op, PresentUpdate>) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+    if(op.text.source.response)
+      return {"present_update", payload(t, {std::to_string(round), quote(std::to_string(op.text.value)), presentation(op.text.source, false)})};
+#endif
     return {"present_update", payload(t, {std::to_string(round), quote(std::to_string(op.text.value))})};
   } else if constexpr(std::is_same_v<Op, CloseTurn>) {
     return {"close_turn", payload(t, {quote(exit_name(op.kind)), quote(op.reason)})};

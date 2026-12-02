@@ -532,27 +532,47 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
         from pal.core.native_bridge import NativeResidentBridge
         from tests.test_native_live_bridge import AsyncOwner, until
 
-        async def run_batch():
+        async def run_batch(typed=None, stale=False):
             class PinOwner(AsyncOwner):
                 async def execute_effect(self, operation, args):
                     if operation == "accept" and not any(op == "accept" for op, _ in self.operations):
                         self.operations.append((operation, args))
+                        if typed is not None:
+                            return {"status": "ok", "kind": "native_accepted", "reference": "999" if stale else args[-1],
+                                    "response_pin": terminal.message.native_response_pin, "stream_active": False}
                         return {"status": "ok", "kind": "native_batch", "batch": "90",
                                 "response_pin": terminal.message.native_response_pin, "mid_text": "91"}
                     return await super().execute_effect(operation, args)
 
             owner = PinOwner()
             bridge = NativeResidentBridge(owner)
+            if typed is not None:
+                bridge._typed_notices = typed
             try:
                 assert bridge.post_user("batch", "offline", "binding") == "queued"
                 await until(bridge, lambda snapshot: snapshot["phase"] == "idle" and bool(owner.operations))
+                if stale:
+                    assert not any(op in {"present_update", "invoke", "reply"} for op, _ in owner.operations)
+                    assert owner.operations[-1][1][-2:] == ["aborted", "fault:schema:accept"]
+                    return
+                if typed is not None:
+                    delivered, = (args[-1] for op, args in owner.operations if op == "present_update")
+                    if typed:
+                        handle, size = delivered
+                        assert native_module.read_accepted_output(handle, size, False) == (0, "", answer, "tool_calls")
+                    else:
+                        assert delivered == [answer, "tool_calls"]
                 assert [args[-1] for op, args in owner.operations if op == "invoke"] == ["call-a", "call-b"]
                 assert [op for op, _ in owner.operations] == ["open", "preflight", "generate", "accept",
                     "present_update", "invoke", "invoke", "seal_round", "preflight", "generate", "accept",
                     "seal_round", "reply", "close_turn"]
             finally:
-                assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+                assert (await asyncio.wait_for(bridge.close(), 5))["clean"] is (not stale)
         asyncio.run(run_batch())
+        if getattr(native_module, "NATIVE_ACCEPTED_OUTPUT_ENABLED", False):
+            asyncio.run(run_batch(typed=True))
+            asyncio.run(run_batch(typed=False))
+            asyncio.run(run_batch(typed=True, stale=True))
         assert not parts.materialized and parts.call_view.materialized_count == 0
     assert parts.call_view[0] == calls[0]
     assert parts.call_view.materialized_count == 1 and not parts.materialized

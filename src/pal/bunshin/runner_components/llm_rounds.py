@@ -296,7 +296,7 @@ class LlmRounds:
         return result
 
     def sync_bunshin_state_from_continuation(self, state: BunshinAgentLoopState, continuation: TurnContinuation) -> None:
-        state.pending_assistant_tool_text = continuation.pending_assistant_tool_text
+        state.pending_tool_text_source = continuation.pending_tool_text_source
         state.pending_tool_call_batch = list(continuation.pending_tool_call_batch)
         state.pending_tool_results = list(continuation.pending_tool_results)
 

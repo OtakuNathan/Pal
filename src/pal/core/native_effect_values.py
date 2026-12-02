@@ -31,6 +31,7 @@ class ReceiptKind(IntEnum):
     DELIVERY_REJECTED = 15
     CLOSE = 16
     NATIVE_BATCH = 17
+    NATIVE_ACCEPTED = 18
 
 
 Receipt: TypeAlias = tuple[int, tuple[Any, ...]]
@@ -101,6 +102,20 @@ def fault_receipt(kind: str, extent: str, diagnostic: str) -> Receipt:
     return _receipt(ReceiptKind.FAULT, _tag(_FAULTS, kind, "kind"), _tag(_EXTENTS, extent, "extent"), _diagnostic(diagnostic))
 
 
+def read_accepted_output(value: object, *, terminal: bool) -> tuple[str, str]:
+    """Decode a presentation from the typed mailbox or its JSON compatibility image."""
+    if type(value) is tuple and len(value) == 2:
+        handle, size = value
+        return NativeIRPin(NativeIRPinKind.RESPONSE, handle).read_accepted_output(size, terminal)
+    if type(value) is list and len(value) == 2 and all(type(v) is str for v in value):
+        return value[0], value[1]
+    if type(value) is dict and type(value.get("error")) is str:
+        if value.get("kind") == "unavailable":
+            raise MemoryError(value["error"])
+        raise ValueError(value["error"])
+    raise ValueError("invalid accepted output")
+
+
 def effect_receipt(operation: str, terminal: Mapping[str, Any]) -> Receipt:
     if not isinstance(terminal, Mapping):
         raise ValueError("resident terminal must be an authored mapping")
@@ -150,6 +165,13 @@ def effect_receipt(operation: str, terminal: Mapping[str, Any]) -> Receipt:
         kind = terminal.get("kind")
         if kind == "answer":
             return _receipt(ReceiptKind.ANSWER, _handle(terminal.get("text"), "text"))
+        if kind == "native_accepted":
+            pin = terminal.get("response_pin")
+            if (type(pin) is not NativeIRPin or pin.kind is not NativeIRPinKind.RESPONSE
+                    or set(terminal) != {"status", "kind", "reference", "response_pin", "stream_active"}):
+                raise ValueError("invalid accepted response pin")
+            return _receipt(ReceiptKind.NATIVE_ACCEPTED, _handle(terminal.get("reference"), "reference"),
+                            pin.handle, _bool(terminal.get("stream_active"), "stream_active"))
         if kind == "native_batch":
             pin = terminal.get("response_pin")
             if type(pin) is not NativeIRPin or pin.kind is not NativeIRPinKind.RESPONSE or "calls" in terminal:

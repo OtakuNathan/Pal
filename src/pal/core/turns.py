@@ -5,11 +5,12 @@ from pal.shared.tool_protocol import ToolCallIR
 import asyncio
 from collections.abc import Generator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, cast
+from typing import Any, Callable, Protocol, cast
 from uuid import uuid4
 
 from pal.core.channel_preview import ChannelPreview, PortableChannelPreview, PreviewText
 from pal.llm.contracts import LLMGenerationResult
+from pal.llm.ir import NativeIndexedTerminalReceipt
 from pal.shared import EffectKind, LLMFinishReason, LLMPreflightStatus, PromptAssemblyContext, RuntimeStatus, ToolExecutionResult, TurnDeliveryBinding
 from pal.foundation import EventEnvelope
 from pal.shared.payloads import extract_text_from_payload
@@ -128,6 +129,23 @@ BuildMailboxEffect = Callable[[str], MailboxReplyEffect | None]
 BuildRetryNote = Callable[[LLMGenerationResult | None, list[ToolObservation], int], str]
 
 
+class _PendingTextOwner(Protocol):
+    pending_tool_text_source: str | NativeIndexedTerminalReceipt
+
+
+class PendingToolText:
+    """Preserve string inspection and construction while the accepted answer is pinned."""
+
+    def __get__(self, owner: _PendingTextOwner | None, cls: type | None = None) -> str:
+        if owner is None:
+            return ""
+        source = owner.pending_tool_text_source
+        return source if isinstance(source, str) else source.text
+
+    def __set__(self, owner: _PendingTextOwner, text: str) -> None:
+        owner.pending_tool_text_source = text
+
+
 @dataclass(kw_only=True)
 class TurnEffectState:
     """Python business-effect state shared by scheduled and externally driven turns."""
@@ -153,7 +171,8 @@ class TurnEffectState:
     tool_observations: list[ToolObservation] = field(default_factory=list)
     pending_tool_call_batch: Sequence[ToolCallIR] = field(default_factory=list)
     pending_tool_results: list[ToolExecutionResult] = field(default_factory=list)
-    pending_assistant_tool_text: str = ""
+    pending_tool_text_source: str | NativeIndexedTerminalReceipt = field(default="", init=False, repr=False, compare=False)
+    pending_assistant_tool_text: str = cast(str, PendingToolText())
     emitted_reply_texts: list[str] = field(default_factory=list)
     pending_compact_memory_candidate_batches: list[dict[str, Any]] = field(default_factory=list)
     budget_failure_feedback_text: str = ""

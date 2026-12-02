@@ -2,6 +2,7 @@
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
 #error "IR no-exceptions target compiled with exceptions enabled"
 #endif
+#include "pal_native/ir_ref.hpp"
 #include "pal_native/tool_effect.hpp"
 #include <nlohmann/json.hpp>
 #include <lease/lease.hpp>
@@ -109,19 +110,6 @@ struct Policy {
 };
 // Pin a sealed native batch. A reserve hint is a message-count hint, never
 // authority to exceed actual context/byte limits or to mutate shared history.
-class NativeValues;
-template <class T> class Ref {
-  std::shared_ptr<const T> value_;
-  explicit Ref(std::shared_ptr<const T> value) noexcept : value_(std::move(value)) {}
-  friend class NativeValues;
-
-public:
-  Ref() noexcept = default;
-  explicit operator bool() const noexcept { return bool(value_); }
-  T const& operator*() const noexcept { return *value_; }
-  T const* operator->() const noexcept { return value_.get(); }
-  friend bool operator==(Ref const&, Ref const&) = default;
-};
 using MessageBatch = Ref<std::vector<Message>>;
 // Provider-neutral semantic assistant fragments. These are immutable
 // detached values, not transport state or execution authority.
@@ -225,7 +213,7 @@ struct Response {
   std::vector<std::string> attempt_ids;
   std::string reasoning_context;
 };
-using ResponseRef = Ref<Response>;
+
 // Core-owned control blocks/deleters are essential across dlclose: a returned
 // response may remain in history after its converter image has unloaded.
 class NativeValues final {
@@ -319,6 +307,20 @@ template <class Member, class Consume>
     }
   }
   return consume(std::string_view(bytes.get(), extent));
+}
+[[nodiscard]] std::optional<std::string_view> finish_name(Finish) noexcept;
+
+template <class Consume>
+[[nodiscard]] auto present_terminal_text(ResponseRef response, std::size_t bytes, bool terminal, Consume consume)
+    -> Result<std::invoke_result_t<Consume, std::string_view, std::string_view>> {
+  if(!response || !response->message.replay || response->message.role != Role::assistant || response->message.state != State::complete)
+    return Error{ErrorKind::schema, "invalid accepted response pin"};
+  auto reason = finish_name(response->finish_reason);
+  if(!reason) return Error{ErrorKind::schema, "invalid accepted finish reason"};
+  return read_terminal_text<Text>(std::move(response), bytes, [&](std::string_view text) {
+    if(terminal && text.empty()) return consume("The LLM completed this turn without producing a final answer.", "fallback");
+    return consume(text, terminal ? *reason : std::string_view("tool_calls"));
+  });
 }
 enum class ReplayMember { canonical, source };
 [[nodiscard]] Result<bool> response_replay_contains(ResponseRef, ReplayMember, std::string_view key);

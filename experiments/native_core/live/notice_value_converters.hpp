@@ -109,7 +109,16 @@ inline PyObject* input(UserInput const& v) {
   d.str("binding", v.binding);
   return d.release();
 }
-inline void effect(Dict& d, EffectNoticeValue const& value) {
+inline void append_presentation(py_backend::context_t& ctx, List& args, AcceptedText const& source) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  if(source.response) {
+    auto pin = owned(py_backend::converter<ir::ResponseRef>::to(ctx, source.response));
+    auto size = owned(number(source.bytes));
+    args.push(Py_BuildValue("(NN)", pin.release(), size.release()));
+  }
+#endif
+}
+inline void effect(py_backend::context_t& ctx, Dict& d, EffectNoticeValue const& value) {
   d.str("type", "effect");
   d.put("attempt", identity(value.attempt));
   d.put("owner", owner(value.ticket.owner));
@@ -159,10 +168,12 @@ inline void effect(Dict& d, EffectNoticeValue const& value) {
           args.push(number(value.round));
           args.push(identity(op.text.value));
           args.push(text("terminal"));
+          append_presentation(ctx, args, op.text.source);
         } else if constexpr(std::is_same_v<Op, PresentUpdate>) {
           d.str("operation", "present_update");
           args.push(number(value.round));
           args.push(identity(op.text.value));
+          append_presentation(ctx, args, op.text.source);
         } else if constexpr(std::is_same_v<Op, CloseTurn>) {
           d.str("operation", "close_turn");
           args.push(text(name(op.kind)));
@@ -172,11 +183,11 @@ inline void effect(Dict& d, EffectNoticeValue const& value) {
       value.input);
   d.put("args", args.release());
 }
-inline PyObject* notice(NoticeValue const& value) {
+inline PyObject* notice(py_backend::context_t& ctx, NoticeValue const& value) {
   Dict d;
   std::visit(
       [&]<class T>(T const& v) {
-        if constexpr(std::is_same_v<T, EffectNoticeValue>) effect(d, v);
+        if constexpr(std::is_same_v<T, EffectNoticeValue>) effect(ctx, d, v);
         else if constexpr(std::is_same_v<T, CancelNoticeValue>) {
           d.str("type", "cancel");
           d.put("owner", owner(v.ticket.owner));
@@ -307,9 +318,9 @@ template <> struct py_backend::converter<::pal::native_v1::View> {
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::live::NoticeBatchValue> {
-  static PyObject* to(context_t&, ::pal::native_v1::live::NoticeBatchValue const& batch) {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::live::NoticeBatchValue const& batch) {
     notice_py_detail::List values;
-    for(auto const& item : batch.notices) values.push(notice_py_detail::notice(item));
+    for(auto const& item : batch.notices) values.push(notice_py_detail::notice(ctx, item));
     return values.release();
   }
 };

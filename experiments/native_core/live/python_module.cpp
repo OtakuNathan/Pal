@@ -327,6 +327,28 @@ PyObject* read_response_parts(PyObject*, PyObject* value) {
   return Py_BuildValue("(iss)", 1, "native response parts unavailable", "");
 #endif
 }
+PyObject* read_accepted_output(PyObject*, PyObject* args) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  namespace ir = ::pal::native_v1::ir;
+  PyObject *pin, *size, *terminal;
+  if(!PyArg_ParseTuple(args, "OOO", &pin, &size, &terminal)) return nullptr;
+  if(PyBool_Check(terminal) && PyLong_CheckExact(size)) {
+    auto bytes = PyLong_AsSsize_t(size);
+    if(PyErr_Occurred()) return nullptr;
+    if(bytes >= 0) {
+      auto result = ir::present_terminal_text(response_pin(pin), static_cast<std::size_t>(bytes), terminal == Py_True,
+                                              [](std::string_view text, std::string_view reason) {
+                                                auto* rendered = PyUnicode_DecodeUTF8(text.data(), static_cast<Py_ssize_t>(text.size()), "strict");
+                                                return rendered ? Py_BuildValue("(isNs)", 0, "", rendered, reason.data()) : nullptr;
+                                              });
+      if(auto* error = std::get_if<ir::Error>(&result))
+        return Py_BuildValue("(isss)", error->kind == ir::ErrorKind::limit ? 2 : 1, error->diagnostic.data(), "", "");
+      return std::get<PyObject*>(result);
+    }
+  }
+#endif
+  return Py_BuildValue("(isss)", 1, "invalid accepted output reference", "", "");
+}
 PyObject* read_response_text(PyObject*, PyObject* args) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
   namespace ir = ::pal::native_v1::ir;
@@ -370,6 +392,7 @@ PyMethodDef module_methods[] = {{"verify_ir_pin", verify_ir_pin, METH_VARARGS, n
                                 {"read_preview_parts", read_preview_parts, METH_O, nullptr},
                                 {"response_replay_contains", response_replay_contains, METH_VARARGS, nullptr},
                                 {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},
+                                {"read_accepted_output", read_accepted_output, METH_VARARGS, nullptr},
                                 {"read_response_text", read_response_text, METH_VARARGS, nullptr},
                                 {"read_response_parts", read_response_parts, METH_O, nullptr},
                                 {"read_response_tool_call", read_response_tool_call, METH_VARARGS, nullptr},
@@ -448,6 +471,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_INSTALL_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_REFERENCE_BATCH_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ACTIVE_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "NATIVE_ACCEPTED_OUTPUT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "NATIVE_BATCH_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RIGHT_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RESPONSE_PIN_ENABLED", model_enabled) != 0 ||

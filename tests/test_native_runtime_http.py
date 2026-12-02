@@ -32,7 +32,7 @@ from tests.test_runtime_stability import _MemoryEndpoint
     ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
     ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False, default_provider="test", native_tool_round=False, native_tool_context=False):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False, default_provider="test", native_tool_round=False, native_tool_context=False, native_tool_text=""):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -116,6 +116,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                             {"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
                         {"id": "local-tool", "model": "local", "choices": [], "usage": result["usage"]},
                     ]
+                    if native_tool_text:
+                        frames[0]["choices"][0]["delta"]["content"] = native_tool_text
                 data = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
                         + "data: [DONE]\n\n").encode()
             else:
@@ -583,6 +585,15 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     monkeypatch.setattr(NativeModelHost, "generate", generate)
     monkeypatch.setattr(OpenAICompletionCodec, "encode", encode)
+    delivered = []
+    if getattr(native_module, "NATIVE_ACCEPTED_OUTPUT_ENABLED", False):
+        from pal.foundation.native_ir_pin import NativeIRPin
+        read_output = NativeIRPin.read_accepted_output
+        def present(pin, size, terminal):
+            result = read_output(pin, size, terminal)
+            delivered.append((terminal, result))
+            return result
+        monkeypatch.setattr(NativeIRPin, "read_accepted_output", present)
     wire = []
     test_native_http_through_runtime(
         native_module, tmp_path, monkeypatch, "payload",
@@ -595,6 +606,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         assert sum(accepted_proofs) == 2, "both real submissions must advance their exact captured cut"
         assert not submission_reads and all(not proof.materialized for proof in submitted), "\n".join(submission_reads)
     if expected_native:
+        if getattr(native_module, "NATIVE_ACCEPTED_OUTPUT_ENABLED", False):
+            assert delivered == [(True, ("native curl response", "stop"))] * 2
         serialized_history = json.dumps(wire[1]["messages"])
         assert '"offline native HTTP test"' in serialized_history
         assert "native curl response" in serialized_history
@@ -824,7 +837,8 @@ def test_oauth_http_assembly_is_above_generic_port():
     assert pool.closed
 
 
-def test_default_native_real_tool_round_publishes_exact_result_pin(native_module, tmp_path, monkeypatch):
+@pytest.mark.parametrize("mid_text", ["", "收到\0🙂"])
+def test_default_native_real_tool_round_publishes_exact_result_pin(native_module, tmp_path, monkeypatch, mid_text):
     """Native SSE -> native accepted IR -> decorated Facade -> native result and snapshot owner."""
     from pal.memory.native_turn_storage import NativeTurnTable
     from pal.memory.service import MemoryService
@@ -836,6 +850,19 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     from pal.llm.ir import LLMMessageIR, NativeTerminalParts, NativeToolCallSequence
     from pal.core.native_effect_values import ReceiptKind
     import pal.core.native_bridge as native_bridge
+    pinned_output = bool(getattr(native_module, "NATIVE_ACCEPTED_OUTPUT_ENABLED", False))
+    presentations = []
+    if pinned_output:
+        from pal.foundation.native_ir_pin import NativeIRPin
+        read_output = NativeIRPin.read_accepted_output
+        def present(pin, size, terminal):
+            result = read_output(pin, size, terminal)
+            presentations.append((terminal, result))
+            return result
+        def no_early_read(*_):
+            raise AssertionError("accepted text read before its scheduled presentation")
+        monkeypatch.setattr(NativeIRPin, "read_accepted_output", present)
+        monkeypatch.setattr(NativeIRPin, "read_response_text", no_early_read)
     receipts = []
     original_receipt = native_bridge.effect_receipt
     old_ids = LLMMessageIR.tool_call_ids.fget
@@ -877,10 +904,16 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     wire = []
     test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True,
-        native_streaming=True, native_tool_round=True, default_profile=True, capture_wire=wire)
+        native_streaming=True, native_tool_round=True, native_tool_text=mid_text, default_profile=True, capture_wire=wire)
     assert len(observed) == 1 and observed[0][0] is not None
     assert reads == ["native-call"]
-    assert receipts == [ReceiptKind.NATIVE_BATCH if native_batch_pins else ReceiptKind.BATCH, ReceiptKind.ANSWER]
+    if pinned_output:
+        assert receipts == [ReceiptKind.NATIVE_ACCEPTED, ReceiptKind.ANSWER]
+        assert all(not terminal and result == (mid_text, "tool_calls") for terminal, result in presentations)
+        if mid_text:
+            assert len(presentations) == 1
+    else:
+        assert receipts == [ReceiptKind.NATIVE_BATCH if native_batch_pins else ReceiptKind.BATCH, ReceiptKind.ANSWER]
     result = observed[0][1]
     assert result.call_id == "native-call" and result.ok and result.snapshot_refs
     results = [message for message in wire[1]["messages"] if message.get("role") == "tool"]

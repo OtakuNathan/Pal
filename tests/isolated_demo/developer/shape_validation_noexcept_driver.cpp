@@ -829,6 +829,17 @@ int main(int argc, char** argv) {
     check(!std::get<bool>(ir::response_replay_contains(mixed_pin, ir::ReplayMember::source, replay_key)));
     check(std::get<bool>(ir::response_replay_contains(mixed_pin, ir::ReplayMember::source, "source_only")));
     check(std::holds_alternative<ir::Error>(ir::response_replay_contains(done->response, ir::ReplayMember::source, "missing")));
+    auto render = [](std::string_view text, std::string_view reason) { return std::pair{std::string(text), std::string(reason)}; };
+    using Presentation = std::pair<std::string, std::string>;
+    check(std::get<Presentation>(ir::present_terminal_text(mixed_pin, 5, true, render)) == Presentation{std::string("a\0界", 5), "stop"});
+    check(std::get<Presentation>(ir::present_terminal_text(mixed_pin, 5, false, render)).second == "tool_calls");
+    auto silent = *done->response;
+    silent.message.parts = {ir::Reasoning{"private"}};
+    auto silent_pin = std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(silent)));
+    check(std::get<Presentation>(ir::present_terminal_text(silent_pin, 0, true, render)) ==
+          Presentation{"The LLM completed this turn without producing a final answer.", "fallback"});
+    check(std::get<Presentation>(ir::present_terminal_text(silent_pin, 0, false, render)) == Presentation{"", "tool_calls"});
+    check(std::holds_alternative<ir::Error>(ir::present_terminal_text(mixed_pin, 0, true, render)));
     auto indexed = std::get<ir::TerminalIndex>(ir::encode_terminal_index(mixed_pin));
     auto legacy = std::get<ir::TerminalFacts>(ir::encode_terminal_facts(mixed_pin));
     check(legacy.parts.text == std::string("a\0界", 5) && legacy.parts.reasoning == "一二" && legacy.semantic == indexed.semantic);

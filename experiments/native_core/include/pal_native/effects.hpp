@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pal_native/ir_ref.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -50,11 +51,17 @@ struct DraftRef {
 struct BatchRef {
   std::uint64_t value;
 };
+struct AcceptedText {
+  ir::ResponseRef response;
+  std::size_t bytes = 0;
+};
 struct TextRef {
   std::uint64_t value;
+  AcceptedText source{};
 }; // terminal answer text only
 struct MidTextRef {
   std::uint64_t value;
+  AcceptedText source{};
 }; // continuing text from an accepted batch
 
 enum class Persistence { saved, degraded, not_required };

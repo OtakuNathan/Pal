@@ -14,6 +14,7 @@ using ReceiptVariant = std::variant<Fault, Point, Prepared, NeedsCompaction, Ter
                                     Answer, RecordedResult, UpdatePresented, OutboxAccepted, StreamAccepted, DeliveryRejected, CloseReceipt>;
 struct EffectReceiptValue {
   ReceiptVariant value;
+  std::optional<DraftRef> accepted_draft{};
 };
 template <class Op> Terminal<Op> effect_fault(Fault fault) {
   if constexpr(std::is_same_v<Op, CloseTurn>) {
@@ -65,6 +66,11 @@ template <class Op, class T> bool operation_valid(Op const& op, T const& value) 
 // observation. Existing CloseTurn residues preserve both independent stages.
 template <class Op> Terminal<Op> terminal_value(Op const& operation, EffectReceiptValue receipt) {
   auto malformed = [] { return effect_fault<Op>({FaultKind::schema, Extent::uncertain, "typed effect receipt does not match pending operation"}); };
+  if(receipt.accepted_draft) {
+    if constexpr(std::is_same_v<Op, Accept>) {
+      if(receipt.accepted_draft->value != operation.draft.value) return malformed();
+    } else return malformed();
+  }
   return std::visit(
       [&]<class T>(T value) -> Terminal<Op> {
         if constexpr(std::is_same_v<T, Fault>) return valid(value) ? effect_fault<Op>(std::move(value)) : malformed();

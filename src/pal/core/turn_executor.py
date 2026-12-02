@@ -626,7 +626,7 @@ class TurnExecutor:
                 self._upsert_l1_assistant(continuation, outcome.response.message)
             if outcome.response.message.has_tool_calls:
                 continuation.accepted_tool_batch_open = True
-                continuation.pending_assistant_tool_text = str(outcome.text or "")
+                continuation.pending_tool_text_source = outcome.response.message.answer_source
                 calls = outcome.response.message.tool_call_view
                 continuation.pending_tool_call_batch = calls if type(calls) is NativeToolCallSequence else list(calls)
                 continuation.pending_tool_results = []

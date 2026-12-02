@@ -17,7 +17,9 @@ template <> struct py_backend::converter<::pal::native_v1::live::EffectReceiptVa
       if(!PyBool_Check(at(i))) return {};
       return optional<bool>(at(i) == Py_True);
     };
-    auto make = [](auto item) { return optional<EffectReceiptValue>(EffectReceiptValue{ReceiptVariant(std::move(item))}); };
+    auto make = [](auto item, std::optional<DraftRef> draft = {}) {
+      return optional<EffectReceiptValue>(EffectReceiptValue{ReceiptVariant(std::move(item)), draft});
+    };
     switch(*tag) {
     case 0: {
       if(size != 3) return {};
@@ -72,21 +74,32 @@ template <> struct py_backend::converter<::pal::native_v1::live::EffectReceiptVa
       if(*mid) batch.mid_text = MidTextRef{*mid};
       return make(std::move(batch));
     }
-    case 17: {
+    case 17:
+    case 18: {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
       auto invalid = [&] { return make(Fault{FaultKind::schema, Extent::uncertain, "invalid accepted native response pin"}); };
       if(size != 3) return invalid();
-      auto handle = integer(0), mid = integer(2);
+      auto handle = integer(0);
       auto response = converter<ir::ResponseRef>::from(ctx, at(1));
-      if(!handle || !mid || !response || !(*response)->message.replay || (*response)->message.role != ir::Role::assistant ||
+      if(!handle || !*handle || !response || !(*response)->message.replay || (*response)->message.role != ir::Role::assistant ||
          (*response)->message.state != ir::State::complete)
         return invalid();
       Batch batch{BatchRef{*handle}, {}, {}};
-      auto const& parts = (*response)->message.parts;
-      batch.ordered_calls.reserve(parts.size());
-      for(auto const& part : parts)
+      std::size_t bytes = 0;
+      for(auto const& part : (*response)->message.parts) {
         if(auto* call = std::get_if<ir::ToolCall>(&part)) batch.ordered_calls.push_back(CallId{call->call_id});
-      if(*mid) batch.mid_text = MidTextRef{*mid};
+        else if(auto* text = std::get_if<ir::Text>(&part)) bytes += text->text.size();
+      }
+      if(*tag == 18) {
+        if(!PyBool_Check(at(2))) return invalid();
+        if(batch.ordered_calls.empty()) return make(Answer{TextRef { *handle, { std::move(*response), bytes } }});
+        if(bytes || at(2) == Py_True) batch.mid_text = MidTextRef{*handle, { std::move(*response), bytes }};
+        return make(std::move(batch), DraftRef{*handle});
+      } else {
+        auto mid = integer(2);
+        if(!mid) return invalid();
+        if(*mid) batch.mid_text = MidTextRef{*mid};
+      }
       return make(std::move(batch));
 #else
       return make(Fault{FaultKind::unsupported, Extent::uncertain, "native response pins unavailable"});

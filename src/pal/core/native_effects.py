@@ -21,7 +21,8 @@ from pal.core.turn_executor import PreparedLLMRound
 from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, ToolCallEffect
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_report
-from pal.llm.ir import LLMMessageIR, NativeTerminalParts, NativeToolCallSequence
+from pal.core.native_effect_values import read_accepted_output
+from pal.llm.ir import LLMMessageIR, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeToolCallSequence
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.prompt_context import completed_tool_contexts, completed_tool_context_candidates
 from pal.memory.contracts import L1CloseKind
@@ -50,6 +51,7 @@ class _Active:
     context: ExternalTurnContext
     assembly: PromptAssemblyContext
     started: bool = False
+    accepted_output: tuple[str, int, str] | None = None
 
 
 class NativeRoundEffects:
@@ -79,9 +81,10 @@ class NativeRoundEffects:
         self._draft: tuple[str, PreparedLLMRound] | None = None
         self._batch: str | None = None
         module = load_native_extension()
+        self._native_output = module.__dict__.get("NATIVE_ACCEPTED_OUTPUT_ENABLED", 0) == 1
         self._native_batch_pins = module.__dict__.get("NATIVE_BATCH_PIN_ENABLED", 0) == 1
         self._preview_factory = module.ChannelPreview if module.__dict__.get("CHANNEL_PREVIEW_ENABLED", 0) == 1 else None
-        self._texts: dict[str, tuple[str, int, str, str]] = {}
+        self._texts: dict[str, tuple[str, int, str | NativeIndexedTerminalReceipt, str]] = {}
 
     def _next(self) -> str:
         self._serial += 1
@@ -214,14 +217,28 @@ class NativeRoundEffects:
                 return _fault("stale", "not_applied", "round seal belongs to another native round")
             saved = (await self.executor.seal_completed_tool_batch(ctx) if ctx.accepted_tool_batch_open
                      else await self.executor._checkpoint_resident_async(turn, "round", ctx))
+            if active.accepted_output == ("present_update", number, self._batch):
+                active.accepted_output = None
             self._batch = None
             return _ok(point="not_required" if self.transient else _point(saved))
         if operation in {"reply", "present_update"}:
             number, reference, *_ = fields
-            value = self._texts.get(reference)
-            if value is None or value[:2] != (operation, number):
-                return _fault("stale", "not_applied", "text belongs to a different effect")
-            text, finish_reason = value[2:]
+            if active.accepted_output == (operation, number, reference):
+                output_index = 3 if operation == "reply" else 2
+                if len(fields) != output_index + 1:
+                    return _fault("schema", "not_applied", "missing accepted output")
+                try:
+                    text, finish_reason = read_accepted_output(fields[output_index], terminal=operation == "reply")
+                except MemoryError as error:
+                    return _fault("unavailable", "not_applied", str(error) or "accepted output allocation failed")
+                except (ValueError, OverflowError) as error:
+                    return _fault("schema", "not_applied", str(error))
+            else:
+                authored = self._texts.get(reference)
+                if authored is None or authored[:2] != (operation, number):
+                    return _fault("stale", "not_applied", "text belongs to a different effect")
+                source, finish_reason = authored[2:]
+                text = source if isinstance(source, str) else source.text
             if operation == "reply":
                 stream_update_id = None
                 if ctx.channel_stream_active:
@@ -239,15 +256,15 @@ class NativeRoundEffects:
                     # A bookkeeping failure cannot revoke that receipt or
                     # authorize publishing the same answer a second time.
                     self.agent.state.diagnostics.append({"kind": "native.reply.after_commit", "error": exception_report(error)})
-                    del self._texts[reference]
+                    self._consume_output(active, reference)
                     return _ok(stream_update_id=stream_update_id)
                 reply_id = (result.payload or {}).get("reply_id")
                 if result.status != RuntimeStatus.QUEUED and not reply_id and not stream_update_id:
-                    del self._texts[reference]
+                    self._consume_output(active, reference)
                     return _ok(delivery_rejected="output did not accept the reply")
                 if result.status != RuntimeStatus.QUEUED or (not reply_id and not stream_update_id):
                     return _fault("transport", "uncertain", "output acceptance receipt is inconsistent")
-                del self._texts[reference]
+                self._consume_output(active, reference)
                 return _ok(stream_update_id=stream_update_id) if stream_update_id else _ok(reply_id=reply_id)
             if ctx.channel_stream_active:
                 for call in ctx.pending_tool_call_batch:
@@ -262,7 +279,7 @@ class NativeRoundEffects:
                     update=ChannelStreamUpdate(kind=ChannelStreamUpdateKind.TEXT_DELTA, text=text)))
                 if result.status != RuntimeStatus.QUEUED:
                     return _fault("unavailable", "not_applied", "output did not accept presentation")
-            del self._texts[reference]
+            self._consume_output(active, reference)
             return _ok(presented=True)
         return _fault("unsupported", "not_applied", f"unsupported native business effect {operation}")
 
@@ -361,7 +378,13 @@ class NativeRoundEffects:
             detail = f"{detail}\n\n{recovery}"
         return _ok(kind="refused", text=self._store_text("reply", number, detail))
 
-    def _store_text(self, operation: str, number: int, text: str,
+    def _consume_output(self, active: _Active, reference: str) -> None:
+        if active.accepted_output is not None and active.accepted_output[2] == reference:
+            active.accepted_output = None
+        else:
+            del self._texts[reference]
+
+    def _store_text(self, operation: str, number: int, text: str | NativeIndexedTerminalReceipt,
                     finish_reason: str = LLMFinishReason.FALLBACK.value) -> str:
         handle = self._next()
         self._texts[handle] = operation, number, text, finish_reason
@@ -407,7 +430,18 @@ class NativeRoundEffects:
             message = outcome.response.message
         finally:
             self.executor.abandon_prepared_llm_round(prepared)
-        text = message.text
+        if (self._native_output and type(message.parts) is NativeTerminalParts
+                and type(message.parts.receipt) is NativeIndexedTerminalReceipt and message.native_response_pin is not None):
+            receipt = message.parts.receipt
+            if receipt.pin is not message.native_response_pin:
+                return _fault("schema", "applied", "accepted terminal parts pin changed")
+            if active.context.accepted_tool_batch_open:
+                self._batch = reference
+            operation = "present_update" if active.context.accepted_tool_batch_open else "reply"
+            active.accepted_output = (operation, number, reference)
+            return _ok(kind="native_accepted", reference=reference, response_pin=receipt.pin,
+                       stream_active=active.context.channel_stream_active)
+        text = message.answer_source
         if message.has_tool_calls:
             self._batch = self._next()
             mid_text = (self._store_text("present_update", number, text, str(LLMFinishReason.TOOL_CALLS))

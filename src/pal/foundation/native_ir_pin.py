@@ -65,6 +65,18 @@ class NativeIRPin:
             raise RuntimeError(f"native response parts read refused: {diagnostic}")
         return payload
 
+    def read_accepted_output(self, expected_bytes: int, terminal: bool) -> tuple[str, str]:
+        import _pal_native_resident
+        if (self.kind is not NativeIRPinKind.RESPONSE or type(expected_bytes) is not int
+                or expected_bytes < 0 or type(terminal) is not bool):
+            raise ValueError("invalid accepted output reference")
+        code, diagnostic, text, reason = _pal_native_resident.read_accepted_output(self.handle, expected_bytes, terminal)
+        if code == 2:
+            raise MemoryError(diagnostic)
+        if code != 0:
+            raise ValueError(f"native accepted output read refused: {diagnostic}")
+        return text, reason
+
     def read_response_text(self, reasoning: bool, expected_bytes: int) -> str:
         import _pal_native_resident
         if (self.kind is not NativeIRPinKind.RESPONSE or type(reasoning) is not bool

@@ -673,7 +673,6 @@ private:
     DraftRef draft{};
     Batch batch{};
     std::size_t next_call = 0;
-    MidTextRef mid_text{};
     TextRef final_text{};
     ExitKind exit = ExitKind::completed;
     std::string exit_reason;
@@ -1206,7 +1205,7 @@ private:
     if(program_ && program_->stop_pending && !program_->closing()) { finish_program(ExitKind::interrupted, "interrupted"); }
   }
 
-  void handle_success(Completion const& done) {
+  void handle_success(Completion& done) {
     Ticket const& ticket = done.ticket;
     TraceOp const op = done.op;
     switch(op) {
@@ -1290,20 +1289,19 @@ private:
       emit(TraceEvent<Mark::batch_accepted, TraceEffect>{TraceEffect{ticket, op}, std::monostate{}}, round_for(op));
       program_->published = true;
       if(program_->stop_pending) latch_stop();
-      if(auto const* batch = std::get_if<Batch>(&std::get<AcceptResult>(done.value))) {
-        program_->batch = *batch;
+      if(auto* batch = std::get_if<Batch>(&std::get<AcceptResult>(done.value))) {
+        program_->batch = std::move(*batch);
         program_->next_call = 0;
-        if(std::holds_alternative<MidTextRef>(batch->mid_text)) {
+        if(std::holds_alternative<MidTextRef>(program_->batch.mid_text)) {
           // A confirmed batch presents its continuing text once, before the
           // first call; an accepted batch is not discarded by a stop.
-          program_->mid_text = std::get<MidTextRef>(batch->mid_text);
           program_->advance<ProgramEvent::UpdateReady>();
         } else {
-          if(batch->ordered_calls.empty()) program_->advance<ProgramEvent::SealReady>();
+          if(program_->batch.ordered_calls.empty()) program_->advance<ProgramEvent::SealReady>();
           else program_->advance<ProgramEvent::CallsReady>();
         }
       } else {
-        program_->final_text = std::get<Answer>(std::get<AcceptResult>(done.value)).final_text;
+        program_->final_text = std::move(std::get<Answer>(std::get<AcceptResult>(done.value)).final_text);
         program_->sealing_answer = true;
         program_->advance<ProgramEvent::SealReady>();
       }
@@ -1485,9 +1483,9 @@ private:
       return launch(SealRound{round}, TraceOp::seal_round);
     }
     case Stage::PresentUpdate:
-      return launch(PresentUpdate{program_->mid_text}, TraceOp::present_update);
+      return launch(PresentUpdate{std::move(std::get<MidTextRef>(program_->batch.mid_text))}, TraceOp::present_update);
     case Stage::Reply:
-      return launch(Reply{program_->final_text}, TraceOp::reply);
+      return launch(Reply{std::move(program_->final_text)}, TraceOp::reply);
     case Stage::Close:
       return launch(CloseTurn{program_->exit, program_->exit_reason}, TraceOp::close_turn);
     case Stage::Released:
