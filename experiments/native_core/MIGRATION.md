@@ -980,3 +980,24 @@ with a placeholder at the stable field's original position. An unchanged
 ledger and empty additions produce a typed unchanged result. A changed
 ledger restores the exact frozen field before detached publication.
 Scoped-instruction submission remains a Generate-time decision.
+
+## Frozen execution definitions and channel interjection projection
+
+Bootstrap seals the execution manifest's sorted direct tool contracts into
+a typed native batch. Its Python compatibility tuple carries the same
+definitions. The model host can use the batch while the request retains
+that exact tuple. Replacing or clearing tools revokes the association.
+The ordinary shape-facing request ABI still owns a vector of definitions.
+The host copies the sealed definitions into that vector locally. An inline
+override uses the existing request envelope.
+
+The budget owner retains the measured size of its last frozen batch.
+Usage boundaries hold the batch and can match by identity. Independently
+authored equal definitions still match by value. A conflicting inline
+schema and frozen handle is a request error.
+
+The active and settled history projections omit the local
+`interjection_sources` member from model input. The raw message retains
+its ordered sources for conversation persistence and delivery. A tool
+follow-up containing a merged user interjection can use the same native
+R projection and frozen definitions as its opening request.

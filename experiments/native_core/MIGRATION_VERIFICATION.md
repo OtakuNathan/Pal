@@ -2098,3 +2098,62 @@ In the subsequent 12-request private SSE run, Python/native settled PSS was
 These process-level figures compare complete backends in one sequential run.
 The resident extension's Release ELF .text grew from 2,955,064 to 2,965,560
 bytes.
+
+## Native tool definitions and interjection follow-up
+
+The installed wheel from `0a9783e9` ran a real decorated tool with two
+intervening channel messages. Both submissions used an active native R
+batch and the same frozen tool batch. The loopback server received exactly
+the Python codec's complete HTTP bodies for both rounds. The second body
+contained the merged interjection, and the reopened checkpoint retained both
+ordered sources. The admission probe before the projection change observed
+seven history-feature decisions naming `interjection_sources`. The same
+workload after the change recorded 25 direct decisions. Across its nine
+budget and model envelope encodes, all 19 definitions stayed out of the
+Python JSON encoder.
+
+Additional cases measured the pinned, equal inline, replaced and disabled
+tool sets against Python estimates. Usage-boundary reuse worked in both
+directions for equal pinned and inline definitions. A conflicting explicit
+schema and a malformed frozen function produced failures. Four native shapes
+emitted the Python codec's expected requests with a sealed schema. The same
+four cases passed using the preceding release's shape images loaded by the
+new host. Mixed Python/extension pairs with the previous wheel passed the
+two-turn and interjection round trips in both directions.
+
+The release and minimal builds succeeded. All 41 native CTest cases passed
+and the table driver passed UBSan. The existing publication, CAS and closure
+rollback models passed TLC with the generated relation and six expected
+mutation counterexamples. The 13-scenario observable corpus matched in every
+case. Strict internal traces differed in all 13. Each private three-process
+restart order restored three settled turns. Domain mypy passed for 102 files.
+The release resident extension's ELF text grew from 2,965,560 to 2,969,528
+bytes. Instruction-cache counters were unavailable on this host.
+
+With Memcheck's default suppressions disabled, a standalone pinned
+surface/budget/request probe freed all 6,853 allocations, and the table
+driver freed all 333,194 allocations. Both reported zero errors. The
+installed tool/interjection/startup/shutdown test passed under the same
+setting. Process Memcheck exited 99 with 2,544 bytes definitely lost
+(2,240 in cryptography, 240 in pydantic_core, 64 in the dynamic loader),
+zero indirect and 1,384 possible bytes. All 22 reported errors were leak
+records. The process-wide leak check remains open.
+
+The four full regression batches passed 9,296 tests with 109 skips
+(core 3,124 and 2,715, Bunshin 1,833 and 1,624). The installed focused
+suite passed 123 tests. The minimal image passed its five surface cases
+and skipped the model-host-only case.
+
+After the batches, an installed-wheel probe reused the real 19-tool
+surface with an empty message body. The inline and pinned model envelopes
+were 41,297 and 308 bytes. Eleven alternating samples of 21 operations
+gave median per-operation Python request-encoding times of 454.5 and
+4.2 µs. The corresponding complete native budget calls took 874.0 and
+18.4 µs and returned equal estimates. Provider wire payloads still contain
+the full schemas. These timings isolate the host boundary.
+
+A separate 12-request loopback SSE run produced equal ordered L1 content.
+Python/native settled PSS was 195,614/170,947 KiB and resident CPU time was
+0.67/0.35 s. Median client latency was 54.55/67.70 ms and p95 was
+81.11/72.20 ms. These process metrics cover the resident in one sequential
+run and exclude its sidecars.
