@@ -778,3 +778,69 @@ bunshin-b 1,618/52). The first core-a run found an unreviewed dynamic
 module-capability access; the typed compatibility capability check
 passed the complete core-a rerun and exact installed-wheel architecture
 regression. The remaining three batches passed their original runs.
+
+## Native Prompt Context planning and checklist evidence ownership
+
+Business revision `dbcb0c50`. The native planner receives newly authored
+state/event candidates, typed text/image parts or a canonical authored
+extension message, and the portable canonical semantic spelling. Source
+digests, revisions, event identity, stable titles, withdrawal/restoration,
+frozen preamble, boundary exclusions, checklist echo coverage and rendered
+history facts are calculated by the history owner. The typed additions
+and updated coverage go directly into the existing generated publication
+transaction, rather than back to Python. The unchanged route returns the
+existing token and does not allocate a publication candidate. Exact active
+visibility indices are reused by record token; the settled checklist view
+is cached by the ordered immutable selected records and active turn, with
+closed-history changes invalidating the cache.
+
+Differential regressions compare complete retained records, frozen prefix,
+source/coverage metadata, revision, message IDs and model-visible content.
+They cover Unicode title escaping, duplicate titles, explicit revisions,
+state withdrawal and restored missing coverage, event reuse/refusal,
+boundary rebuild, image and artifact IR, scoped instructions, pending-call
+refusal, checklist echo/fact transitions, selected old/new immutable pins,
+and 120 randomized source/event snapshots. Both active and settled
+history payload reads and the Python planner are forbidden on the tested
+native path. The C++ exception-disabled driver checks unchanged tokens,
+detached publication, reentrant stale rejection and old pin retention.
+The actual two-turn default SSE runtime audit confirms native planning
+without calling the portable planner during assembly.
+
+Installed-wheel component timings in milliseconds (median of seven;
+ten authored candidates including eight frozen instructions, a 12 KiB
+preamble, 1 KiB per active message, twenty warm no-op rounds per sample).
+The same `history/benchmark_prompt_context.py` script ran against the
+previous installed business wheel and this exact installed business wheel:
+
+| Active prefix | Old cold plan | Native cold plan | Old warm no-op | Native warm no-op | Old warm update | Native warm update |
+|---|---:|---:|---:|---:|---:|---:|
+| 32 | 0.7935 | 0.4757 | 0.4655 | 0.1165 | 0.7698 | 0.3015 |
+| 256 | 0.9532 | 0.6058 | 0.4941 | 0.1190 | 0.8917 | 0.3994 |
+| 1,024 | 1.7303 | 1.2169 | 0.6889 | 0.1333 | 1.6581 | 0.8601 |
+
+The native warm no-op does not revisit the active message identities; a
+changed publication still copies the locally owned contiguous batch.
+These are component measurements, not complete-turn/model transport,
+RSS, or instruction-cache timings. The installed resident extension
+`.text` is 2,633,272 bytes (previously 2,483,704); model host
+`.text` remains 459,688. Hardware I-cache measurements are unavailable
+here (`perf` not installed, perf event access restricted); no I-cache
+improvement is inferred.
+
+Release CTest 39/39 after rebuilding all changed targets; exception-disabled
+ASan/UBSan L1 driver passed. Actual TLC history round, turn publication,
+and snapshot ledger checks completed 24/24 outcomes (8 safety and 16 required
+mutant counterexamples), with generated relation and formal inventory
+checks passing. Mypy: 102 contract files passed. The installed exact
+business wheel passed 111 focused tests (23 deselected), including the
+real default native SSE assembly and tool-result spill regressions,
+portable/native parity and architecture boundaries. Private alternating
+native/portable/native and portable/native/portable recovery sequences
+each retained three settled turns. The non-payload live extension compiled
+and declared the new capability disabled. No live Pal process,
+Sidecar or user runtime configuration was changed or activated.
+
+The four-batch full regression completed **9,172 passed, 109 skipped,
+zero failures** (core-a 2,998/1, core-b 2,723/12, bunshin-a 1,833/44,
+bunshin-b 1,618/52).
