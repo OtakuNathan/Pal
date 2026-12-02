@@ -1281,3 +1281,38 @@ network throughput. Exact installed release image `size -A` compared with
 66,504 → 66,600 B; IR `.text` 220,789 → 223,861 B, `.rodata` 13,560 →
 13,752 B. Model host sections unchanged. No I-cache improvement is
 inferred from these sizes.
+
+## Accepted batch pin and FF schedule — `b39fb314`
+
+The production Accept receipt now supplies the exact shape-certified native
+response pin, not the Python call-ID inventory. The typed Portal converter
+extracts the ordered call IDs and submits the existing `Batch` to FF. Four
+shape fixtures each drive the actual FF resident through a two-call batch
+and demonstrate ordered Invoke/Seal/next-round delivery with no terminal
+parts or call-argument read in the scheduling path. A separate integrated
+real tool round forbids even the Python call-ID property and verifies the
+native pin receipt followed by the answer receipt. Mixed receipt forms and
+an invalid native capsule are rejected; the latter settles the pending
+attempt as one uncertain schema fault and never invokes a tool.
+
+- Release native and minimal (without model service) extension builds,
+  41/41 CTest, 10 actual TLA+/TLC checks of the unchanged Jacquard
+  TurnProgram relation (including expected mutant counterexamples),
+  formal inventory, 21 architecture tests and mypy/102 source files passed.
+  Focused runtime/effect tests: 52 passed.
+- Full private Python matrix: core-a 2,971/2 skipped; core-b 2,778/11
+  skipped; bunshin-a 1,833/44 skipped; bunshin-b 1,624/52 skipped.
+  Total 9,206 passed, 109 skipped.
+- Exact archived-wheel installation: 199 installed model/runtime/
+  snapshot/effect tests passed, 1 skipped. Both cross-backend checkpoint
+  restart sequences passed with three settled turns.
+- Native shape driver Memcheck: all 2,165,498 allocations freed, zero
+  remaining bytes, 0 errors. Installed real integrated tool-round under
+  Memcheck: test passed; unsuppressed totals 2,544 B definite (22
+  blocks), 0 B indirect, 1,384 B possible, 22 error contexts, exit 99.
+  The definite stacks were 240 B Pydantic Core, 2,240 B cryptography Rust
+  extension, 64 B glibc loader scope allocation. No invalid memory access
+  or Pal-native-owned lost block was observed; whole-process leak freedom
+  is not claimed. The prior unisolated loader allocation remains noted.
+- Exact release extension `size -A`: `.text` 2,720,696 → 2,721,656 B,
+  `.rodata` 66,600 → 66,696 B. No whole-runtime or I-cache speedup inferred.
