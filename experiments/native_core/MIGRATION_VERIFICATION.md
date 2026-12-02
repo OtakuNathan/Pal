@@ -1624,3 +1624,25 @@ noncanonical or stale lease references are covered.
   stack passed through pydantic_core. The portable process reported
   2,600 B definite, zero indirect and 9,008 B possible in 22 contexts.
   Both process-level Memcheck runs exited 99.
+
+## Publish a complete active boundary — `91b6c186`
+
+Both selectors advance an intra-turn cut only over complete messages.
+Publishing that position now reuses the selected record. An optional
+reentrant budget guard still checks its exact source before publication.
+The new parity regression checks the cold native record token, left and
+right messages, cut revision, and the unaccepted streaming tail. It
+forbids record readback while publishing or repeating the promotion.
+
+- All four batches passed 3,142/1 skipped, 2,656/12 skipped, 1,833/44
+  skipped, and 1,624/52 skipped (9,255/109). The installed wheel passed
+  141 history and replay tests and both three-turn cross-backend restarts.
+  Actual history cut, round and turn publication TLC suites passed all
+  17 checks. This change uses the previously verified native selector.
+- For 25 cold active promotions per sample, each with 512 KiB of complete
+  text and a trailing streaming draft, median thread CPU went from
+  1.436–1.463 ms to 0.027–0.032 ms over two samples per version.
+  Each timed call advanced to the same two-message position.
+- Four boundary tests and one real host tool round passed in the
+  unsuppressed Memcheck process. Exit 99, 2,600 B definite, zero
+  indirect, 8,928 B possible, and 22 error contexts.
