@@ -1818,3 +1818,71 @@ def test_active_metadata_freezes_exact_view_and_rejects_stale_generation(native_
     assert old.metadata["custom"]["x"] == ("y",)
     with pytest.raises(TypeError):
         old.metadata["custom"]["x"] = "mutated"
+
+
+def test_scoped_reminder_commits_without_exporting_prior_prompt_state(native_module, table_factory, monkeypatch):
+    from tests.test_runtime_prompt_facts import build_core, register_memory, scripted_llm
+    from pal.llm.contracts import LLMMetadata
+    from pal.llm.ir import WireShape
+    from pal.llm.serde import message_to_payload
+    from pal.core.turns import TurnContinuation
+    from pal.memory.native_selection import NativeActiveMetadata
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.shared import PromptAssemblyContext
+
+    if not getattr(native_module, "HISTORY_SCOPED_PROMPT_ENABLED", False):
+        pytest.skip("owner-local scoped append required")
+    def exercise(memory):
+        core = build_core()
+        try:
+            register_memory(core.context, memory)
+            facts = LLMMetadata(endpoint_id="model", model_id="claude-opus-5-5", wire_shape=WireShape.ANTHROPIC_MESSAGES.value,
+                supports_turn_scoped_instructions=True)
+            core.context.port_registry["llm:llm"] = scripted_llm(metadata=lambda **_: facts)
+            memory.begin_l1_turn("turn", user_text="task")
+            continuation = TurnContinuation("turn", iter(()), "request")
+            continuation.finalization_only = True
+            continuation.finalization_reason = "retain this scoped instruction"
+            outputs = []
+            for commit in (False, True, True):
+                request = core.turn_executor.build_turn_prompt(continuation, PromptAssemblyContext(),
+                    max_output_tokens=128, commit_scoped_instruction=commit)
+                visible = [(msg.role, msg.text, msg.instruction_scope) for msg in request.messages]
+                record = memory.active_l1_turn("turn")
+                saved = [message_to_payload(msg) for msg in record.messages if msg.metadata.get("scope_turn_id") == "turn"]
+                outputs.append((visible, saved, record.revision))
+            assert not outputs[0][1] and len(outputs[1][1]) == 1
+            assert outputs[1] == outputs[2]
+            return outputs
+        finally:
+            core.close()
+    expected = exercise(MemoryService())
+    with monkeypatch.context() as hot:
+        hot.setattr(NativeActiveMetadata, "_materialize", lambda *_: pytest.fail("scoped append read prior native metadata"))
+        assert exercise(MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))) == expected
+
+
+def test_scoped_append_preserves_or_initializes_state_and_checks_revision(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    if not getattr(native_module, "HISTORY_SCOPED_PROMPT_ENABLED", False):
+        pytest.skip("owner-local scoped append required")
+    msg = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("reminder"),), message_id="scoped", semantic_kind="pal_prompt_context")
+    for metadata in ({}, {"prompt_context_state": {"stable": [{"legacy": True}], "sources": {}, "unknown": [7]}}):
+        memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+        start = L1TurnIR.begin("turn", user_text="user", metadata=metadata)
+        memory.history.append(start)
+        state = metadata.get("prompt_context_state", {})
+        expected = start.append_prompt_contexts((msg,), state)
+        assert memory.publish_native_l1_prompt_contexts("turn", (msg,), None, expected_revision=start.revision)
+        assert memory.active_l1_turn("turn") == expected
+        assert memory.publish_native_l1_prompt_contexts("turn", (msg,), None, expected_revision=expected.revision)
+        with pytest.raises(NativeTurnTableError) as stale:
+            memory.publish_native_l1_prompt_contexts("turn", (msg,), None, expected_revision=start.revision)
+        assert stale.value.code == TableCode.STALE
+        with pytest.raises(NativeTurnTableError) as conflict:
+            memory.publish_native_l1_prompt_contexts("turn", (replace(msg, parts=(TextPartIR("different"),)),),
+                None, expected_revision=expected.revision)
+        assert conflict.value.code == TableCode.SCHEMA
+        assert memory.active_l1_turn("turn") == expected

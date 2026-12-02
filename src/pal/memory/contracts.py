@@ -472,7 +472,7 @@ class MemoryServicePort(Protocol):
     ) -> bool: ...
 
     def publish_native_l1_prompt_contexts(
-        self, turn_id: str, messages: tuple["LLMMessageIR", ...], state: dict[str, Any],
+        self, turn_id: str, messages: tuple["LLMMessageIR", ...], state: dict[str, Any] | None,
         *, expected_revision: int,
     ) -> bool: ...
 

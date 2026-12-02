@@ -15,7 +15,7 @@ from weakref import WeakValueDictionary, ref
 from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
-from pal.memory.turn_storage import ContextAppend, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
+from pal.memory.turn_storage import ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReplacementFacts, NativeHistoryReferenceFacts, ResultSnapshotRef
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR
@@ -140,6 +140,7 @@ class NativeTableModule(Protocol):
     HISTORY_TOOL_SUCCESS_ENABLED: int
     HISTORY_EFFORT_ENABLED: int
     HISTORY_GENERATION_FACTS_ENABLED: int
+    HISTORY_SCOPED_PROMPT_ENABLED: int
     read_selected_metadata: Callable[[object], tuple[int, str, str]]
     HISTORY_PREAMBLE_BATCH_ENABLED: int
     HISTORY_PREAMBLE_ENABLED: int
@@ -254,8 +255,9 @@ class NativeTurnTable(EffortHistorySource):
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
+        self._scoped_prompt = scoped_prompt
         self._metadata_reader = metadata_reader
         if effort_history:
             self.effort_reader = _NativeEffortReader(self._native)
@@ -786,8 +788,11 @@ class NativeTurnTable(EffortHistorySource):
                 elif error.code in (TableCode.EXHAUSTED, TableCode.LIMIT, TableCode.WRONG_OWNER):
                     kind = "unavailable"
                 raise InterjectionRejectedError(kind, str(error)) from error
-        if not self._context_mutation:
+        keep_state = request.kind is ContextAppendKind.PROMPT_KEEP_STATE
+        if not self._context_mutation or (keep_state and not self._scoped_prompt):
             return None
+        if keep_state and request.metadata is not None:
+            raise L1TurnProtocolError("unexpected authored prompt state")
         if request.expected_revision is not None and not 0 <= request.expected_revision < 2**64:
             raise L1TurnProtocolError("context source snapshot changed")
         payloads = []
@@ -796,7 +801,7 @@ class NativeTurnTable(EffortHistorySource):
             if message_from_payload(json.loads(payload)) != message:
                 raise L1TurnProtocolError("context message is not a lossless canonical IR value")
             payloads.append(payload)
-        metadata = json.dumps(thaw_json(request.metadata), separators=(",", ":"), allow_nan=False)
+        metadata = "" if keep_state else json.dumps(thaw_json(request.metadata), separators=(",", ":"), allow_nan=False)
         if request.metadata is not None and freeze_json_mapping(json.loads(metadata)) != freeze_json_mapping(request.metadata):
             raise L1TurnProtocolError("context metadata is not a lossless canonical IR value")
         receipt = self._native.prepare_context(
@@ -1048,6 +1053,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         generation_facts = False
     metadata_reader = binding.read_selected_metadata if generation_facts else None
     try:
+        scoped_prompt = binding.HISTORY_SCOPED_PROMPT_ENABLED == 1
+    except AttributeError:
+        scoped_prompt = False
+    try:
         effort_history = binding.HISTORY_EFFORT_ENABLED == 1
     except AttributeError:
         effort_history = False
@@ -1146,5 +1155,5 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         preamble_batch = binding.HISTORY_PREAMBLE_BATCH_ENABLED == 1
     except AttributeError:
         preamble_batch = False
-    return lambda: NativeTurnTable(constructor, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, tool_success=tool_success, effort_history=effort_history, metadata_reader=metadata_reader,
+    return lambda: NativeTurnTable(constructor, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, tool_success=tool_success, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt,
                                    preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read)

@@ -92,6 +92,7 @@ class ContextAppendKind(IntEnum):
     USER = 1
     USER_BATCH = 2
     PROMPT = 3
+    PROMPT_KEEP_STATE = 4
 
 
 @dataclass(frozen=True, slots=True)

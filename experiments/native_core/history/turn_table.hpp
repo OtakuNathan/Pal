@@ -124,7 +124,7 @@ struct OpeningInput {
 struct TurnInputs {
   std::vector<std::string> payloads;
 };
-enum class ContextAppendKind { user = 1, user_batch = 2, prompt = 3 };
+enum class ContextAppendKind { user = 1, user_batch = 2, prompt = 3, prompt_keep_state = 4 };
 struct ContextAppend {
   ContextAppendKind kind;
   TurnInputs inputs;
@@ -1798,6 +1798,11 @@ private:
     if(record.turn.state != TurnState::active || record.phase.open() != record.draft.has_value())
       return {{TableCode::invalid, "context requires an active coherent turn"}};
     auto revision = record.draft ? record.draft->revision : record.turn.revision;
+    bool keep_prompt_state = kind == ContextAppendKind::prompt_keep_state;
+    if(keep_prompt_state) {
+      if(authored_count != 1) return {{TableCode::invalid, "expected one scoped prompt record"}};
+      kind = ContextAppendKind::prompt;
+    }
     if(kind != ContextAppendKind::user && kind != ContextAppendKind::user_batch && kind != ContextAppendKind::prompt)
       return {{TableCode::invalid, "unknown context append kind"}};
     if(expected_revision && *expected_revision != revision) return {{TableCode::stale, "context source snapshot changed"}};
@@ -1807,7 +1812,12 @@ private:
     auto input = read_metadata();
     if(auto* error = std::get_if<TableOutcome>(&input)) return {*error};
     auto authored = std::get<ir::Json>(std::move(input));
-    if((kind == ContextAppendKind::prompt && !authored.is_object()) || (kind != ContextAppendKind::prompt && !authored.is_null() && !authored.is_object()) ||
+    if(keep_prompt_state) {
+      auto old = record.turn.metadata.find("prompt_context_state");
+      if(!authored.is_null() || (old != record.turn.metadata.end() && !old->is_object())) return {{TableCode::schema, "invalid retained prompt state"}};
+    }
+    if((kind == ContextAppendKind::prompt && !keep_prompt_state && !authored.is_object()) ||
+       (kind != ContextAppendKind::prompt && !authored.is_null() && !authored.is_object()) ||
        ((kind == ContextAppendKind::user || (kind == ContextAppendKind::user_batch && coverage_namespace.empty())) && !authored.is_null()))
       return {{TableCode::schema, "invalid context metadata"}};
     // An unchanged planner receipt must not inspect or copy the active
@@ -1877,7 +1887,8 @@ private:
     auto metadata = record.turn.metadata;
     std::uint64_t advance = additions.size();
     if(kind == ContextAppendKind::prompt) {
-      metadata["prompt_context_state"] = std::move(authored);
+      if(!keep_prompt_state) metadata["prompt_context_state"] = std::move(authored);
+      else if(!metadata.contains("prompt_context_state")) metadata["prompt_context_state"] = ir::Json::object();
       if(additions.empty() && submission_detail::json_equal(metadata, record.turn.metadata)) return {{}, {}, key.token, false, {}};
       if(calls != results) return {{TableCode::schema, "context requires a closed tool batch"}};
       advance = 1;
@@ -1912,6 +1923,10 @@ public:
     return prepare_context_values(
         id, input.kind, input.inputs.payloads.size(), input.expected_revision, input.coverage_namespace, input.timestamp, include_refs,
         [&]() -> ContextMetadataResult {
+          if(input.kind == ContextAppendKind::prompt_keep_state) {
+            if(!input.metadata_payload.empty()) return TableOutcome{TableCode::schema, "unexpected authored prompt state"};
+            return ir::Json(nullptr);
+          }
           auto payload = ir::parse_json(input.metadata_payload);
           if(auto* error = std::get_if<ir::Error>(&payload)) return table_error(*error);
           return std::get<ir::Json>(std::move(payload));

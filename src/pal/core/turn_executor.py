@@ -1612,13 +1612,13 @@ class TurnExecutor:
                 existing = (active_turn.contains_raw(scoped_message_id) if isinstance(active_turn, NativeActiveTurn)
                             else any(m.message_id == scoped_message_id for m in active_turn.messages))
                 if not existing:
-                    state = thaw_json(active_turn.metadata.get("prompt_context_state", {}))
-                    if memory_service.publish_native_l1_prompt_contexts(continuation.turn_id, (scoped_message,),
-                            state, expected_revision=active_turn.revision):
+                    if isinstance(active_turn, NativeActiveTurn) and memory_service.publish_native_l1_prompt_contexts(
+                            continuation.turn_id, (scoped_message,), None, expected_revision=active_turn.revision):
                         active_turn = memory_service.active_l1_record(continuation.turn_id)
                         if active_turn is None:
                             raise RuntimeError("published scoped instruction lost active record")
                     else:
+                        state = thaw_json(active_turn.metadata.get("prompt_context_state", {}))
                         active_turn = memory_service.append_l1_prompt_contexts(continuation.turn_id, (scoped_message,),
                             state, expected_revision=active_turn.revision)
                 scoped_message = None

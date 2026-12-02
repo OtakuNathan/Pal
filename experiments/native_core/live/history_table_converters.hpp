@@ -175,7 +175,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::ContextAppen
     if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 6) return {};
     auto kind = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
     auto inputs = converter<TurnInputs>::from(ctx, PyTuple_GET_ITEM(value, 1));
-    if(!kind || *kind < 1 || *kind > 3 || !inputs) return {};
+    if(!kind || *kind < 1 || *kind > 4 || !inputs) return {};
     std::optional<std::uint64_t> expected;
     auto* prior = PyTuple_GET_ITEM(value, 2);
     if(prior != Py_None) {

@@ -997,11 +997,12 @@ class MemoryService(RegisteredOpeningOwner):
         return self.l1_store.turns.publish_native_tool_contexts(turn_id, pin, groups)
 
     def publish_native_l1_prompt_contexts(
-        self, turn_id: str, messages: tuple[LLMMessageIR, ...], state: dict[str, Any],
+        self, turn_id: str, messages: tuple[LLMMessageIR, ...], state: dict[str, Any] | None,
         *, expected_revision: int,
     ) -> bool:
+        kind = ContextAppendKind.PROMPT_KEEP_STATE if state is None else ContextAppendKind.PROMPT
         return self.l1_store.turns.publish_native_context(turn_id, ContextAppend(
-            ContextAppendKind.PROMPT, tuple(messages), expected_revision, metadata=state))
+            kind, tuple(messages), expected_revision, metadata=state))
 
     def append_l1_user(self, turn_id: str, message: LLMMessageIR) -> L1TurnIR:
         """Append a user message into an active L1 transcript.
