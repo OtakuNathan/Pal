@@ -6,12 +6,33 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, overload
 from types import MappingProxyType
 
-from pal.llm.ir import LLMMessageIR, NativeHistoryBatch, InstructionScopeIR, PromptRegionIR
+from pal.llm.ir import LLMMessageIR, NativeHistoryBatch, InstructionScopeIR, PromptRegionIR, MessageRole
 from pal.memory.context_view import TurnView, projected_messages
 from pal.memory.visibility_values import ContextRecordFacts
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeActiveSelection:
+    """Immutable active projection and exact cold compatibility record pin."""
+
+    turn_id: str
+    batch: NativeHistoryBatch
+    _pin: object = field(repr=False)
+    _read: Callable[[object], L1TurnIR] = field(repr=False)
+
+    def projected_right(self) -> tuple[LLMMessageIR, ...]:
+        turn = self._read(self._pin)
+        if turn.turn_id != self.turn_id:
+            raise RuntimeError("native active projection identity changed")
+        visible = tuple(message for message in projected_messages(turn)
+                        if message.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE)
+        return tuple(replace(message, prompt_region=(
+            PromptRegionIR.ACTIVE_INPUT if message.role == MessageRole.USER and
+            (index == 0 or message.semantic_kind in {"user_request", "user_interjection"})
+            else PromptRegionIR.ACTIVE_HISTORY)) for index, message in enumerate(visible))
 
 
 @dataclass(frozen=True, slots=True, eq=False)

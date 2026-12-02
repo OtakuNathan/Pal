@@ -318,7 +318,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
 def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch, provider, expected_native):
     from pal.llm.native_model_service import NativeModelHost
     from pal.llm.shapes.openai_completion import OpenAICompletionCodec
-    from pal.llm.ir import NativeProjectedMessages
+    from pal.llm.ir import NativeProjectedMessages, NativeRightMessages
     from pal.memory.native_selection import NativeSelectedTurn
     from pal.memory.native_turn_storage import NativeTurnTable
     from pal.memory.turn_ir import L1TurnState
@@ -326,6 +326,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     from pal.memory.history_root import HistoryRoot
     from pal.memory.native_submission import NativeSubmissionMessages
     selected_requests, selected_reads, settled_reads = [], [], []
+    right_reads, right_budgets, right_sends = [], [], []
     submitted, submission_reads, accepted_proofs = [], [], []
     old_prepare = HistoryRoot.prepare_submission
     old_commit = HistoryRoot.commit_submission
@@ -386,6 +387,28 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         selected_reads.append((record.turn_id, "".join(traceback.format_stack(limit=20))))
         return old_read(record)
 
+    old_right = NativeRightMessages._materialize
+    old_budget_value = NativeModelHost._budget_value
+    old_request_value = NativeModelHost._request
+
+    def read_right(view):
+        import traceback
+        right_reads.append("".join(traceback.format_stack(limit=20)))
+        return old_right(view)
+
+    def budget_value(endpoint, scope, boundary, request, *args, **kwargs):
+        value = old_budget_value(endpoint, scope, boundary, request, *args, **kwargs)
+        right_budgets.append((request, value))
+        return value
+
+    def request_value(endpoint, request, timeout_ms):
+        value = old_request_value(endpoint, request, timeout_ms)
+        right_sends.append((request, value))
+        return value
+
+    monkeypatch.setattr(NativeRightMessages, "_materialize", read_right)
+    monkeypatch.setattr(NativeModelHost, "_budget_value", staticmethod(budget_value))
+    monkeypatch.setattr(NativeModelHost, "_request", staticmethod(request_value))
     monkeypatch.setattr(NativeModelHost, "measure_budget", measure)
     monkeypatch.setattr(NativeSelectedTurn, "materialize", materialize)
     monkeypatch.setattr(TurnExecutor, "build_turn_prompt", build)
@@ -424,6 +447,15 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         assert "second offline native HTTP test" in serialized_history
         assert len(native_calls) == 2 and all(poll and left is not None for poll, left in native_calls)
         assert not python_encodes  # no Python wire proof or second codec
+        if getattr(native_module, "HISTORY_ACTIVE_PROJECTION_ENABLED", False):
+            assert right_budgets and all(len(value) == 8 for _, value in right_budgets)
+            assert len(right_sends) == 2 and all(len(value) == 4 for _, value in right_sends)
+            for request, value in right_sends:
+                assert isinstance(request.messages, NativeRightMessages)
+                assert value[3] is request.messages.batch.handle
+                assert tuple(m["message_id"] for m in json.loads(value[1])["messages"]) == tuple(
+                    m.message_id for m in request.messages.tail)
+            assert not right_reads, "\n".join(right_reads)
         if getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
             assert selected_requests, "ordinary second turn must consume native selected history"
             assert not selected_reads and all(not messages.materialized for messages in selected_requests), "\n".join(trace for _, trace in selected_reads)

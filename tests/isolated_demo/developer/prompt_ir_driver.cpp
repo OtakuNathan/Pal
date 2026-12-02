@@ -102,6 +102,11 @@ int main(int argc, char** argv) {
     DRIVER_TRY(bound, NativeValues::seal_request(std::move(request)));
     DRIVER_TRY(out, encode_request(*bound));
     std::cout << out.dump();
+  } else if(mode == "request_prefix") {
+    DRIVER_TRY(prefix, decode_messages(std::move(json.at("prefix"))));
+    DRIVER_TRY(request, decode_request_with_prefix(std::move(json.at("request")), prefix));
+    DRIVER_TRY(out, encode_request(*request));
+    std::cout << Json{{"request", std::move(out)}, {"reused", request->messages == prefix}}.dump();
   } else if(mode == "response") {
     DRIVER_TRY(response, decode_response(std::move(json)));
     DRIVER_TRY(out, encode_response(*response));

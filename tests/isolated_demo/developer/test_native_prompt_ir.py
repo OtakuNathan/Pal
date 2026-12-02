@@ -158,3 +158,14 @@ def test_parser_node_limit(driver):
     result = subprocess.run([str(driver), "parse"], input=raw, capture_output=True, timeout=15)
     assert result.returncode == 1 and not result.stdout
     assert result.stderr.startswith(b"limit: IR JSON node limit"), result.stderr
+
+
+
+def test_direct_native_request_prefix_pins_and_suffix(driver):
+    values = tuple(m for m in messages() if not any(isinstance(p, ArtifactRefPartIR) for p in m.parts))
+    payload = request_to_payload(LLMRequestIR(values, (), GenerationPolicyIR(32)))
+    for boundary in range(len(values) + 1):
+        split = dict(payload, messages=payload["messages"][boundary:])
+        result = run(driver, "request_prefix", {"prefix": payload["messages"][:boundary], "request": split})
+        assert result["request"] == payload
+        assert result["reused"] == (boundary == len(values))

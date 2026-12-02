@@ -226,6 +226,7 @@ class Book {
     std::string preamble_bytes;
     Segment preamble;
     std::vector<Stable> stable;
+    std::optional<Stable> active;
     std::uint64_t ordinal = 0;
   };
   struct BoundaryKey {
@@ -299,6 +300,24 @@ class Book {
       }
       if(auto error = value.sequence.append(facts)) return *error;
       recipe.stable.push_back({std::move(source), std::move(facts)});
+    }
+    // The owner-issued active value is already a sealed native segment.
+    // Keep its facts by exact pin identity; never merge it into the authored
+    // suffix or re-fingerprint it for the same request/usage boundary.
+    if(input.right_batch) {
+      auto source = std::move(input.right_batch);
+      Segment facts;
+      if(previous != recipes_.end() && previous->second.active && previous->second.active->source == source) facts = previous->second.active->facts;
+      else {
+        for(auto const& message : *source)
+          for(auto const& part : message.parts)
+            if(std::holds_alternative<ir::ArtifactRef>(part)) return schema("unresolved artifact at request boundary");
+        auto built = segment_facts(*source);
+        if(auto* error = std::get_if<ir::Error>(&built)) return *error;
+        facts = std::move(std::get<0>(built));
+      }
+      if(auto error = value.sequence.append(facts)) return *error;
+      recipe.active.emplace(Stable{std::move(source), std::move(facts)});
     }
     auto facts = segment_facts(*value.request->messages);
     if(auto* error = std::get_if<ir::Error>(&facts)) return *error;

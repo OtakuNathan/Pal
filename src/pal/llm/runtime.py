@@ -2960,13 +2960,19 @@ def _estimate_request_tokens(request: LLMRequestIR) -> int:
 
 
 def _request_has_image_input(request: LLMRequestIR) -> bool:
+    from pal.llm.ir import NativeRightMessages
     recipe = request.native_history_projection
     if recipe is not None and recipe.source_messages is request.messages:
         if recipe.prefix_has_image:
             return True
-        messages = request.messages[recipe.prefix_count:]
+        messages = recipe.right_messages()
     else:
         messages = request.messages
+    if isinstance(messages, NativeRightMessages):
+        facts = messages.batch.facts
+        if facts and facts.has_image:
+            return True
+        messages = messages.tail
     return any(isinstance(part, ImagePartIR) for message in messages for part in message.parts)
 
 

@@ -53,7 +53,7 @@ from pal.llm.ir import (
     InstructionScopeIR,
     LLMFinishReason,
     LLMMessageIR,
-    NativeHistoryBatch, NativeHistoryProjection, NativeProjectedMessages,
+    NativeHistoryBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages,
     LLMRequestIR,
     LLMResponseDeltaKind,
     LLMResponseIR,
@@ -1615,7 +1615,9 @@ class TurnExecutor:
                 else:
                     native_batches.append(batch)
         active_messages: list[LLMMessageIR] = []
-        if active_turn is not None:
+        selected_active = (memory_service.history.native_active_projection(active_turn)
+                           if selected_history is not None and active_turn is not None else None)
+        if active_turn is not None and selected_active is None:
             from pal.memory.prompt_context import projected_context
             active_messages = (list(context_view.turns[active_turn.turn_id].messages.values())
                                if context_view is not None else projected_context(active_turn))
@@ -1684,9 +1686,10 @@ class TurnExecutor:
             metadata["cache_policy_snapshot"] = continuation.turn_settings_snapshot["cache_policy_snapshot"]
         metadata["prompt_cache_scope_id"] = logical_scope_id
         metadata["llm_capabilities"] = self._resolve_llm_capabilities(continuation)
+        right = tuple(prompt_messages[len(stable_messages):])
         source_messages = (NativeProjectedMessages(tuple(stable_messages), tuple(native_batches),
-            tuple(prompt_messages[len(stable_messages):]), selected_history.projected_left)
-            if selected_history is not None else tuple(prompt_messages))
+            NativeRightMessages(selected_active.batch, right, selected_active.projected_right) if selected_active is not None else right,
+            selected_history.projected_left) if selected_history is not None else tuple(prompt_messages))
         recipe = None
         if native_source and all(message.prompt_region == PromptRegionIR.STABLE_SYSTEM for message in stable_messages):
             recipe = NativeHistoryProjection(len(stable_messages), tuple(native_batches), source_messages)

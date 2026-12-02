@@ -7,7 +7,7 @@ from pal.llm.contracts import LLMService
 from pal.memory.contracts import MemoryServicePort
 from pal.memory.history_contracts import LeftSnapshot
 from uuid import uuid4
-from pal.llm.ir import ImagePartIR, LLMMessageIR, LLMRequestIR, PromptRegionIR
+from pal.llm.ir import ImagePartIR, LLMMessageIR, LLMRequestIR, PromptRegionIR, NativeRightMessages
 from pal.memory.contracts import MemoryPackRequest
 
 
@@ -63,8 +63,13 @@ class HistoryProjection:
         from pal.llm.compaction import is_native_window
         recipe = request.native_history_projection
         if recipe is not None and recipe.source_messages is request.messages:
-            native_window = recipe.prefix_has_native_window or any(
-                is_native_window(message) for message in request.messages[recipe.prefix_count:])
+            right = recipe.right_messages()
+            if isinstance(right, NativeRightMessages):
+                facts = right.batch.facts
+                native_window = recipe.prefix_has_native_window or bool(facts and facts.has_native_window) or any(
+                    is_native_window(message) for message in right.tail)
+            else:
+                native_window = recipe.prefix_has_native_window or any(is_native_window(message) for message in right)
         else:
             native_window = any(is_native_window(message) for message in request.messages)
         if native_window:

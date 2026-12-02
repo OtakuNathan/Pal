@@ -67,12 +67,18 @@ template <> struct py_backend::converter<::pal::native_v1::model::MountInput> {
 template <> struct py_backend::converter<::pal::native_v1::model::HostRequest> {
   static optional<::pal::native_v1::model::HostRequest> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 3)) return {};
+    if(!tuple(value, 3) && !tuple(value, 4)) return {};
     auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto request = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
     if(!endpoint || !request || !timeout || *timeout > std::numeric_limits<std::uint32_t>::max()) return {};
-    return m::HostRequest{std::move(*endpoint), std::move(*request), static_cast<std::uint32_t>(*timeout)};
+    ir::MessageBatch right;
+    if(tuple(value, 4)) {
+      auto pin = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(value, 3));
+      if(!pin) return {};
+      right = std::move(*pin);
+    }
+    return m::HostRequest{std::move(*endpoint), std::move(*request), static_cast<std::uint32_t>(*timeout), std::move(right)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::LeftAccess> {
@@ -125,7 +131,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::LeftReceipt> {
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Input> {
   static optional<::pal::native_v1::model::budget::Input> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 7)) return {};
+    if(!tuple(value, 7) && !tuple(value, 8)) return {};
     auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
@@ -141,8 +147,19 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
       if(!pin) return {};
       stable.push_back(std::move(*pin));
     }
-    return m::budget::Input{
-        {std::move(*endpoint), std::move(*scope)}, std::move(*boundary), std::move(*preamble), std::move(stable), std::move(*right), std::move(*policy)};
+    ir::MessageBatch right_batch;
+    if(tuple(value, 8)) {
+      auto pin = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(value, 7));
+      if(!pin) return {};
+      right_batch = std::move(*pin);
+    }
+    return m::budget::Input{{std::move(*endpoint), std::move(*scope)},
+                            std::move(*boundary),
+                            std::move(*preamble),
+                            std::move(stable),
+                            std::move(*right),
+                            std::move(*policy),
+                            std::move(right_batch)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Remember> {

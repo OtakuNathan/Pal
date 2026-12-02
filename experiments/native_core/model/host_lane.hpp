@@ -31,10 +31,10 @@ inline Failure request_failure(ir::Error error) {
   result.ir_error = error.kind;
   return result;
 }
-inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value) {
+inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value, ir::MessageBatch right = {}) {
   auto parsed = ir::parse_json(value);
   if(auto* error = std::get_if<ir::Error>(&parsed)) return request_failure(*error);
-  auto decoded = ir::decode_request(std::move(std::get<ir::Json>(parsed)));
+  auto decoded = ir::decode_request_with_prefix(std::move(std::get<ir::Json>(parsed)), std::move(right));
   if(auto* error = std::get_if<ir::Error>(&decoded)) return request_failure(*error);
   return std::move(std::get<ir::RequestRef>(decoded));
 }
@@ -360,8 +360,8 @@ public:
   LeftReceipt forget_left(LeftAccess input) {
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.forget(std::move(input)); });
   }
-  std::variant<ir::RequestRef, Failure> decode_projection(std::string encoded, std::optional<LeftAccess> left_access) {
-    auto decoded = decode_host_request(std::move(encoded));
+  std::variant<ir::RequestRef, Failure> decode_projection(std::string encoded, std::optional<LeftAccess> left_access, ir::MessageBatch right) {
+    auto decoded = decode_host_request(std::move(encoded), std::move(right));
     if(auto* error = std::get_if<Failure>(&decoded)) return std::move(*error);
     auto request = std::move(std::get<ir::RequestRef>(decoded));
     if(left_access) {
@@ -405,7 +405,7 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::closed)));
       return;
     }
-    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left));
+    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostGenerateResult(std::move(*error)));
       return;
@@ -467,7 +467,7 @@ public:
       return;
     }
     bool split = bool(input.left);
-    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left));
+    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostAuxResult(std::move(*error)));
       return;
@@ -544,7 +544,7 @@ public:
       done(CountResult(host_failure(FailureKind::closed)));
       return;
     }
-    auto decoded = decode_host_request(std::move(input.request));
+    auto decoded = decode_host_request(std::move(input.request), std::move(input.right_batch));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(CountResult(std::move(*error)));
       return;
@@ -557,7 +557,7 @@ public:
       done(CompactResult(host_failure(FailureKind::closed)));
       return;
     }
-    auto decoded = decode_host_request(std::move(input.input.request));
+    auto decoded = decode_host_request(std::move(input.input.request), std::move(input.input.right_batch));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(CompactResult(std::move(*error)));
       return;

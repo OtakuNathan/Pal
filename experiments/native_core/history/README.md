@@ -315,3 +315,25 @@ ABI only. Full proof message reads are explicit lazy compatibility
 operations on detached pins. The native operation refusal is not retried
 through Python. Prompt-specific active/R context authoring and model-host
 R JSON input remain separate migration debt.
+
+### Native active prompt projection
+
+`HISTORY_ACTIVE_PROJECTION_ENABLED` admits an exact current active
+record token into the same native wire projection contract as settled
+history. The owner applies active visibility, instruction scope, region
+assignment, local metadata policy and artifact admission to its base and
+optional draft. The normalized batch and independent raw compatibility
+pin are cached by the exact record token. A subsequent draft update or
+record replacement cannot reuse the old projection; an existing caller's
+immutable pin remains valid. Warm hits use a read Lease. Unsupported
+model/artifact policy selects compatibility before operation admission.
+
+The request's active batch reaches the model host and budget as an
+owning native pin, with only externally authored suffix messages in the
+canonical JSON envelope. No suffix means the host reuses the exact
+native message batch; a nonempty suffix is joined once with a reserved
+native vector. The budget book uses the active batch as a separate
+segment and reuses fingerprint/replay/size facts by actual pin identity.
+A compatibility reader can materialize the exact original active view
+with its local metadata. Native projection does not retire the existing
+Python active prompt-context authoring or IR write operations.

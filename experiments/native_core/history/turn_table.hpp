@@ -130,6 +130,10 @@ struct TableSelectionPin {
   std::shared_ptr<Turn const> value;
   std::thread::id owner;
 };
+struct TableActiveProjection {
+  TableProjectionBatch batch{};
+  TableSelectionPin raw{};
+};
 struct TableSelectedRecord {
   std::string id;
   TableProjectionBatch projection;
@@ -665,6 +669,30 @@ public:
     if(r.draft) return VisibleMessages{r.turn.messages, r.draft->prefix_count, r.draft->message, r.draft->revision};
     return VisibleMessages{r.turn.messages, r.turn.messages->size(), {}, r.turn.revision};
   }
+  static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts) {
+    if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
+    for(auto const& part : message.parts) {
+      if(std::holds_alternative<ir::ArtifactRef>(part)) return TableOutcome{TableCode::unsupported, "projection requires artifact exposure"};
+      facts.image |= std::holds_alternative<ir::Image>(part);
+      facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
+    }
+    facts.effort_update |= message.metadata.contains("pal_effort_update");
+    if(message.replay) {
+      facts.replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});
+      facts.native_window |= message.replay->payload.contains("_pal_compaction");
+    }
+    ir::Json metadata = ir::Json::object();
+    for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
+      if(it.key() == "committed_items" || it.key() == "pal_effort_update") metadata[it.key()] = it.value();
+      else if(it.key() != "conversation_origin" && it.key() != "conversation_timestamp" && it.key() != "result_snapshots" &&
+              it.key() != "continuity_part_index")
+        return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
+    }
+    auto value = message;
+    value.prompt_region = region;
+    value.metadata = std::move(metadata);
+    return value;
+  }
   // The basic native projection uses exactly the settled visibility
   // contract, independent of provider-specific artifact or instruction
   // transformations. It caches an owning typed value by record token;
@@ -720,27 +748,9 @@ public:
         if(message.role == ir::Role::developer && message.instruction_scope != ir::Scope::next_user_message) continue;
       }
       if(message.instruction_scope == ir::Scope::next_user_message) continue;
-      if(message.state != ir::State::complete) return {{TableCode::unsupported, "unclosed settled projection message"}};
-      for(auto const& part : message.parts) {
-        if(std::holds_alternative<ir::ArtifactRef>(part)) return {{TableCode::unsupported, "settled projection requires artifact exposure"}};
-        facts.image |= std::holds_alternative<ir::Image>(part);
-        facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
-      }
-      facts.effort_update |= message.metadata.contains("pal_effort_update");
-      if(message.replay) {
-        facts.replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});
-        facts.native_window |= message.replay->payload.contains("_pal_compaction");
-      }
-      ir::Json metadata = ir::Json::object();
-      for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-        if(it.key() == "committed_items" || it.key() == "pal_effort_update") metadata[it.key()] = it.value();
-        else if(it.key() != "conversation_origin" && it.key() != "conversation_timestamp" && it.key() != "result_snapshots" &&
-                it.key() != "continuity_part_index")
-          return {{TableCode::unsupported, "settled projection requires model metadata"}};
-      }
-      auto value = message;
-      value.prompt_region = ir::Region::settled_history;
-      value.metadata = std::move(metadata);
+      auto projected = wire_projection(message, ir::Region::settled_history, facts);
+      if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
+      auto value = std::move(std::get<ir::Message>(projected));
       ids.push_back(value.message_id);
       visible.push_back(std::move(value));
     }
@@ -751,6 +761,55 @@ public:
     record.projection_facts = std::move(facts);
     record.projection_token = record.token;
     return {{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
+  }
+  [[nodiscard]] std::optional<TableActiveProjection> cached_active_projection(std::string const& id, TableNumber token) const {
+    auto key = lookup(id);
+    if(!key.outcome) return TableActiveProjection{{key.outcome}};
+    if(key.token.value != token.value) return TableActiveProjection{{{TableCode::stale, "turn record changed"}}};
+    auto const& record = *current_.index.find(id)->second;
+    if(record.turn.state != TurnState::active) return TableActiveProjection{{{TableCode::unsupported, "closed turn is not an active projection"}}};
+    if(record.projection_token == record.token && record.projection && record.selected_token == record.token && record.selected_raw.value)
+      return TableActiveProjection{{{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts}, record.selected_raw};
+    return {};
+  }
+  [[nodiscard]] TableActiveProjection project_active(std::string const& id, TableNumber token) {
+    auto cached = cached_active_projection(id, token);
+    if(cached) return std::move(*cached);
+    auto& record = *current_.index.find(id)->second;
+    auto context = build_view(record, false);
+    if(context.code != visibility::Code::ok) return {{{TableCode::schema, "invalid active visibility metadata"}}};
+    std::vector<ir::Message> visible;
+    std::vector<std::string> ids;
+    ProjectionFacts facts;
+    visible.reserve(context.messages.size());
+    ids.reserve(context.messages.size());
+    for(auto const& position : context.messages) {
+      auto const& message = visible_at(record, position.position);
+      if(message.instruction_scope == ir::Scope::next_user_message) continue;
+      auto region =
+          message.role == ir::Role::user && (visible.empty() || message.semantic_kind == "user_request" || message.semantic_kind == "user_interjection")
+              ? ir::Region::active_input
+              : ir::Region::active_history;
+      auto projected = wire_projection(message, region, facts);
+      if(auto* error = std::get_if<TableOutcome>(&projected)) return {{*error}};
+      auto value = std::move(std::get<ir::Message>(projected));
+      ids.push_back(value.message_id);
+      visible.push_back(std::move(value));
+    }
+    auto sealed = ir::NativeValues::seal_messages(std::move(visible));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return {{table_error(*error)}};
+    auto raw = visible_batch(record);
+    if(auto* error = std::get_if<TableOutcome>(&raw)) return {{*error}};
+    auto revision = record.draft ? record.draft->revision : record.turn.revision;
+    record.selected_raw = {
+        std::make_shared<Turn const>(Turn{record.turn.id, record.turn.state, revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(raw))}),
+        owner_};
+    record.selected_token = record.token;
+    record.projection = std::move(std::get<ir::MessageBatch>(sealed));
+    record.projection_ids = std::move(ids);
+    record.projection_facts = std::move(facts);
+    record.projection_token = record.token;
+    return {{{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts}, record.selected_raw};
   }
   // The selected projection and compatibility pin are issued by the same
   // native record authority; no Python L1 view is required as evidence.

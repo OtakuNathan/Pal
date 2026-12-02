@@ -98,11 +98,21 @@ int main() {
   auto base = table.prepare(TableChange::replace, {{turn("R", "active", 0, "prefix")}});
   check(bool(base.outcome) && bool(table.publish(base.ticket)));
   auto base_token = table.lookup("R").token;
+  check(!table.cached_active_projection("R", base_token));
+  auto active = table.project_active("R", base_token);
+  check(bool(active.batch.outcome) && active.batch.messages->size() == 1 && active.batch.messages->front().prompt_region == ir::Region::active_input);
+  auto active_hit = table.cached_active_projection("R", base_token);
+  check(active_hit && active_hit->batch.messages == active.batch.messages && active_hit->raw.value == active.raw.value);
   auto prefix = std::get<ir::MessageBatch>(table.read_messages("R", base_token));
   auto before_draft = table.select_history("");
   auto one = table.stream_assistant("R", fragment("a", "first"));
   check(table.cached_selection("", before_draft.token)->unchanged);
   check(bool(one.outcome) && table.open_round("R").token.value == one.token.value);
+  check(table.project_active("R", base_token).batch.outcome.code == TableCode::stale);
+  auto with_draft = table.project_active("R", one.token);
+  check(bool(with_draft.batch.outcome) && with_draft.batch.messages->size() == 2 &&
+        with_draft.batch.messages->back().prompt_region == ir::Region::active_history);
+  check(active.batch.messages->size() == 1 && active.raw.value->messages->size() == 1);
   SubmissionFence draft_fence{"inc", "cut2", 1, {1, 1}};
   auto candidates = table.submission_candidates({1, 1});
   check(bool(candidates.outcome) && candidates.ids == std::vector<std::string>{"a"});
@@ -122,6 +132,8 @@ int main() {
   auto two = table.stream_assistant_value("R", value);
   check(bool(two.outcome) && table.publish(pending.ticket).code == TableCode::stale);
   check(!table.validate_submission(draft_proof.pin, draft_fence, {1, 2}, {{"a"}}).seen);
+  check(std::get<ir::Text>(with_draft.batch.messages->back().parts[0]).text == "first");
+  check(std::get<ir::Text>(with_draft.raw.value->messages->back().parts[0]).text == "first");
   check(table.prepare_submission(draft_fence, {{"a"}}, candidates.epoch.value).outcome.code == TableCode::stale);
   check(bool(table.abort(pending.ticket)));
   check(table.read_round("R", one.token).outcome.code == TableCode::stale);

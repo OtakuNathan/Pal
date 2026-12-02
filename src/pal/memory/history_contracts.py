@@ -12,6 +12,7 @@ from pal.shared.tool_protocol import ToolResultIR
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
+    from pal.memory.native_selection import NativeActiveSelection
     from pal.memory.continuity import Continuity
 
 
@@ -197,6 +198,7 @@ class PreparedHistorySubmission:
 
 
 class HistoryReadPort(Protocol):
+    def native_active_projection(self, turn: L1TurnIR) -> NativeActiveSelection | None: ...
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
     @property
     def turns(self) -> tuple[L1TurnIR, ...]: ...

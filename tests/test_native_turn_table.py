@@ -600,3 +600,51 @@ def test_native_submission_generated_histories(submission_roots):
             for active in (False, True):
                 assert portable.promotable_turn_count(include_active=active) == native.promotable_turn_count(
                     include_active=active), (trial, step)
+
+
+
+def test_native_active_projection_retains_exact_raw_pin_and_typed_request(native_module, table_factory):
+    from pal.llm.ir import (ArtifactRefPartIR, GenerationPolicyIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR,
+                            MessageRole, NativeRightMessages, PromptRegionIR, TextPartIR)
+    from pal.llm.native_model_service import NativeModelHost
+    if not getattr(native_module, "HISTORY_ACTIVE_PROJECTION_ENABLED", False):
+        pytest.skip("native active projection required")
+    store = L1TurnStore(table_factory=table_factory)
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="q",
+                        metadata={"conversation_origin": "test"})
+    hidden = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("excluded"),), message_id="hidden")
+    scoped = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("scope"),), message_id="scoped",
+                          instruction_scope=InstructionScopeIR.NEXT_USER_MESSAGE)
+    reply = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("prior response"),), message_id="r")
+    turn = L1TurnIR("active", (hidden, scoped, user, reply),
+                    metadata={"prompt_context_state": {"excluded": ["hidden"]}})
+    store.append(turn)
+    selected = store.native_active_projection(turn)
+    assert selected is not None and selected.batch.message_ids == ("q", "r")
+    assert store.native_active_projection(replace(turn)) is None
+    tail = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("dynamic suffix"),), message_id="tail",
+                        prompt_region=PromptRegionIR.ACTIVE_DYNAMIC)
+    view = NativeRightMessages(selected.batch, (tail,), selected.projected_right)
+    request = LLMRequestIR(view, (), GenerationPolicyIR(128), logical_scope_id="scope")
+    assert request.messages is view and request.message_ids() == ("q", "r", "tail")
+    assert not view.materialized and view[-1] == tail
+    host = NativeModelHost(native_module)
+    try:
+        value = host._request("endpoint", request, 1000)
+        assert len(value) == 4 and value[3] is selected.batch.handle
+        assert [m["message_id"] for m in json.loads(value[1])["messages"]] == ["tail"]
+        receipt = host.measure_budget("endpoint", "scope", "boundary", request)
+        assert not view.materialized
+        reference = (replace(user, prompt_region=PromptRegionIR.ACTIVE_INPUT),
+                     replace(reply, prompt_region=PromptRegionIR.ACTIVE_HISTORY), tail)
+        assert tuple(view) == reference
+        portable = replace(request, messages=reference)
+        expected = host.measure_budget("endpoint", "other", "boundary", portable)
+        assert (receipt.estimate, receipt.growth, receipt.baseline) == (expected.estimate, expected.growth, expected.baseline)
+        assert host.shutdown()
+    finally:
+        host.close()
+    changed = replace(turn, revision=1, messages=(replace(user, parts=(ArtifactRefPartIR("artifact"),)),))
+    store.replace(changed)
+    assert store.native_active_projection(changed) is None
+    assert selected.projected_right() == reference[:-1]

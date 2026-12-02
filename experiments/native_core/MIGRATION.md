@@ -498,3 +498,21 @@ The next model-facing boundary is the native active projection/R batch
 handoff to the model host and its budget owner, replacing the current
 Python-authored R JSON input. Authored context/artifact/policy transforms
 remain explicit compatibility or extension boundaries until migrated.
+
+## Follow-up: native active R projection and model/budget handoff
+
+The ordinary admitted L/R route now directly consumes the active table's
+immutable projected batch through the native host and budget DTOs.
+Visibility, region assignment and admitted wire metadata normalization
+use the same native model projection contract as settled history.
+Only externally authored tail messages cross the JSON compatibility
+boundary. The host reuses the batch without a copy when the tail is empty;
+the budget caches exact active-value facts independently of the stable
+L recipe. The raw compatibility pin is detached and explicit.
+
+The full resident-native goal remains open: Python still authors active
+context and owns round/input/result Facade state; the IR mutation and
+response acceptance boundary, model-specific policies, compact candidate
+business values and resident management/initialization must be moved
+under their native contracts. Sidecar RPC, decorated tool Facades and
+authored extension behavior remain fixed interfaces.

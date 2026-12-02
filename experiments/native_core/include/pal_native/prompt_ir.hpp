@@ -215,6 +215,9 @@ public:
 [[nodiscard]] Result<MessageBatch> decode_messages(Json, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<Json> encode_messages(MessageBatch const&);
 [[nodiscard]] Result<RequestRef> decode_request(Json, std::size_t reserve_hint = 0);
+// The JSON envelope carries only externally authored suffix messages.
+// A sealed owner batch is consumed directly, never serialized through it.
+[[nodiscard]] Result<RequestRef> decode_request_with_prefix(Json, MessageBatch, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<Json> encode_request(Request const&);
 [[nodiscard]] Result<ResponseRef> decode_response(Json);
 [[nodiscard]] Result<Json> encode_response(Response const&);

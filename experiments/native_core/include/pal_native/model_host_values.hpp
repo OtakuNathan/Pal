@@ -71,6 +71,7 @@ struct Input {
   std::vector<ir::MessageBatch> stable;
   std::string right;
   std::string replay_policy{};
+  ir::MessageBatch right_batch{};
 };
 struct Remember {
   Input input;
@@ -107,6 +108,7 @@ using HostGenerateResult = std::variant<HostOpened, Failure, MountReply>;
 struct HostRequest {
   std::string endpoint, request;
   std::uint32_t timeout_ms = 0;
+  ir::MessageBatch right_batch{};
 };
 struct HostGenerate {
   HostRequest input;

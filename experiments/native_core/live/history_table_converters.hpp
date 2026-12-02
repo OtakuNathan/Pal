@@ -250,6 +250,12 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSelecti
     return out;
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableActiveProjection> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableActiveProjection const& value) {
+    return history_py_detail::checked(Py_BuildValue("(NN)", table_py_detail::projection(ctx, value.batch, true),
+                                                    converter<::pal::native_v1::history::TableSelectionPin>::to(ctx, value.raw)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableSelection> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSelection const& value) {
     using namespace ::pal::native_v1::history;

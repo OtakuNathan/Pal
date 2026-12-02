@@ -14,7 +14,7 @@ from pal.memory.turn_storage import L1TurnProtocolError, TurnChange, TurnReserva
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
-from pal.memory.native_selection import NativeSelectedTurn, NativeSettledHistory
+from pal.memory.native_selection import NativeActiveSelection, NativeSelectedTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, RoundSafetyKind, portable_round_safety
 from pal.shared.json_values import freeze_json_mapping
@@ -49,6 +49,8 @@ class NativeTableBinding(Protocol):
         tuple[tuple[str, int], ...], tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]]: ...
     def round_safety(self, turn_id: str) -> tuple[int, str, int, tuple[str, ...]]: ...
     def project_settled(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None]: ...
+    def project_active(self, turn_id: str, token: int) -> tuple[
+        tuple[int, str, int, int, tuple[str, ...], object | None, tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]], object | None]: ...
     def project_settled_with_facts(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None,
         tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]]: ...
     def promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, str, int, int]: ...
@@ -81,6 +83,7 @@ class NativeTableModule(Protocol):
     HistoryTable: Callable[[int], NativeTableBinding]
     HISTORY_SUBMISSION_ENABLED: int
     read_submission: Callable[[object], tuple[int, str, str]]
+    HISTORY_ACTIVE_PROJECTION_ENABLED: int
     HISTORY_SELECTION_ENABLED: int
     read_selected_turn: Callable[[object], tuple[int, str, str]]
     read_selected_message: Callable[[object, int], tuple[int, str, str]]
@@ -143,7 +146,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -151,6 +154,7 @@ class NativeTurnTable:
         self._context_facts = context_facts
         self._submission = submission
         self._selection = selection
+        self._active_projection = active_projection
         self._selected_cache: tuple[str, int, NativeSettledHistory] | None = None
         self._cached_preamble: tuple[str, int, PreamblePin] | None = None
         self._views: WeakValueDictionary[int, L1TurnIR] = WeakValueDictionary()
@@ -218,6 +222,27 @@ class NativeTurnTable:
         # Explicit legacy ABI compatibility, chosen at construction only.
         return any(alias in successful_tools(turn) for key in self.ids()
                    if (turn := self.get(key)) is not None)
+
+    def native_active_projection(self, turn: L1TurnIR) -> NativeActiveSelection | None:
+        if not self._active_projection:
+            return None
+        if self._selection is None:
+            raise L1TurnProtocolError("active projection lacks compatibility pin reader")
+        code, diagnostic, token = self._native.lookup(turn.turn_id)
+        if code == TableCode.MISSING:
+            return None
+        _check("active projection lookup", code, diagnostic)
+        if self._views.get(token) is not turn:
+            return None
+        projection, raw = self._native.project_active(turn.turn_id, token)
+        code, diagnostic, table, returned, ids, handle, facts = projection
+        if code == TableCode.UNSUPPORTED:
+            return None
+        _check("project active", code, diagnostic)
+        if returned != token or handle is None or raw is None:
+            raise L1TurnProtocolError("active projection receipt changed its source token")
+        batch = NativeHistoryBatch(table, token, ids, handle, NativeHistoryFacts(*facts))
+        return NativeActiveSelection(turn.turn_id, batch, raw, partial(_read_selected_turn, self._selection[0]))
 
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
         code, diagnostic, token = self._native.lookup(turn.turn_id)
@@ -461,5 +486,9 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         submission_enabled = False
     submission = binding.read_submission if submission_enabled else None
+    try:
+        active_projection = binding.HISTORY_ACTIVE_PROJECTION_ENABLED == 1
+    except AttributeError:
+        active_projection = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection)

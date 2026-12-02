@@ -19,7 +19,7 @@ from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
     ContentPartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
-    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR,
+    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeRightMessages,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
@@ -77,6 +77,15 @@ def _sanitize_message(message: LLMMessageIR) -> LLMMessageIR:
     return replace(message, metadata={
         key: value for key, value in message.metadata.items() if key in _WIRE_MESSAGE
     })
+
+
+def _sanitize_right(messages: tuple[LLMMessageIR, ...] | NativeRightMessages) -> tuple[LLMMessageIR, ...] | NativeRightMessages:
+    if isinstance(messages, NativeRightMessages):
+        # The active pin was already normalized by its native owner. The
+        # compatibility reader maps the raw pin only if explicitly requested.
+        return NativeRightMessages(messages.batch, tuple(_sanitize_message(m) for m in messages.tail),
+                                   lambda: tuple(_sanitize_message(m) for m in messages._materialize()))
+    return tuple(_sanitize_message(m) for m in messages)
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,11 +169,12 @@ class NativeProjectionBridge:
             if previous is not None:
                 self.host.forget_left(previous.token)
                 del self._entries[key]
-            return replace(request, messages=tuple(_sanitize_message(m) for m in request.messages)), None
+            right = recipe.right_messages() if exact_recipe and recipe is not None else tuple(request.messages)
+            return replace(request, messages=_sanitize_right(right), native_history_projection=None), None
         if exact_recipe:
             assert recipe is not None
             preamble = tuple(_sanitize_message(m) for m in request.messages[:recipe.preamble_count])
-            right = tuple(_sanitize_message(m) for m in request.messages[end:])
+            right = _sanitize_right(recipe.right_messages())
             token = self.host.synchronize_left(endpoint, scope, preamble, recipe.batches,
                 base=previous.token if previous is not None else None)
             if token.count != end:
@@ -329,9 +339,15 @@ class NativeRouteAdmission:
                     # Older optional ABI declaration: no native facts.
                     return NativeRouteReason.HISTORY
                 offset += count
-            messages = request.messages[offset:]
+            messages = recipe.right_messages()
         else:
             messages = request.messages
+        if isinstance(messages, NativeRightMessages):
+            facts = messages.batch.facts
+            if (facts is None or facts.has_image or facts.unbound_reasoning or (facts.effort_update and not responses)
+                    or any(identity not in accepted for identity in facts.replay_bindings)):
+                return NativeRouteReason.HISTORY
+            messages = messages.tail
         return NativeRouteReason.DIRECT if all(message_ok(message) for message in messages) else NativeRouteReason.HISTORY
 
 
@@ -593,7 +609,8 @@ def iterate_native_auxiliary(
         if projection_bridge is not None:
             native_request, left = projection_bridge.prepare(spec.endpoint_id, native_request)
         else:
-            native_request = replace(native_request, messages=tuple(_sanitize_message(m) for m in native_request.messages),
+            native_request = replace(native_request, messages=_sanitize_right(native_request.messages)
+                if isinstance(native_request.messages, NativeRightMessages) else tuple(_sanitize_message(m) for m in native_request.messages),
                                      native_history_projection=None)
         receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
             timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left)

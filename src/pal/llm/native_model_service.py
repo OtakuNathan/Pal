@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Protocol, cast
 
-from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativeRightMessages
 from pal.llm.serde import message_from_payload, message_to_payload, request_to_payload, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -244,9 +244,10 @@ class NativeCancelled:
 
 NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeCompactionProposal
 
-RequestValue = tuple[str, str, int]
+RequestValue = tuple[str, str, int] | tuple[str, str, int, object]
 Tagged = tuple[int, Any]
-BudgetValue = tuple[str, str, str, str, tuple[object, ...], str, str]
+BudgetValue = (tuple[str, str, str, str, tuple[object, ...], str, str]
+               | tuple[str, str, str, str, tuple[object, ...], str, str, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
 
@@ -354,6 +355,11 @@ class NativeModelHost:
     def _request(endpoint: str, request: LLMRequestIR, timeout_ms: int) -> RequestValue:
         if not 0 < timeout_ms <= 0xFFFFFFFF:
             raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
+        right = request.messages
+        if isinstance(right, NativeRightMessages):
+            envelope = replace(request, messages=right.tail, native_history_projection=None)
+            return (endpoint, json.dumps(request_to_payload(envelope), ensure_ascii=False, allow_nan=False,
+                                         separators=(",", ":")), timeout_ms, right.batch.handle)
         return endpoint, json.dumps(request_to_payload(request), ensure_ascii=False, allow_nan=False, separators=(",", ":")), timeout_ms
 
     def prepare_left(
@@ -403,12 +409,17 @@ class NativeModelHost:
                 raise NativeBudgetError(BudgetCode.INVALID, "native budget source identity changed")
             preamble = request.messages[:recipe.preamble_count]
             pins = tuple(batch.handle for batch in recipe.batches)
-            right = replace(request, messages=request.messages[recipe.prefix_count:], native_history_projection=None)
+            right = replace(request, messages=recipe.right_messages(), native_history_projection=None)
         payload = json.dumps([message_to_payload(message) for message in preamble],
                              ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        right_messages = right.messages
+        if isinstance(right_messages, NativeRightMessages):
+            right = replace(right, messages=right_messages.tail, native_history_projection=None)
         right_payload = json.dumps(request_to_payload(right), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         guard = "" if replay_policy is None else json.dumps(dict(replay_policy), ensure_ascii=False,
             allow_nan=False, separators=(",", ":"))
+        if isinstance(right_messages, NativeRightMessages):
+            return endpoint, scope, boundary, payload, pins, right_payload, guard, right_messages.batch.handle
         return endpoint, scope, boundary, payload, pins, right_payload, guard
 
     @staticmethod

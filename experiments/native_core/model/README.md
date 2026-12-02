@@ -541,3 +541,23 @@ consume detached facts/identities, while an actual compatibility reader can
 request the exact projected history on demand. Provider-specific transforms,
 continuity and artifact policies still select their explicit compatibility
 path. This is not a claim that all Python request orchestration has moved.
+
+### Typed active-R input
+
+The host Portal request and budget DTOs now optionally carry an exact
+native active `MessageBatch` pin in addition to the external request
+envelope. Older tuple forms remain explicit compatibility inputs. The
+envelope's messages are only the externally authored suffix when the
+pin is present, never another copy of the native active messages.
+The host's native decoder reuses the original batch directly when the
+suffix is empty, or reserves one combined native vector otherwise.
+The FF-owned budget book appends the active facts as a separate segment
+and reuses them only while the exact pin remains current for that key.
+No model shape ABI or lifecycle topology changes. The host library and
+Portal binding are rebuilt together as one native wheel.
+
+The Python request view exposes a lazy active compatibility reader.
+Direct route admission consumes detached active facts; explicit legacy
+codecs, hooks and diagnostics may materialize it on demand. The ordinary
+default two-turn SSE test asserts that both budget and generation take
+the native R pin and perform no active projection materialization.

@@ -17,7 +17,7 @@ from typing import Callable, Any, Iterable, Mapping, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pal.memory.context_view import L1ContextView
-    from pal.memory.native_selection import NativeSettledHistory
+    from pal.memory.native_selection import NativeActiveSelection, NativeSettledHistory
     from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 
 from pal.llm.ir import (
@@ -347,6 +347,9 @@ class L1TurnStore:
     def has_successful_tool(self, alias: str) -> bool:
         return self._records.has_successful_tool(alias)
 
+    def native_active_projection(self, turn: L1TurnIR) -> NativeActiveSelection | None:
+        return self._records.native_active_projection(turn)
+
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
         return self._records.native_projection_batch(turn)
 
@@ -553,7 +556,7 @@ class L1TurnStore:
 
     def context_view(self, active_turn_id: str, settled_turns: Iterable[L1TurnIR] = ()) -> "L1ContextView":
         from pal.memory.context_view import L1ContextView, TurnView, projected_messages
-        from pal.memory.native_selection import NativeSettledHistory
+        from pal.memory.native_selection import NativeActiveSelection, NativeSettledHistory
         active = self.get(active_turn_id)
         selection = settled_turns if isinstance(settled_turns, NativeSettledHistory) else None
         selected = tuple(settled_turns) if selection is None else ()

@@ -85,6 +85,13 @@ public:
   ::pal::native_v1::history::TableProjectionWithFacts project_settled_with_facts(std::string const& id, TableNumber token) {
     return {project_settled(id, token)};
   }
+  auto project_active(std::string const& id, TableNumber token) {
+    using Result = ::pal::native_v1::history::TableActiveProjection;
+    if(owner_ != std::this_thread::get_id()) return Result{{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}}};
+    auto cached = table_.read([&id, token](Table const& table) { return table.cached_active_projection(id, token); });
+    if(cached) return std::move(*cached);
+    return write_owner([&id, token](Table& table) { return table.project_active(id, token); });
+  }
   auto promotable(TableNumber whole, TableNumber intra, bool include_active) const {
     return read_owner([whole, intra, include_active](Table const& table) { return table.promotable({whole.value, intra.value}, include_active); });
   }

@@ -600,10 +600,25 @@ Result<RequestRef> NativeValues::seal_request(Request request) {
   IR_STATUS(validate_request(request));
   return RequestRef(std::make_shared<const Request>(std::move(request)));
 }
-Result<RequestRef> decode_request(Json v, std::size_t hint) {
+Result<RequestRef> decode_request(Json v, std::size_t hint) { return decode_request_with_prefix(std::move(v), {}, hint); }
+Result<RequestRef> decode_request_with_prefix(Json v, MessageBatch prefix, std::size_t hint) {
   IR_STATUS(fields(v, {"messages", "tools", "policy", "model_hint", "logical_scope_id", "metadata", "request_instructions"}));
   Request request;
-  IR_ASSIGN(request.messages, decode_messages(std::move(field(v, "messages")), hint));
+  auto& suffix = field(v, "messages");
+  IR_STATUS(array(suffix));
+  if(prefix && suffix.empty()) request.messages = std::move(prefix);
+  else {
+    IR_ASSIGN(request.messages, decode_messages(std::move(suffix), hint));
+    if(prefix && !prefix->empty()) {
+      if(request.messages->size() > std::numeric_limits<std::size_t>::max() - prefix->size())
+        return Error{ErrorKind::limit, "request right message count overflow"};
+      std::vector<Message> combined;
+      combined.reserve(prefix->size() + request.messages->size());
+      combined.insert(combined.end(), prefix->begin(), prefix->end());
+      combined.insert(combined.end(), request.messages->begin(), request.messages->end());
+      IR_ASSIGN(request.messages, NativeValues::seal_messages(std::move(combined)));
+    }
+  }
   auto& tools = field(v, "tools");
   IR_STATUS(array(tools));
   request.tools.reserve(tools.size());
