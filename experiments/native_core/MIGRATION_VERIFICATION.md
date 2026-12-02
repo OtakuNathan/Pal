@@ -1677,3 +1677,32 @@ allocation and failed async channel delivery preserve the observed prefix.
   SSE turns, shut down and restored both settled turns. Its Memcheck
   totals were 240 B definite, zero indirect and 1,216 B possible in
   three contexts (exit 99).
+
+## Registered user input at the resident boundary
+
+At `527f4246` an admission bound to an owner-held user envelope queues its
+identity and binding. Inline admission continues to distinguish an explicitly
+empty string from an absent body. Corpus fixtures require inline text. The
+first full run caught two probes still treating that field as a plain string.
+At `456030a1` both probes require the inline value before emitting bytes.
+The complete corpus rerun passed 292 tests.
+
+- Full corrected batches passed 2,984/2 skipped, 2,822/11 skipped,
+  1,833/44 skipped and 1,624/52 skipped (9,263 passed, 109 skipped).
+  Release and minimal builds, 41 CTest cases, architecture and mypy passed.
+  The resident verifier exercised reference admission, explicit inline
+  admission, sanitizer builds and forbidden-construction probes. GCC
+  warned about its TSan instrumentation of atomic thread fences.
+- Resident topology and turn program TLC checks passed, including the expected
+  counterexamples. The ordinary and restart fixtures matched the Python
+  observable projection. Structural trace comparison still reported differences.
+  The installed wheel passed 61 tests and both three-turn cross-backend restarts.
+- For 32 queued messages, median CPU-affined admission time across seven
+  alternating samples went from 0.266 to 0.257 ms for 256-byte inputs and
+  from 10.241 to 0.085 ms for 512 KiB inputs. This measurement excludes
+  execution and delivery.
+- Standalone resident Memcheck freed all 355 allocations with zero errors.
+  The integrated tool and interjection tests passed with 2,600 bytes definite,
+  zero indirect and 9,008 possible in 22 contexts (exit 99). A private
+  loopback SSE resident restored both settled turns with 240 bytes definite,
+  zero indirect and 1,216 possible in three contexts (exit 99).
