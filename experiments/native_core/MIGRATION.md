@@ -937,3 +937,22 @@ observer or secondary delivery fault retains its diagnostic. Older extension
 images and whole-turn observers select the existing compatibility operation
 before preparation. Channel normalization, route handles and notifications
 still belong to the channel/effects owner.
+
+## Opening admission at the native L1 table
+
+The turn executor submits the original user input, turn metadata, optional
+conversation timestamp and selected effort update to Memory. The native
+owner constructs the initial user message, seals revision zero, and prepares
+an append through the existing TurnPublication contract. Plain text crosses
+as typed fields. Rich authored messages use the lossless message IR reader.
+A missing user message opens an empty active turn. A recovery turn created
+by the Bunshin session uses the same admission operation.
+
+An active turn ID acknowledges a retry before Python encodes the input.
+Closed IDs refuse admission. Reference validators run before publication.
+If a change observer fails after publication, Memory preserves conversation
+tracking, reports the committed failure and permits an idempotent retry.
+Summary seeds, whole-turn observers and extension images without the opening
+capability use the existing materializing operation. Explicit readers can
+still request an L1TurnIR. The endpoint effort selection and channel input
+identity remain authored facts at this boundary.

@@ -1975,3 +1975,67 @@ The core batches passed 3,113 and 2,711 cases, and the Bunshin batches
 passed 1,833 and 1,624. After the final Python local-variable rename,
 the real interjection follow-up test passed again and mypy accepted
 all 102 checked files.
+
+## Native opening admission
+
+An installed wheel from `6a366b6a` ran the real channel, decorated tool,
+interjection, provider follow-up and encrypted checkpoint test. The test
+rejects calls to the old opening constructor for the actual user input.
+Both native-first and Python-first three-process restart orders recovered
+all three settled turns. A separate private six-request loopback SSE run
+produced identical ordered journal content from both backends.
+
+The opening tests compare empty turns, raw text, authored text and
+multipart/artifact inputs, with and without tracking. They cover existing
+metadata, semantic kind, timestamps, effort updates, revision zero,
+repeated active identities and closed identities. Instrumentation refuses
+whole-record reads, full-turn JSON and plain-message serialization on the
+native path. References can refuse an append before publication. An
+observer failure after publication retains the new record and tracking.
+Retrying either successfully published case preserves its single message.
+
+The exception-disabled driver exercised abort, two simultaneous detached
+candidates, stale publication, active replay and malformed input.
+Release and minimal builds succeeded and 41 CTest cases passed. UBSan
+completed without diagnostics. The generated TurnPublication relation
+matched, the phase, CAS and closure rollback models passed TLC, and all six
+negative controls produced their expected counterexamples. The installed
+table, real HTTP and Bunshin memory suites passed 115 tests. The observable
+corpus projection matched for all 13 scenario/wire pairs. Each strict
+internal trace comparison still reported a structural difference.
+
+Unsuppressed Memcheck reported zero errors and zero live blocks for the
+standalone table driver. In the installed tool round the test passed and
+Memcheck exited 99 with 2,544 bytes definitely lost (2,240 in cryptography,
+240 in pydantic_core and 64 in the loader), zero indirect and 1,384
+possible bytes. A process-wide clean Memcheck result remains outstanding.
+
+A separate probe of the same installed two-generation tool round recorded
+one opening admission in Open and three active retries in Preflight. Python
+built the turn prompt three times in Preflight and twice in Generate.
+Preflight and Generate have different submission and scoped-instruction
+semantics. These counts identify a remaining boundary for the migration.
+
+The four full batches at `6a366b6a` passed 9,291 tests with 109 skips
+(core 3,123 and 2,711, Bunshin 1,833 and 1,624). The installed architecture
+checks passed 21 tests. Mypy accepted 102 source files.
+
+After the full batches finished, `history/benchmark_opening.py` alternated
+both admission paths on identical native tables for 101 samples per input.
+The measured work includes typed-boundary conversion and L1 publication.
+A rich input adds one artifact reference. All final records compared equal.
+
+| Input | First, Python µs | First, native µs | Retry, Python µs | Retry, native µs |
+| --- | ---: | ---: | ---: | ---: |
+| 1 KiB plain | 44.26 | 20.70 | 28.29 | 1.41 |
+| 1 KiB rich | 50.43 | 38.33 | 33.00 | 1.46 |
+| 64 KiB plain | 171.48 | 66.90 | 165.24 | 1.58 |
+| 64 KiB rich | 180.82 | 161.16 | 173.50 | 1.81 |
+
+A subsequent 12-request private loopback SSE run recorded Python/native
+settled PSS of 194,977/169,434 KiB, resident CPU time of 0.67/0.41 s and
+median client latency of 55.36/72.22 ms (p95 71.64/81.68 ms). Both
+recovered histories matched. These are measurements of the full resident
+configurations in one sequential run. The previous installed Release
+extension from `c9de7aec` had 2,939,448 bytes of ELF .text and the new
+extension had 2,955,064 bytes with the same compiler and Release flags.
