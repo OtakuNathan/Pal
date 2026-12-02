@@ -103,10 +103,14 @@ class PalRuntimeApp:
         journal_store = None
         native_history_store = None
         native_async_store = None
-        if isinstance(core, NativeCoreHost) and os.environ.get("PAL_NATIVE_PERSISTENCE_PILOT") == "1":
+        profile = self.handle.native_profile if isinstance(core, NativeCoreHost) else None
+        native_persistence = (profile.persistence if profile is not None
+                              else os.environ.get("PAL_NATIVE_PERSISTENCE_PILOT") == "1")
+        if isinstance(core, NativeCoreHost) and native_persistence:
             from pal.core.native_backend import load_native_extension
             from pal.memory.persistence.native_journal import NativeMappedJournalStore
-            native_delta = os.environ.get("PAL_NATIVE_HISTORY_PAYLOAD_PILOT") == "1"
+            native_delta = (profile.history_payload if profile is not None
+                            else os.environ.get("PAL_NATIVE_HISTORY_PAYLOAD_PILOT") == "1")
             journal_store = NativeMappedJournalStore(self._runtime_root(), load_native_extension(), history_delta=native_delta, async_mode=True)
             native_async_store = journal_store
             if native_delta:

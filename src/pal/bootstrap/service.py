@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import os
+import logging
+from dataclasses import asdict
 
 from pal.bootstrap.contracts import RuntimeComposerPort
 from pal.channel import (
@@ -13,6 +15,7 @@ from pal.control import ControlPlane, register_with_core as register_control_wit
 from pal.control.configuration import CoreConfigurationService
 from pal.core.runtime import PalCore
 from pal.core.native_host import NativeCoreHost
+from pal.core.native_profile import NativeCompositionProfile, select_native_profile
 from pal.core.capabilities import register_with_core as register_core_with_core, register_native_with_core
 from pal.core.runtime_config import RuntimeConfig
 from pal.execution import register_with_core as register_execution_with_core
@@ -50,6 +53,7 @@ class StubRuntimeHandle:
     control_plane: ControlPlane
     failure_runtime: FailureRuntime
     configuration_service: CoreConfigurationService | None = None
+    native_profile: NativeCompositionProfile | None = None
     _quiesced: bool = field(default=False, init=False, repr=False)
 
     def _optional_port(self, key: str):
@@ -126,16 +130,21 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    native_snapshot_requested = native_core and os.environ.get("PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT") == "1"
-    native_logical_requested = native_core and (native_snapshot_requested or os.environ.get("PAL_NATIVE_EXECUTION_LOGICAL_PILOT") == "1")
-    native_rank_requested = native_core and (native_logical_requested or os.environ.get("PAL_NATIVE_EXECUTION_RANK_PILOT") == "1")
-    native_catalog_requested = native_core and (native_rank_requested or os.environ.get("PAL_NATIVE_EXECUTION_CATALOG_PILOT") == "1")
-    native_output_requested = native_core and (native_catalog_requested or os.environ.get("PAL_NATIVE_EXECUTION_OUTPUT_PILOT") == "1")
-    native_result_requested = native_core and (native_output_requested or os.environ.get("PAL_NATIVE_EXECUTION_RESULT_PILOT") == "1")
-    native_worker_requested = native_core and (native_result_requested or os.environ.get("PAL_NATIVE_EXECUTION_WORKER_PILOT") == "1")
-    native_registry_requested = native_core and (native_worker_requested or os.environ.get("PAL_NATIVE_EXECUTION_REGISTRY_PILOT") == "1")
-    native_gate_requested = native_core and (native_registry_requested or os.environ.get("PAL_NATIVE_EXECUTION_GATE_PILOT") == "1")
-    native_execution_requested = native_core and (native_gate_requested or os.environ.get("PAL_NATIVE_EXECUTION_PILOT") == "1")
+    from pal.core.native_backend import load_native_extension
+    native_module = load_native_extension() if native_core else None
+    native_profile = select_native_profile(native_module, registration.runtime.runtime_root, os.environ)
+    if native_core:
+        logging.getLogger(__name__).info("native resident composition %s", asdict(native_profile))
+    native_snapshot_requested = native_profile.snapshot
+    native_logical_requested = native_profile.logical
+    native_rank_requested = native_profile.rank
+    native_catalog_requested = native_profile.catalog
+    native_output_requested = native_profile.output
+    native_result_requested = native_profile.result
+    native_worker_requested = native_profile.worker
+    native_registry_requested = native_profile.registry
+    native_gate_requested = native_profile.gate
+    native_execution_requested = native_profile.execution
     dispatch_factory = None
     if native_execution_requested:
         from pal.core.native_backend import load_native_extension
@@ -177,13 +186,13 @@ def compose_runtime(
     else:
         execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules, catalog_factory=catalog_factory)
     context = MainContext(execution_runtime=execution_runtime)
-    native_direct_projection = native_core and os.environ.get("PAL_NATIVE_MODEL_DIRECT_PILOT") == "1"
-    native_projection_requested = native_core and (native_direct_projection or os.environ.get("PAL_NATIVE_MODEL_PROJECTION_PILOT") == "1")
-    native_model_requested = native_core and (native_projection_requested or os.environ.get("PAL_NATIVE_MODEL_SERVICE_PILOT") == "1")
-    native_http_requested = native_core and os.environ.get("PAL_NATIVE_HTTP_PILOT") == "1"
-    native_ws_requested = native_core and os.environ.get("PAL_NATIVE_WS_PILOT") == "1"
-    native_payload_requested = native_core and os.environ.get("PAL_NATIVE_HISTORY_PAYLOAD_PILOT") == "1"
-    native_history_requested = native_core and (native_payload_requested or os.environ.get("PAL_NATIVE_HISTORY_CUT_PILOT") == "1")
+    native_direct_projection = native_profile.direct
+    native_projection_requested = native_profile.projection
+    native_model_requested = native_profile.model
+    native_http_requested = native_profile.http
+    native_ws_requested = native_profile.websocket
+    native_payload_requested = native_profile.history_payload
+    native_history_requested = native_profile.history_cut
     history_owner_factory = None
     turn_table_factory = None
     if native_history_requested:
@@ -296,6 +305,7 @@ def compose_runtime(
         configuration_service=CoreConfigurationService(
             registration.runtime.runtime_root, core.context.execution_runtime.lifecycle_gate,
             core.context.configuration_operations),
+        native_profile=native_profile,
     )
 
 

@@ -32,7 +32,7 @@ from tests.test_runtime_stability import _MemoryEndpoint
     ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
     ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -118,6 +118,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monkeypatch.setenv("PAL_NATIVE_HTTP_PILOT", "1")
+    if default_profile:
+        from pal.core.native_profile import _PILOTS
+        for variable in _PILOTS.values():
+            monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("PAL_TEST_LOCAL_NATIVE_KEY", "local-test-only")
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
     monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
@@ -138,6 +142,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         RuntimeSettingRepository().set_active_llm_endpoint_id("test-local")
         handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
                                  database=provisioned.database, native_core=True)
+        if default_profile:
+            assert handle.native_profile.mode == "default" and handle.native_profile.persistence
         from pal.memory.history_owner import NativeHistoryOwner
         assert isinstance(handle.memory_service.history_root._owner, NativeHistoryOwner) is history_cut
         from pal.memory.native_turn_storage import NativeTurnTable
@@ -291,6 +297,14 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch):
+    test_native_http_through_runtime(
+        native_module, tmp_path, monkeypatch, "payload",
+        True, True, True, True, True, True, True, True, True, True,
+        native_streaming=True, native_second_turn=True, default_profile=True,
+    )
 
 
 @pytest.mark.parametrize("native_streaming", [False, True])

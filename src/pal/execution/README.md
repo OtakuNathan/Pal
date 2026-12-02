@@ -39,6 +39,10 @@ remove it. L3 providers are owned and selected by Memory rather than registered
 again as Execution infrastructure.
 
 Notes:
+- The native wheel selects the highest declared execution-owner prefix and
+  supported snapshot owners at composition. Explicit native pilot variables
+  select the differential matrix instead, including intentional zeroes.
+  The profile remains fixed for the resident lifetime.
 - `Execution` is the physical owner of the unified Capability Forest
 - capability lifecycle and Manager dispatch use `canonical_path + target_id`
   internally; canonical paths are never an LLM invocation surface

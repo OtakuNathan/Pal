@@ -255,8 +255,10 @@ The integration order and gates are:
    The real no-exception HTTP driver is linked against libcurl/libuv and
    verified with the same loopback corpus. Complete the compatibility
    bridges/WebSocket and provider-compatible failure/credential and deadline semantics
-   (including upgrade refusal body fidelity) before default activation or
-   declaring SDK imports eliminated. Both pilots remain opt-in.
+   (including upgrade refusal body fidelity) before declaring SDK imports
+   eliminated. The native wheel now selects its declared generic HTTP and
+   WebSocket capabilities during composition; explicit pilot variables
+   retain the differential matrix. Shape-policy admission is still separate.
 3. **Typed IR and extensions:** C++20 Prompt/LLM/Tool IR structs, closed
    variants for semantic parts, explicitly open JSON extension fields.
    nlohmann/json with compile-time adapters; use reserve before introducing
@@ -395,8 +397,14 @@ All gates require the matching existing Python behavior suites and native
 lifecycle/failure tests. The installed native wheel must be verified in a
 private runtime, including native→Python rollback. Measure independent
 process PSS/CPU/p50/p95 on the same workload, not the combined fixture
-processes. Keep explicit backend selection until evidence warrants default
-activation. The transport and first typed-model slices do not complete the full migration.
+processes. The native wheel freezes a composition profile before constructing
+its owners: declared execution, snapshot, history and generic transport
+capabilities are selected by default. Native v2 journal ownership is selected
+for new roots or existing v2 roots, never by silently migrating legacy roots.
+Any explicit supported pilot variable (including zero) selects the original
+strict differential matrix. Native direct shape policy remains explicit until
+provider-specific parity is established. The transport and first typed-model
+slices do not complete the full migration.
 See [dependency inputs](dependencies/README.md) for reproducing private builds
 on a different workstation. A live host restart is an external activation
 operation, never part of this development sequence.

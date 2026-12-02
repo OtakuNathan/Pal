@@ -34,8 +34,9 @@ compaction interface. Current compaction captures LEFT history through
 `HistoryRoot` and preserves RIGHT history.
 
 HistoryRoot receives one cut/incarnation and compact-lane owner factory.
-The default legacy owner and native pilot share the same payload/metadata
-publication boundary. Native bootstrap may explicitly select the C++
+The legacy and native owners share the same payload/metadata publication
+boundary. The native wheel selects declared cut/run and payload capabilities
+at composition. For explicit differential runs, bootstrap can select the C++
 authority (`PAL_NATIVE_HISTORY_CUT_PILOT=1`). The optional
 `PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1` selects native cut/run authority and a
 native typed L1 base-record and streaming-round owner. Python uses weak
@@ -85,13 +86,17 @@ Interaction rule:
   checkpoint without a model call. Startup restores working state before
   endpoints start; unfinished execution becomes interrupted context and is not
   replayed. This is boundary-driven persistence, not timer-driven compaction
-- `PAL_NATIVE_PERSISTENCE_PILOT=1` on a native resident selects the v2
-  authenticated mmap journal: native FF storage owner, OpenSSL record
+- A native resident with declared v2 and asynchronous storage capabilities
+  selects the v2 journal for new roots or existing v2 roots. Legacy-only
+  roots retain their existing format until an explicit offline import.
+  `PAL_NATIVE_PERSISTENCE_PILOT=1` selects the same v2 journal for differential
+  runs. The authenticated mmap journal uses a native FF storage owner, OpenSSL record
   encryption, MessagePack typed deltas, atomic authenticated head and one
   writer fence. The current portable backend reads/writes the same format.
   Legacy roots require explicit offline import; v2 recovery never falls
   back to stale legacy files. See `experiments/native_core/persistence/README.md`.
-  Direct native history-token delta submission is still a migration gate.
+  Native history-token deltas use the storage owner's independent revision
+  cursor; other module state still arrives through the snapshot coordinator.
 - Startup accepts older schemas only when every state port declares them readable
   and the saved contract hash matches the recorded module schemas and resident
   identity. Successful restore rebases to current schemas before normal writes;

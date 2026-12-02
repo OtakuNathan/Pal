@@ -191,7 +191,11 @@ cache identity. Incompatible route changes require a source semantic handoff.
 
 ### Native model generation pilot
 
-An HTTP+IR native wheel also contains prebuilt model shape images.
+The native wheel selects its declared generic HTTP and WebSocket transports
+during composition without changing endpoint policy. Explicit pilot variables
+retain the strict differential matrix. The HTTP+IR wheel also contains
+prebuilt model shape images. Native direct shape admission remains explicit
+until the configured provider policies have matching native semantics.
 `PAL_NATIVE_MODEL_SERVICE_PILOT=1` explicitly selects native generation
 for ordinary HTTP API-key endpoints whose compatibility request can be proved
 against the native converter. It moves shape decoding and physical stream
@@ -199,8 +203,8 @@ lifetime into the FF-owned native host. Its generation path awaits bounded
 pollable FF receipts directly on the resident event loop instead of an
 iterator worker. Cancellation joins the exact native receipt. Unsupported request features are
 typed refusals; no SDK fallback occurs. Provider-specific capabilities,
-continuation, explicit cache markers and auxiliary operations remain outside
-this pilot. The legacy request compiler is still the parity witness. See
+continuation and explicit cache markers remain outside this pilot.
+Admitted direct profiles also use typed Count and Compact auxiliary receipts. The legacy request compiler is still the parity witness. See
 `experiments/native_core/model/README.md` for ownership and remaining gates.
 
 

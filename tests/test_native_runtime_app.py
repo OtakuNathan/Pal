@@ -16,7 +16,11 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
 
 
-def test_production_native_runtime_app_bootstrap_and_join(native_module,tmp_path):
+def test_production_native_runtime_app_bootstrap_and_join(native_module,tmp_path,monkeypatch):
+    from pal.core.native_profile import _PILOTS
+    from pal.memory.persistence.journal import open_resident_journal
+    for variable in _PILOTS.values():
+        monkeypatch.delenv(variable, raising=False)
     async def run():
         wizard=WizardService()
         provisioned=wizard.provision_stub_runtime(tmp_path/'runtime')
@@ -29,6 +33,12 @@ def test_production_native_runtime_app_bootstrap_and_join(native_module,tmp_path
         handle=compose_runtime(wizard=wizard,registration=provisioned.registration,
             database=provisioned.database,native_core=True)
         assert isinstance(handle.core,NativeCoreHost)
+        profile = handle.native_profile
+        assert profile is not None and profile.mode == "default"
+        assert profile.execution == bool(getattr(native_module, "EXECUTION_ROUTES_ENABLED", False))
+        assert profile.http == bool(getattr(native_module, "HTTP_ENABLED", False))
+        assert profile.websocket == bool(getattr(native_module, "WS_ENABLED", False))
+        assert profile.history_payload == bool(getattr(native_module, "HISTORY_PAYLOAD_ENABLED", False))
         assert handle.core.context.require_port(CORE_CONTROL) is handle.core.control_runtime
         endpoint=_MemoryEndpoint(endpoint=EndpointConfig(endpoint_id='memory_native',channel_kind='memory',binding_key='memory://native'))
         handle.channel_runtime.register_endpoint(endpoint)
@@ -64,5 +74,15 @@ def test_production_native_runtime_app_bootstrap_and_join(native_module,tmp_path
             except asyncio.CancelledError: pass
         assert app.last_checkpoint_status=='l1_saved',app.last_checkpoint_error
         assert handle.core._closed
-        assert app.history.store.read() is not None
+        if profile.persistence:
+            # The native async owner is joined and cannot be borrowed after
+            # shutdown. Portable rollback reopens the same durable format.
+            assert app.history.native_async_store is app.history.store
+            store = open_resident_journal(provisioned.registration.runtime.runtime_root, read_only=True)
+            try:
+                assert store.read() is not None
+            finally:
+                store.close()
+        else:
+            assert app.history.store.read() is not None
     asyncio.run(run())

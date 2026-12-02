@@ -1,0 +1,116 @@
+"""Freeze the resident composition before creating its domain owners.
+
+The normal native wheel uses the verified resident/transport/history/execution
+owners it declares. Explicit pilot variables still select the differential
+matrix (including intentional zeroes). A legacy on-disk journal is never
+silently migrated by composition.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from collections.abc import Mapping
+
+_EXECUTION = (
+    ("execution", "EXECUTION_ROUTES_ENABLED"),
+    ("gate", "EXECUTION_GATE_ENABLED"),
+    ("registry", "EXECUTION_REGISTRY_ENABLED"),
+    ("worker", "EXECUTION_WORKER_ENABLED"),
+    ("result", "EXECUTION_RESULT_ENABLED"),
+    ("output", "EXECUTION_OUTPUT_ENABLED"),
+    ("catalog", "EXECUTION_CATALOG_ENABLED"),
+    ("rank", "EXECUTION_RANK_ENABLED"),
+    ("logical", "EXECUTION_LOGICAL_ENABLED"),
+    ("snapshot", "EXECUTION_SNAPSHOT_ENABLED"),
+)
+_PILOTS = {
+    name: f"PAL_NATIVE_EXECUTION{'' if name == 'execution' else '_' + name.upper()}_PILOT"
+    for name, _ in _EXECUTION
+} | {
+    "http": "PAL_NATIVE_HTTP_PILOT",
+    "websocket": "PAL_NATIVE_WS_PILOT",
+    "history_cut": "PAL_NATIVE_HISTORY_CUT_PILOT",
+    "history_payload": "PAL_NATIVE_HISTORY_PAYLOAD_PILOT",
+    "model": "PAL_NATIVE_MODEL_SERVICE_PILOT",
+    "projection": "PAL_NATIVE_MODEL_PROJECTION_PILOT",
+    "direct": "PAL_NATIVE_MODEL_DIRECT_PILOT",
+    "persistence": "PAL_NATIVE_PERSISTENCE_PILOT",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompositionProfile:
+    mode: str = "python"
+    execution: bool = False
+    gate: bool = False
+    registry: bool = False
+    worker: bool = False
+    result: bool = False
+    output: bool = False
+    catalog: bool = False
+    rank: bool = False
+    logical: bool = False
+    snapshot: bool = False
+    http: bool = False
+    websocket: bool = False
+    history_cut: bool = False
+    history_payload: bool = False
+    model: bool = False
+    projection: bool = False
+    direct: bool = False
+    persistence: bool = False
+    persistence_reason: str = "python"
+
+
+def _native_flag(module: object, name: str) -> bool:
+    return getattr(module, name, 0) == 1
+
+
+def select_native_profile(module: object | None, root: Path, environment: Mapping[str, str]) -> NativeCompositionProfile:
+    if module is None:
+        return NativeCompositionProfile()
+    if any(variable in environment for variable in _PILOTS.values()):
+        selected = {name: environment.get(variable) == "1" for name, variable in _PILOTS.items()}
+        # Preserve the existing strict opt-in matrix and its dependency closure.
+        for (previous, _), (current, _) in reversed(tuple(zip(_EXECUTION, _EXECUTION[1:]))):
+            selected[previous] = selected[previous] or selected[current]
+        selected["history_cut"] = selected["history_cut"] or selected["history_payload"]
+        selected["projection"] = selected["projection"] or selected["direct"]
+        selected["model"] = selected["model"] or selected["projection"]
+        return NativeCompositionProfile(mode="pilot", persistence_reason="explicit_pilot", **selected)
+
+    # The declarations are the ABI contract. Missing optional capabilities
+    # are selected as compatibility owners before any operation, never as
+    # a fallback from a native operation's failure.
+    selected: dict[str, bool] = {}
+    prefix = True
+    for name, feature in _EXECUTION:
+        prefix = prefix and _native_flag(module, feature)
+        selected[name] = prefix
+    selected["snapshot"] = selected["snapshot"] and all(_native_flag(module, flag) for flag in (
+        "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", "EXECUTION_SNAPSHOT_REAP_ENABLED",
+        "EXECUTION_SNAPSHOT_SWEEP_ENABLED", "EXECUTION_SNAPSHOT_PREVIEW_ENABLED",
+    ))
+    selected["http"] = _native_flag(module, "HTTP_ENABLED")
+    selected["websocket"] = _native_flag(module, "WS_ENABLED")
+    selected["history_cut"] = _native_flag(module, "HISTORY_CUT_ENABLED") and _native_flag(module, "HISTORY_RUN_ENABLED")
+    selected["history_payload"] = selected["history_cut"] and all(_native_flag(module, flag) for flag in (
+        "HISTORY_PAYLOAD_ENABLED", "HISTORY_ROUND_ENABLED", "HISTORY_CHECKPOINT_DELTA_ENABLED",
+    ))
+    # Native direct shape admission remains strict and explicit until the
+    # configured provider/cache/continuation profiles have native parity.
+    selected.update(model=False, projection=False, direct=False)
+
+    from pal.memory.persistence.journal_fence import entry_exists, journal_fence, mapped_present
+    with journal_fence(root, write=False) as directory:
+        mapped = mapped_present(directory)
+        legacy = entry_exists(directory, "resident_checkpoint.json") or entry_exists(directory, "resident_journal.jsonl")
+    journal_available = _native_flag(module, "PERSISTENCE_V2_ENABLED") and _native_flag(module, "PERSISTENCE_ASYNC_ENABLED")
+    selected["persistence"] = journal_available and (mapped or not legacy)
+    if legacy and not mapped:
+        reason = "legacy_requires_explicit_migration"
+    elif not journal_available:
+        reason = "native_journal_unavailable"
+    else:
+        reason = "existing_mapped" if mapped else "new_runtime"
+    return NativeCompositionProfile(mode="default", persistence_reason=reason, **selected)
