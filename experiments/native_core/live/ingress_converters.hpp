@@ -7,14 +7,20 @@ template <> struct py_backend::converter<::pal::native_v1::history::Interjection
     auto width = PyTuple_GET_SIZE(row);
     // Authored schema errors are reported at the ordered publication boundary.
     if(width == 0) return InterjectionMember{InvalidIngress{}, {}};
-    if(width != 2 && width != 4) return {};
+    if(width != 2 && width != 4 && width != 5) return {};
     auto read = [&](Py_ssize_t index) { return converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, index)); };
     auto stamp = read(0), body = read(1);
     if(!stamp || !body) return InterjectionMember{InvalidIngress{}, {}};
     if(width == 2) return InterjectionMember{std::move(*body), std::move(*stamp)};
     auto text = read(2), meta = read(3);
     if(!text || !meta) return InterjectionMember{InvalidIngress{}, {}};
-    return InterjectionMember{IngressText{std::move(*body), std::move(*text), std::move(*meta)}, std::move(*stamp)};
+    IngressText authored{std::move(*body), std::move(*text), std::move(*meta)};
+    if(width == 5) {
+      auto kind = read(4);
+      if(!kind) return InterjectionMember{InvalidIngress{}, {}};
+      authored.semantic_kind = std::move(*kind);
+    }
+    return InterjectionMember{std::move(authored), std::move(*stamp)};
   }
 };
 namespace ingress_py_detail {

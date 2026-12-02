@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 from pal.foundation import HeatPolicy, HeatStateMachine, utc_now
 from pal.memory.contracts import (
-    OpeningInput, OpeningPublishedError, RegisteredInterjectionPrefix,
+    OpeningInput, OpeningPublishedError, RegisteredOpeningOwner, RegisteredInterjectionPrefix,
     DEFAULT_GHOST_TTL,
     DEFAULT_HOT_TTL,
     L1Store,
@@ -321,7 +321,7 @@ class InMemoryL2Store(L2Store):
 
 
 @dataclass
-class MemoryService:
+class MemoryService(RegisteredOpeningOwner):
     l1_store: InMemoryL1Store = field(default_factory=InMemoryL1Store)
     l2_store: InMemoryL2Store = field(default_factory=InMemoryL2Store)
     providers: L3PluginRegistry = field(default_factory=L3PluginRegistry)
@@ -798,7 +798,7 @@ class MemoryService:
             if tracking:
                 self._conversation_turns.add(turn_id)
             return
-        message, text = opening.user_message, opening.user_text
+        message, text = opening.authored_message(), opening.user_text
         if opening.conversation_timestamp is not None or opening.effort_update is not None:
             if message is None and text:
                 message = LLMMessageIR(MessageRole.USER, (TextPartIR(text),), semantic_kind="user_request")

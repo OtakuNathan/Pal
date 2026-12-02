@@ -26,7 +26,7 @@ from pal.llm.ir import LLMMessageIR, NativeIndexedTerminalReceipt, NativeTermina
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.prompt_context import completed_tool_contexts, completed_tool_context_candidates
 from pal.memory.native_ingress import InterjectionMemberWire, restore_registered_message
-from pal.memory.contracts import InterjectionPublishedError, InterjectionRejectedError, L1CloseKind, RegisteredInterjectionPrefix, RegisteredInterjectionPublisher
+from pal.memory.contracts import InterjectionPublishedError, InterjectionRejectedError, L1CloseKind, RegisteredInterjectionPrefix, RegisteredInterjectionPublisher, RegisteredOpeningBody
 from pal.shared import ChannelStreamUpdateKind, EventKind, LLMFinishReason, LLMPreflightStatus, PromptAssemblyContext, RuntimeStatus
 from pal.shared.agent_io import ChannelEnvelope, ChannelStreamUpdate, TurnDeliveryBinding
 
@@ -61,15 +61,18 @@ class _RegisteredUserRoute:
     source_kind: str
     correlation_id: str | None
     semantic_kind: str
+    created_at: str
     opening_delivery_binding: TurnDeliveryBinding
     body: object
 
-    def restore(self, read: Callable[[object], InterjectionMemberWire] | None) -> ChannelEnvelope:
+    def read_message(self, read: Callable[[object], InterjectionMemberWire] | None) -> LLMMessageIR:
         if read is None:
             raise RuntimeError("registered channel body reader is unavailable")
-        wire = read(self.body)
-        event = EventEnvelope(EventKind.USER_MESSAGE, self.source_kind, restore_registered_message(wire, self.semantic_kind),
-                              self.correlation_id, wire[0], self.event_id)
+        return restore_registered_message(read(self.body), self.semantic_kind)
+
+    def restore(self, read: Callable[[object], InterjectionMemberWire] | None) -> ChannelEnvelope:
+        event = EventEnvelope(EventKind.USER_MESSAGE, self.source_kind, self.read_message(read),
+                              self.correlation_id, self.created_at, self.event_id)
         binding = self.opening_delivery_binding
         return ChannelEnvelope(event, binding.endpoint, binding.response_handle, binding)
 
@@ -101,6 +104,7 @@ class NativeRoundEffects:
         self._draft: tuple[str, PreparedLLMRound] | None = None
         self._batch: str | None = None
         module = load_native_extension()
+        self._registered_opening = module.__dict__.get("HISTORY_REGISTERED_OPENING_ENABLED", 0) == 1
         self._read_registered_body = module.__dict__.get("read_interjection_body")
         self._native_output = module.__dict__.get("NATIVE_ACCEPTED_OUTPUT_ENABLED", 0) == 1
         self._native_batch_pins = module.__dict__.get("NATIVE_BATCH_PIN_ENABLED", 0) == 1
@@ -121,11 +125,12 @@ class NativeRoundEffects:
         if len(self._users) + len(self._background) >= self.capacity:
             return "full"
         ref = self._next()
-        pin = bridge.pin_user_body(envelope) if self._active is not None and self._active.lease.kind == "chat" else None
+        register_body = self._registered_opening or (self._active is not None and self._active.lease.kind == "chat")
+        pin = bridge.pin_user_body(envelope) if register_body else None
         event = envelope.event
         if pin is not None and pin[1]:
             self._users[ref] = _RegisteredUserRoute(event.event_id, event.source_kind, event.correlation_id,
-                event.payload.semantic_kind, envelope.opening_delivery_binding, pin[0])
+                event.payload.semantic_kind, event.created_at, envelope.opening_delivery_binding, pin[0])
         else:
             self._users[ref] = envelope
         try:
@@ -200,11 +205,21 @@ class NativeRoundEffects:
             event_id = entry.event_id if isinstance(entry, _RegisteredUserRoute) else entry.event.event_id
             if event_id != message_id:
                 return _fault("stale", "not_applied", "unbound user envelope")
-            envelope = entry.restore(self._read_registered_body) if isinstance(entry, _RegisteredUserRoute) else entry
-            binding = envelope.opening_delivery_binding
+            body = None
+            binding: TurnDeliveryBinding | None
+            # L1 normalizes legacy padded keys. Only bind a native body to its exact event ID.
+            if isinstance(entry, _RegisteredUserRoute) and self._registered_opening and entry.event_id == entry.event_id.strip():
+                read = self._read_registered_body
+                event = EventEnvelope.from_payload_reader(EventKind.USER_MESSAGE, entry.source_kind,
+                    lambda: entry.read_message(read), entry.correlation_id, entry.created_at, entry.event_id)
+                body = RegisteredOpeningBody(entry.body, entry.semantic_kind, lambda: event.payload)
+                binding = entry.opening_delivery_binding
+            else:
+                envelope = entry.restore(self._read_registered_body) if isinstance(entry, _RegisteredUserRoute) else entry
+                event, binding = envelope.event, envelope.opening_delivery_binding
             assert binding is not None
-            return await self._open(NativeLease(turn, "chat", str(generation)), envelope.event, binding,
-                envelope.event.correlation_id or turn, lambda: self._users.pop(reference))
+            return await self._open(NativeLease(turn, "chat", str(generation)), event, binding, event.correlation_id or turn,
+                lambda: self._users.pop(reference), body)
         if operation == "open_background":
             reference, = fields
             observation = self._background.get(reference)
@@ -315,7 +330,7 @@ class NativeRoundEffects:
         return _fault("unsupported", "not_applied", f"unsupported native business effect {operation}")
 
     async def _open(self, lease: NativeLease, event: EventEnvelope, binding: TurnDeliveryBinding,
-                    correlation_id: str, consume: Callable[[], object]) -> Mapping[str, Any]:
+                    correlation_id: str, consume: Callable[[], object], registered_body: RegisteredOpeningBody | None = None) -> Mapping[str, Any]:
         if self._active is not None:
             return _fault("stale", "not_applied", "a resident effect context is still open")
         mode, prompt_log = self.settings() if self.settings is not None else (self.core_mode, self.prompt_log_enabled)
@@ -338,7 +353,7 @@ class NativeRoundEffects:
         # The native Open request has consumed this ingress. The context keeps
         # the original event even if its L1 opening subsequently fails.
         consume()
-        self.executor._begin_l1_turn(ctx, assembly)
+        self.executor._begin_l1_turn(ctx, assembly, registered_body=registered_body)
         execution = self.agent.context.execution_runtime
         execution.begin_tool_result_turn(turn_id=lease.turn,
             scope_key=self.agent.state.resident_execution_lifetime_id, input_id=lease.turn)

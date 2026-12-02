@@ -24,7 +24,7 @@ from pal.core.native_timers import NativeTimerScheduler, NativeTimerTransport
 from pal.core.native_backend import load_native_extension
 from pal.core.native_effect_values import Receipt, effect_receipt, fault_receipt, owner_receipt
 from pal.llm.ir import LLMMessageIR, MessageRole
-from pal.memory.native_ingress import InterjectionMemberWire, registered_interjection_member
+from pal.memory.native_ingress import RegisteredMemberWire, registered_interjection_member
 from pal.shared.payloads import extract_text_from_payload
 from pal.shared.timers import TimerScopePort
 
@@ -130,7 +130,8 @@ class NativeResidentBridge:
         self.module_registry = module_registry
         self.on_changed = on_changed
         self._view_listeners: set[Callable[[], None]] = set()
-        self._pin_body: Callable[[str, InterjectionMemberWire | tuple[()]], tuple[object, bool]] | None = None
+        self._pin_body: Callable[[str, RegisteredMemberWire], tuple[object, bool]] | None = None
+        self._registered_opening = False
         self._registered_user_input = False
         self._typed_control = False
         self._typed_view = False
@@ -147,6 +148,7 @@ class NativeResidentBridge:
             declarations = module.__dict__
             if declarations.get("REGISTERED_INTERJECTION_BODY_ENABLED", 0) == 1:
                 self._pin_body = module.pin_interjection_body
+            self._registered_opening = declarations.get("HISTORY_REGISTERED_OPENING_ENABLED", 0) == 1
             self._registered_user_input = declarations.get("REGISTERED_USER_INPUT_ENABLED", 0) == 1
             self._typed_control = declarations.get("RESIDENT_CONTROL_FACTS_ENABLED", 0) == 1
             self._typed_view = declarations.get("RESIDENT_VIEW_ENABLED", 0) == 1
@@ -207,7 +209,8 @@ class NativeResidentBridge:
     def pin_user_body(self, envelope: ChannelEnvelope) -> tuple[object, bool] | None:
         message = envelope.event.payload
         if self._pin_body is not None and isinstance(message, LLMMessageIR) and message.role == MessageRole.USER and message.parts:
-            return self._pin_body(envelope.event.event_id, registered_interjection_member(message, envelope.event.created_at))
+            return self._pin_body(envelope.event.event_id, registered_interjection_member(
+                message, envelope.event.created_at, include_kind=self._registered_opening))
         return None
 
     def post_registered_user(self, envelope: ChannelEnvelope, reference: str, body: object | None = None) -> str:

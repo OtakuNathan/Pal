@@ -1073,6 +1073,9 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         monkeypatch.setattr(effects, "interjection_input", read_compatibility)
         if input_path != "cold":
             monkeypatch.setattr(effects._RegisteredUserRoute, "restore", lambda *_: pytest.fail("read registered body into Python"))
+            if getattr(native_module, "HISTORY_REGISTERED_OPENING_ENABLED", False):
+                monkeypatch.setattr(effects._RegisteredUserRoute, "read_message",
+                    lambda *_: pytest.fail("materialized the registered opening or prefix in Python"))
     if input_path == "mixed":
         from pal.core.native_bridge import NativeResidentBridge
         pin = NativeResidentBridge.pin_user_body

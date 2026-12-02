@@ -6,6 +6,7 @@ from pal.shared.ports import PortKey
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort
 from pal.memory.backend_contracts import SqliteGenerationPort
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
@@ -37,12 +38,30 @@ L2HeatState = HeatState
 
 
 @dataclass(frozen=True, slots=True)
+class RegisteredOpeningBody:
+    handle: object
+    semantic_kind: str
+    read: Callable[[], LLMMessageIR]
+
+
+@dataclass(frozen=True, slots=True)
 class OpeningInput:
     user_text: str
     user_message: LLMMessageIR | None
     metadata: dict[str, Any]
     conversation_timestamp: str | None
     effort_update: dict[str, Any] | None
+    registered_body: RegisteredOpeningBody | None = None
+
+    def authored_message(self) -> LLMMessageIR | None:
+        return self.registered_body.read() if self.registered_body is not None else self.user_message
+
+
+class RegisteredOpeningOwner(ABC):
+    """Memory owners opting in to a detached, read-on-demand opening body."""
+
+    @abstractmethod
+    def admit_l1_turn(self, turn_id: str, opening: OpeningInput) -> None: ...
 
 
 class OpeningPublishedError(RuntimeError):

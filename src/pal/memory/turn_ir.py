@@ -573,7 +573,9 @@ class L1TurnStore:
 
     def publish_native_opening(self, turn_id: str, request: OpeningInput) -> bool:
         # Summary seeds install a Continuity object through the compatibility append hook.
-        if request.user_message is not None and request.user_message.semantic_kind == "runtime_context_summary":
+        kind = (request.registered_body.semantic_kind if request.registered_body is not None else
+                request.user_message.semantic_kind if request.user_message is not None else "")
+        if kind == "runtime_context_summary":
             return False
         hooks = self._native_mutation_hooks()
         if hooks is None:

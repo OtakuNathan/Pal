@@ -134,9 +134,13 @@ struct TablePrepared {
   TableNumber ticket;
   std::vector<std::uint64_t> tokens;
 };
+struct RegisteredOpening {
+  RegisteredBody body;
+  bool track_source;
+};
 struct OpeningInput {
   std::string turn_metadata;
-  std::optional<IngressMessage> message;
+  std::variant<std::monostate, IngressMessage, RegisteredOpening> source;
   std::optional<std::string> timestamp;
   std::string effort_update;
 };
@@ -1656,6 +1660,8 @@ private:
 
 public:
   [[nodiscard]] TableContextPrepared prepare_opening(std::string const& id, OpeningInput input, bool include_refs) {
+    auto const* registered = std::get_if<RegisteredOpening>(&input.source);
+    if(registered && (!registered->body || registered->body->event_id != id)) return {{TableCode::stale, "registered opening belongs to a different input"}};
     auto key = lookup(id);
     if(key.outcome) {
       if(current_.index.find(id)->second->turn.state != TurnState::active) return {{TableCode::invalid, "L1 turn is already closed"}};
@@ -1669,10 +1675,11 @@ public:
     auto metadata = std::get<ir::Json>(std::move(meta));
     if(!metadata.is_object()) return {{TableCode::schema, "invalid opening metadata"}};
     std::vector<ir::Message> messages;
-    if(input.message) {
-      auto value = read_ingress_message(std::move(*input.message));
+    if(!std::holds_alternative<std::monostate>(input.source)) {
+      auto value = registered ? read_ingress_message(registered->body->message.input) : read_ingress_message(std::get<IngressMessage>(std::move(input.source)));
       if(auto* error = std::get_if<ir::Error>(&value)) return {table_error(*error)};
       auto message = std::get<ir::Message>(std::move(value));
+      if(registered && registered->track_source) input.timestamp.emplace(registered->body->message.created_at);
       if(input.timestamp) {
         if(!ir::valid_utf8(*input.timestamp)) return {{TableCode::schema, "invalid opening timestamp"}};
         if(message.semantic_kind.empty()) message.semantic_kind = "user_request";

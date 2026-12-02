@@ -65,7 +65,7 @@ from pal.llm.ir import (
     TextPartIR,
 )
 from pal.memory.compact import memory_candidates_from_compact_result, compact_normalization_diagnostics
-from pal.memory.contracts import L1MessageKind, MemoryPackRequest, OpeningInput
+from pal.memory.contracts import L1MessageKind, MemoryPackRequest, OpeningInput, RegisteredOpeningBody, RegisteredOpeningOwner
 from pal.memory.prompt_context import legacy_dated_preamble
 from pal.memory.effort_pin import plan_effort_pin, pinned_think_levels
 from pal.llm.effort_updates import EFFORT_PIN
@@ -268,10 +268,7 @@ class TurnExecutor:
 
     @_dispatch_effect.register(LLMPreflightEffect)
     async def _handle_llm_preflight(self, effect, continuation):
-        self._begin_l1_turn(
-            continuation,
-            effect.assembly_context,
-        )
+        self._ensure_l1_turn(continuation, effect.assembly_context)
         llm_runtime = self.llm.current
         tools = self._resolve_llm_tool_ir(continuation, effect.tools_override)
         prompt = self.build_turn_prompt(
@@ -372,10 +369,7 @@ class TurnExecutor:
 
     @_dispatch_effect.register(MemoryCompactEffect)
     async def _handle_memory_compact(self, effect, continuation):
-        self._begin_l1_turn(
-            continuation,
-            effect.assembly_context,
-        )
+        self._ensure_l1_turn(continuation, effect.assembly_context)
         round_reasons: list[str] = []
         if not self._round_safe_for_compaction(
             continuation, reasons=round_reasons,
@@ -1983,15 +1977,28 @@ class TurnExecutor:
 
     # ── L1 working-set settlement ───────────────────────────────────────
 
+    def _ensure_l1_turn(self, continuation: TurnContinuation | ExternalTurnContext, assembly: PromptAssemblyContext) -> None:
+        # The FF open effect admits the input before preflight. Check the current
+        # history owner so an owner replacement still receives its own opening.
+        if isinstance(continuation, ExternalTurnContext):
+            memory = self.memory.current
+            if isinstance(memory, RegisteredOpeningOwner) and memory.has_active_l1_turn(str(continuation.turn_id)):
+                self.context.execution_runtime.bind_result_history(memory)
+                return
+        self._begin_l1_turn(continuation, assembly)
+
     def _begin_l1_turn(
         self,
         continuation: TurnContinuation | ExternalTurnContext,
         assembly_context: PromptAssemblyContext,
+        *, registered_body: RegisteredOpeningBody | None = None,
     ) -> None:
         memory_service = self.memory.current
         self.context.execution_runtime.bind_result_history(memory_service)
         event = assembly_context.event
-        event_payload = event.payload if event is not None else None
+        if registered_body is not None and not isinstance(memory_service, RegisteredOpeningOwner):
+            registered_body = None
+        event_payload = event.payload if registered_body is None and event is not None else None
         user_message = event_payload if isinstance(event_payload, LLMMessageIR) else None
         text = "" if user_message is not None else extract_text_from_payload(event_payload).strip()
         turn_metadata = {"_pal_input_id": self._active_input_id(continuation, assembly_context)}
@@ -2009,10 +2016,10 @@ class TurnExecutor:
             facts = self._resolve_llm_capabilities(continuation)
             levels = continuation.turn_settings_snapshot.get("think_levels") or {}
             desired = levels.get(facts.get("endpoint_id"))
-            if desired in facts.get("thinking_levels", ()) and (user_message is not None or text):
+            if desired in facts.get("thinking_levels", ()) and (registered_body is not None or user_message is not None or text):
                 pin, update = plan_effort_pin(memory_service, facts, desired)
                 turn_metadata[EFFORT_PIN] = pin
-        memory_service.admit_l1_turn(str(continuation.turn_id), OpeningInput(text, user_message, turn_metadata, timestamp, update))
+        memory_service.admit_l1_turn(str(continuation.turn_id), OpeningInput(text, user_message, turn_metadata, timestamp, update, registered_body))
 
     async def _append_l1_tool_result_async(
         self,

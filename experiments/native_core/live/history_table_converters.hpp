@@ -179,22 +179,28 @@ template <> struct py_backend::converter<::pal::native_v1::history::OpeningInput
     if(!metadata || !update) return {};
     OpeningInput out{std::move(*metadata), {}, {}, std::move(*update)};
     auto stamp = PyTuple_GET_ITEM(value, 2);
+    auto body = PyTuple_GET_ITEM(value, 1);
+    if(PyBool_Check(stamp)) {
+      auto handle = converter<RegisteredBody>::from(ctx, body);
+      if(!handle) return {};
+      out.source.emplace<RegisteredOpening>(std::move(*handle), stamp == Py_True);
+      return out;
+    }
     if(stamp != Py_None) {
       auto timestamp = read(stamp);
       if(!timestamp) return {};
       out.timestamp.emplace(std::move(*timestamp));
     }
-    auto body = PyTuple_GET_ITEM(value, 1);
     if(PyTuple_CheckExact(body)) {
       if(PyTuple_GET_SIZE(body) != 4) return {};
       auto id = read(PyTuple_GET_ITEM(body, 0)), text = read(PyTuple_GET_ITEM(body, 1)), meta = read(PyTuple_GET_ITEM(body, 2)),
            kind = read(PyTuple_GET_ITEM(body, 3));
       if(!id || !text || !meta || !kind) return {};
-      out.message.emplace(IngressText{std::move(*id), std::move(*text), std::move(*meta), std::move(*kind)});
+      out.source.emplace<IngressMessage>(IngressText{std::move(*id), std::move(*text), std::move(*meta), std::move(*kind)});
     } else if(body != Py_None) {
       auto payload = read(body);
       if(!payload) return {};
-      out.message.emplace(std::move(*payload));
+      out.source.emplace<IngressMessage>(std::move(*payload));
     }
     return out;
   }

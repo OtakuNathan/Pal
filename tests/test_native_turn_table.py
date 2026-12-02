@@ -1528,3 +1528,43 @@ def test_opening_tracking_follows_publication_on_observer_failure(native_module,
     assert "t" in memory._conversation_turns and store.get("t").revision == 0
     memory.admit_l1_turn("t", request)
     assert len(store.get("t").messages) == 1
+
+
+@pytest.mark.parametrize("rich", [False, True])
+@pytest.mark.parametrize("tracking", [False, True])
+def test_registered_opening_matches_portable_without_reading_python_body(native_module, table_factory, rich, tracking):
+    from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.contracts import OpeningInput, RegisteredOpeningBody
+    from pal.memory.native_ingress import registered_interjection_member
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    if not getattr(native_module, "HISTORY_REGISTERED_OPENING_ENABLED", False):
+        pytest.skip("registered opening required")
+    parts = (TextPartIR("字\0"), ArtifactRefPartIR("doc")) if rich else (TextPartIR("字\0"),)
+    message = LLMMessageIR(MessageRole.USER, parts, message_id="ir-id", semantic_kind="authored", metadata={"key": [1]})
+    portable = MemoryService()
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    opening = OpeningInput("", message, {"_pal_input_id": "turn"}, "stamp" if tracking else None, {"selected": "high"})
+    portable.admit_l1_turn("turn", opening)
+    wire = registered_interjection_member(message, "stamp", include_kind=True)
+    pin, valid = native_module.pin_interjection_body("turn", wire)
+    assert valid
+    foreign, _ = native_module.pin_interjection_body("another", wire)
+    def cold_read():
+        pytest.fail("read a registered opening into Python")
+    body = RegisteredOpeningBody(pin, message.semantic_kind, cold_read)
+    request = replace(opening, user_message=None, registered_body=body)
+    invalid = replace(request, registered_body=replace(body, handle=foreign))
+    for replay in (False, True):
+        with pytest.raises(NativeTurnTableError, match="different input") as fault:
+            native.admit_l1_turn("turn", invalid)
+        assert fault.value.code == TableCode.STALE
+        if not replay:
+            assert not native.has_active_l1_turn("turn")
+        native.admit_l1_turn("turn", request)
+        assert native.active_l1_turn("turn") == portable.active_l1_turn("turn")
+    # The same prepared input also works with the portable publication owner.
+    portable_read = replace(body, read=lambda: message)
+    fallback = MemoryService()
+    fallback.admit_l1_turn("turn", replace(request, registered_body=portable_read))
+    assert fallback.active_l1_turn("turn") == portable.active_l1_turn("turn")

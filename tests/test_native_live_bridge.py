@@ -29,7 +29,8 @@ def native_module():
 
 
 @pytest.mark.parametrize("rich", [False, True])
-def test_registered_channel_input_can_open_a_later_turn(native_module, rich):
+@pytest.mark.parametrize("already_active", [True, False], ids=["queued", "idle"])
+def test_registered_channel_input_can_open_a_later_turn(native_module, rich, already_active):
     from types import SimpleNamespace
     from weakref import ref
     from pal.core.native_effects import NativeRoundEffects
@@ -38,13 +39,16 @@ def test_registered_channel_input_can_open_a_later_turn(native_module, rich):
 
     if not getattr(native_module, "REGISTERED_INTERJECTION_BODY_ENABLED", False):
         pytest.skip("registered channel bodies required")
+    if not already_active and not getattr(native_module, "HISTORY_REGISTERED_OPENING_ENABLED", False):
+        pytest.skip("registered opening required")
 
     async def run():
         owner = NativeRoundEffects(SimpleNamespace(executor=None))
         bridge = NativeResidentBridge(owner, queued_users=2, queued_events=4)
         try:
             assert bridge.barrier("pause", True) == "queued"
-            owner._active = SimpleNamespace(lease=SimpleNamespace(kind="chat"))
+            if already_active:
+                owner._active = SimpleNamespace(lease=SimpleNamespace(kind="chat"))
             binding = TurnDeliveryBinding(EndpointConfig("origin", "fixture", "route"), ResponseHandle("origin", {"request_id": "r"}), "scope")
             parts = (TextPartIR("你好\0"), ArtifactRefPartIR("a")) if rich else (TextPartIR("你好\0"),)
             message = LLMMessageIR(MessageRole.USER, parts, message_id="ir-identity", semantic_kind="authored",
@@ -58,7 +62,8 @@ def test_registered_channel_input_can_open_a_later_turn(native_module, rich):
             assert weak() is None and len(owner._users) == 1
 
             owner._active = None
-            async def opened(lease, event, actual_binding, correlation, consume):
+            async def opened(lease, event, actual_binding, correlation, consume, registered_body=None):
+                assert (registered_body is not None) == bool(getattr(native_module, "HISTORY_REGISTERED_OPENING_ENABLED", False))
                 assert actual_binding is binding and correlation == "same-correlation"
                 assert event.event_id == lease.turn == "event-identity" and event.created_at == "stamp"
                 assert event.payload == LLMMessageIR(MessageRole.USER, parts, message_id="ir-identity",
@@ -371,7 +376,9 @@ def test_live_bridge_runs_real_production_generation_execution_and_history(nativ
     class FixtureBusinessOwner(NativeRoundEffects):
         async def execute_effect(self, operation, args):
             if registered and operation == "open":
-                assert args[4] is None and self._users[args[5]].event.event_id == args[3]
+                entry = self._users[args[5]]
+                event_id = entry.event.event_id if isinstance(entry, ChannelEnvelope) else entry.event_id
+                assert args[4] is None and event_id == args[3]
             if registered and operation == "interject":
                 assert all(item["text"] is None and self._users[item["binding"]].event.event_id == item["message_id"]
                            for item in args[3])
@@ -606,3 +613,26 @@ def test_real_package_source_joins_through_native_observation_port(native_module
             core.close()
             core.context.execution_runtime.shutdown()
     asyncio.run(run())
+
+
+def test_opening_event_reads_on_demand_and_preserves_copy_contracts():
+    from copy import deepcopy
+    from dataclasses import asdict, replace
+    import pickle
+
+    calls = []
+    original = EventEnvelope("user_message", "channel", {"text": "hello"}, "corr", "stamp", "event")
+    def read():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("body unavailable")
+        return original.payload
+
+    event = EventEnvelope.from_payload_reader("user_message", "channel", read, "corr", "stamp", "event")
+    assert event.event_id == original.event_id and not calls
+    with pytest.raises(RuntimeError, match="body unavailable"):
+        _ = event.payload
+    assert pickle.loads(pickle.dumps(event)) == original
+    assert event == deepcopy(event) == replace(event) == original
+    assert asdict(event) == asdict(original) and event.payload is original.payload
+    assert len(calls) == 2

@@ -12,6 +12,8 @@ from pal.shared.json_values import freeze_json_mapping, thaw_json
 
 InterjectionMemberWire = tuple[str, str] | tuple[str, str, str, str]
 
+RegisteredMemberWire = InterjectionMemberWire | tuple[str, str, str, str, str] | tuple[()]
+
 
 def _metadata_payload(value: Mapping[str, Any]) -> str:
     if not value:
@@ -37,9 +39,12 @@ def _interjection_member(message: LLMMessageIR, created_at: str) -> Interjection
     return created_at, _encode_message(message)
 
 
-def registered_interjection_member(message: LLMMessageIR, created_at: str) -> InterjectionMemberWire | tuple[()]:
+def registered_interjection_member(message: LLMMessageIR, created_at: str, *, include_kind: bool = False) -> RegisteredMemberWire:
     try:
-        return _interjection_member(message, created_at)
+        row = _interjection_member(message, created_at)
+        if include_kind and len(row) == 4:
+            return (*row, message.semantic_kind)
+        return row
     except (L1TurnProtocolError, TypeError, ValueError, OverflowError):
         # Preserve the schema refusal until the ordered prefix reaches L1.
         # A canceled turn can leave this input to open a new turn instead.
