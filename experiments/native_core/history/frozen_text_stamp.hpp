@@ -34,8 +34,13 @@ inline TableOutcome append_text_stamp(std::string& lines, std::string& scratch, 
   char quote = text.find('\'') != text.npos && text.find('"') == text.npos ? '"' : '\'';
   scratch += quote;
   constexpr char hex[] = "0123456789abcdef";
-  for(unsigned char c : text) {
+  std::size_t literal = 0;
+  for(std::size_t i = 0; i < text.size(); ++i) {
+    auto c = static_cast<unsigned char>(text[i]);
+    if(c >= 32 && c < 127 && c != quote && c != '\\') continue;
     if(c >= 128) return {TableCode::unsupported, "portable compact Unicode spelling required"};
+    scratch.append(text, literal, i - literal);
+    literal = i + 1;
     if(c == '\n') scratch += "\\n";
     else if(c == '\t') scratch += "\\t";
     else if(c == '\r') scratch += "\\r";
@@ -44,10 +49,11 @@ inline TableOutcome append_text_stamp(std::string& lines, std::string& scratch, 
       scratch += hex[c >> 4];
       scratch += hex[c & 15];
     } else {
-      if(c == quote || c == '\\') scratch += '\\';
+      scratch += '\\';
       scratch += static_cast<char>(c);
     }
   }
+  scratch.append(text, literal, std::string::npos);
   scratch += quote;
   scratch += "),)|";
   scratch += message.semantic_kind;
