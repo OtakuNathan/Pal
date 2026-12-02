@@ -644,3 +644,73 @@ separately. The first core-a run found a portable acceptance-hook
 argument regression; the restored call contract passed its full
 core-a rerun and exact-wheel regression. The remaining batches passed
 their original runs. No failures remain in the recorded checks.
+
+## Native tool-result publication, rollback and snapshot handoff
+
+Business revision `ade6aa1f`; real runtime regression `6803c210`.
+The native table receives only the newly authored tool-result part. It
+prepares the new visible record and success ledger through the existing
+Jacquard publication/round retirement contract, and optionally retains an
+immutable predecessor in an owner-issued rollback pin. The recorded
+successor token, original table, turn and call bind restoration. Repeated,
+foreign and intervening-write proofs refuse; validation rejection or
+reentrant mutation leaves the candidate unpublished.
+
+A separate canonical reference pin flows through Portal into the
+FF-owned snapshot ledger. Canonical path and symlink checks run on that
+owner before history publication, and the existing typed successor
+transfer/conservative failure behavior follows publication. No Python
+reference materialization, whole L1 read or whole-turn JSON replacement is
+used for the ordinary native route. The portable snapshot reader and
+explicitly noncanonical legacy reference metadata remain covered by
+differential regressions.
+
+The real default-profile SSE tool round executes a decorated indirect
+tool, spills a 100,000-character tool output, publishes the tool result via
+the native table and sends the correctly bound result in the next model
+request. The test disables full L1 compatibility reads, whole-record
+preparation and native reference materialization inside result publication.
+The cross-module failure test exercises the actual TurnExecutor: a
+dependent delivery refusal restores the predecessor and removes the
+uncommitted reference, then a successful retry transfers ownership.
+Additional direct/native-versus-portable tests check full result fields,
+callbacks, stale/foreign rollback, revision and conversation timestamps,
+success-hint index, predecessor reference retention, substituted symlink
+refusal and legacy metadata compatibility.
+
+Installed-wheel history append benchmark, median of seven, milliseconds
+(one new tool result and pre-existing native active record; the compatible
+Python view is already warm for the old path):
+
+| Active prefix | Native result path | Old native whole-turn compatibility | Portable warm record |
+|---|---:|---:|---:|
+| 32 x 1 KiB | 0.0524 | 0.4763 | 0.0412 |
+| 256 x 1 KiB | 0.1293 | 3.7447 | 0.1178 |
+
+Both result records have equivalent protocol, metadata and content. This
+isolates publication/Portal conversion; it excludes model transport,
+tool execution, snapshot IO and whole-turn latency. The native path still
+reserves and copies the visible active batch locally; the remaining
+segmented-prefix allocation optimization is not claimed complete.
+The installed extension `.text` is 2,457,912 bytes (previously
+2,422,840); model host `.text` remains 459,688. No RSS/I-cache
+improvement is inferred.
+
+Release CTest 39/39; exception-disabled ASan/UBSan L1 table and snapshot
+ledger drivers passed. Actual TLC history round, turn publication and
+snapshot ledger checks completed 24/24 outcomes (8 safety and 16 required
+mutant counterexamples). Formal inventory, generated relation checks and
+102 mypy contract files passed. The installed exact business wheel passed
+54 focused tests (23 deselected), including the real native tool round.
+Both private alternating native/portable restart sequences retained all
+three settled turns. An additional private conformance run selected native
+payload ownership for existing L1/Execution/result-snapshot regressions:
+82 passed. No live Pal process, Sidecar or user runtime configuration was
+modified or activated.
+The non-IR/non-HTTP minimal live extension also compiled and declared
+the new history mutation capability disabled (no reference-pin reader).
+
+The four-batch regression completed **9,162 passed, 109 skipped, no
+failures** (core-a 2,990/1, core-b 2,721/12, bunshin-a 1,833/44,
+bunshin-b 1,618/52), with the new real-tool HTTP round separately passed
+on both the development build and the installed business wheel.
