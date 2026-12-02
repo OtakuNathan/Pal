@@ -194,3 +194,10 @@ Vector inserts/updates maintain their native search entry in the write transacti
 Retirement removes native entries in the correction/merge transaction while
 retaining original vectors for history. Index failures roll back those writes;
 read-only readers do not depend on a later writer query to repair membership.
+
+For a certified native accepted tool batch the context publication port
+accepts authored context bodies and the exact detached response pin.
+Native L1 verifies the committed result order and constructs the user-role
+messages, immutable source identities and artifact references itself.
+The existing prepare/publish checks preserve idempotence and refusal;
+Python tool authors retain only their own content/metadata contracts.

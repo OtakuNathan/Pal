@@ -17,7 +17,7 @@ import logging
 from datetime import datetime, timezone
 from dataclasses import dataclass, replace
 from functools import singledispatchmethod
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Sequence
 
 from pal.execution.contracts import ToolCallBudget
 from pal.llm.compaction_contracts import CompactionService
@@ -901,7 +901,7 @@ class TurnExecutor:
             if len(continuation.pending_tool_results) >= len(continuation.pending_tool_call_batch):
                 await self._append_l1_tool_context_messages_async(
                     continuation,
-                    tuple(continuation.pending_tool_call_batch),
+                    continuation.pending_tool_call_batch,
                     tuple(continuation.pending_tool_results),
                 )
                 continuation.pending_assistant_tool_text = ""
@@ -2103,7 +2103,7 @@ class TurnExecutor:
     async def _append_l1_tool_context_messages_async(
         self,
         continuation: Any,
-        calls: tuple[ToolCallIR, ...],
+        calls: Sequence[ToolCallIR],
         results: tuple[ToolExecutionResult, ...],
     ) -> None:
         """Append tool-declared user context after the complete tool-result batch."""
@@ -2111,6 +2111,17 @@ class TurnExecutor:
         memory_service = self.memory.optional
         if memory_service is None:
             return
+        if type(calls) is NativeToolCallSequence:
+            if len(calls) != len(results):
+                raise ValueError("tool context batch result count changed")
+            groups = tuple(result.context_messages for result in results)
+            if not any(groups):
+                return
+            if memory_service.publish_native_l1_tool_contexts(str(continuation.turn_id), calls.receipt.pin, groups):
+                memory_service.background_handoff_ids.update(
+                    str(context.metadata["background_workflow_id"]) for group in groups for context in group
+                    if context.metadata.get("background_workflow_id"))
+                return
         messages: list[LLMMessageIR] = []
         for call, result in zip(calls, results, strict=True):
             for index, context_message in enumerate(result.context_messages):

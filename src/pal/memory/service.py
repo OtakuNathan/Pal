@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pal.foundation.diagnostics import exception_report
+from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.swap_state import binding_ready
 
 from pal.shared.result_snapshot import ResultSnapshotRef
@@ -8,6 +9,7 @@ from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.shared.tool_protocol import (
     EffectOutcome,
     ToolCallIR,
+    ToolContextMessageIR,
     ToolResultIR,
 )
 
@@ -945,6 +947,11 @@ class MemoryService:
         return self.l1_store.turns.publish_native_context(turn_id, ContextAppend(
             ContextAppendKind.USER_BATCH, tuple(messages), expected_revision, coverage_namespace,
             coverage if coverage_namespace else None))
+
+    def publish_native_l1_tool_contexts(
+        self, turn_id: str, pin: NativeIRPin, groups: tuple[tuple[ToolContextMessageIR, ...], ...],
+    ) -> bool:
+        return self.l1_store.turns.publish_native_tool_contexts(turn_id, pin, groups)
 
     def publish_native_l1_prompt_contexts(
         self, turn_id: str, messages: tuple[LLMMessageIR, ...], state: dict[str, Any],

@@ -3,14 +3,15 @@
 #include <cstdlib>
 #include <chrono>
 #include <iostream>
+#include <source_location>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
 #error "Turn table driver must compile with exceptions disabled"
 #endif
 using namespace pal::native_v1::history;
 namespace ir = pal::native_v1::ir;
-void check(bool value) {
+void check(bool value, std::source_location where = std::source_location::current()) {
   if(!value) {
-    std::cerr << "turn table contract failed\n";
+    std::cerr << "turn table contract failed at line " << where.line() << "\n";
     std::abort();
   }
 }
@@ -222,6 +223,83 @@ void tool_result_publication() {
   std::thread foreign([&] { check(table.prepare_tool_result("t", "late", part.dump(), "now", false, false).outcome.code == TableCode::wrong_owner); });
   foreign.join();
 }
+void tool_context_pin_publication() {
+  TurnTable direct, portable;
+  ir::Response response;
+  response.message.role = ir::Role::assistant;
+  response.message.message_id = "a";
+  response.message.parts.emplace_back(ir::Text{"thinking done"});
+  response.message.parts.emplace_back(ir::ToolCall{"c", "call_tool", {{"name", "lookup"}}});
+  response.message.parts.emplace_back(ir::ToolCall{"d", "other", ir::Json::object()});
+  response.message.replay = ir::Replay{ir::ShapeId{"openai_completion"}, "local", "model", ir::Json::object(), {}};
+  response.finish_reason = ir::Finish::tool_calls;
+  auto sealed = ir::NativeValues::seal_response(response);
+  check(std::holds_alternative<ir::ResponseRef>(sealed));
+  auto pin = std::get<ir::ResponseRef>(sealed);
+  ToolContexts values{pin,
+                      {{{" 继续 ", "reference", R"({"nested":{"arr":[1,"你"]},"source_tool_call_id":"forged"})", {"artifact-a"}}},
+                       {{"other result context", "attachment", R"({"source_tool_name":"forged"})", {}}}}};
+  for(auto* table : {&direct, &portable}) {
+    auto opened = table->prepare(TableChange::append, {{turn("t", "active", 0, "prefix")}});
+    check(bool(opened.outcome) && bool(table->publish(opened.ticket)));
+    check(bool(table->stream_response("t", pin, false, "time").outcome));
+    check(table->prepare_tool_contexts("t", values, false).outcome.code == TableCode::invalid);
+    for(auto const& [id, name] : {std::pair{"c", "call_tool"}, std::pair{"d", "other"}}) {
+      ir::Message result;
+      result.role = ir::Role::tool;
+      result.message_id = std::string("result-") + id;
+      result.parts.emplace_back(ir::ToolResult{id, name, "body"});
+      auto payload = std::get<ir::Json>(ir::encode_message(result)).at("parts").at(0).dump();
+      auto prepared = table->prepare_tool_result("t", result.message_id, payload, "time", false, false);
+      check(bool(prepared.outcome) && bool(table->publish(prepared.ticket)));
+      if(std::string_view(id) == "c") check(table->prepare_tool_contexts("t", values, false).outcome.code == TableCode::schema);
+    }
+  }
+  auto previous = direct.lookup("t").token;
+  auto wrong = values;
+  wrong.groups.pop_back();
+  check(direct.prepare_tool_contexts("t", wrong, false).outcome.code == TableCode::schema);
+  response.message.message_id = "stale";
+  wrong = values;
+  wrong.accepted = std::get<ir::ResponseRef>(ir::NativeValues::seal_response(response));
+  check(direct.prepare_tool_contexts("t", wrong, false).outcome.code == TableCode::stale);
+  wrong = values;
+  wrong.groups[0][0].artifacts.push_back("artifact-a");
+  check(direct.prepare_tool_contexts("t", wrong, false).outcome.code == TableCode::schema);
+  wrong = values;
+  wrong.groups[0][0].content = "　";
+  check(direct.prepare_tool_contexts("t", wrong, false).outcome.code == TableCode::schema);
+  check(direct.lookup("t").token.value == previous.value);
+  auto native = direct.prepare_tool_contexts("t", values, true);
+  check(bool(native.outcome) && native.changed && bool(direct.publish(native.ticket)));
+  ir::Message first;
+  first.message_id = "tool-context:c:0";
+  first.semantic_kind = "reference";
+  first.parts.emplace_back(ir::Text{" 继续 "});
+  first.parts.emplace_back(ir::ArtifactRef{"artifact-a", {}, {}, {}, {}, {}});
+  first.metadata = {{"nested", {{"arr", ir::Json::array({1, "你"})}}}, {"source_tool_call_id", "c"}, {"source_tool_name", "call_tool"}};
+  ir::Message second;
+  second.message_id = "tool-context:d:0";
+  second.semantic_kind = "attachment";
+  second.parts.emplace_back(ir::Text{"other result context"});
+  second.metadata = {{"source_tool_name", "other"}, {"source_tool_call_id", "d"}};
+  auto legacy = portable.prepare_context("t",
+                                         {ContextAppendKind::user_batch,
+                                          {{std::get<ir::Json>(ir::encode_message(first)).dump(), std::get<ir::Json>(ir::encode_message(second)).dump()}},
+                                          {},
+                                          "",
+                                          "null",
+                                          ""},
+                                         true);
+  check(bool(legacy.outcome) && legacy.changed && bool(portable.publish(legacy.ticket)));
+  check(direct.read("t", native.token).payload == portable.read("t", legacy.token).payload);
+  auto repeated = direct.prepare_tool_contexts("t", values, false);
+  check(bool(repeated.outcome) && !repeated.changed && repeated.token.value == native.token.value);
+  wrong = values;
+  wrong.groups[1][0].content += " changed";
+  check(direct.prepare_tool_contexts("t", wrong, false).outcome.code == TableCode::schema);
+  check(direct.lookup("t").token.value == native.token.value);
+}
 void context_publication_and_active_facts() {
   TurnTable table;
   auto payload = ir::Json::parse(turn("ctx", "active", 0, "prefix"), nullptr, false);
@@ -427,6 +505,7 @@ int main(int argc, char** argv) {
   }
   delta_round_parity();
   tool_result_publication();
+  tool_context_pin_publication();
   context_publication_and_active_facts();
   prompt_plan_publication();
   record_actions();

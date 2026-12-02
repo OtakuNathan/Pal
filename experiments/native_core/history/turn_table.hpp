@@ -127,6 +127,16 @@ struct ContextAppend {
   std::optional<std::uint64_t> expected_revision;
   std::string coverage_namespace, metadata_payload, timestamp;
 };
+// Authored tool context bodies have no role, message identity, or source-call
+// override. The accepted response and canonical L1 determine those facts.
+struct ToolContextBody {
+  std::string content, semantic_kind, metadata_payload;
+  std::vector<std::string> artifacts;
+};
+struct ToolContexts {
+  ir::ResponseRef accepted;
+  std::vector<std::vector<ToolContextBody>> groups;
+};
 
 struct Turn {
   std::string id;
@@ -1589,6 +1599,84 @@ public:
           auto decoded = ir::decode_message(std::get<ir::Json>(std::move(parsed)));
           if(auto* error = std::get_if<ir::Error>(&decoded)) return table_error(*error);
           return std::get<ir::Message>(std::move(decoded));
+        });
+  }
+  [[nodiscard]] TableContextPrepared prepare_tool_contexts(std::string const& id, ToolContexts input, bool include_refs) {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome};
+    auto const& record = *current_.index.find(id)->second;
+    if(record.turn.state != TurnState::active || record.draft || record.phase.open() || !input.accepted ||
+       input.accepted->message.role != ir::Role::assistant || input.accepted->message.state != ir::State::complete || !input.accepted->message.replay)
+      return {{TableCode::invalid, "tool context requires a closed accepted batch"}};
+    auto const& messages = *record.turn.messages;
+    std::size_t assistant = messages.size();
+    while(assistant && messages[assistant - 1].role != ir::Role::assistant) --assistant;
+    if(!assistant || messages[assistant - 1].message_id != input.accepted->message.message_id)
+      return {{TableCode::stale, "tool context accepted response changed"}};
+    auto const& source_parts = messages[assistant - 1].parts;
+    std::vector<std::size_t> calls;
+    calls.reserve(input.groups.size());
+    for(std::size_t i = 0; i < source_parts.size(); ++i)
+      if(std::holds_alternative<ir::ToolCall>(source_parts[i])) calls.push_back(i);
+    if(calls.empty() || calls.size() != input.groups.size()) return {{TableCode::schema, "tool context group count changed"}};
+    auto matches = [&](std::size_t index, std::string const& call_id, std::string const& name) {
+      if(index >= calls.size()) return false;
+      auto const& call = std::get<ir::ToolCall>(source_parts[calls[index]]);
+      return call.call_id == call_id && call.name == name;
+    };
+    std::size_t accepted_count = 0;
+    for(auto const& part : input.accepted->message.parts)
+      if(auto* call = std::get_if<ir::ToolCall>(&part)) {
+        if(!matches(accepted_count, call->call_id, call->name)) return {{TableCode::stale, "tool context accepted call changed"}};
+        ++accepted_count;
+      }
+    if(accepted_count != calls.size()) return {{TableCode::stale, "tool context accepted call count changed"}};
+    std::size_t result_count = 0;
+    for(auto i = assistant; i < messages.size(); ++i)
+      for(auto const& part : messages[i].parts)
+        if(auto* result = std::get_if<ir::ToolResult>(&part)) {
+          if(!matches(result_count, result->call_id, result->name)) return {{TableCode::schema, "tool context result order changed"}};
+          ++result_count;
+        }
+    if(result_count != calls.size()) return {{TableCode::schema, "tool context batch not complete"}};
+    std::size_t count = 0;
+    for(auto const& group : input.groups) {
+      if(group.size() > std::numeric_limits<std::size_t>::max() - count) return {{TableCode::exhausted, "tool context count exhausted"}};
+      count += group.size();
+    }
+    // Feed one authored message at a time into the existing reserved
+    // context mutation; avoid a second temporary message vector.
+    std::size_t group = 0, position = 0;
+    return prepare_context_values(
+        id, ContextAppendKind::user_batch, count, record.turn.revision, {}, {}, include_refs, []() -> ContextMetadataResult { return ir::Json(nullptr); },
+        [&](std::size_t) -> ContextMessageResult {
+          while(group < input.groups.size() && position == input.groups[group].size()) {
+            ++group;
+            position = 0;
+          }
+          if(group == input.groups.size()) return TableOutcome{TableCode::schema, "tool context count changed"};
+          auto const& source = std::get<ir::ToolCall>(source_parts[calls[group]]);
+          auto& body = input.groups[group][position];
+          if(!prompt_context::trim_extent(body.content).second || !prompt_context::trim_extent(body.semantic_kind).second)
+            return TableOutcome{TableCode::schema, "empty authored tool context"};
+          auto parsed = ir::parse_json(body.metadata_payload);
+          if(auto* error = std::get_if<ir::Error>(&parsed)) return table_error(*error);
+          auto metadata = std::get<ir::Json>(std::move(parsed));
+          if(!metadata.is_object()) return TableOutcome{TableCode::schema, "tool context metadata must be an object"};
+          metadata["source_tool_call_id"] = source.call_id;
+          metadata["source_tool_name"] = source.name;
+          ir::Message message;
+          message.role = ir::Role::user;
+          message.message_id = "tool-context:" + source.call_id + ':' + std::to_string(position++);
+          message.semantic_kind = std::move(body.semantic_kind);
+          message.metadata = std::move(metadata);
+          message.parts.reserve(1 + body.artifacts.size());
+          message.parts.emplace_back(ir::Text{std::move(body.content)});
+          for(auto it = body.artifacts.begin(); it != body.artifacts.end(); ++it)
+            if(!prompt_context::trim_extent(*it).second || std::find(body.artifacts.begin(), it, *it) != it)
+              return TableOutcome{TableCode::schema, "invalid authored tool context artifact"};
+          for(auto& artifact : body.artifacts) message.parts.emplace_back(ir::ArtifactRef{std::move(artifact), {}, {}, {}, {}, {}});
+          return message;
         });
   }
   [[nodiscard]] TablePromptPlanPrepared prepare_prompt_plan(std::string const& id, PromptPlanInput input, bool include_refs) {

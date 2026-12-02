@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pal.shared.tool_protocol import ToolResultIR
+from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR
 from pal.shared import IntrospectionCall, IntrospectionResult
 from pal.shared.ports import PortKey
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort
@@ -13,6 +13,7 @@ from typing import Any, Protocol, runtime_checkable
 
 if False:  # pragma: no cover - typing-only names without runtime import cycles
     from pal.llm.ir import LLMMessageIR, NativeAssistantDelta, LLMRequestIR
+    from pal.foundation.native_ir_pin import NativeIRPin
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
     from pal.memory.history_contracts import LeftSnapshot
     from pal.memory.turn_ir import L1TurnIR
@@ -399,6 +400,10 @@ class MemoryServicePort(Protocol):
     def publish_native_l1_user_contexts(
         self, turn_id: str, messages: tuple["LLMMessageIR", ...], *, coverage_namespace: str = "",
         coverage: dict[str, Any] | None = None, expected_revision: int | None = None,
+    ) -> bool: ...
+
+    def publish_native_l1_tool_contexts(
+        self, turn_id: str, pin: "NativeIRPin", groups: tuple[tuple[ToolContextMessageIR, ...], ...],
     ) -> bool: ...
 
     def publish_native_l1_prompt_contexts(

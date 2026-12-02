@@ -798,3 +798,26 @@ ordered-ID DTO, selected before transfer; native rejection is not
 retried with that alternative. The receipt does not carry tool arguments
 or allocate a second Python assistant message. The addressed Facade
 still reads the one exact call and authors the plugin result.
+
+## Follow-up: accepted-batch tool context publication
+
+After the complete native tool-result batch, the tool Facade supplies only
+its authored context bodies (content, semantic kind, metadata, artifact
+IDs) grouped by the accepted call order and the exact native response pin.
+Native history validates the latest accepted assistant identity, ordered
+call names/IDs and matching committed result order before constructing
+user-role context records. It owns each `tool-context:<call>:<ordinal>`
+identity, source metadata and structured artifact reference. Authored
+source fields cannot override the accepted call, and no handler can
+choose system or developer authority. The existing native context
+prepare/publication relation is reused, including identical retry,
+conflict refusal and reference validation; no new lifecycle machine is
+introduced.
+
+The reducer reserves call positions and feeds typed messages into the
+existing reserved context mutation without a second message vector or
+copying body text merely to test whitespace. Only the authored metadata
+needs JSON conversion. The portable/compatibility route is selected
+before transfer if the optional native publisher is unavailable; a
+native refusal never retries through Python. Python still owns plugin
+context authorship and the cross-plugin background-handoff bookkeeping.

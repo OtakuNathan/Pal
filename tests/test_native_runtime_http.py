@@ -32,7 +32,7 @@ from tests.test_runtime_stability import _MemoryEndpoint
     ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
     ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False, default_provider="test", native_tool_round=False):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False, default_provider="test", native_tool_round=False, native_tool_context=False):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -222,9 +222,9 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     await asyncio.sleep(.01)
                 if worker_pilot:
                     from pal.execution.tool_facade import CompleteResult, EmptyToolInput, EmptyToolOutput, ToolHandlerResult
-                    from pal.execution.contracts import ToolCallBudget
+                    from pal.execution.contracts import CapabilityResult, ToolCallBudget
                     from pal.execution.tool_semantics import INDIRECT_NONE
-                    from pal.shared.tool_protocol import new_tool_call
+                    from pal.shared.tool_protocol import ToolContextMessageIR, new_tool_call
                     from tests.capability_fixture import mount_test_capability
                     main_thread = threading.get_ident()
                     executed = []
@@ -232,6 +232,12 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                         executed.append(threading.get_ident())
                         if output_pilot:
                             text = "native tool body " + "x" * 100000 if native_tool_round else "你🙂" * 1000
+                            context = (ToolContextMessageIR("native authored context 继续", "reference",
+                                {"source_tool_call_id": "spoofed", "source_tool_name": "spoofed", "nested": {"value": [1, "你"]},
+                                 "background_workflow_id": "native-context-fixture"}),) if native_tool_context else ()
+                            if context:
+                                from pal.shared import RuntimeStatus
+                                return CapabilityResult(status=RuntimeStatus.OK, text=text, llm_text=text, structured={}, context_messages=context)
                             return ToolHandlerResult(output={}, llm_text=text)
                         return {}
                     probe = mount_test_capability(execution, alias="native_worker_probe",
@@ -878,3 +884,53 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     results = [message for message in wire[1]["messages"] if message.get("role") == "tool"]
     assert len(results) == 1 and results[0]["tool_call_id"] == "native-call"
     assert any("native tool body" in part.get("text", "") for part in results[0]["content"])
+
+
+def test_default_native_tool_context_batch_keeps_user_authority(native_module, tmp_path, monkeypatch):
+    if not getattr(native_module, "HISTORY_TOOL_CONTEXT_ENABLED", False):
+        pytest.skip("native tool context publication required")
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.native_turn_storage import NativeTurnTable
+    from pal.memory.service import MemoryService
+    from pal.memory.turn_storage import L1TurnProtocolError
+    from pal.shared.result_snapshot import NativeHistoryReferenceFacts
+
+    original = MemoryService.publish_native_l1_tool_contexts
+    portable = MemoryService.publish_native_l1_user_contexts
+    observed = []
+    def forbidden(*args, **kwargs):
+        raise AssertionError("native tool context materialized the history")
+    def publish(service, turn_id, pin, groups):
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTurnTable, "get", forbidden)
+            patch.setattr(NativeTurnTable, "prepare", forbidden)
+            patch.setattr(NativeHistoryReferenceFacts, "materialize", forbidden)
+            with pytest.raises(L1TurnProtocolError, match="group count"):
+                original(service, turn_id, pin, (*groups, ()))
+            assert original(service, turn_id, pin, groups)
+            revision = service.active_l1_record(turn_id).revision
+            assert original(service, turn_id, pin, groups)
+            assert service.active_l1_record(turn_id).revision == revision
+        actual = service.active_l1_turn(turn_id).messages[-1]
+        expected = LLMMessageIR(MessageRole.USER, (TextPartIR("native authored context 继续"),),
+            message_id="tool-context:native-call:0", semantic_kind="reference",
+            metadata={"source_tool_call_id": "native-call", "source_tool_name": "call_tool",
+                "nested": {"value": [1, "你"]}, "background_workflow_id": "native-context-fixture"})
+        assert actual == expected
+        observed.append(actual)
+        return True
+    def no_portable_context(service, turn_id, messages, **kwargs):
+        assert not any(message.message_id.startswith("tool-context:") for message in messages)
+        return portable(service, turn_id, messages, **kwargs)
+    monkeypatch.setattr(MemoryService, "publish_native_l1_tool_contexts", publish)
+    monkeypatch.setattr(MemoryService, "publish_native_l1_user_contexts", no_portable_context)
+    wire = []
+    test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
+        True, True, True, True, True, True, True, True, True, True,
+        native_streaming=True, native_tool_round=True, native_tool_context=True,
+        default_profile=True, capture_wire=wire)
+    assert len(observed) == 1
+    messages = wire[1]["messages"]
+    index = next(i for i, message in enumerate(messages) if message.get("tool_call_id") == "native-call")
+    assert messages[index + 1]["role"] == "user"
+    assert any("native authored context 继续" in part.get("text", "") for part in messages[index + 1]["content"])

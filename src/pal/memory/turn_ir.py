@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from types import MappingProxyType
 
-from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResultIR
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import IndexedMessages, PreamblePin, RoundSafetyEvidence
+from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.turn_storage import ContextAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts
 from pal.llm.compaction import is_native_window
@@ -546,6 +547,19 @@ class L1TurnStore:
         if hooks is None:
             return False
         receipt = self._records.prepare_context(key, request, references=bool(hooks))
+        if receipt is None:
+            return False
+        if receipt.mutation is not None:
+            self._publish_native_mutation(key, receipt.mutation, hooks)
+        return True
+
+    def publish_native_tool_contexts(self, turn_id: str, pin: NativeIRPin,
+                                     groups: tuple[tuple[ToolContextMessageIR, ...], ...]) -> bool:
+        key = str(turn_id or "").strip()
+        hooks = self._native_mutation_hooks()
+        if hooks is None:
+            return False
+        receipt = self._records.prepare_tool_contexts(key, pin, groups, references=bool(hooks))
         if receipt is None:
             return False
         if receipt.mutation is not None:

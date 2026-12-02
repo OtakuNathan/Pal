@@ -92,7 +92,7 @@ inline std::string escape(std::string_view title) {
   return out;
 }
 // Python str.strip() recognizes Unicode whitespace, not just ASCII.
-inline std::string strip(std::string_view value) {
+inline std::pair<std::size_t, std::size_t> trim_extent(std::string_view value) {
   auto whitespace = [](std::uint32_t cp) {
     return (cp >= 9 && cp <= 13) || (cp >= 0x1c && cp <= 0x20) || cp == 0x85 || cp == 0xa0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 ||
            cp == 0x2029 || cp == 0x202f || cp == 0x205f || cp == 0x3000;
@@ -109,7 +109,11 @@ inline std::string strip(std::string_view value) {
       last = i;
     }
   }
-  return last ? std::string(value.substr(first, last - first)) : std::string{};
+  return last ? std::pair{first, last - first} : std::pair<std::size_t, std::size_t>{0, 0};
+}
+inline std::string strip(std::string_view value) {
+  auto [start, length] = trim_extent(value);
+  return std::string(value.substr(start, length));
 }
 inline Result<std::string> digest(std::string_view semantic) {
   std::array<unsigned char, SHA256_DIGEST_LENGTH> value{};

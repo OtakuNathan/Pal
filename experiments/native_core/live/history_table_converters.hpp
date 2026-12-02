@@ -169,6 +169,34 @@ template <> struct py_backend::converter<::pal::native_v1::history::ContextAppen
     return ContextAppend{static_cast<ContextAppendKind>(*kind), std::move(*inputs), expected, std::move(*ns), std::move(*payload), std::move(*timestamp)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::ToolContexts> {
+  static optional<::pal::native_v1::history::ToolContexts> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 2) return {};
+    auto accepted = converter<ir::ResponseRef>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto* groups = PyTuple_GET_ITEM(value, 1);
+    if(!accepted || !PyTuple_CheckExact(groups)) return {};
+    history::ToolContexts input{std::move(*accepted), {}};
+    input.groups.reserve(PyTuple_GET_SIZE(groups));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(groups); ++i) {
+      auto* group = PyTuple_GET_ITEM(groups, i);
+      if(!PyTuple_CheckExact(group)) return {};
+      auto& bodies = input.groups.emplace_back();
+      bodies.reserve(PyTuple_GET_SIZE(group));
+      for(Py_ssize_t j = 0; j < PyTuple_GET_SIZE(group); ++j) {
+        auto* body = PyTuple_GET_ITEM(group, j);
+        if(!PyTuple_CheckExact(body) || PyTuple_GET_SIZE(body) != 4) return {};
+        auto content = converter<std::string>::from(ctx, PyTuple_GET_ITEM(body, 0));
+        auto kind = converter<std::string>::from(ctx, PyTuple_GET_ITEM(body, 1));
+        auto metadata = converter<std::string>::from(ctx, PyTuple_GET_ITEM(body, 2));
+        auto artifacts = catalog_py_detail::strings(ctx, PyTuple_GET_ITEM(body, 3));
+        if(!content || !kind || !metadata || !artifacts) return {};
+        bodies.push_back(history::ToolContextBody{std::move(*content), std::move(*kind), std::move(*metadata), std::move(*artifacts)});
+      }
+    }
+    return input;
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::SubmissionFence> {
   static optional<::pal::native_v1::history::SubmissionFence> from(context_t& ctx, PyObject* value) {
     if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 5) return {};

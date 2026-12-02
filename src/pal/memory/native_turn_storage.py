@@ -15,7 +15,8 @@ from pal.memory.turn_ir import L1TurnIR, L1TurnState
 from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeContextReceipt, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, ResultSnapshotRef
-from pal.shared.tool_protocol import ToolResultIR
+from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR
+from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSelectedTurn, NativeSettledHistory
 from pal.memory.native_prompt_inputs import PromptPlanWire, encode_candidate, encode_checklist, encode_stable, _encode_message
@@ -85,6 +86,8 @@ class NativeTableBinding(Protocol):
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
     def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
+    def prepare_tool_contexts(self, turn_id: str, request: tuple[object, tuple[tuple[tuple[str, str, str, tuple[str, ...]], ...], ...]],
+                              references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_context(self, turn_id: str, request: tuple[int, tuple[str, ...], int | None, str, str, str],
                         references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_prompt_plan(self, turn_id: str, request: PromptPlanWire, references: bool) -> tuple[int, str,
@@ -115,6 +118,7 @@ class NativeTableModule(Protocol):
     HISTORY_RESPONSE_PIN_ENABLED: int
     HISTORY_ACTIVE_RECORD_ENABLED: int
     HISTORY_CONTEXT_MUTATION_ENABLED: int
+    HISTORY_TOOL_CONTEXT_ENABLED: int
     HISTORY_PROMPT_PLAN_ENABLED: int
     HISTORY_RECORD_ACTION_ENABLED: int
     HISTORY_REPLAY_REPAIR_ENABLED: int
@@ -185,7 +189,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, tool_context: bool = False, prompt_plan: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -198,6 +202,7 @@ class NativeTurnTable:
         self._delta_pin = delta_pin
         self._tool_reference_reader = tool_reference_reader
         self._context_mutation = context_mutation
+        self._tool_context = tool_context
         self._prompt_plan = prompt_plan
         self._record_action = record_action
         self._replay_repair_root = replay_repair_root
@@ -558,6 +563,26 @@ class NativeTurnTable:
                       metadata, request.timestamp), references)
         return self._context_receipt("prepare_context", receipt, references)
 
+    def prepare_tool_contexts(self, turn_id: str, pin: NativeIRPin, groups: tuple[tuple[ToolContextMessageIR, ...], ...],
+                              *, references: bool) -> NativeContextReceipt | None:
+        if not self._tool_context:
+            return None
+        if type(pin) is not NativeIRPin or pin.kind is not NativeIRPinKind.RESPONSE:
+            raise L1TurnProtocolError("tool context requires exact native response pin")
+        payloads = []
+        for group in groups:
+            bodies = []
+            for context in group:
+                if not isinstance(context, ToolContextMessageIR):
+                    raise L1TurnProtocolError("invalid authored tool context contract")
+                metadata = json.dumps(thaw_json(context.metadata), separators=(",", ":"), allow_nan=False)
+                if freeze_json_mapping(json.loads(metadata)) != context.metadata:
+                    raise L1TurnProtocolError("tool context metadata is not a lossless canonical IR value")
+                bodies.append((context.content, context.semantic_kind, metadata, context.artifact_ids))
+            payloads.append(tuple(bodies))
+        receipt = self._native.prepare_tool_contexts(turn_id, (pin.handle, tuple(payloads)), references)
+        return self._context_receipt("prepare_tool_contexts", receipt, references)
+
     def _context_receipt(self, operation: str, receipt: tuple[int, str, int, int, bool, object | None, bool, int],
                          references: bool) -> NativeContextReceipt:
         code, diagnostic, ticket, token, changed, pin, canonical, count = receipt
@@ -819,6 +844,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         context_mutation = False
     try:
+        tool_context = binding.HISTORY_TOOL_CONTEXT_ENABLED == 1
+    except AttributeError:
+        tool_context = False
+    try:
         prompt_plan = binding.HISTORY_PROMPT_PLAN_ENABLED == 1
     except AttributeError:
         prompt_plan = False
@@ -836,4 +865,4 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         active_record = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, record_action=record_action, replay_repair_root=repair_root, active_record=active_record)

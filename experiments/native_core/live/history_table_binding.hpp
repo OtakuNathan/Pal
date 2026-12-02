@@ -163,6 +163,10 @@ public:
   auto prepare_context(std::string const& id, ::pal::native_v1::history::ContextAppend input, bool references) {
     return write_owner([&id, input = std::move(input), references](Table& table) mutable { return table.prepare_context(id, std::move(input), references); });
   }
+  auto prepare_tool_contexts(std::string const& id, ::pal::native_v1::history::ToolContexts input, bool references) {
+    return write_owner(
+        [&id, input = std::move(input), references](Table& table) mutable { return table.prepare_tool_contexts(id, std::move(input), references); });
+  }
   auto prepare_record_action(std::string const& id, ::pal::native_v1::history::RecordAction action, bool references) {
     return write_owner(
         [&id, action = std::move(action), references](Table& table) mutable { return table.prepare_record_action(id, std::move(action), references); });
