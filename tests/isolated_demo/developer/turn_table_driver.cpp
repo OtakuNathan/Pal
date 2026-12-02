@@ -281,6 +281,58 @@ void context_publication_and_active_facts() {
   check(table.prepare_context("ctx", p, false).outcome.code == TableCode::schema);
   check(table.lookup("ctx").token.value == draft.token.value);
 }
+void prompt_plan_publication() {
+  namespace pc = prompt_context;
+  TurnTable table;
+  auto start = table.prepare(TableChange::append, {{turn("plan", "active", 0, "request")}});
+  check(bool(start.outcome) && bool(table.publish(start.ticket)));
+  auto original = table.lookup("plan").token;
+  auto request = [](std::string value) {
+    PromptPlanInput input;
+    input.stable_payload = "[]";
+    input.request.boundary = "stable";
+    pc::Candidate item;
+    item.key = "source";
+    item.title = "A & B";
+    item.role = ir::Role::developer;
+    item.semantic = "{\"instruction\": false, \"parts\": [{\"text\": \"" + value + "\", \"type\": \"text\"}], \"role\": \"developer\", \"withdrawn\": false}";
+    item.body_parts.emplace_back(ir::Text{std::move(value)});
+    input.request.candidates.push_back(std::move(item));
+    return input;
+  };
+  auto first = table.prepare_prompt_plan("plan", request("one"), true);
+  check(bool(first.outcome) && first.mutation.changed && first.frozen == "[]" && first.mutation.references.value->turn_id == "plan");
+  check(table.lookup("plan").token.value == original.value);
+  check(bool(table.publish(first.mutation.ticket)));
+  auto unchanged = table.prepare_prompt_plan("plan", request("one"), true);
+  check(bool(unchanged.outcome) && !unchanged.mutation.changed && unchanged.mutation.token.value == first.mutation.token.value);
+  auto next = table.prepare_prompt_plan("plan", request("two"), false);
+  check(bool(next.outcome) && next.mutation.changed);
+  auto winner = table.prepare_context("plan", {ContextAppendKind::user, {{fragment("u", "interjection", ir::Role::user)}}, {}, "", "null", ""}, false);
+  check(winner.changed && bool(table.publish(winner.ticket)));
+  check(table.publish(next.mutation.ticket).code == TableCode::stale);
+  check(bool(table.abort(next.mutation.ticket)));
+  auto current = table.active_record("plan", winner.token);
+  check(current.revision == 2 && current.raw.value->messages->size() == 3);
+  auto const& state = current.raw.value->metadata.at("prompt_context_state");
+  check(state.at("sources").at("source").at("revision") == 1);
+  check(std::get<ir::Text>(current.raw.value->messages->at(1).parts[0]).text == "<pal_context name=\"A &amp; B\">\n");
+  auto conflict = request("two");
+  conflict.request.candidates[0].source_revision = 1;
+  check(table.prepare_prompt_plan("plan", std::move(conflict), false).outcome.code == TableCode::plan);
+  auto withdrawal = request("two");
+  withdrawal.request.candidates.clear();
+  auto removed = table.prepare_prompt_plan("plan", std::move(withdrawal), false);
+  check(removed.mutation.changed && bool(table.publish(removed.mutation.ticket)));
+  auto final = table.active_record("plan", removed.mutation.token);
+  auto const& source = final.raw.value->metadata.at("prompt_context_state").at("sources").at("source");
+  check(source.at("revision") == 2 && source.at("withdrawn") == true);
+  check(current.raw.value->messages->size() == 3);
+  // Permissive raw tool evidence is not canonical IR input. The last
+  // duplicate key is the one observed by the portable JSON decoder.
+  auto data = pc::first_object("prefix {\"active\":false,\"active\":true} trailing");
+  check(data.at("active") == true);
+}
 int main(int argc, char** argv) {
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-deltas") {
     delta_benchmark();
@@ -289,6 +341,7 @@ int main(int argc, char** argv) {
   delta_round_parity();
   tool_result_publication();
   context_publication_and_active_facts();
+  prompt_plan_publication();
 
   TurnTable table;
   auto a = table.prepare(TableChange::append, {{turn("L", "settled", 0, "original")}});

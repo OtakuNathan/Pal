@@ -516,7 +516,8 @@ if(PAL_NATIVE_BUILD_IR)
             target_include_directories(native_turn_table_noexcept_driver PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR}
                 ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history)
-            target_link_libraries(native_turn_table_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread)
+            find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+            target_link_libraries(native_turn_table_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread OpenSSL::Crypto)
             target_compile_options(native_turn_table_noexcept_driver PRIVATE -fno-exceptions)
             target_compile_definitions(native_turn_table_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
             if(PAL_NATIVE_LEASE_CHECKING)

@@ -390,3 +390,32 @@ pin for wire projection, exposes targeted evidence positions, and refuses
 stale token use. Full turn/message materialization is only an explicit
 compatibility reader. The contiguous owned batch is not yet a segmented
 append-only active storage representation.
+
+### Owner-local Prompt Context planning
+
+New candidate snapshots cross Portal as typed state/event inputs, role,
+revision, normalized authored text/image parts (or canonical authored
+extension IR), and exact semantic bytes for the portable digest spelling.
+The history owner computes the digest, source sequence, stable title,
+event deduplication, withdrawal/restoration, prefix evidence, rebase
+exclusion, checklist echo coverage and rendered records. Existing metadata
+remains the compatible persisted ledger. The calculation is side-effect
+free with respect to published history; its typed additions and coverage
+are delivered directly to the existing generated TurnPublication
+transaction, without reserializing native messages through Python.
+
+The planner uses the existing epoch-owned preamble, not the Python
+compatibility copy. It reuses a token-scoped active visibility index.
+Settled checklist evidence pins carry immutable selected positions; the
+owner caches the derived checklist view by the exact selection identities
+and active turn, invalidating on closed-history changes. The ordinary
+native planning route does not materialize either active or settled
+evidence in Python, and unchanged plans allocate no publication candidate.
+Portable authoring and explicit legacy listener compatibility retain the
+previous pure Python planner as the differential reference.
+
+Only newly authored candidate conversion remains at the facade (including
+the original JSON digest spelling and legacy part coercion); other
+PromptCompiler fragment assembly and the returned cold preamble/read
+views are still separate migration boundaries. The mutable active batch
+still copies the locally owned prefix for actual publication.

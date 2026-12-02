@@ -47,8 +47,11 @@ does not construct settled Python records; explicit compatibility readers
 can materialize the exact selected record or projected L. Native submission
 proofs capture and validate only the physical advancing R spans, with the existing cut reservation publishing their accepted
 target. Explicit promotion planning also uses native protocol facts.
-Active prompt context authoring and continuity-specific assembly still use
-the facade.
+New authored prompt context candidates still enter through the facade.
+Native history owns their digest/revision, event, preamble, checklist and
+visibility decisions, and publishes typed records without round-tripping
+history payloads through Python. Continuity-specific assembly remains a
+facade boundary.
 Compact candidate construction, continuity and visibility guards remain
 Python. When native mapped resident persistence is also selected, the table
 exports revision-tagged changed turn values and explicit result-reference

@@ -271,6 +271,110 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSelecti
     return out;
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::PromptPlanInput> {
+  static optional<::pal::native_v1::history::PromptPlanInput> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 7) return {};
+    auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto epoch = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto stable = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    auto* candidates = PyTuple_GET_ITEM(value, 3);
+    auto* checklist = PyTuple_GET_ITEM(value, 4);
+    auto* settled = PyTuple_GET_ITEM(value, 5);
+    auto portable = converter<TurnInputs>::from(ctx, PyTuple_GET_ITEM(value, 6));
+    if(!boundary || !epoch || !stable || !PyTuple_CheckExact(candidates) || !PyTuple_CheckExact(settled) || !portable) return {};
+    PromptPlanInput out;
+    out.request.boundary = std::move(*boundary);
+    out.request.epoch = std::move(*epoch);
+    out.stable_payload = std::move(*stable);
+    out.portable_evidence = std::move(*portable);
+    out.request.candidates.reserve(PyTuple_GET_SIZE(candidates));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(candidates); ++i) {
+      auto* row = PyTuple_GET_ITEM(candidates, i);
+      if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 14) return {};
+      auto kind = history_py_detail::integer(PyTuple_GET_ITEM(row, 0));
+      auto key = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 1));
+      auto role = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 2));
+      auto title = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 3));
+      auto coverage = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 4));
+      auto content = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 5));
+      auto* withdrawn = PyTuple_GET_ITEM(row, 6);
+      auto* instruction = PyTuple_GET_ITEM(row, 7);
+      auto* revision = PyTuple_GET_ITEM(row, 8);
+      auto semantic = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 9));
+      auto body = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 10));
+      auto event_id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 11));
+      auto event_key = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 12));
+      auto* body_parts = PyTuple_GET_ITEM(row, 13);
+      if(!kind || (*kind != 1 && *kind != 2) || !key || !role || !title || !coverage || !content || !PyBool_Check(withdrawn) || !PyBool_Check(instruction) ||
+         !semantic || !body || !event_id || !event_key)
+        return {};
+      std::optional<std::uint64_t> source_revision;
+      if(revision != Py_None) {
+        auto number = history_py_detail::integer(revision);
+        if(!number) return {};
+        source_revision = *number;
+      }
+      ::pal::native_v1::history::prompt_context::Candidate authored{*kind == 1 ? prompt_context::Kind::state : prompt_context::Kind::event,
+                                                                    std::move(*key),
+                                                                    *role == "user" ? ::pal::native_v1::ir::Role::user : ::pal::native_v1::ir::Role::developer,
+                                                                    std::move(*title),
+                                                                    std::move(*coverage),
+                                                                    std::move(*content),
+                                                                    withdrawn == Py_True,
+                                                                    instruction == Py_True,
+                                                                    source_revision,
+                                                                    std::move(*semantic),
+                                                                    std::move(*body),
+                                                                    std::move(*event_id),
+                                                                    std::move(*event_key),
+                                                                    {}};
+      if(!authored.body.empty() && PyTuple_GET_SIZE(body_parts)) return {};
+      authored.body_parts.reserve(PyTuple_GET_SIZE(body_parts));
+      for(Py_ssize_t part_index = 0; part_index < PyTuple_GET_SIZE(body_parts); ++part_index) {
+        auto* part = PyTuple_GET_ITEM(body_parts, part_index);
+        if(!PyTuple_CheckExact(part) || PyTuple_GET_SIZE(part) != 3) return {};
+        auto tag = history_py_detail::integer(PyTuple_GET_ITEM(part, 0));
+        auto source = converter<std::string>::from(ctx, PyTuple_GET_ITEM(part, 1));
+        auto* media = PyTuple_GET_ITEM(part, 2);
+        if(!tag || !source || source->empty()) return {};
+        if(*tag == 1 && media == Py_None) authored.body_parts.emplace_back(::pal::native_v1::ir::Text{std::move(*source)});
+        else if(*tag == 2) {
+          std::optional<std::string> media_type;
+          if(media != Py_None) {
+            auto value = converter<std::string>::from(ctx, media);
+            if(!value || value->empty()) return {};
+            media_type = std::move(*value);
+          }
+          authored.body_parts.emplace_back(::pal::native_v1::ir::Image{std::move(*source), std::move(media_type)});
+        } else return {};
+      }
+      out.request.candidates.push_back(std::move(authored));
+    }
+    if(checklist != Py_None) {
+      if(!PyTuple_CheckExact(checklist) || PyTuple_GET_SIZE(checklist) != 2 || !PyBool_Check(PyTuple_GET_ITEM(checklist, 0)) ||
+         !PyTuple_CheckExact(PyTuple_GET_ITEM(checklist, 1)))
+        return {};
+      auto* remaining = PyTuple_GET_ITEM(checklist, 1);
+      prompt_context::Checklist item;
+      item.active = PyTuple_GET_ITEM(checklist, 0) == Py_True;
+      item.remaining.reserve(PyTuple_GET_SIZE(remaining));
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(remaining); ++i) {
+        auto step = converter<std::string>::from(ctx, PyTuple_GET_ITEM(remaining, i));
+        if(!step) return {};
+        item.remaining.push_back(std::move(*step));
+      }
+      out.request.checklist = std::move(item);
+    }
+    out.settled.reserve(PyTuple_GET_SIZE(settled));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(settled); ++i) {
+      auto pin = converter<TableSelectionPin>::from(ctx, PyTuple_GET_ITEM(settled, i));
+      if(!pin) return {};
+      out.settled.push_back(std::move(*pin));
+    }
+    return out;
+  }
+};
 namespace table_py_detail {
 inline constexpr char tool_rollback_capsule[] = "pal.native.tool_rollback.v1";
 using ToolRollbackPin = ::pal::native_v1::history::ToolRollbackPin;
@@ -435,6 +539,13 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableContext
     PyTuple_SET_ITEM(out.get(), 6, Py_NewRef(refs && !refs->legacy ? Py_True : Py_False));
     PyTuple_SET_ITEM(out.get(), 7, number(refs ? (refs->legacy ? refs->legacy->size() : refs->refs.size()) : 0));
     return out.release();
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TablePromptPlanPrepared> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TablePromptPlanPrepared const& r) {
+    using namespace table_py_detail;
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(r.outcome.code), diagnostic(ctx, r.outcome),
+                                                    converter<TableContextPrepared>::to(ctx, r.mutation), converter<std::string>::to(ctx, r.frozen)));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableIndex> {

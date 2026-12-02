@@ -147,6 +147,10 @@ public:
   auto stream_assistant(std::string const& id, std::string const& payload) {
     return write_owner([&id, &payload](Table& table) { return table.stream_assistant(id, payload); });
   }
+  auto prepare_prompt_plan(std::string const& id, ::pal::native_v1::history::PromptPlanInput input, bool references) {
+    return write_owner(
+        [&id, input = std::move(input), references](Table& table) mutable { return table.prepare_prompt_plan(id, std::move(input), references); });
+  }
   auto prepare_context(std::string const& id, ::pal::native_v1::history::ContextAppend input, bool references) {
     return write_owner([&id, input = std::move(input), references](Table& table) mutable { return table.prepare_context(id, std::move(input), references); });
   }

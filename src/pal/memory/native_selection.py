@@ -197,6 +197,10 @@ class NativeSettledHistory(Sequence["L1TurnIR"]):
     def __iter__(self) -> Iterator[L1TurnIR]:
         return (record.materialize() for record in self.records)
 
+    def context_evidence_pins(self) -> tuple[object, ...]:
+        """Exact settled owner pins; C++ consumes its cached evidence positions."""
+        return tuple(record._pin for record in self.records)
+
     def evidence_messages(self, tools: frozenset[str], fact_kind: str) -> tuple[LLMMessageIR, ...]:
         return tuple(message for record in self.records for message in record.evidence_messages(tools, fact_kind))
 

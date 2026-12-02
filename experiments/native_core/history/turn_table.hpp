@@ -3,6 +3,7 @@
 #include "pal_native/prompt_ir.hpp"
 #include "round_phase.hpp"
 #include "submission.hpp"
+#include "prompt_context.hpp"
 #include <array>
 #include <atomic>
 #include <limits>
@@ -28,7 +29,8 @@ enum class TableCode : int {
   syntax = 8,
   limit = 9,
   schema = 10,
-  unsupported = 11
+  unsupported = 11,
+  plan = 12
 };
 struct TableOutcome {
   TableCode code = TableCode::ok;
@@ -168,6 +170,20 @@ struct TableContextPrepared {
 struct TableSelectionPin {
   std::shared_ptr<Turn const> value;
   std::thread::id owner;
+  // Issued only for settled selection; immutable checklist evidence positions
+  // are computed once with that selection, never by rescanning frozen L.
+  std::shared_ptr<std::vector<std::size_t> const> checklist{};
+};
+struct PromptPlanInput {
+  prompt_context::Request request;
+  std::string stable_payload;
+  std::vector<TableSelectionPin> settled;
+  TurnInputs portable_evidence;
+};
+struct TablePromptPlanPrepared {
+  TableOutcome outcome{};
+  TableContextPrepared mutation{};
+  std::string frozen{};
 };
 struct TableActiveRecord {
   TableOutcome outcome{};
@@ -412,6 +428,7 @@ class TurnTable final {
     std::optional<visibility::Facts> settled_view{};
     std::optional<visibility::Facts> active_view{};
     std::uint64_t active_view_token = 0;
+    std::optional<prompt_context::ActiveIndex> prompt_index{};
     TableSelectionPin selected_raw{};
     std::uint64_t selected_token = 0;
     submission_detail::ProtocolIndex protocol{};
@@ -453,6 +470,12 @@ class TurnTable final {
   // Derived closed-record revision, independent of active R mutations.
   std::uint64_t settled_epoch_ = 0, selection_epoch_ = 0, selection_token_ = 0, next_selection_ = 1;
   std::string selection_input_;
+  struct SettledChecklistCache {
+    std::string active_id;
+    std::vector<std::weak_ptr<Turn const>> records;
+    prompt_context::ChecklistView view;
+  };
+  std::optional<SettledChecklistCache> settled_checklist_;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   using BatchResult = std::variant<ir::MessageBatch, TableOutcome>;
   template <class F> static void visit_visible(Record const& record, F visit) {
@@ -924,6 +947,7 @@ public:
     if(record.active_view_token != record.token || !record.active_view) {
       record.active_view = build_view(record, false);
       record.active_view_token = record.token;
+      record.prompt_index.reset();
     }
   }
   [[nodiscard]] TableActiveRecord active_record(std::string const& id, TableNumber token) {
@@ -1036,8 +1060,9 @@ public:
       if(!batch.outcome) return {batch.outcome};
       auto facts = view_context(record.turn.id, {record.token}, true);
       if(!facts.outcome) return {facts.outcome};
-      if(record.selected_token != record.token || !record.selected_raw.value) {
-        record.selected_raw = {std::make_shared<Turn const>(record.turn), std::this_thread::get_id()};
+      if(record.selected_token != record.token || !record.selected_raw.value || !record.selected_raw.checklist) {
+        record.selected_raw = {std::make_shared<Turn const>(record.turn), std::this_thread::get_id(),
+                               std::make_shared<std::vector<std::size_t> const>(prompt_context::checklist_positions(facts.facts))};
         record.selected_token = record.token;
       }
       result.records.push_back({record.turn.id, std::move(batch), std::move(facts), record.selected_raw});
@@ -1379,27 +1404,39 @@ public:
   [[nodiscard]] TablePrepared prepare(TableChange kind, TurnInputs inputs) {
     return prepare_values(kind, inputs.payloads.size(), [&](std::size_t i) { return decode_turn(inputs.payloads[i]); });
   }
-  [[nodiscard]] TableContextPrepared prepare_context(std::string const& id, ContextAppend input, bool include_refs) {
+
+private:
+  using ContextMetadataResult = std::variant<ir::Json, TableOutcome>;
+  using ContextMessageResult = std::variant<ir::Message, TableOutcome>;
+  template <class ReadMetadata, class ReadMessage>
+  [[nodiscard]] TableContextPrepared prepare_context_values(std::string const& id, ContextAppendKind kind, std::size_t authored_count,
+                                                            std::optional<std::uint64_t> expected_revision, std::string const& coverage_namespace,
+                                                            std::string const& timestamp, bool include_refs, ReadMetadata read_metadata,
+                                                            ReadMessage read_message) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     auto const& record = *current_.index.find(id)->second;
     if(record.turn.state != TurnState::active || record.phase.open() != record.draft.has_value())
       return {{TableCode::invalid, "context requires an active coherent turn"}};
     auto revision = record.draft ? record.draft->revision : record.turn.revision;
-    auto kind = input.kind;
     if(kind != ContextAppendKind::user && kind != ContextAppendKind::user_batch && kind != ContextAppendKind::prompt)
       return {{TableCode::invalid, "unknown context append kind"}};
-    if(input.expected_revision && *input.expected_revision != revision) return {{TableCode::stale, "context source snapshot changed"}};
-    if((kind == ContextAppendKind::user && (input.inputs.payloads.size() != 1 || input.expected_revision || !input.coverage_namespace.empty())) ||
-       (kind == ContextAppendKind::prompt && (!input.expected_revision || !input.coverage_namespace.empty())) ||
-       (kind != ContextAppendKind::user && !input.timestamp.empty()))
+    if(expected_revision && *expected_revision != revision) return {{TableCode::stale, "context source snapshot changed"}};
+    if((kind == ContextAppendKind::user && (authored_count != 1 || expected_revision || !coverage_namespace.empty())) ||
+       (kind == ContextAppendKind::prompt && (!expected_revision || !coverage_namespace.empty())) || (kind != ContextAppendKind::user && !timestamp.empty()))
       return {{TableCode::invalid, "invalid context append contract"}};
-    auto payload = ir::parse_json(input.metadata_payload);
-    if(auto* error = std::get_if<ir::Error>(&payload)) return {table_error(*error)};
-    auto authored = std::get<ir::Json>(std::move(payload));
+    auto input = read_metadata();
+    if(auto* error = std::get_if<TableOutcome>(&input)) return {*error};
+    auto authored = std::get<ir::Json>(std::move(input));
     if((kind == ContextAppendKind::prompt && !authored.is_object()) || (kind != ContextAppendKind::prompt && !authored.is_null() && !authored.is_object()) ||
-       ((kind == ContextAppendKind::user || (kind == ContextAppendKind::user_batch && input.coverage_namespace.empty())) && !authored.is_null()))
+       ((kind == ContextAppendKind::user || (kind == ContextAppendKind::user_batch && coverage_namespace.empty())) && !authored.is_null()))
       return {{TableCode::schema, "invalid context metadata"}};
+    // An unchanged planner receipt must not inspect or copy the active
+    // message vector or allocate a detached publication.
+    if(kind == ContextAppendKind::prompt && !authored_count) {
+      auto old = record.turn.metadata.find("prompt_context_state");
+      if(old != record.turn.metadata.end() && submission_detail::json_equal(*old, authored)) return {{}, {}, key.token, false, {}};
+    }
     struct Found {
       std::size_t position, count;
     };
@@ -1417,16 +1454,14 @@ public:
         results += std::holds_alternative<ir::ToolResult>(part);
       }
     });
-    if(kind == ContextAppendKind::user_batch && !input.coverage_namespace.empty() && calls != results)
+    if(kind == ContextAppendKind::user_batch && !coverage_namespace.empty() && calls != results)
       return {{TableCode::schema, "context requires a closed tool batch"}};
     std::vector<ir::Message> additions;
-    additions.reserve(input.inputs.payloads.size());
-    for(auto& text : input.inputs.payloads) {
-      auto parsed = ir::parse_json(text);
-      if(auto* error = std::get_if<ir::Error>(&parsed)) return {table_error(*error)};
-      auto decoded = ir::decode_message(std::get<ir::Json>(std::move(parsed)));
-      if(auto* error = std::get_if<ir::Error>(&decoded)) return {table_error(*error)};
-      auto message = std::get<ir::Message>(std::move(decoded));
+    additions.reserve(authored_count);
+    for(std::size_t i = 0; i < authored_count; ++i) {
+      auto input_message = read_message(i);
+      if(auto* error = std::get_if<TableOutcome>(&input_message)) return {*error};
+      auto message = std::get<ir::Message>(std::move(input_message));
       if(kind == ContextAppendKind::prompt) {
         if(message.semantic_kind != "pal_prompt_context" || (message.role != ir::Role::user && message.role != ir::Role::developer))
           return {{TableCode::schema, "invalid prompt context record"}};
@@ -1435,8 +1470,8 @@ public:
         auto tracking = record.turn.metadata.find("conversation_tracking");
         if(tracking != record.turn.metadata.end() && visibility::truthy(*tracking)) {
           message.metadata["conversation_origin"] = "user";
-          auto timestamp = message.metadata.find("conversation_timestamp");
-          if(timestamp == message.metadata.end() || !visibility::truthy(*timestamp)) message.metadata["conversation_timestamp"] = input.timestamp;
+          auto prior_timestamp = message.metadata.find("conversation_timestamp");
+          if(prior_timestamp == message.metadata.end() || !visibility::truthy(*prior_timestamp)) message.metadata["conversation_timestamp"] = timestamp;
         }
       }
       auto found = identities.find(message.message_id);
@@ -1457,13 +1492,13 @@ public:
       if(additions.empty() && submission_detail::json_equal(metadata, record.turn.metadata)) return {{}, {}, key.token, false, {}};
       if(calls != results) return {{TableCode::schema, "context requires a closed tool batch"}};
       advance = 1;
-    } else if(!input.coverage_namespace.empty()) {
+    } else if(!coverage_namespace.empty()) {
       auto known = metadata.find("observation_coverage");
       if(known != metadata.end() && !known->is_object()) return {{TableCode::schema, "invalid observation coverage"}};
-      auto old = known == metadata.end() ? ir::Json(nullptr) : known->value(input.coverage_namespace, ir::Json(nullptr));
+      auto old = known == metadata.end() ? ir::Json(nullptr) : known->value(coverage_namespace, ir::Json(nullptr));
       if(!submission_detail::json_equal(old, authored)) {
         if(known == metadata.end()) metadata["observation_coverage"] = ir::Json::object();
-        metadata["observation_coverage"][input.coverage_namespace] = std::move(authored);
+        metadata["observation_coverage"][coverage_namespace] = std::move(authored);
         if(advance == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}};
         ++advance;
       }
@@ -1481,6 +1516,94 @@ public:
         prepare_owned_value({id, TurnState::active, revision + advance, std::move(metadata), std::get<ir::MessageBatch>(std::move(sealed))}, {}, include_refs);
     if(!prepared.outcome) return {prepared.outcome};
     return {{}, prepared.ticket, prepared.token, true, std::move(prepared.references)};
+  }
+
+public:
+  [[nodiscard]] TableContextPrepared prepare_context(std::string const& id, ContextAppend input, bool include_refs) {
+    return prepare_context_values(
+        id, input.kind, input.inputs.payloads.size(), input.expected_revision, input.coverage_namespace, input.timestamp, include_refs,
+        [&]() -> ContextMetadataResult {
+          auto payload = ir::parse_json(input.metadata_payload);
+          if(auto* error = std::get_if<ir::Error>(&payload)) return table_error(*error);
+          return std::get<ir::Json>(std::move(payload));
+        },
+        [&](std::size_t i) -> ContextMessageResult {
+          auto parsed = ir::parse_json(input.inputs.payloads[i]);
+          if(auto* error = std::get_if<ir::Error>(&parsed)) return table_error(*error);
+          auto decoded = ir::decode_message(std::get<ir::Json>(std::move(parsed)));
+          if(auto* error = std::get_if<ir::Error>(&decoded)) return table_error(*error);
+          return std::get<ir::Message>(std::move(decoded));
+        });
+  }
+  [[nodiscard]] TablePromptPlanPrepared prepare_prompt_plan(std::string const& id, PromptPlanInput input, bool include_refs) {
+    auto key = lookup(id);
+    if(!key.outcome) return {key.outcome};
+    auto& record = *current_.index.find(id)->second;
+    if(record.turn.state != TurnState::active || record.phase.open() != record.draft.has_value())
+      return {{TableCode::invalid, "context requires an active coherent turn"}};
+    ensure_active_view(record);
+    if(record.active_view->code != visibility::Code::ok) return {{TableCode::schema, "invalid active visibility metadata"}};
+    if(!record.prompt_index) record.prompt_index = prompt_context::active_index(*record.active_view);
+    auto raw = visible_batch(record);
+    if(auto* error = std::get_if<TableOutcome>(&raw)) return {*error};
+    auto messages = std::get<ir::MessageBatch>(std::move(raw));
+    auto pinned = input.request.epoch.empty() ? current_.preambles.end() : current_.preambles.find(input.request.epoch);
+    if(pinned == current_.preambles.end()) {
+      auto stable = ir::parse_json(input.stable_payload);
+      if(auto* error = std::get_if<ir::Error>(&stable)) return {table_error(*error)};
+      input.request.stable = std::get<ir::Json>(std::move(stable));
+      if(!input.request.stable.is_array()) return {{TableCode::plan, "invalid authored stable instruction list"}};
+    }
+    auto observe_settled = [&](prompt_context::ChecklistView& view) -> std::optional<prompt_context::Failure> {
+      for(auto const& pin : input.settled)
+        if(pin.owner != owner_ || !pin.value || !pin.checklist || pin.value->state == TurnState::active)
+          return prompt_context::Failure{"invalid settled context evidence pin"};
+      bool cacheable = !input.settled.empty() && input.portable_evidence.payloads.empty();
+      bool cached = cacheable && settled_checklist_ && settled_checklist_->active_id == id && settled_checklist_->records.size() == input.settled.size();
+      if(cached)
+        for(std::size_t i = 0; i < input.settled.size(); ++i)
+          if(settled_checklist_->records[i].lock() != input.settled[i].value) {
+            cached = false;
+            break;
+          }
+      if(cached) {
+        view = settled_checklist_->view;
+        return {};
+      }
+      for(auto const& pin : input.settled) {
+        for(auto position : *pin.checklist) {
+          if(position >= pin.value->messages->size()) return prompt_context::Failure{"invalid settled context evidence position"};
+          view.observe((*pin.value->messages)[position], id);
+        }
+      }
+      if(cacheable) {
+        SettledChecklistCache next{id, {}, view};
+        next.records.reserve(input.settled.size());
+        for(auto const& pin : input.settled) next.records.emplace_back(pin.value);
+        settled_checklist_ = std::move(next);
+      } else settled_checklist_.reset();
+      for(auto const& payload : input.portable_evidence.payloads) {
+        auto parsed = ir::parse_json(payload);
+        if(auto* error = std::get_if<ir::Error>(&parsed)) return prompt_context::Failure{error->diagnostic};
+        auto decoded = ir::decode_message(std::get<ir::Json>(std::move(parsed)));
+        if(auto* error = std::get_if<ir::Error>(&decoded)) return prompt_context::Failure{error->diagnostic};
+        view.observe(std::get<ir::Message>(decoded), id);
+      }
+      return {};
+    };
+    bool frozen_epoch = !input.request.epoch.empty();
+    auto planned = prompt_context::prepare(id, record.turn.metadata, messages, *record.prompt_index, std::move(input.request),
+                                           pinned == current_.preambles.end() ? nullptr : &pinned->second.stable,
+                                           pinned == current_.preambles.end() ? nullptr : &pinned->second.sources, observe_settled);
+    if(auto* error = std::get_if<prompt_context::Failure>(&planned)) return {{TableCode::plan, error->diagnostic}};
+    auto plan = std::get<prompt_context::Plan>(std::move(planned));
+    auto frozen = frozen_epoch ? std::string{} : plan.state["stable"].dump();
+    auto revision = record.draft ? record.draft->revision : record.turn.revision;
+    auto mutation = prepare_context_values(
+        id, ContextAppendKind::prompt, plan.additions.size(), revision, {}, {}, include_refs, [&]() -> ContextMetadataResult { return std::move(plan.state); },
+        [&](std::size_t i) -> ContextMessageResult { return std::move(plan.additions[i]); });
+    if(!mutation.outcome) return {mutation.outcome};
+    return {{}, std::move(mutation), std::move(frozen)};
   }
   [[nodiscard]] TableToolPrepared prepare_tool_result(std::string const& id, std::string message_id, std::string_view payload, std::string timestamp,
                                                       bool capture_rollback, bool include_refs) {
@@ -1595,7 +1718,10 @@ public:
       current_.preambles.swap(p.data.preambles);
     }
     ++epoch_;
-    if(closed_change) settled_epoch_ = epoch_;
+    if(closed_change) {
+      settled_epoch_ = epoch_;
+      settled_checklist_.reset();
+    }
     pending_.erase(pos);
     return {};
   }

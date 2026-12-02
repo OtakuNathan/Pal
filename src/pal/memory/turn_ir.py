@@ -7,7 +7,7 @@ from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import IndexedMessages, PreamblePin, RoundSafetyEvidence
-from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.memory.turn_storage import ContextAppend, PromptPlanRequest, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -541,6 +541,25 @@ class L1TurnStore:
         if receipt.mutation is not None:
             self._publish_native_mutation(key, receipt.mutation, hooks)
         return True
+
+    def publish_native_prompt_plan(self, turn_id: str, request: PromptPlanRequest) -> tuple[LLMMessageIR, ...] | None:
+        key = str(turn_id or "").strip()
+        hooks = self._native_mutation_hooks()
+        if hooks is None:
+            return None
+        receipt = self._records.prepare_prompt_plan(key, request, references=bool(hooks))
+        if receipt is None:
+            return None
+        if receipt.mutation is not None:
+            self._publish_native_mutation(key, receipt.mutation, hooks)
+        if request.epoch:
+            pin = self._records.frozen_preamble(request.epoch)
+            if pin is None:
+                raise L1TurnProtocolError("published context lost frozen preamble")
+            return pin.messages
+        if receipt.frozen is None:
+            raise L1TurnProtocolError("native context plan lost frozen instructions")
+        return receipt.frozen
 
     def publish_native_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                                    *, rollback: bool) -> NativeToolPublication | None:

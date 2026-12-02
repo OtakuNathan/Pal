@@ -888,14 +888,14 @@ def test_native_active_record_facts_and_targeted_context_reads(native_module, ta
     assert view.materialize() == turn
 
 
-def test_native_prompt_context_planner_reads_only_owner_facts_and_checklist_evidence(native_module, table_factory, monkeypatch):
+def test_native_prompt_context_planner_keeps_active_checklist_evidence_on_owner(native_module, table_factory, monkeypatch):
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory.service import InMemoryL1Store, MemoryService
     from pal.memory.native_selection import NativeActiveTurn
     from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
-    if not getattr(native_module, "HISTORY_ACTIVE_RECORD_ENABLED", False):
-        pytest.skip("native active facts required")
+    if not getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
+        pytest.skip("native prompt plan required")
     direct = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
     portable = MemoryService()
     base = L1TurnIR.begin("t", user_text="fixed")
@@ -911,14 +911,9 @@ def test_native_prompt_context_planner_reads_only_owner_facts_and_checklist_evid
         service.history.append(turn)
     stable = [LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("stable"),), message_id="stable")]
     checklist_candidate = {"key": "checklist", "role": "user", "content": "Checklist:\n- a", "coverage_kind": "checklist"}
-    calls = []
-    original_message = NativeActiveTurn.message_at
-    def read(record, position):
-        calls.append(record.raw_ids[position])
-        return original_message(record, position)
-    monkeypatch.setattr(NativeActiveTurn, "message_at", read)
+    from pal.memory import prompt_context
     def forbidden(*args, **kwargs):
-        raise AssertionError("prompt context plan used full native turn")
+        raise AssertionError("prompt context plan crossed native history ownership")
     for boundary, value, checklist in (
         ("a", "first", {"active": True, "remaining": ["a"]}),
         ("a", "first", {"active": True, "remaining": ["a"]}),
@@ -932,9 +927,231 @@ def test_native_prompt_context_planner_reads_only_owner_facts_and_checklist_evid
             patch.setattr(NativeTurnTable, "get", forbidden)
             patch.setattr(NativeTurnTable, "prepare", forbidden)
             patch.setattr(NativeActiveTurn, "materialize", forbidden)
+            patch.setattr(NativeActiveTurn, "message_at", forbidden)
+            patch.setattr(prompt_context, "prepare_context", forbidden)
             actual_frozen, record = direct.prepare_l1_prompt_context_record("t", stable, candidates, boundary=boundary, checklist=checklist)
             assert actual_frozen == frozen and isinstance(record, NativeActiveTurn) and not record.materialized
             assert record.metadata == expected.metadata and record.revision == expected.revision
         assert direct.active_l1_turn("t") == expected
-    assert "call" in calls and "result" in calls
-    assert base.messages[0].message_id not in calls
+
+
+def test_native_prompt_plan_parity_revisions_events_recovery_and_titles(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import ArtifactRefPartIR, InstructionScopeIR, LLMMessageIR, MessageRole, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory import prompt_context
+
+    if not getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
+        pytest.skip("native prompt plan required")
+    base = L1TurnIR.begin("plan", user_text="fixed")
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,), table_factory=table_factory)))
+    portable = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,))))
+    stable = [LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("stable"),), message_id="stable")]
+
+    def state(key, content, **extra):
+        return {"key": key, "role": "developer", "content": content, "title": '　共用 <&"\'　', **extra}
+    def event(identity, content="event"):
+        return {"key": "event", "kind": "event", "event_id": identity, "role": "user", "content": content}
+    image = state("image", "unused", role="user", parts=[
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}, "media_type": " image/png "},
+        {"type": "input_text", "text": "中文"}, {"type": "text", "text": ""}])
+    artifact = state("artifact", "", role="user", ir_message=message_to_payload(LLMMessageIR(
+        MessageRole.USER, (ArtifactRefPartIR("artifact"),), message_id="authored")))
+    scoped = state("scoped", "", ir_message=message_to_payload(LLMMessageIR(
+        MessageRole.DEVELOPER, (TextPartIR("scope"),), message_id="scoped",
+        instruction_scope=InstructionScopeIR.NEXT_USER_MESSAGE)))
+    items = [state("z", "A", source_revision=2), state("a", "B"), event("一"), image, artifact, scoped]
+    def denied(*args, **kwargs):
+        raise AssertionError("native plan delegated to portable state computation")
+    def advance(items, boundary="old"):
+        expected_frozen, expected = portable.prepare_l1_prompt_context_record("plan", stable, items, boundary=boundary)
+        with monkeypatch.context() as patch:
+            patch.setattr(prompt_context, "prepare_context", denied)
+            actual_frozen, actual = native.prepare_l1_prompt_context_record("plan", stable, items, boundary=boundary)
+        assert expected_frozen == actual_frozen
+        assert actual.metadata == expected.metadata and actual.revision == expected.revision
+        assert native.active_l1_turn("plan") == expected
+        return expected
+    first = advance(items)
+    assert advance(items) == first
+    sources = first.metadata["prompt_context_state"]["sources"]
+    assert sources["z"]["title"] != sources["a"]["title"]
+    assert "&lt;&amp;&quot;&#x27;" in first.messages[1].text
+    changed = [state("z", "C", source_revision=3), event("一"), event("二"), image, artifact, scoped]
+    second = advance(changed)
+    assert second.metadata["prompt_context_state"]["sources"]["a"]["withdrawn"]
+    # Explicit recovery preserves the same source revision but emits a fresh
+    # message identity for uncovered state. Events never replay.
+    lost = replace(second, messages=tuple(m for m in second.messages
+        if m.metadata.get("context_key") not in {"z", "event"}))
+    for service in (native, portable):
+        current = service.active_l1_turn("plan")
+        assert current == second
+        service.history.restore_turn(lost, expected=current)
+    recovered = advance(changed)
+    assert recovered.messages[-1].metadata["context_action"] == "restore"
+    assert recovered.messages[-1].metadata["source_revision"] == 3
+    rebuilt = advance(changed, "new")
+    assert "excluded" in rebuilt.metadata["prompt_context_state"]
+    assert advance(changed, "new") == rebuilt
+
+    bad = (
+        ([state("z", "X", source_revision=3)], "source revision does not advance"),
+        ([state("z", "C", source_revision=3), state("z", "C", source_revision=3)], "duplicate prompt context"),
+        ([event("一", "different")], "event identity reused"),
+        ([{"key": "z", "kind": "event", "event_id": "new", "content": "x"}], "cannot change from state to event"),
+    )
+    for candidates, diagnostic in bad:
+        for service in (native, portable):
+            with pytest.raises(ValueError, match=diagnostic):
+                service.prepare_l1_prompt_context_record("plan", stable, candidates, boundary="new")
+            assert service.active_l1_turn("plan") == rebuilt
+
+
+def test_native_prompt_plan_uses_settled_pins_and_exact_checklist_lifecycle(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.native_selection import NativeActiveTurn, NativeSelectedTurn, NativeSettledHistory
+    from pal.memory.turn_ir import L1TurnState
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+    from pal.memory import prompt_context
+
+    if not getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
+        pytest.skip("native prompt plan required")
+    call = ToolCallIR("upsert", "op_checklist_upsert", {"plan": [
+        {"step": "　α　"}, {"step": "β"}, {"step": "done", "status": "completed"}]})
+    result = ToolResultIR("upsert", call.name, 'output: {"active": true, "total": 3, "done": 1}\ntrailing')
+    closed = L1TurnIR("previous", (
+        LLMMessageIR(MessageRole.USER, (TextPartIR("unrelated"),), message_id="u"),
+        LLMMessageIR(MessageRole.ASSISTANT, (call,), message_id="c"),
+        LLMMessageIR(MessageRole.TOOL, (result,), message_id="r")), L1TurnState.SETTLED, 3)
+    base = L1TurnIR.begin("current", user_text="continue")
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((closed, base), table_factory=table_factory)))
+    portable = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((closed, base))))
+    selected = native.history.select_native_history("")
+    assert isinstance(selected, NativeSettledHistory) and selected.records
+    def denied(*args, **kwargs):
+        raise AssertionError("native checklist read through Python")
+    for active, remaining in ((True, ["α", "β"]), (True, ["α", "β"]), (True, ["β"]), (False, []), (False, [])):
+        checklist = {"active": active, "remaining": remaining}
+        _, expected = portable.prepare_l1_prompt_context_record("current", [], [], boundary="a",
+            checklist=checklist, settled_turns=(closed,))
+        with monkeypatch.context() as patch:
+            patch.setattr(prompt_context, "prepare_context", denied)
+            patch.setattr(NativeSelectedTurn, "materialize", denied)
+            patch.setattr(NativeSelectedTurn, "message_at", denied)
+            patch.setattr(NativeActiveTurn, "message_at", denied)
+            _, actual = native.prepare_l1_prompt_context_record("current", [], [], boundary="a",
+                checklist=checklist, settled_turns=selected)
+        assert actual.metadata == expected.metadata and actual.revision == expected.revision
+        assert native.active_l1_turn("current") == expected
+    assert not selected.records[0].materialized
+    facts = [m for m in expected.messages if m.metadata.get("history_fact") == "checklist"]
+    assert [m.text for m in facts] == ["Pal runtime: Checklist: 2 unfinished steps.",
+        "Pal runtime: Checklist: 1 unfinished steps.\n- β", "Pal runtime: Checklist closed."]
+
+
+def test_native_prompt_plan_publication_refusal_is_atomic(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.shared.tool_protocol import ToolCallIR
+    from pal.memory import prompt_context
+    if not getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
+        pytest.skip("native prompt plan required")
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    memory.begin_l1_turn("t", user_text="work")
+    candidate = {"key": "route", "content": "one"}
+    _, initial = memory.prepare_l1_prompt_context("t", [], [candidate], boundary="")
+    pending = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("call", "probe", {}),), message_id="call")
+    memory.upsert_l1_assistant("t", pending)
+    old = memory.active_l1_turn("t")
+    def denied(*args, **kwargs):
+        raise AssertionError("native refusal retried through portable planner")
+    monkeypatch.setattr(prompt_context, "prepare_context", denied)
+    # An unchanged plan can be observed while a batch is pending, but a
+    # changed record cannot split it.
+    _, same = memory.prepare_l1_prompt_context_record("t", [], [candidate], boundary="")
+    assert same.revision == old.revision
+    with pytest.raises(L1TurnProtocolError, match="closed tool batch"):
+        memory.prepare_l1_prompt_context_record("t", [], [{**candidate, "content": "two"}], boundary="")
+    assert memory.active_l1_turn("t") == old
+    assert old.metadata == initial.metadata
+
+
+def test_native_prompt_plan_settled_cache_follows_exact_selection_identity(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+    if not getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
+        pytest.skip("native prompt plan required")
+    call = ToolCallIR("read", "read_checklist", {})
+    result = ToolResultIR("read", call.name, '{"active":true,"plan":[{"step":"alpha"}]}')
+    messages = (LLMMessageIR(MessageRole.ASSISTANT, (call,), message_id="c"),
+                LLMMessageIR(MessageRole.TOOL, (result,), message_id="r"))
+    closed = L1TurnIR("closed", messages, L1TurnState.SETTLED, 2)
+    base = L1TurnIR.begin("active", user_text="request")
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((closed, base), table_factory=table_factory)))
+    portable = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((closed, base))))
+    old = native.history.select_native_history("")
+    assert old is not None
+    checklist = {"active": True, "remaining": ["alpha"]}
+    def advance(selection, portable_selection):
+        _, expected = portable.prepare_l1_prompt_context_record("active", [], [], boundary="a",
+            checklist=checklist, settled_turns=portable_selection)
+        _, actual = native.prepare_l1_prompt_context_record("active", [], [], boundary="a",
+            checklist=checklist, settled_turns=selection)
+        assert actual.metadata == expected.metadata and actual.revision == expected.revision
+        assert native.active_l1_turn("active") == expected
+        return expected
+    first = advance(old, (closed,))
+    assert first.messages[-1].text == "Pal runtime: Checklist: 1 unfinished steps."
+    assert advance(old, (closed,)) == first  # warm cache
+    updated = replace(closed, revision=3, messages=(messages[0], replace(messages[1],
+        parts=(replace(result, content="No active checklist."),))))
+    for service in (native, portable):
+        service.history.replace(updated)
+    new = native.history.select_native_history("")
+    assert new is not None and new is not old
+    assert advance(old, (closed,)) == first  # the detached old proof still has its old facts
+    changed = advance(new, (updated,))
+    assert changed.messages[-1].text == "Pal runtime: Checklist: 1 unfinished steps.\n- alpha"
+    assert changed.revision == first.revision + 1
+    assert advance(new, (updated,)) == changed
+
+
+def test_native_prompt_plan_randomized_portable_state_sequences(native_module, table_factory):
+    import random
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    if not getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
+        pytest.skip("native prompt plan required")
+    randomizer = random.Random(81762)
+    base = L1TurnIR.begin("fuzz", user_text="work")
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,), table_factory=table_factory)))
+    portable = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,))))
+    stable = [LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("baseline"),), message_id="stable")]
+    contents = ("", "a", "中文", "a\nb", "<&" + chr(39) + chr(34))
+    values = {}
+    events = {}
+    boundary = "start"
+    for i in range(120):
+        if randomizer.randrange(7) == 0:
+            boundary = f"epoch-{i}"
+        key = randomizer.choice(("a", "b", "z", "instruction:p:persona:t", "instruction:p:guide:g"))
+        if randomizer.randrange(4) == 0:
+            values.pop(key, None)
+        else:
+            values[key] = {"key": key, "content": randomizer.choice(contents),
+                           "role": "developer" if key.startswith("instruction:") else randomizer.choice(("user", "developer")),
+                           "instruction": key.startswith("instruction:"), "title": randomizer.choice(("标题", "Shared", "　空格　", ""))}
+        if randomizer.randrange(5) == 0:
+            identity = f"event-{i}"
+            events[identity] = {"key": "events", "kind": "event", "event_id": identity, "role": "user",
+                                "content": randomizer.choice(contents)}
+        candidates = [*values.values(), *events.values()]
+        randomizer.shuffle(candidates)
+        one, expected = portable.prepare_l1_prompt_context_record("fuzz", stable, candidates, boundary=boundary)
+        two, actual = native.prepare_l1_prompt_context_record("fuzz", stable, candidates, boundary=boundary)
+        assert one == two and expected.revision == actual.revision and expected.metadata == actual.metadata, i
+        assert native.active_l1_turn("fuzz") == expected, i

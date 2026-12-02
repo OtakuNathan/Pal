@@ -342,7 +342,9 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     from pal.core.turn_executor import TurnExecutor
     from pal.memory.history_root import HistoryRoot
     from pal.memory.native_submission import NativeSubmissionMessages
+    from pal.memory import prompt_context
     selected_requests, selected_reads, settled_reads = [], [], []
+    native_context_plans, portable_context_plans = [], []
     active_reads, active_materializations, active_records = [], [], []
     right_reads, right_budgets, right_sends = [], [], []
     submitted, submission_reads, accepted_proofs = [], [], []
@@ -390,6 +392,22 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     old_get = NativeTurnTable.get
     assembling = 0
     submitting = 0
+    old_context_plan = NativeTurnTable.prepare_prompt_plan
+    old_portable_context_plan = prompt_context.prepare_context
+
+    def native_context_plan(table, turn_id, request, **kwargs):
+        receipt = old_context_plan(table, turn_id, request, **kwargs)
+        if assembling and receipt is not None:
+            native_context_plans.append(turn_id)
+        return receipt
+
+    def portable_context_plan(*args, **kwargs):
+        if assembling:
+            portable_context_plans.append(True)
+        return old_portable_context_plan(*args, **kwargs)
+
+    monkeypatch.setattr(NativeTurnTable, "prepare_prompt_plan", native_context_plan)
+    monkeypatch.setattr(prompt_context, "prepare_context", portable_context_plan)
 
     def prepare(root, ids):
         nonlocal submitting
@@ -569,6 +587,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             assert selected_requests, "ordinary second turn must consume native selected history"
             assert not selected_reads and all(not messages.materialized for messages in selected_requests), "\n".join(trace for _, trace in selected_reads)
             assert not settled_reads, "\n".join(trace for _, trace in settled_reads)
+        if getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
+            assert len(native_context_plans) >= 2 and not portable_context_plans
         if getattr(native_module, "HISTORY_ACTIVE_RECORD_ENABLED", False):
             assert active_records and all(not record.materialized for record in active_records)
             assert not active_materializations, "\n".join(trace for _, trace in active_materializations)

@@ -64,7 +64,7 @@ from pal.memory.visibility_values import RoundSafetyEvidence
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
-from pal.memory.turn_storage import ContextAppend, ContextAppendKind, NativeToolPublication
+from pal.memory.turn_storage import ContextAppend, ContextAppendKind, PromptPlanRequest, NativeToolPublication
 from pal.memory.native_selection import NativeActiveTurn
 from pal.memory.turn_ir import (
     L1TurnIR,
@@ -725,12 +725,19 @@ class MemoryService:
         candidates: list[dict[str, Any]], *, boundary: str,
         checklist: dict[str, Any] | None = None,
         settled_turns: Sequence[L1TurnIR] = (), freeze_preamble: bool = False) -> tuple[tuple[LLMMessageIR, ...], L1TurnIR | NativeActiveTurn]:
+        epoch = self._prompt_epoch() if freeze_preamble else ""
+        native_frozen = self.l1_store.turns.publish_native_prompt_plan(turn_id, PromptPlanRequest(
+            tuple(stable), tuple(candidates), boundary, epoch, checklist, settled_turns))
+        if native_frozen is not None:
+            updated = self.active_l1_record(turn_id)
+            if updated is None:
+                raise L1TurnProtocolError("published prompt context lost active record")
+            return native_frozen, updated
         from pal.memory.prompt_context import prepare_context
         from pal.memory.context_view import projected_messages
         active = self.active_l1_record(turn_id)
         if active is None:
             raise L1TurnProtocolError(f"L1 turn is not active: {turn_id}")
-        epoch = self._prompt_epoch() if freeze_preamble else ""
         pinned_sources = None
         if epoch:
             pinned = self.l1_store.turns.frozen_preamble_value(epoch)

@@ -596,3 +596,33 @@ context-write round trip, not the entire prompt-context business planner:
 candidate revision/digest/coverage selection and checklist rendering are
 still Python, and native active batches still have contiguous copy costs.
 Those remain migration obligations.
+
+## Follow-up: native Prompt Context planning
+
+The native history owner now consumes newly authored state/event candidate
+values directly. It owns the portable-compatible source digest and
+revision ledger, event identity deduplication, title allocation,
+withdrawal/restoration, preamble baseline and boundary-exclusion decisions,
+and checklist coverage/fact reconstruction. Rendered typed message parts
+and coverage publish through the existing generated TurnPublication
+relation, with the same identity/closed-batch guards and reference hooks.
+A no-op returns the exact existing token and never creates a detached
+publication.
+
+The exact active token caches the visibility search and checklist location
+index. Settled selection pins preserve immutable checklist evidence
+positions, and a weak-identity-keyed owner cache reuses the derived
+settled checklist facts without reparsing the same historical tool text
+on subsequent rounds. The ordinary native plan does not read Python
+history payloads, or serialize native preamble/state back to its owner.
+User/tool reference context cannot acquire developer authority through
+these changes; tool-authored context retains its separate user-only
+append contract.
+
+Python still converts newly authored plugin fragment values and preserves
+the original canonical semantic JSON spelling for the digest boundary.
+The portable planner remains the reference for differential checks and
+explicit compatibility selections. General prompt fragment composition,
+compatibility preamble views, contiguous native active-batch publication,
+other TurnExecutor business logic and compact orchestration remain
+migration obligations.

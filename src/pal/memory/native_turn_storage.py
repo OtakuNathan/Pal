@@ -11,12 +11,14 @@ from weakref import WeakValueDictionary
 from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
-from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeContextReceipt, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
+from pal.memory.turn_storage import ContextAppend, L1TurnProtocolError, NativeContextReceipt, NativePromptPlanReceipt, PromptPlanRequest, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, ResultSnapshotRef
 from pal.shared.tool_protocol import ToolResultIR
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSelectedTurn, NativeSettledHistory
+from pal.memory.native_prompt_inputs import PromptPlanWire, encode_candidate, encode_checklist, encode_stable, _encode_message
+from pal.memory.context_view import projected_messages
 from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, RoundSafetyKind, portable_round_safety
 from pal.shared.json_values import freeze_json_mapping
@@ -35,6 +37,7 @@ class TableCode(IntEnum):
     LIMIT = 9
     SCHEMA = 10
     UNSUPPORTED = 11
+    PLAN = 12
 
 
 class NativeTurnTableError(L1TurnProtocolError):
@@ -75,6 +78,8 @@ class NativeTableBinding(Protocol):
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
     def prepare_context(self, turn_id: str, request: tuple[int, tuple[str, ...], int | None, str, str, str],
                         references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
+    def prepare_prompt_plan(self, turn_id: str, request: PromptPlanWire, references: bool) -> tuple[int, str,
+        tuple[int, str, int, int, bool, object | None, bool, int], str]: ...
     def prepare_tool_result(self, turn_id: str, message_id: str, payload: str, timestamp: str, rollback: bool,
                             references: bool) -> tuple[int, str, int, int, object | None, object | None, bool, int]: ...
     def prepare_tool_rollback(self, turn_id: str, call_id: str, pin: object, references: bool) -> tuple[int, str, int, int, object | None, object | None, bool, int]: ...
@@ -99,6 +104,7 @@ class NativeTableModule(Protocol):
     HISTORY_RESPONSE_PIN_ENABLED: int
     HISTORY_ACTIVE_RECORD_ENABLED: int
     HISTORY_CONTEXT_MUTATION_ENABLED: int
+    HISTORY_PROMPT_PLAN_ENABLED: int
     HISTORY_TOOL_MUTATION_ENABLED: int
     read_tool_references: Callable[[object], tuple[int, str, str]]
     HISTORY_DELTA_PIN_ENABLED: int
@@ -165,7 +171,7 @@ class NativeTurnTable:
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, active_record: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, projection_facts: bool = False, tool_success: bool = False, preamble: bool = False, context_facts: bool = False, active_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, prompt_plan: bool = False, active_record: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None) -> None:
         self._native = constructor(0)
         self._projection_facts = projection_facts
         self._tool_success = tool_success
@@ -178,6 +184,7 @@ class NativeTurnTable:
         self._delta_pin = delta_pin
         self._tool_reference_reader = tool_reference_reader
         self._context_mutation = context_mutation
+        self._prompt_plan = prompt_plan
         self._active_record_enabled = active_record
         self._active_record_cache: NativeActiveTurn | None = None
         self._selected_cache: tuple[str, int, NativeSettledHistory] | None = None
@@ -501,17 +508,60 @@ class NativeTurnTable:
         metadata = json.dumps(thaw_json(request.metadata), separators=(",", ":"), allow_nan=False)
         if request.metadata is not None and freeze_json_mapping(json.loads(metadata)) != freeze_json_mapping(request.metadata):
             raise L1TurnProtocolError("context metadata is not a lossless canonical IR value")
-        code, diagnostic, ticket, token, changed, pin, canonical, count = self._native.prepare_context(
+        receipt = self._native.prepare_context(
             turn_id, (int(request.kind), tuple(payloads), request.expected_revision, request.coverage_namespace,
                       metadata, request.timestamp), references)
-        _check("prepare_context", code, diagnostic)
+        return self._context_receipt("prepare_context", receipt, references)
+
+    def _context_receipt(self, operation: str, receipt: tuple[int, str, int, int, bool, object | None, bool, int],
+                         references: bool) -> NativeContextReceipt:
+        code, diagnostic, ticket, token, changed, pin, canonical, count = receipt
+        _check(operation, code, diagnostic)
         if not changed:
             if ticket or token <= 0 or pin is not None or canonical or count:
                 raise L1TurnProtocolError("invalid unchanged context receipt")
             return NativeContextReceipt(None)
         return NativeContextReceipt(self._tool_mutation_receipt(
-            "prepare_context", (code, diagnostic, ticket, token, None, pin, canonical, count),
+            operation, (code, diagnostic, ticket, token, None, pin, canonical, count),
             rollback=False, references=references))
+
+    def prepare_prompt_plan(self, turn_id: str, request: PromptPlanRequest, *, references: bool) -> NativePromptPlanReceipt | None:
+        if not self._prompt_plan:
+            return None
+        # A warm epoch already owns these instructions. Never serialize the
+        # previously materialized compatibility preamble back to its owner.
+        pinned = self.frozen_preamble(request.epoch) if request.epoch else None
+        stable = "" if pinned is not None else encode_stable(request.stable)
+        settled_pins: tuple[object, ...] = ()
+        portable_evidence: tuple[str, ...] = ()
+        if request.checklist is not None:
+            if isinstance(request.settled, NativeSettledHistory):
+                settled_pins = request.settled.context_evidence_pins()
+            else:
+                portable_evidence = tuple(_encode_message(message) for turn in request.settled
+                    for message in projected_messages(turn, settled=True))
+        code, diagnostic, value, frozen_payload = self._native.prepare_prompt_plan(
+            turn_id, (request.boundary, request.epoch, stable, tuple(encode_candidate(item) for item in request.candidates),
+                      encode_checklist(request.checklist), settled_pins, portable_evidence), references)
+        if code == TableCode.PLAN:
+            raise ValueError(diagnostic)
+        _check("prepare_prompt_plan", code, diagnostic)
+        receipt = self._context_receipt("prepare_prompt_plan", value, references)
+        try:
+            if request.epoch:
+                if frozen_payload:
+                    raise L1TurnProtocolError("unexpected frozen epoch compatibility payload")
+                frozen = None
+            else:
+                if not frozen_payload:
+                    raise L1TurnProtocolError("missing frozen prompt payload")
+                frozen = tuple(message_from_payload(item) for item in json.loads(frozen_payload))
+            return NativePromptPlanReceipt(receipt.mutation, frozen)
+        except BaseException:
+            if receipt.mutation is not None:
+                with receipt.mutation.reservation:
+                    pass
+            raise
 
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool) -> NativeToolMutation | None:
@@ -672,8 +722,12 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         context_mutation = False
     try:
+        prompt_plan = binding.HISTORY_PROMPT_PLAN_ENABLED == 1
+    except AttributeError:
+        prompt_plan = False
+    try:
         active_record = binding.HISTORY_ACTIVE_RECORD_ENABLED == 1
     except AttributeError:
         active_record = False
     return lambda: NativeTurnTable(constructor, projection_facts=projection_facts, tool_success=tool_success,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, active_record=active_record)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, submission=submission, active_projection=active_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, prompt_plan=prompt_plan, active_record=active_record)

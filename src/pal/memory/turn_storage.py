@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
-from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping
+from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping, Sequence
 
 from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch
 from pal.llm.serde import message_from_payload
@@ -86,6 +86,23 @@ class NativeContextReceipt:
     mutation: NativeToolMutation | None  # None denotes an exact unchanged receipt.
 
 
+@dataclass(frozen=True, slots=True)
+class PromptPlanRequest:
+    stable: tuple[LLMMessageIR, ...]
+    candidates: tuple[Mapping[str, Any], ...]
+    boundary: str
+    epoch: str
+    checklist: Mapping[str, Any] | None
+    settled: Sequence[L1TurnIR]
+
+
+@dataclass(frozen=True, slots=True)
+class NativePromptPlanReceipt:
+    mutation: NativeToolMutation | None
+    # A frozen epoch resolves from the native preamble pin after publication.
+    frozen: tuple[LLMMessageIR, ...] | None
+
+
 class TurnTable(Protocol):
     def active_record(self, turn_id: str) -> NativeActiveRead | None: ...
     def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None: ...
@@ -104,6 +121,7 @@ class TurnTable(Protocol):
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation: ...
     def prepare_context(self, turn_id: str, request: ContextAppend, *, references: bool) -> NativeContextReceipt | None: ...
+    def prepare_prompt_plan(self, turn_id: str, request: PromptPlanRequest, *, references: bool) -> NativePromptPlanReceipt | None: ...
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool) -> NativeToolMutation | None: ...
     def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation: ...
@@ -302,6 +320,9 @@ class PythonTurnTable:
         return self._records[position] if position is not None else None
 
     def prepare_context(self, turn_id: str, request: ContextAppend, *, references: bool) -> NativeContextReceipt | None:
+        return None
+
+    def prepare_prompt_plan(self, turn_id: str, request: PromptPlanRequest, *, references: bool) -> NativePromptPlanReceipt | None:
         return None
 
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
