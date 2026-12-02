@@ -690,6 +690,12 @@ class NativeTurnTable:
     def prepare_opening(self, turn_id: str, request: OpeningInput, *, references: bool) -> NativeContextReceipt | None:
         if not self._opening:
             return None
+        # An active identity wins a replay before inspecting the supplied body.
+        # Rich inputs may otherwise need a full canonical encoding just to discard it.
+        code, diagnostic, active = self._native.is_active(turn_id)
+        _check("opening lookup", code, diagnostic)
+        if active:
+            return NativeContextReceipt(None)
         message = request.user_message
         body: str | tuple[str, str, str, str] | None = None
         if message is not None:

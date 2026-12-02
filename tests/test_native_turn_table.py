@@ -1469,6 +1469,8 @@ def test_opening_native_matches_portable_and_reuses_active_turn(native_module, t
         if shape != "rich":
             hot.setattr(native_turn_storage, "_encode_message", lambda *_: pytest.fail("serialized a plain opening message"))
         native.admit_l1_turn("t", opening)
+        hot.setattr(native_turn_storage, "_metadata_payload", lambda *_: pytest.fail("encoded retry metadata"))
+        hot.setattr(native_turn_storage, "_encode_message", lambda *_: pytest.fail("encoded retry body"))
         native.admit_l1_turn("t", replace(opening, conversation_timestamp="later", metadata={"changed": True}))
     assert native.active_l1_turn("t") == expected
     native.settle_l1_turn("t")
