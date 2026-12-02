@@ -103,9 +103,14 @@ class CompactionSnapshot:
 
 
 class CompactionPolicy(Protocol):
-    policy_id: str
-    clock_kind: CompactionClockKind
-    accepts_memory_candidates: bool
+    @property
+    def policy_id(self) -> str: ...
+
+    @property
+    def clock_kind(self) -> CompactionClockKind: ...
+
+    @property
+    def accepts_memory_candidates(self) -> bool: ...
 
     def system_prompt(self, snapshot: CompactionSnapshot) -> str:
         ...

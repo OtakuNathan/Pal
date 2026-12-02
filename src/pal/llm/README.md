@@ -223,3 +223,10 @@ source and visibility compiler remain separate migration work.
 Native settled record tokens also publish detached input/replay capability facts;
 route selection does not revisit their individual parts. The optional ABI-v2
 fact receipt preserves the original projection method for older wheel builds.
+
+The native resident's versioned checkpoint validator owns the semantic
+checkpoint parse, exact core structure checks, retained-source identity
+selection, and rendered continuity. The portable continuity policy is
+the independent reference; ordinary native rejection is never retried
+through it. Durable memory proposals and L2 installation still use the
+existing Memory owner contract.

@@ -1,4 +1,5 @@
 #include "turn_table.hpp"
+#include "compact_checkpoint.hpp"
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include <cstdlib>
 #include <chrono>
@@ -222,6 +223,19 @@ void tool_result_publication() {
   check(table.has_successful_tool("other").seen);
   std::thread foreign([&] { check(table.prepare_tool_result("t", "late", part.dump(), "now", false, false).outcome.code == TableCode::wrong_owner); });
   foreign.join();
+}
+void semantic_checkpoint_contract() {
+  namespace checkpoint = pal::native_v1::history::checkpoint;
+  std::string raw =
+      R"({"schema":"pal.compaction.continuity.v1","kind":"pal","summary":{"summary":"继续 ,}"},"continuity":{"constraints":[],"state":["fact"],"decisions":[],"references":[]},"retained_result_refs":["r","r"],"memory_candidates":[null],})";
+  auto available = R"([{"snapshot_id":"r","path":"old"},{"snapshot_id":"r","path":"new"}])";
+  auto good = checkpoint::validate("```json\n" + raw + "\n```", "pal.compaction.continuity.v1", "pal", true, available);
+  check(good.code == checkpoint::Code::ok && good.summary == "继续 ,}");
+  check(good.references == R"([{"snapshot_id":"r","path":"new"}])" && good.candidates == "[null]");
+  check(good.rendered.find("- r: new (historical output, not current source state)") != std::string::npos);
+  check(checkpoint::validate(raw, "pal.compaction.continuity.v1", "pal", true, "[]").diagnostic == "retained_result_refs contains an unknown snapshot ID");
+  check(checkpoint::validate(R"({"x":1,"x":2})", "pal.compaction.continuity.v1", "pal", true, "[]").diagnostic == "output is not valid JSON");
+  check(checkpoint::validate(raw + " {}", "pal.compaction.continuity.v1", "pal", true, available).code == checkpoint::Code::validation);
 }
 void tool_context_pin_publication() {
   TurnTable direct, portable;
@@ -505,6 +519,7 @@ int main(int argc, char** argv) {
   }
   delta_round_parity();
   tool_result_publication();
+  semantic_checkpoint_contract();
   tool_context_pin_publication();
   context_publication_and_active_facts();
   prompt_plan_publication();

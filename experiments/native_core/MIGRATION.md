@@ -821,3 +821,26 @@ needs JSON conversion. The portable/compatibility route is selected
 before transfer if the optional native publisher is unavailable; a
 native refusal never retries through Python. Python still owns plugin
 context authorship and the cross-plugin background-handoff bookkeeping.
+
+## Follow-up: resident semantic checkpoint validation and rendering
+
+A native resident selects the declared `COMPACT_CHECKPOINT_ENABLED`
+policy at Bootstrap. The versioned stateless Portal validator owns the
+semantic checkpoint JSON boundary, wrapper/trailing-comma repair,
+exact structure/schema/host validation, retained snapshot ID selection
+and complete continuity rendering. It reuses the bounded finite UTF-8
+IR JSON scanner; it does not deserialize through Python before checking
+the shape. Ordinary valid JSON uses an input view without allocating a
+repair buffer. Only an actual comma repair builds a reserved buffer.
+Invalid shape/source/version receipts are explicit and never retried
+through the portable implementation. The native numeric/Unicode/document
+bounds remain the common IR contract, not a promise to preserve every
+unbounded or non-finite value admitted by a generic Python JSON decoder.
+
+The validator returns detached core payload, rendered continuity and
+selected source references. The cold durable `L2Entry` owner and
+approved-memory proposal normalization remain the existing Python
+contract, including all proposal diagnostics. Native host configuration
+selects this route before any compaction; the portable host and sidecar
+implementation remain unchanged. The existing compaction-run lifecycle
+and capture/commit owners are not replaced by a second state machine.

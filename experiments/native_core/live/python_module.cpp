@@ -15,6 +15,7 @@
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_binding.hpp"
+#include "../history/compact_checkpoint.hpp"
 #endif
 #include <Python.h>
 
@@ -34,6 +35,20 @@ public:
     return ::pal::native_v1::prompt::render_groups(std::move(groups));
   }
 };
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+class CompactCheckpoint {
+  const unsigned version_;
+
+public:
+  explicit CompactCheckpoint(unsigned version) : version_(version) {}
+  ::pal::native_v1::history::checkpoint::Validated validate(std::string raw, std::string policy, std::string kind, bool candidates,
+                                                            std::string references) const {
+    if(version_)
+      return ::pal::native_v1::history::checkpoint::refused("unsupported checkpoint contract version", ::pal::native_v1::history::checkpoint::Code::capture);
+    return ::pal::native_v1::history::checkpoint::validate(std::move(raw), std::move(policy), std::move(kind), candidates, std::move(references));
+  }
+};
+#endif
 struct WithoutGil {
   PyThreadState* state = PyEval_SaveThread();
   ~WithoutGil() { PyEval_RestoreThread(state); }
@@ -155,6 +170,7 @@ private:
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_converters.hpp"
+#include "compact_checkpoint_converters.hpp"
 #endif
 
 #include <exception>
@@ -331,6 +347,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
+    portal::exports::CompactCheckpoint::register_all(*state->context, module);
     portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
     portal::export_read_tool_references(*state->context, module, portal::pal_live::read_tool_references);
     portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
@@ -369,6 +386,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_TOOL_MUTATION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CONTEXT_MUTATION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "COMPACT_CHECKPOINT_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROMPT_PLAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RECORD_ACTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_REPLAY_REPAIR_ENABLED", payload_enabled && model_enabled) != 0 ||

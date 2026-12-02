@@ -21,13 +21,20 @@ async def notify(_topic, _payload):
     return {}
 
 
-def test_native_context_change_runs_real_manual_compaction_and_guards_commit(native_module):
+@pytest.mark.parametrize("native_checkpoint", [False, True])
+def test_native_context_change_runs_real_manual_compaction_and_guards_commit(native_module, native_checkpoint):
+    if native_checkpoint and not getattr(native_module, "COMPACT_CHECKPOINT_ENABLED", False):
+        pytest.skip("native semantic checkpoint required")
     async def run():
         memory=MemoryService()
         memory.l1_store.append(_settled_transcript('native manual prior'))
         memory.history_root.promote()
         runtime=_runtime(CapturingTransport([_valid_pal_payload('native manual installed')]))
         executor=_executor(memory,runtime)
+        if native_checkpoint:
+            from pal.llm.compaction_engine import CompactionEngine
+            from pal.llm.native_compact_policy import bind_native_compaction_policy
+            executor.compaction.engine = CompactionEngine(bind_native_compaction_policy(native_module), max_attempts=1, timeout_seconds=2)
         bridge=NativeResidentBridge(AsyncOwner())
         transactions=NativeControlTransactions(bridge,executor.context,executor,notify)
         try:

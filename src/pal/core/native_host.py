@@ -44,6 +44,7 @@ from pal.failure.contracts import FAILURE_RECOVERY
 from pal.foundation import EventEnvelope
 from pal.foundation.workers import join_owned_task
 from pal.llm.contracts import LLM_RUNTIME
+from pal.llm.native_compact_policy import bind_native_compaction_policy
 from pal.memory.contracts import MEMORY
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.shared import ChannelEnvelope, EventKind, SourceKind, TurnDeliveryBinding
@@ -93,9 +94,11 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         self.tool_surface = ToolSurface(context)
         self.module_lifecycle = ModuleLifecycle(context, self.state)
         self.failure_recovery = context.port_registry.observe(FAILURE_RECOVERY)
+        native_module = load_native_extension()
         self.agent_turn_runtime = AgentTurnRuntime.build(
             context=context, config=config, state=self.state,
-            guard_host=AgentTurnGuardHost(NativeToolStagnationGuard(load_native_extension(), config)),
+            guard_host=AgentTurnGuardHost(NativeToolStagnationGuard(native_module, config)),
+            compaction_policy=bind_native_compaction_policy(native_module),
             debug_log_prompt=self._debug_log_prompt, debug_log_outcome=self._debug_log_outcome,
             debug_log_reply=self._debug_log_reply, build_llm_tool_contracts=self._build_llm_tool_contracts,
             frozen_llm_tool_definitions=self._frozen_llm_tool_definitions,

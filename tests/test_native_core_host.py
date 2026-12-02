@@ -48,6 +48,9 @@ def test_native_core_host_real_channel_and_package_source_control_port(native_mo
     async def run():
         core=NativeCoreHost(context,owner.runtime_config)
         assert isinstance(core.agent_turn_runtime.guard_host.guard, NativeToolStagnationGuard)
+        if getattr(native_module, "COMPACT_CHECKPOINT_ENABLED", False):
+            from pal.llm.native_compact_policy import NativePalCompactionPolicy
+            assert type(core.agent_turn_runtime.compaction_engine.policy) is NativePalCompactionPolicy
         # The fixture's standalone round host already placed its prompt
         # provider. Replace that fixture registration with the actual core module.
         context.prompt_fragment_registry.unregister_module('core')

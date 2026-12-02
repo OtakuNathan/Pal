@@ -361,6 +361,15 @@ BEGIN_CLASS(pal_live, TurnStagnation)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+BEGIN_CLASS(pal_live, CompactCheckpoint)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(validate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::checkpoint::Validated, std::string, std::string, std::string, bool, std::string)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+#endif
+
 // Stateless prompt fragment placement and ordering.
 BEGIN_CLASS(pal_live, PromptLayout)
     DECL_CONSTRUCTOR(unsigned)
