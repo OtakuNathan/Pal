@@ -941,3 +941,73 @@ concurrent build/test load. Its isolated HTTPS rerun passed, followed
 by a passing full bunshin-a rerun on the same business revision and
 driver. The other batches passed their original runs. The transport
 implementation was not changed in this tranche.
+
+## Compiled stream envelopes for Completion, Anthropic and Interactions
+
+The exact business commit `c1f94b1f` adds shape-owned compiled field and
+event name DFAs to the three remaining native images. It shares the
+existing common scalar/SIMD JSON token grammar with Responses. The
+regular streaming envelope and delta objects are fixed typed slots,
+not general ordered JSON objects; explicitly retained replay subtrees,
+usage and tool data keep their ordered representation. Provider failure
+details and Interactions bare terminal have explicit cold whole-object
+branches; typed refusal does not invoke a fallback.
+
+Verification:
+
+- Exception-disabled native build and all 40 CTest tests passed.
+- The expanded shape driver checks field order, escaped keys, Unicode,
+  duplicate keys, bounds, null versus missing values, provider-error
+  precedence, retained replay spelling, and differential reference/
+  scalar/batched/AVX2/AVX-512 scanner observations, including malformed
+  byte mutations. It also compares the typed delta allowlists with the
+  actual former ordered-DOM predicate (including the easily confused
+  empty string versus empty object/array distinction).
+- The final shape driver, IR token reader and scanner passed ASan/UBSan
+  with exceptions disabled.
+- All 115 baseline/expected-mutant checks in the actual model-registry
+  TLC suite passed, including generated relation checks for Anthropic
+  block and Interactions step lifecycle. Repository formal inventory
+  and domain mypy (102 source files) passed.
+- All four Python batches passed: core-a 3,010/1, core-b 2,723/12,
+  bunshin-a 1,833/44, bunshin-b 1,621/52 (passed/skipped), total
+  9,187 passed and 109 skipped.
+- A wheel from an exact `git archive c1f94b1f` built and installed
+  privately. 137 loopback cases passed from that installation,
+  including all shape tool/response replay and successor request
+  parity against the portable Python codec, new empty-extension cases,
+  provider failure, malformed events and default native runtime
+  integration. The driver executables used the exact installed
+  shape images and IR library. Both native/Python/native (mapped)
+  and Python/native/Python (legacy) private three-turn restart
+  sequences recovered the same settled history. No running user
+  instance or runtime configuration was changed.
+
+The isolated Release shape driver compared 150,000 events per side,
+three representative delta envelopes per shape (text, reasoning or
+signature, and tool arguments), selecting the same automatic scanner
+on AMD Ryzen 5 7640HS. Five alternating, CPU-affined samples produced
+the following wall-time medians with equal checksums:
+
+| Shape | Ordered DOM + extraction (ms) | Compiled envelope (ms) | Less time |
+|---|---:|---:|---:|
+| Anthropic Messages | 78.739 | 68.477 | 13.0% |
+| Gemini Interactions | 77.001 | 64.842 | 15.8% |
+| OpenAI Completion | 146.518 | 117.932 | 19.5% |
+
+These are parser-level measurements, not whole-turn performance.
+
+Exact installed wheel sections, measured with GNU `size -A` in bytes:
+
+| Image | Previous .text | New .text | Previous .rodata | New .rodata |
+|---|---:|---:|---:|---:|
+| Completion | 251176 | 274824 | 19280 | 25872 |
+| Anthropic | 274386 | 290364 | 22976 | 32736 |
+| Interactions | 289602 | 307266 | 23920 | 31536 |
+| Responses | 345781 | 346293 | 43408 | 43408 |
+| Common IR | 219957 | 219957 | 13528 | 13528 |
+
+Typed stream recognition adds instructions and read-only tables to the
+shape images while the common IR footprint is unchanged. No hardware
+I-cache, allocation-count or whole-turn RSS improvement is claimed by
+these measurements.
