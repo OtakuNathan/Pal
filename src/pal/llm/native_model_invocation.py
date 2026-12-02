@@ -18,9 +18,9 @@ from typing import Any, ContextManager, Generator
 from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
-    ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
+    ContentPartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
     LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR,
-    ReasoningPartIR, TextPartIR, WireShape,
+    ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
     FailureKind, NativeActivity, NativeAuxKind, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
@@ -35,7 +35,7 @@ from pal.llm.transport_contracts import (
 )
 from pal.shared import LLMFinishReason
 from pal.shared.json_values import thaw_json
-from pal.shared.tool_protocol import ToolCallIR
+from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
 # These fields are consumed by the owner, prompt compiler or accounting, not
 # the provider codec. Unknown fields are refused until explicitly audited.
@@ -50,6 +50,8 @@ _LOCAL_REQUEST = frozenset({
     "preferred_endpoint_id", "purpose", "compaction_policy", "compact_includes_right_tail",
     "model_hooks_already_applied", "single_compaction_attempt", "preferred_endpoint_source",
     "endpoint_fallback_policy", "projection_scope_id", "transient_history",
+    "max_output_recovery_enabled", "max_output_recovery_stage", "max_output_recovery_attempt",
+    "retry_cause",
 })
 _LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_part_index"})
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update"})
@@ -192,7 +194,13 @@ class NativeProjectionBridge:
         return replace(request, messages=right, native_history_projection=None), token
 
 
-_RESPONSE_POLICY_FIELDS = frozenset({
+_LOCAL_POLICY_FIELDS = frozenset({
+    "replay_endpoint_aliases", "max_output_recovery", "max_output_recovery_attempts",
+    "max_output_tokens_upper_limit", "prompt_cache", "allow_long_context_pricing",
+    "physical_context_window",
+})
+
+_RESPONSE_POLICY_FIELDS = _LOCAL_POLICY_FIELDS | frozenset({
     "sampling_policy", "supports_store", "supports_include", "supports_temperature",
     "supports_reasoning.context", "unsupported_request_parameters",
     "request_instruction_mode", "reasoning_context",
@@ -209,7 +217,122 @@ def _supports_native_policy(binding: LLMEndpoint) -> bool:
         return False
     if binding.context.wire_shape == WireShape.OPENAI_RESPONSE:
         return not (set(spec.capabilities_blob) - _RESPONSE_POLICY_FIELDS)
-    return not (set(spec.capabilities_blob) - {"replay_endpoint_aliases"})
+    common = _LOCAL_POLICY_FIELDS
+    if binding.context.wire_shape == WireShape.GEMINI_INTERACTIONS and spec.capabilities_blob.get("continuation_mode") == "full":
+        common = common | {"continuation_mode"}
+    return not (set(spec.capabilities_blob) - common)
+
+
+class NativeRouteReason(StrEnum):
+    DIRECT = "direct"
+    ACCESS = "endpoint_access"
+    EXTENSION = "provider_or_model_extension"
+    WIRE_POLICY = "wire_policy"
+    REQUEST = "request_features"
+    HISTORY = "history_features"
+
+
+class NativeRouteAdmission:
+    """Pre-submission capability selection, not recovery from a failed send.
+
+    Known unported shape/extension policy is routed to the compatibility
+    encoder *before* a native model operation is prepared. The direct pilot
+    deliberately does not use this negotiation. Once selected, native errors
+    remain native errors. Immutable table batches retain only detached
+    admission facts, never Python payload ownership.
+    """
+
+    @staticmethod
+    def select(binding: EndpointCodec, request: LLMRequestIR | None) -> NativeRouteReason:
+        if not isinstance(binding, LLMEndpoint):
+            return NativeRouteReason.ACCESS
+        spec = binding.spec
+        if spec.transport != "http" or spec.auth_kind != "api_key_ref" or binding.auth.force_stream or spec.supports_response_continuation:
+            return NativeRouteReason.ACCESS
+        if not _supports_native_policy(binding):
+            return NativeRouteReason.EXTENSION
+        adapter = binding.adapter
+        if adapter is not None and (adapter.hook.adjust_messages is not None or adapter.hook.adjust_tools is not None
+                                    or adapter.hook.developer_instructions or adapter.hook.cache_profile_ref):
+            return NativeRouteReason.EXTENSION
+        from pal.llm.cache_capabilities import (CacheProfileError, PromptCacheDialect, supports_effort_updates,
+                                               supports_turn_scoped_instructions)
+        from pal.llm.cache_policy import resolve_dialect, resolve_mode
+        context = binding.context
+        responses = context.wire_shape == WireShape.OPENAI_RESPONSE
+        if (supports_turn_scoped_instructions(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
+                or (not responses and (any(level != "off" for level in spec.thinking_levels_blob)
+                    or supports_effort_updates(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)))):
+            return NativeRouteReason.WIRE_POLICY
+        if request is not None:
+            selection = request.metadata.get("cache_policy_selection")
+            if selection is None:
+                snapshot = request.metadata.get("cache_policy_snapshot")
+                if isinstance(snapshot, Mapping):
+                    endpoint_policy = snapshot.get(spec.endpoint_id)
+                    if isinstance(endpoint_policy, Mapping):
+                        selection = endpoint_policy.get("policy")
+            if selection is not None:
+                if not isinstance(selection, Mapping):
+                    return NativeRouteReason.WIRE_POLICY
+                context = replace(context, capabilities={**context.capabilities, "prompt_cache": selection})
+        try:
+            if resolve_dialect(context) is not PromptCacheDialect.NONE or resolve_mode(context) not in {"implicit", "disabled"}:
+                return NativeRouteReason.WIRE_POLICY
+        except CacheProfileError:
+            # The compatibility compiler reports the invalid selection. It is
+            # not a native operation refusal or an alternative provider send.
+            return NativeRouteReason.WIRE_POLICY
+        if request is None:
+            return NativeRouteReason.DIRECT
+        policy = request.policy
+        if (set(request.metadata) - _LOCAL_REQUEST or policy.thinking_selection != "configured"
+                or policy.thinking_budget_tokens is not None or policy.tool_choice not in {"auto", "omit", "required", "none"}
+                or (not responses and (request.request_instructions or policy.reasoning_context is not None
+                    or policy.thinking_level not in {None, ThinkingLevel.OFF}))):
+            return NativeRouteReason.REQUEST
+        from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
+        accepted = {(context.wire_shape.value, spec.endpoint_id, spec.model_id)}
+        bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
+        if not isinstance(bindings, (tuple, list)):
+            return NativeRouteReason.REQUEST
+        for item in bindings:
+            if isinstance(item, (tuple, list)) and len(item) == 3 and all(isinstance(field, str) for field in item):
+                accepted.add((item[0], item[1], item[2]))
+        def message_ok(message: LLMMessageIR) -> bool:
+            if (message.state != MessageState.COMPLETE or message.instruction_scope != InstructionScopeIR.PERSISTENT
+                    or set(message.metadata) - _LOCAL_MESSAGE - _WIRE_MESSAGE):
+                return False
+            if "pal_effort_update" in message.metadata and not responses:
+                return False
+            replay = message.replay
+            if replay is not None and (replay.wire_shape.value, replay.endpoint_id, replay.model_id) not in accepted:
+                # An opaque incompatibility is reported by the replay guard;
+                # nonopaque history may need the legacy semantic projection.
+                return False
+            return all(isinstance(part, (TextPartIR, ToolCallIR, ToolResultIR))
+                       or (isinstance(part, ReasoningPartIR) and replay is not None) for part in message.parts)
+
+        recipe = request.native_history_projection
+        if recipe is not None and recipe.source_messages is request.messages:
+            if not all(message_ok(message) for message in request.messages[:recipe.preamble_count]):
+                return NativeRouteReason.HISTORY
+            offset = recipe.preamble_count
+            for batch in recipe.batches:
+                count = len(batch.message_ids)
+                facts = batch.facts
+                if facts is not None:
+                    if (facts.has_image or facts.unbound_reasoning or (facts.effort_update and not responses)
+                            or any(identity not in accepted for identity in facts.replay_bindings)):
+                        return NativeRouteReason.HISTORY
+                elif not all(message_ok(message) for message in request.messages[offset:offset + count]):
+                    # Older optional ABI declaration: no native facts.
+                    return NativeRouteReason.HISTORY
+                offset += count
+            messages = request.messages[offset:]
+        else:
+            messages = request.messages
+        return NativeRouteReason.DIRECT if all(message_ok(message) for message in messages) else NativeRouteReason.HISTORY
 
 
 def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,

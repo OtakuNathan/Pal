@@ -55,15 +55,43 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpo
     return out.release();
   }
 };
-template <> struct py_backend::converter<::pal::native_v1::history::TableProjectionBatch> {
-  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableProjectionBatch const& value) {
-    using namespace table_py_detail;
-    py_backend::object_ref ids(history_py_detail::checked(PyTuple_New(value.ids.size())), py_backend::ref_policy::owned);
-    for(std::size_t i = 0; i < value.ids.size(); ++i) PyTuple_SET_ITEM(ids.get(), i, history_py_detail::checked(converter<std::string>::to(ctx, value.ids[i])));
-    auto* batch = converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value.messages);
+namespace table_py_detail {
+inline PyObject* projection(py_backend::context_t& ctx, TableProjectionBatch const& value, bool include_facts) {
+  using namespace table_py_detail;
+  py_backend::object_ref ids(history_py_detail::checked(PyTuple_New(value.ids.size())), py_backend::ref_policy::owned);
+  for(std::size_t i = 0; i < value.ids.size(); ++i)
+    PyTuple_SET_ITEM(ids.get(), i, history_py_detail::checked(py_backend::converter<std::string>::to(ctx, value.ids[i])));
+  if(!include_facts) {
+    auto* batch = py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value.messages);
     if(!batch) return nullptr;
     return history_py_detail::checked(Py_BuildValue("(iNNNNN)", static_cast<int>(value.outcome.code), diagnostic(ctx, value.outcome), number(value.table),
                                                     number(value.token.value), ids.release(), batch));
+  }
+  py_backend::object_ref bindings(history_py_detail::checked(PyTuple_New(value.facts.replay_bindings.size())), py_backend::ref_policy::owned);
+  std::size_t index = 0;
+  for(auto const& item : value.facts.replay_bindings) {
+    py_backend::object_ref identity(history_py_detail::checked(PyTuple_New(item.size())), py_backend::ref_policy::owned);
+    for(std::size_t j = 0; j < item.size(); ++j)
+      PyTuple_SET_ITEM(identity.get(), j, history_py_detail::checked(py_backend::converter<std::string>::to(ctx, item[j])));
+    PyTuple_SET_ITEM(bindings.get(), index++, identity.release());
+  }
+  auto const& f = value.facts;
+  py_backend::object_ref facts(
+      history_py_detail::checked(Py_BuildValue("(NNNNN)", PyBool_FromLong(f.image), PyBool_FromLong(f.native_window), PyBool_FromLong(f.unbound_reasoning),
+                                               PyBool_FromLong(f.effort_update), bindings.release())),
+      py_backend::ref_policy::owned);
+  auto* batch = py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value.messages);
+  if(!batch) return nullptr;
+  return history_py_detail::checked(Py_BuildValue("(iNNNNNN)", static_cast<int>(value.outcome.code), diagnostic(ctx, value.outcome), number(value.table),
+                                                  number(value.token.value), ids.release(), batch, facts.release()));
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::TableProjectionBatch> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableProjectionBatch const& value) { return table_py_detail::projection(ctx, value, false); }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableProjectionWithFacts> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableProjectionWithFacts const& value) {
+    return table_py_detail::projection(ctx, value.batch, true);
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableNumber> {

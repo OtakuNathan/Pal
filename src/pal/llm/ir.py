@@ -237,12 +237,23 @@ class GenerationPolicyIR:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeHistoryFacts:
+    """Detached shape-admission facts published with an immutable table token."""
+    has_image: bool
+    has_native_window: bool
+    unbound_reasoning: bool
+    effort_update: bool
+    replay_bindings: tuple[tuple[str, str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class NativeHistoryBatch:
     """Exact immutable native table value, not a Python-owned message copy."""
     table_id: int
     record_token: int
     message_ids: tuple[str, ...]
     handle: object = field(compare=False, repr=False)
+    facts: NativeHistoryFacts | None = None
 
     def __post_init__(self) -> None:
         if self.table_id <= 0 or self.record_token <= 0 or self.handle is None:
@@ -258,6 +269,8 @@ class NativeHistoryProjection:
     batches: tuple[NativeHistoryBatch, ...]
     source_messages: tuple[LLMMessageIR, ...] = field(compare=False, repr=False)
     _prefix_count: int = field(init=False, compare=False, repr=False)
+    prefix_has_image: bool = field(init=False, compare=False, repr=False)
+    prefix_has_native_window: bool = field(init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.preamble_count < 0:
@@ -283,7 +296,26 @@ class NativeHistoryProjection:
         if any(isinstance(part, ArtifactRefPartIR)
                for message in self.source_messages[:count] for part in message.parts):
             raise ValueError("unresolved artifact in native projection prefix")
+        # ABI-v2 wheels without the optional fact receipt still have a
+        # compatibility projection. Current native tokens supply the settled
+        # flags without reading their message payloads again.
+        preamble = self.source_messages[:self.preamble_count]
+        image = any(isinstance(part, ImagePartIR) for message in preamble for part in message.parts)
+        window = any(message.replay is not None and "_pal_compaction" in message.replay.payload for message in preamble)
+        offset = self.preamble_count
+        for batch in self.batches:
+            end = offset + len(batch.message_ids)
+            if batch.facts is not None:
+                image |= batch.facts.has_image
+                window |= batch.facts.has_native_window
+            else:
+                image |= any(isinstance(part, ImagePartIR) for message in self.source_messages[offset:end] for part in message.parts)
+                window |= any(message.replay is not None and "_pal_compaction" in message.replay.payload
+                              for message in self.source_messages[offset:end])
+            offset = end
         object.__setattr__(self, "_prefix_count", count)
+        object.__setattr__(self, "prefix_has_image", image)
+        object.__setattr__(self, "prefix_has_native_window", window)
 
     @property
     def prefix_count(self) -> int:

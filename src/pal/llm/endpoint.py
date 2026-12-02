@@ -30,7 +30,7 @@ from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeAuxKind, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeModelHost
-from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeUpdate, iterate_native_auxiliary, iterate_native_model
+from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeUpdate, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -96,6 +96,7 @@ class ShapeEndpointInvoker:
     attempt_sink: Callable[[LLMAttemptResult], Any] | None = None
     model_hooks: ModelHookRegistry = field(default_factory=lambda: ModelHookRegistry({}))
     native_model_host: NativeModelHost | None = None
+    native_model_auto: bool = False
     native_projection_bridge: NativeProjectionBridge | None = None
     _codecs: dict[str, tuple[str, EndpointCodec]] = field(default_factory=dict, init=False, repr=False)
     lineage: ResponseLineage = field(default_factory=ResponseLineage, init=False, repr=False)
@@ -105,6 +106,17 @@ class ShapeEndpointInvoker:
     @property
     def native_direct_projection(self) -> bool:
         return bool(self.native_projection_bridge is not None and self.native_projection_bridge.direct)
+
+    def native_model_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None) -> bool:
+        if self.native_model_host is None:
+            return False
+        if not self.native_model_auto:
+            return True
+        with self._binding_lock:
+            return NativeRouteAdmission.select(self._binding(endpoint), request) is NativeRouteReason.DIRECT
+
+    def native_direct_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None) -> bool:
+        return self.native_direct_projection and self.native_model_for(endpoint, request)
 
     def __post_init__(self) -> None:
         if isinstance(self.transport, DirectEndpointTransport):
@@ -444,8 +456,8 @@ class ShapeEndpointInvoker:
         timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None,
         poll_native: bool,
     ) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal | NativeCompactionEvidence]:
-        if self.native_model_host is None or not self.native_direct_projection:
-            raise RuntimeError("native auxiliary program requires the direct model host")
+        if self.native_model_host is None or not self.native_direct_for(endpoint, request):
+            raise RuntimeError("native auxiliary program requires the admitted direct model host")
         binding = self._binding(endpoint)
         program = iterate_native_auxiliary(
             self.native_model_host, binding, request, kind=kind, mode=mode, target=target,
@@ -561,6 +573,22 @@ class ShapeEndpointInvoker:
         if isinstance(binding, LLMEndpoint):
             stream = stream or binding.auth.force_stream
         endpoint = binding.spec
+        native_host = self.native_model_host
+        if native_host is not None and self.native_model_auto:
+            with self._binding_lock:
+                reason = NativeRouteAdmission.select(binding, request)
+            if projection is not None and reason is NativeRouteReason.DIRECT:
+                reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
+            if reason is not NativeRouteReason.DIRECT:
+                native_host = None
+                logger.info("LLM shape route endpoint=%s route=compatibility reason=%s", endpoint.endpoint_id, reason.value)
+            else:
+                logger.debug("LLM shape route endpoint=%s route=native_direct", endpoint.endpoint_id)
+        if poll_native and native_host is None:
+            # A concurrently retired profile cannot enter the blocking
+            # compatibility worker from a prepared owner-loop program.
+            raise LLMEndpointSpecStaleError("native route no longer admitted")
+        native_direct = self.native_direct_projection and native_host is not None
         shape = binding.context.wire_shape
         capabilities = dict(binding.context.capabilities)
         # Runtime installs the validated turn snapshot; direct invoker callers
@@ -581,7 +609,7 @@ class ShapeEndpointInvoker:
         request_id = f"llm_{uuid4().hex}"
         started_at = time.monotonic()
         evidence = WireResponseEvidence(shape)
-        if self.native_direct_projection:
+        if native_direct:
             if projection is not None:
                 raise ValueError("legacy encoded projection cannot enter the native direct path")
             plan, diagnostics = self.prompt_cache.prepare_native_attempt(request, context, request_id)
@@ -708,9 +736,9 @@ class ShapeEndpointInvoker:
             hook_context = ProviderResponseHookContext(
                 str(endpoint.endpoint_id), str(endpoint.provider), str(endpoint.model_id), shape, request,
             )
-            if self.native_model_host is not None:
+            if native_host is not None:
                 decoded = iterate_native_model(
-                    self.native_model_host, binding, request, encoded, stream=stream,
+                    native_host, binding, request, encoded, stream=stream,
                     timeout_seconds=timeout_seconds, response_id=request_id, chain=chain,
                     control=stream_control, on_head=native_head, on_prepared=native_prepared,
                     admission=self._native_admission, poll=poll_native,
@@ -727,7 +755,7 @@ class ShapeEndpointInvoker:
                     yield update
                     continue
                 response = replace(update.response, attempt_ids=(request_id,))
-                if self.native_model_host is not None:
+                if native_host is not None:
                     evidence.usage = response.usage
                     evidence.provider_generation_id = response.provider_generation_id
                     evidence.returned_model = response.returned_model

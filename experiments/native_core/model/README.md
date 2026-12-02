@@ -436,3 +436,30 @@ The loopback comparison covers the complete compatibility program with
 dated preamble retirement, effort pin, opaque historical calls, usage and
 transformation evidence. Remaining handoff/owner policy and unsupported
 shape features still require native conformance work.
+
+### Default shape admission
+
+Normal native composition instantiates the declared model host and selects
+the direct route before native generation preparation. It checks the bound
+endpoint access, provider/model hook, and no-wire-controls policy, then the
+request's admitted semantic features. Table-owned stable history carries
+detached token-bound image, native-window, unbound reasoning, effort and
+replay-binding facts; only preamble and R (or explicit compatibility IR)
+need their payload inspected by route admission. Stale registry policies are
+refused, not re-sent through a blocking worker on the owner loop.
+
+This is capability negotiation, not fallback from a failed native operation.
+The explicit pilots do not negotiate and maintain their strict failure
+contracts. Real two-turn default runtime tests distinguish a plain native
+shape (no Python encode and both requests use FF poll/L tokens) from a
+provider-hook policy selected for the compatibility codec before submission.
+Provider extensions such as DeepSeek normalization, OAuth continuation and
+explicit cache wire policy are still separately owned compatibility
+strategies, not a claim that every installed endpoint already uses native
+shape decoding.
+
+Accepted replay bindings and rename evidence belong to the bound endpoint
+configuration. Raw source_payload is diagnostic only; accepted payload
+semantics (including ordered merged Completion messages) are checked before
+send. Generation replacement revokes removed alias authority even when a
+prior immutable L token is retained.

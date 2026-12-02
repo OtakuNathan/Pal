@@ -151,6 +151,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(project_settled)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionBatch, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_settled_with_facts)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionWithFacts, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRead, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP

@@ -194,8 +194,13 @@ cache identity. Incompatible route changes require a source semantic handoff.
 The native wheel selects its declared generic HTTP and WebSocket transports
 during composition without changing endpoint policy. Explicit pilot variables
 retain the strict differential matrix. The HTTP+IR wheel also contains
-prebuilt model shape images. Native direct shape admission remains explicit
-until the configured provider policies have matching native semantics.
+prebuilt model shape images. When the model host is declared, normal
+composition selects the native direct route for admitted bound endpoint and
+request policies. Unported provider/model extensions, cache wire controls,
+continuation or message features select the compatibility encoder before
+operation admission. It still uses the generic native transport where
+supported. A failure of an admitted native operation is never a reason to
+silently switch codec. Explicit model pilots continue to be strict.
 `PAL_NATIVE_MODEL_SERVICE_PILOT=1` explicitly selects native generation
 for ordinary HTTP API-key endpoints whose compatibility request can be proved
 against the native converter. It moves shape decoding and physical stream
@@ -214,3 +219,7 @@ R-only generation input while retaining the compatibility wire proof.
 encoder for admitted no-wire-controls endpoints. Other cache and model
 policies are typed refusals, not silent fallback. The direct history
 source and visibility compiler remain separate migration work.
+
+Native settled record tokens also publish detached input/replay capability facts;
+route selection does not revisit their individual parts. The optional ABI-v2
+fact receipt preserves the original projection method for older wheel builds.

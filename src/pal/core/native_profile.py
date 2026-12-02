@@ -56,6 +56,7 @@ class NativeCompositionProfile:
     history_cut: bool = False
     history_payload: bool = False
     model: bool = False
+    model_auto: bool = False
     projection: bool = False
     direct: bool = False
     persistence: bool = False
@@ -97,9 +98,11 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
     selected["history_payload"] = selected["history_cut"] and all(_native_flag(module, flag) for flag in (
         "HISTORY_PAYLOAD_ENABLED", "HISTORY_ROUND_ENABLED", "HISTORY_CHECKPOINT_DELTA_ENABLED",
     ))
-    # Native direct shape admission remains strict and explicit until the
-    # configured provider/cache/continuation profiles have native parity.
-    selected.update(model=False, projection=False, direct=False)
+    # The model host is available independently of endpoint-policy coverage.
+    # Normal composition selects a route before operation admission, while
+    # explicit pilot selection remains strict and never negotiates a route.
+    model = _native_flag(module, "MODEL_SERVICE_ENABLED")
+    selected.update(model=model, projection=model, direct=model, model_auto=model)
 
     from pal.memory.persistence.journal_fence import entry_exists, journal_fence, mapped_present
     with journal_fence(root, write=False) as directory:

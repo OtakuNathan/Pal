@@ -402,8 +402,11 @@ its owners: declared execution, snapshot, history and generic transport
 capabilities are selected by default. Native v2 journal ownership is selected
 for new roots or existing v2 roots, never by silently migrating legacy roots.
 Any explicit supported pilot variable (including zero) selects the original
-strict differential matrix. Native direct shape policy remains explicit until
-provider-specific parity is established. The transport and first typed-model
+strict differential matrix. Normal composition also mounts the native model
+host when declared, selects the direct shape path for admitted model/request
+policies before preparing any operation, and explicitly selects the
+compatibility route for unported provider hooks or wire policies. A refused
+native operation is never retried through the other codec. The transport and first typed-model
 slices do not complete the full migration.
 See [dependency inputs](dependencies/README.md) for reproducing private builds
 on a different workstation. A live host restart is an external activation

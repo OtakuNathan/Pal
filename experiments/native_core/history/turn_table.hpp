@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/prompt_ir.hpp"
 #include "round_phase.hpp"
+#include <array>
 #include <atomic>
 #include <limits>
 #include <list>
@@ -62,12 +63,21 @@ struct TableRead {
   TableOutcome outcome;
   std::string payload;
 };
+struct ProjectionFacts {
+  bool image = false, native_window = false, unbound_reasoning = false, effort_update = false;
+  std::set<std::array<std::string, 3>> replay_bindings;
+};
 struct TableProjectionBatch {
   TableOutcome outcome{};
   std::uint64_t table = 0;
   TableNumber token{};
   std::vector<std::string> ids{};
   ir::MessageBatch messages{};
+  ProjectionFacts facts{};
+};
+// Optional ABI-v2 extension; the original six-field receipt remains stable.
+struct TableProjectionWithFacts {
+  TableProjectionBatch batch;
 };
 struct VisibleMessages {
   ir::MessageBatch base;
@@ -215,6 +225,7 @@ class TurnTable final {
     std::uint64_t projection_token = 0;
     ir::MessageBatch projection{};
     std::vector<std::string> projection_ids{};
+    ProjectionFacts projection_facts{};
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
@@ -381,13 +392,26 @@ public:
   // contract, independent of provider-specific artifact or instruction
   // transformations. It caches an owning typed value by record token;
   // Python never has to serialize this stable batch into the model lane.
+  // Warm reads borrow only the immutable published cache. A cache miss
+  // needs a new write lease and revalidates the record token before building.
+  [[nodiscard]] std::optional<TableProjectionBatch> cached_projection(std::string const& id, TableNumber token) const {
+    auto key = lookup(id);
+    if(!key.outcome) return TableProjectionBatch{key.outcome};
+    if(key.token.value != token.value) return TableProjectionBatch{{TableCode::stale, "turn record changed"}};
+    auto const& record = *current_.index.find(id)->second;
+    if(record.draft || record.turn.state == TurnState::active) return TableProjectionBatch{{TableCode::unsupported, "active turn is not a settled projection"}};
+    if(record.projection_token == record.token && record.projection)
+      return TableProjectionBatch{{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
+    return {};
+  }
   [[nodiscard]] TableProjectionBatch project_settled(std::string const& id, TableNumber token) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}};
     auto& record = *current_.index.find(id)->second;
     if(record.draft || record.turn.state == TurnState::active) return {{TableCode::unsupported, "active turn is not a settled projection"}};
-    if(record.projection_token == record.token && record.projection) return {{}, table_id_, token, record.projection_ids, record.projection};
+    if(record.projection_token == record.token && record.projection)
+      return {{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
     std::set<std::string, std::less<>> excluded;
     auto context = record.turn.metadata.find("prompt_context_state");
     if(context != record.turn.metadata.end()) {
@@ -403,6 +427,7 @@ public:
     }
     std::vector<ir::Message> visible;
     std::vector<std::string> ids;
+    ProjectionFacts facts;
     visible.reserve(record.turn.messages->size());
     ids.reserve(record.turn.messages->size());
     for(auto const& message : *record.turn.messages) {
@@ -419,8 +444,16 @@ public:
       }
       if(message.instruction_scope == ir::Scope::next_user_message) continue;
       if(message.state != ir::State::complete) return {{TableCode::unsupported, "unclosed settled projection message"}};
-      for(auto const& part : message.parts)
+      for(auto const& part : message.parts) {
         if(std::holds_alternative<ir::ArtifactRef>(part)) return {{TableCode::unsupported, "settled projection requires artifact exposure"}};
+        facts.image |= std::holds_alternative<ir::Image>(part);
+        facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
+      }
+      facts.effort_update |= message.metadata.contains("pal_effort_update");
+      if(message.replay) {
+        facts.replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});
+        facts.native_window |= message.replay->payload.contains("_pal_compaction");
+      }
       ir::Json metadata = ir::Json::object();
       for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
         if(it.key() == "committed_items" || it.key() == "pal_effort_update") metadata[it.key()] = it.value();
@@ -438,8 +471,9 @@ public:
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
     record.projection = std::move(std::get<ir::MessageBatch>(sealed));
     record.projection_ids = std::move(ids);
+    record.projection_facts = std::move(facts);
     record.projection_token = record.token;
-    return {{}, table_id_, token, record.projection_ids, record.projection};
+    return {{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
   }
   [[nodiscard]] TableRead read(std::string const& id, TableNumber token) const {
     auto key = lookup(id);

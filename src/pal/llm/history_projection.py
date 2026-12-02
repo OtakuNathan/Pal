@@ -61,7 +61,13 @@ class HistoryProjection:
         if request.metadata.get("history_visibility") == "active_turn":
             return None
         from pal.llm.compaction import is_native_window
-        if any(is_native_window(message) for message in request.messages):
+        recipe = request.native_history_projection
+        if recipe is not None and recipe.source_messages is request.messages:
+            native_window = recipe.prefix_has_native_window or any(
+                is_native_window(message) for message in request.messages[recipe.prefix_count:])
+        else:
+            native_window = any(is_native_window(message) for message in request.messages)
+        if native_window:
             return None  # The complete canonical native window is encoded once by the codec.
         projection = llm_runtime.projection_port
         if projection is None:

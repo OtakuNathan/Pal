@@ -274,7 +274,7 @@ class LLMRuntime:
     def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
                               poll_native: bool) -> Generator[NativePull, None, int]:
         invoker = self.endpoint_invoker
-        if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_projection:
+        if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_for(endpoint, request):
             count_control = control.for_auxiliary_request() if control is not None else None
             result = yield from invoker.native_auxiliary_program(endpoint, request, kind=NativeAuxKind.COUNT,
                 mode=NativeCountMode.COMPACT_SOURCE if compact_source else NativeCountMode.GENERATION,
@@ -282,6 +282,8 @@ class LLMRuntime:
             if not isinstance(result, NativeCounted):
                 raise LLMRequestPreparationError("Native Count returned an invalid receipt")
             return result.input_tokens
+        if poll_native and isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_auto:
+            raise LLMEndpointSpecStaleError("native count route no longer admitted")
         return self._count_native_input_legacy(endpoint, request, control=control, compact_source=compact_source)
 
     def _count_native_input_legacy(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False) -> int:
@@ -323,7 +325,7 @@ class LLMRuntime:
             return False
         control = LLMStreamControl()
 
-        if self._native_budget_host() is not None:
+        if self._native_budget_host(endpoint, request) is not None:
             def program():
                 prepared = yield from self._compile_request_program(endpoint, request, count_native=False, poll_native=True)
                 count = yield from self._count_native_program(endpoint, prepared.request, compact_source=True,
@@ -353,7 +355,8 @@ class LLMRuntime:
         control = LLMStreamControl()
 
         premium_submitted = False
-        direct = isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_projection
+        direct = (isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request)
+                  and (next_request is None or self._native_direct_for(endpoint, next_request)))
 
         def program(*, poll_native: bool):
             nonlocal premium_submitted
@@ -581,10 +584,6 @@ class LLMRuntime:
         path (no endpoint, or compilation refused).
         """
 
-        if isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_direct_projection:
-            # Native generation owns L/R and wire assembly, not the legacy
-            # Python endpoint projection session. Compile once at admission.
-            return None
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception:
@@ -592,6 +591,10 @@ class LLMRuntime:
         if not endpoints:
             return None
         endpoint = endpoints[0]
+        if self._native_direct_for(endpoint, request):
+            # Native generation owns L/R and wire assembly, not a second
+            # compatibility projection. Compile once in the owner program.
+            return None
         try:
             prepared = self._compile_request(endpoint, request)
         except Exception:
@@ -953,7 +956,7 @@ class LLMRuntime:
         base = replace(prepared.request, messages=tuple(
             m for m in prepared.request.messages if m.prompt_region != PromptRegionIR.SETTLED_HISTORY
         ), native_history_projection=None)
-        if (host := self._native_budget_host()) is not None:
+        if (host := self._native_budget_host(endpoint, base)) is not None:
             base_tokens = max(1, host.measure_budget(endpoint.endpoint_id, "", "", base).estimate)
         else:
             base_tokens = _estimate_request_tokens(base)
@@ -1091,7 +1094,7 @@ class LLMRuntime:
             "capabilities": {
                 **dict(endpoint.capabilities_blob or {}),
                 **({"_pal_native_direct_projection": True}
-                   if isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_direct_projection else {}),
+                   if self._native_direct_for(endpoint) else {}),
             },
             "replay_compatible_bindings": compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints),
             "thinking_levels": list(endpoint.thinking_levels_blob or ()),
@@ -1728,7 +1731,7 @@ class LLMRuntime:
         on_submitted: Callable[[RequestSubmission], None] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> AsyncGenerator[LLMResponseUpdate, None]:
-        if isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_host is not None:
+        if self._native_program_for(request, projection=projection, generation_plan=generation_plan):
             async with aclosing(self._generate_native(
                 request, projection=projection, projection_binding=projection_binding,
                 projection_attempt_id=projection_attempt_id, generation_plan=generation_plan,
@@ -2139,7 +2142,10 @@ class LLMRuntime:
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
         })
-        if self._native_budget_host() is not None:
+        if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+                and self.endpoint_invoker.native_model_auto and not self._native_direct_for(endpoint, prepared)):
+            raise LLMEndpointSpecStaleError("native request route changed during compilation")
+        if self._native_budget_host(endpoint, prepared) is not None:
             from pal.llm.cache_capabilities import supports_effort_updates
             origin = native_origin(endpoint)
             replay_policy = {
@@ -2203,8 +2209,35 @@ class LLMRuntime:
         return (scope, self.cache_profile_generation, self._endpoint_config_digest(endpoint),
                 request.policy.tool_choice, request.policy.thinking_level, request.policy.thinking_budget_tokens)
 
-    def _native_budget_host(self) -> NativeModelHost | None:
-        if isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_direct_projection:
+    def _native_route_request(self, endpoint, request: LLMRequestIR | None) -> LLMRequestIR | None:
+        if request is None or REPLAY_BINDINGS_KEY in request.metadata:
+            return request
+        bindings = compatible_replay_bindings(LLMEndpointSpec.from_value(endpoint), self.endpoint_resolver.endpoints)
+        return replace(request, metadata={**request.metadata, REPLAY_BINDINGS_KEY: bindings})
+
+    def _native_direct_for(self, endpoint, request: LLMRequestIR | None = None) -> bool:
+        invoker = self.endpoint_invoker
+        if not isinstance(invoker, ShapeEndpointInvoker) or not invoker.native_direct_projection:
+            return False
+        if not invoker.native_model_auto:
+            return True
+        return invoker.native_direct_for(endpoint, self._native_route_request(endpoint, request))
+
+    def _native_program_for(self, request: LLMRequestIR, *, projection=None, generation_plan=None) -> bool:
+        invoker = self.endpoint_invoker
+        if not isinstance(invoker, ShapeEndpointInvoker) or invoker.native_model_host is None:
+            return False
+        if not invoker.native_model_auto:
+            return True
+        if projection is not None or generation_plan is not None:
+            return False  # immutable compatibility projection
+        endpoints = self._enabled_endpoints(request)
+        return bool(endpoints) and all(invoker.native_model_for(endpoint, self._native_route_request(endpoint, request))
+                                       for endpoint in endpoints)
+
+    def _native_budget_host(self, endpoint, request: LLMRequestIR | None = None) -> NativeModelHost | None:
+        if self._native_direct_for(endpoint, request):
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
             return self.endpoint_invoker.native_model_host
         return None
 
@@ -2215,7 +2248,7 @@ class LLMRuntime:
         return str(key[0]), json.dumps(key, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
     def _measure_native_budget(self, endpoint, request, *, replay_policy=None):
-        host = self._native_budget_host()
+        host = self._native_budget_host(endpoint, request)
         if host is None:
             raise RuntimeError("native budget host unavailable")
         scope, boundary = self._native_budget_key(self._boundary_key(endpoint, request))
@@ -2245,7 +2278,7 @@ class LLMRuntime:
         key = self._boundary_key(endpoint, request)
         if not key:
             return
-        if (host := self._native_budget_host()) is not None:
+        if (host := self._native_budget_host(endpoint, request)) is not None:
             scope, boundary = self._native_budget_key(key)
             try:
                 host.remember_budget(endpoint.endpoint_id, scope, boundary, request, response.message,
@@ -2270,7 +2303,7 @@ class LLMRuntime:
         physical = self._physical_input_budget(endpoint, request.policy.max_output_tokens)
         price = standard_input_limit(endpoint)
         target = min((cap for cap in (physical, price, endpoint.context_window) if cap), default=0)
-        host = self._native_budget_host()
+        host = self._native_budget_host(endpoint, request)
         if host is not None:
             measured = self._measure_native_budget(endpoint, request, replay_policy=replay_policy)
             estimate, growth, baseline = measured.estimate, measured.growth, measured.baseline
@@ -2926,11 +2959,14 @@ def _estimate_request_tokens(request: LLMRequestIR) -> int:
 
 
 def _request_has_image_input(request: LLMRequestIR) -> bool:
-    return any(
-        isinstance(part, ImagePartIR)
-        for message in request.messages
-        for part in message.parts
-    )
+    recipe = request.native_history_projection
+    if recipe is not None and recipe.source_messages is request.messages:
+        if recipe.prefix_has_image:
+            return True
+        messages = request.messages[recipe.prefix_count:]
+    else:
+        messages = request.messages
+    return any(isinstance(part, ImagePartIR) for message in messages for part in message.parts)
 
 
 def _retry_delay(attempt: int) -> float:

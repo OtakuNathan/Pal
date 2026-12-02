@@ -35,9 +35,15 @@ public:
   auto lookup(std::string const& id) const {
     return read_owner([&id](Table const& table) { return table.lookup(id); });
   }
-  // Flattening a visible round may refresh its owner's derived cache.
   auto project_settled(std::string const& id, TableNumber token) {
+    using Result = ::pal::native_v1::history::TableProjectionBatch;
+    if(owner_ != std::this_thread::get_id()) return Result{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};
+    auto cached = table_.read([&id, token](Table const& table) { return table.cached_projection(id, token); });
+    if(cached) return std::move(*cached);
     return write_owner([&id, token](Table& table) { return table.project_settled(id, token); });
+  }
+  ::pal::native_v1::history::TableProjectionWithFacts project_settled_with_facts(std::string const& id, TableNumber token) {
+    return {project_settled(id, token)};
   }
   auto read(std::string const& id, TableNumber token) {
     return write_owner([&id, token](Table& table) { return table.read(id, token); });

@@ -243,7 +243,7 @@ def compose_runtime(
             native_http=native_http,
             native_ws=native_ws,
             native_model_host=native_model_host, native_projection=native_projection_requested,
-            native_direct_projection=native_direct_projection,
+            native_direct_projection=native_direct_projection, native_model_auto=native_profile.model_auto,
         ),
         config=config,
     )

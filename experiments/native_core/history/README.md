@@ -203,3 +203,11 @@ same-revision/same-length replacement cannot authorize stale content.
 The live Portal path does not serialize a settled batch into Python JSON.
 TLC guards cover stale source and false recipe ancestry; the
 exception-disabled table/IR driver exercises actual value lifetime.
+
+The optional `HISTORY_PROJECTION_FACTS_ENABLED` receipt publishes detached
+capability facts with that same exact record token. The original six-field
+ABI-v2 projection method remains unchanged. A warm read now borrows a read
+Lease; only a cache miss acquires the write Lease and revalidates the token
+before building. Native admission, image routing and window detection reuse
+those facts rather than visiting settled semantic parts again. Old receipts
+remain immutable after replacement.

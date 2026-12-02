@@ -9,7 +9,7 @@ def module(**overrides):
     values.update({key: 1 for key in (
         "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", "EXECUTION_SNAPSHOT_REAP_ENABLED",
         "EXECUTION_SNAPSHOT_SWEEP_ENABLED", "EXECUTION_SNAPSHOT_PREVIEW_ENABLED",
-        "HTTP_ENABLED", "WS_ENABLED", "HISTORY_CUT_ENABLED", "HISTORY_RUN_ENABLED",
+        "HTTP_ENABLED", "WS_ENABLED", "MODEL_SERVICE_ENABLED", "HISTORY_CUT_ENABLED", "HISTORY_RUN_ENABLED",
         "HISTORY_PAYLOAD_ENABLED", "HISTORY_ROUND_ENABLED", "HISTORY_CHECKPOINT_DELTA_ENABLED",
         "PERSISTENCE_V2_ENABLED", "PERSISTENCE_ASYNC_ENABLED",
     )})
@@ -23,7 +23,7 @@ def test_default_native_profile_and_legacy_fence(tmp_path):
     assert profile.snapshot and profile.logical and profile.gate and profile.execution
     assert profile.http and profile.websocket and profile.history_cut and profile.history_payload
     assert profile.persistence and profile.persistence_reason == "new_runtime"
-    assert not profile.model and not profile.direct  # provider-specific policy gate
+    assert profile.model and profile.direct and profile.model_auto  # per-request policy negotiation
     assert not root.exists()  # composition itself opens no writable state
     data = root / "data" / "core"
     data.mkdir(parents=True)
@@ -44,7 +44,7 @@ def test_explicit_pilots_preserve_matrix_and_dependency_closure(tmp_path):
     assert all(getattr(profile, name) for name, _ in _EXECUTION)
     assert not profile.http and not profile.websocket and not profile.history_payload and not profile.persistence
     direct = select_native_profile(module(), root, {_PILOTS["direct"]: "1"})
-    assert direct.direct and direct.projection and direct.model
+    assert direct.direct and direct.projection and direct.model and not direct.model_auto
     assert not direct.execution and not direct.persistence
     explicit_zero = select_native_profile(module(), root, {_PILOTS["execution"]: "0"})
     assert explicit_zero.mode == "pilot" and not explicit_zero.execution and not explicit_zero.http

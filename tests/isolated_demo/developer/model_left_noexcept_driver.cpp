@@ -72,10 +72,14 @@ int main() {
   };
   auto history_token = publish(h::TableChange::append, record("first", 1));
   auto project = [&](h::TableNumber token) { return history.write([token](h::TurnTable& table) { return table.project_settled("turn", token); }); };
+  auto cached = [&](h::TableNumber token) { return history.read([token](h::TurnTable const& table) { return table.cached_projection("turn", token); }); };
+  check(!cached(history_token));
   auto projected = project(history_token);
   check(bool(projected.outcome) && projected.ids.size() == 1 && projected.messages);
-  auto repeated = project(history_token);
-  check(bool(repeated.outcome) && repeated.messages == projected.messages);
+  auto hit = cached(history_token);
+  check(hit && bool(hit->outcome) && hit->messages == projected.messages);
+  auto repeated = std::move(*hit);
+  check(!repeated.facts.image && !repeated.facts.native_window && repeated.facts.replay_bindings.empty());
   auto synced = owner.write([key, value = projected.messages](m::LeftTable& table) mutable { return table.synchronize({{key, 0}, "[]", {std::move(value)}}); });
   check(bool(synced) && synced.count == 1);
   auto same = owner.write(
@@ -83,6 +87,8 @@ int main() {
   check(bool(same) && same.token == synced.token);
   auto new_history_token = publish(h::TableChange::replace, record("second", 2));
   check(project(history_token).outcome.code == h::TableCode::stale);
+  check(cached(history_token)->outcome.code == h::TableCode::stale);
+  check(!cached(new_history_token));
   auto newer = project(new_history_token);
   check(bool(newer.outcome) && newer.messages != projected.messages);
   auto new_recipe = owner.write(

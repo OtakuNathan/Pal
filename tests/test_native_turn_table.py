@@ -223,3 +223,41 @@ def test_native_history_projection_batch_identity_and_left_recipe(native_module,
         assert host.shutdown()
     finally:
         host.close()
+
+
+def test_native_projection_facts_are_bound_to_exact_settled_value(native_module, table_factory):
+    from pal.llm.ir import (ImagePartIR, LLMMessageIR, MessageRole, NativeHistoryProjection,
+                           PromptRegionIR, ReasoningPartIR, ReplayEnvelope, TextPartIR, WireShape)
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_PROJECTION_FACTS_ENABLED", False):
+        pytest.skip("native settled projection facts required")
+    store = L1TurnStore(table_factory=table_factory)
+    message = LLMMessageIR(MessageRole.USER, (ImagePartIR("https://example.invalid/image.png"),),
+                           message_id="image", prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    assistant = LLMMessageIR(MessageRole.ASSISTANT, (ReasoningPartIR("opaque"),), message_id="reason",
+        replay=ReplayEnvelope(WireShape.OPENAI_RESPONSE, "old", "model", {"output": [], "_pal_compaction": {"version": 1}}),
+        prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    effort = LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="effort",
+        metadata={"pal_effort_update": {"effort": "low"}}, prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    unbound = LLMMessageIR(MessageRole.ASSISTANT, (ReasoningPartIR("unbound"),), message_id="unbound",
+        prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    turn = L1TurnIR("facts", (message, assistant, effort, unbound), L1TurnState.SETTLED, 1)
+    store.append(turn)
+    first = store.native_projection_batch(turn)
+    assert first is not None and first.facts is not None
+    assert first.facts.has_image and first.facts.has_native_window
+    assert first.facts.effort_update and first.facts.unbound_reasoning
+    assert first.facts.replay_bindings == (("openai_response", "old", "model"),)
+    recipe = NativeHistoryProjection(0, (first,), turn.messages)
+    assert recipe.prefix_has_image and recipe.prefix_has_native_window
+    assert store.native_projection_batch(turn).facts == first.facts
+    changed = replace(turn, revision=2, messages=(replace(message, parts=(TextPartIR("new"),)),))
+    store.replace(changed)
+    assert store.native_projection_batch(turn) is None
+    second = store.native_projection_batch(changed)
+    assert second is not None and second.record_token != first.record_token
+    assert not second.facts.has_image and not second.facts.has_native_window
+    assert not second.facts.effort_update and not second.facts.unbound_reasoning
+    assert not second.facts.replay_bindings
+    # An old detached immutable batch never changes with the new owner token.
+    assert first.facts.has_image and first.facts.has_native_window

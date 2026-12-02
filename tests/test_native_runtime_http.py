@@ -32,7 +32,7 @@ from tests.test_runtime_stability import _MemoryEndpoint
     ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
     ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False, default_provider="test"):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -130,7 +130,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         wizard = WizardService()
         provisioned = wizard.provision_stub_runtime(tmp_path / "runtime")
         repo = LLMEndpointRepository()
-        repo.upsert(endpoint_id="test-local", provider="test", model_id="local",
+        repo.upsert(endpoint_id=f"{default_provider}-local", provider=default_provider, model_id="local",
                     display_name="Loopback", wire_shape="openai_completion",
                     base_url=f"http://127.0.0.1:{server.server_port}/v1",
                     auth_kind="api_key_ref", credential_ref="PAL_TEST_LOCAL_NATIVE_KEY",
@@ -139,7 +139,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     supports_tools=True, supports_streaming=native_streaming, supports_vision=False,
                     input_modalities_blob=["text"], output_modalities_blob=["text"],
                     priority=0, enabled=True, capabilities_blob={})
-        RuntimeSettingRepository().set_active_llm_endpoint_id("test-local")
+        RuntimeSettingRepository().set_active_llm_endpoint_id(f"{default_provider}-local")
         handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
                                  database=provisioned.database, native_core=True)
         if default_profile:
@@ -299,12 +299,34 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         thread.join(2)
 
 
-def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider,expected_native", [("test", True), ("deepseek", False)])
+def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch, provider, expected_native):
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.shapes.openai_completion import OpenAICompletionCodec
+    native_calls, python_encodes = [], []
+    original_generate = NativeModelHost.generate
+    original_encode = OpenAICompletionCodec.encode
+
+    def generate(host, endpoint, request, response_id, **kwargs):
+        native_calls.append((kwargs.get("poll"), kwargs.get("left")))
+        return original_generate(host, endpoint, request, response_id, **kwargs)
+
+    def encode(codec, request, context):
+        python_encodes.append(request.logical_scope_id)
+        return original_encode(codec, request, context)
+
+    monkeypatch.setattr(NativeModelHost, "generate", generate)
+    monkeypatch.setattr(OpenAICompletionCodec, "encode", encode)
     test_native_http_through_runtime(
         native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True,
-        native_streaming=True, native_second_turn=True, default_profile=True,
+        native_streaming=True, native_second_turn=True, default_profile=True, default_provider=provider,
     )
+    if expected_native:
+        assert len(native_calls) == 2 and all(poll and left is not None for poll, left in native_calls)
+        assert not python_encodes  # no Python wire proof or second codec
+    else:
+        assert not native_calls and python_encodes  # selected extension policy before native preparation
 
 
 @pytest.mark.parametrize("native_streaming", [False, True])
