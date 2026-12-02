@@ -424,6 +424,13 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
     completion = shape == WireShape.OPENAI_COMPLETION
     anthropic = shape == WireShape.ANTHROPIC_MESSAGES
     frames = event_frames(anthropic) if completion or anthropic else item_frames(shape)
+    if anthropic:
+        arguments = {"键\0": [None, True, False, -9223372036854775808, 18446744073709551615,
+                              -0.0, 1.25, {"note": "继续\0🙂"}]}
+        deltas = [frame["delta"] for frame in frames if frame.get("index") == 2
+                  and frame.get("delta", {}).get("type") == "input_json_delta"]
+        raw = json.dumps(arguments, ensure_ascii=False)
+        deltas[0]["partial_json"], deltas[1]["partial_json"] = raw[:8], raw[8:]
     wire = b"".join(f"data: {json.dumps(frame, ensure_ascii=False)}\n\n".encode() for frame in frames)
     if completion:
         wire += b"data: [DONE]\n\n"
@@ -585,6 +592,24 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
             asyncio.run(run_batch(typed=False))
             asyncio.run(run_batch(typed=True, stale=True))
         assert not parts.materialized and parts.call_view.materialized_count == 0
+    if hasattr(native_module, "read_response_tool_value"):
+        pin = terminal.message.native_response_pin
+        locator = parts.receipt.calls[0]
+        legacy = json.loads(native_module.read_response_tool_call(pin.handle, locator.part_index, locator.call_id)[2])
+        fields = pin.read_tool_value(locator.part_index, locator.call_id)
+        assert fields == (legacy["name"], legacy["arguments"])
+        if anthropic:
+            assert json.dumps(fields[1], ensure_ascii=False) == json.dumps(arguments, ensure_ascii=False)
+            fields[1].clear()
+            assert pin.read_tool_value(locator.part_index, locator.call_id)[1] == arguments
+        with pytest.raises(RuntimeError, match="identity changed"):
+            pin.read_tool_value(locator.part_index, "other-call")
+        with pytest.raises(RuntimeError, match="locator"):
+            pin.read_tool_value(terminal.message.parts.receipt.part_count, locator.call_id)
+        import pal.foundation.native_ir_pin as pins
+        with monkeypatch.context() as patch:
+            patch.setattr(pins, "_tool_value_reader", lambda: None)
+            assert pin.read_tool_value(locator.part_index, locator.call_id) == (legacy["name"], legacy["arguments"])
     assert parts.call_view[0] == calls[0]
     assert parts.call_view.materialized_count == 1 and not parts.materialized
     assert native_module.read_response_tool_call(terminal.message.native_response_pin.handle,

@@ -864,6 +864,16 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         monkeypatch.setattr(NativeIRPin, "read_accepted_output", present)
         if getattr(native_module, "TERMINAL_ANSWER_CLASSIFICATION_ENABLED", False):
             monkeypatch.setattr(NativeIRPin, "read_response_text", no_early_read)
+        if hasattr(native_module, "read_response_tool_value"):
+            monkeypatch.setattr(NativeIRPin, "read_response_tool_call", no_early_read)
+        # Exercise finalization on the answer following the published tool batch.
+        from pal.core.turn_executor import TurnExecutor
+        finalize = TurnExecutor._finalize_accepted_contribution
+        async def final_round(executor, continuation, outcome):
+            if continuation.tool_observations:
+                continuation.finalization_only = True
+            return await finalize(executor, continuation, outcome)
+        monkeypatch.setattr(TurnExecutor, "_finalize_accepted_contribution", final_round)
     receipts = []
     original_receipt = native_bridge.effect_receipt
     old_ids = LLMMessageIR.tool_call_ids.fget

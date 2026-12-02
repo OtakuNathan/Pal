@@ -330,6 +330,15 @@ template <class Consume>
 enum class ReplayMember { canonical, source };
 [[nodiscard]] Result<bool> response_replay_contains(ResponseRef, ReplayMember, std::string_view key);
 [[nodiscard]] Result<Json> read_response_parts(ResponseRef);
+// Consume only the addressed call while the sealed owner is held for this synchronous read.
+template <class Consume>
+[[nodiscard]] auto visit_response_tool_call(ResponseRef response, std::size_t index, std::string_view call_id, Consume consume)
+    -> Result<std::invoke_result_t<Consume, ToolCall const&>> {
+  if(!response || index >= response->message.parts.size()) return Error{ErrorKind::schema, "invalid native tool part locator"};
+  auto const* call = std::get_if<ToolCall>(&response->message.parts[index]);
+  if(!call || call->call_id != call_id) return Error{ErrorKind::schema, "native tool part identity changed"};
+  return consume(*call);
+}
 [[nodiscard]] Result<Json> read_response_tool_call(ResponseRef, std::size_t part_index, std::string call_id);
 
 [[nodiscard]] Result<Json> encode_assistant_preview_parts(AssistantPreviewRef);

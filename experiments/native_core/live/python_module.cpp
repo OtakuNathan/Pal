@@ -19,6 +19,9 @@
 #include "../history/compact_checkpoint.hpp"
 #endif
 #include <Python.h>
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+#include "tool_value.hpp"
+#endif
 
 // Portal's generated native class namespace is nested in portal. Keep that
 // adapter detail out of the actual transport and resident contracts.
@@ -369,7 +372,7 @@ PyObject* read_response_text(PyObject*, PyObject* args) {
 #endif
   return Py_BuildValue("(iss)", 1, "invalid native terminal text read", "");
 }
-PyObject* read_response_tool_call(PyObject*, PyObject* args) {
+template <bool Typed> PyObject* read_response_tool_call(PyObject*, PyObject* args) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
   PyObject* value = nullptr;
   PyObject* position = nullptr;
@@ -381,9 +384,16 @@ PyObject* read_response_tool_call(PyObject*, PyObject* args) {
     Py_ssize_t size = 0;
     auto* text = PyUnicode_AsUTF8AndSize(call_id, &size);
     if(!text) return nullptr;
-    if(index <= std::numeric_limits<std::size_t>::max())
-      return response_member(::pal::native_v1::ir::read_response_tool_call(response_pin(value), static_cast<std::size_t>(index),
-                                                                           std::string(text, static_cast<std::size_t>(size))));
+    if(index <= std::numeric_limits<std::size_t>::max()) {
+      namespace ir = ::pal::native_v1::ir;
+      std::string_view id(text, static_cast<std::size_t>(size));
+      if constexpr(Typed) {
+        auto result = ir::visit_response_tool_call(response_pin(value), static_cast<std::size_t>(index), id, ::pal::native_v1::live::tool_value::read);
+        if(auto* error = std::get_if<ir::Error>(&result)) return Py_BuildValue("(isO)", 1, error->diagnostic.data(), Py_None);
+        auto* fields = std::get<PyObject*>(result);
+        return fields ? Py_BuildValue("(isN)", 0, "", fields) : nullptr;
+      } else return response_member(ir::read_response_tool_call(response_pin(value), static_cast<std::size_t>(index), std::string(id)));
+    }
   }
 #endif
   return Py_BuildValue("(iss)", 1, "invalid native response tool locator", "");
@@ -395,7 +405,8 @@ PyMethodDef module_methods[] = {{"verify_ir_pin", verify_ir_pin, METH_VARARGS, n
                                 {"read_accepted_output", read_accepted_output, METH_VARARGS, nullptr},
                                 {"read_response_text", read_response_text, METH_VARARGS, nullptr},
                                 {"read_response_parts", read_response_parts, METH_O, nullptr},
-                                {"read_response_tool_call", read_response_tool_call, METH_VARARGS, nullptr},
+                                {"read_response_tool_value", read_response_tool_call<true>, METH_VARARGS, nullptr},
+                                {"read_response_tool_call", read_response_tool_call<false>, METH_VARARGS, nullptr},
                                 {nullptr, nullptr, 0, nullptr}};
 PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_native_resident", nullptr, sizeof(ModuleState), module_methods, nullptr, traverse, nullptr, free_module};
 } // namespace

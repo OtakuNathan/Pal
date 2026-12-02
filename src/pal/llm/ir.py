@@ -298,9 +298,8 @@ class NativeToolCallSequence(Sequence[_ToolCallIR]):
         if index in self._cache:
             return self._cache[index]
         locator = self.receipt.calls[index]
-        value = _native_assistant_part(json.loads(self.receipt.pin.read_response_tool_call(locator.part_index, locator.call_id)))
-        if not isinstance(value, _ToolCallIR) or value.call_id != locator.call_id:
-            raise RuntimeError("native tool call locator changed")
+        name, arguments = self.receipt.pin.read_tool_value(locator.part_index, locator.call_id)
+        value = _ToolCallIR(locator.call_id, name, arguments)
         self._seed(index, value)
         return value
 

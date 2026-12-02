@@ -3,6 +3,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import IntEnum
+from functools import cache
+from typing import Any, Callable
+
+
+@cache
+def _tool_value_reader() -> Callable[[object, int, str], tuple[int, str, object]] | None:
+    """Bind the optional Facade ABI once on first native use."""
+    import _pal_native_resident
+    return _pal_native_resident.__dict__.get("read_response_tool_value")
 
 
 class NativeIRPinKind(IntEnum):
@@ -86,6 +95,24 @@ class NativeIRPin:
         if code != 0:
             raise RuntimeError(f"native terminal text read refused: {diagnostic}")
         return payload
+
+    def read_tool_value(self, part_index: int, call_id: str) -> tuple[str, dict[str, Any]]:
+        if self.kind is not NativeIRPinKind.RESPONSE or type(part_index) is not int or part_index < 0 or type(call_id) is not str:
+            raise ValueError("invalid native response tool locator")
+        reader = _tool_value_reader()
+        if reader is None:
+            import json
+            part = json.loads(self.read_response_tool_call(part_index, call_id))
+            if part["kind"] != "tool_call" or part["call_id"] != call_id:
+                raise ValueError("invalid legacy native tool identity")
+            fields = (part["name"], part["arguments"])
+        else:
+            code, diagnostic, fields = reader(self.handle, part_index, call_id)
+            if code != 0:
+                raise RuntimeError(f"native response tool read refused: {diagnostic}")
+        if type(fields) is not tuple or len(fields) != 2 or type(fields[0]) is not str or type(fields[1]) is not dict:
+            raise ValueError("invalid native tool value")
+        return fields
 
     def read_response_tool_call(self, part_index: int, call_id: str) -> str:
         import _pal_native_resident

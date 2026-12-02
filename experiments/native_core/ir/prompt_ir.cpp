@@ -320,6 +320,7 @@ Result<Part> decode_part(Json v) {
   }
   return Error{ErrorKind::schema, "unknown IR part kind"};
 }
+Json encode_tool_call(ToolCall const& call) { return {{"kind", "tool_call"}, {"call_id", call.call_id}, {"name", call.name}, {"arguments", call.arguments}}; }
 Json encode_part(Part const& p) {
   return std::visit(
       [](auto const& v) -> Json {
@@ -335,7 +336,7 @@ Json encode_part(Part const& p) {
                   {"status", v.status},
                   {"available_actions", v.available_actions}};
         else if constexpr(std::is_same_v<T, Reasoning>) return {{"kind", "reasoning"}, {"text", v.text}, {"redacted", v.redacted}};
-        else if constexpr(std::is_same_v<T, ToolCall>) return {{"kind", "tool_call"}, {"call_id", v.call_id}, {"name", v.name}, {"arguments", v.arguments}};
+        else if constexpr(std::is_same_v<T, ToolCall>) return encode_tool_call(v);
         else {
           Json refs = Json::array();
           for(auto const& x : v.snapshot_refs) refs.push_back(encode_snapshot(x));
@@ -994,11 +995,7 @@ Result<Json> read_response_parts(ResponseRef response) {
   return parts;
 }
 Result<Json> read_response_tool_call(ResponseRef response, std::size_t index, std::string call_id) {
-  IR_REQUIRE(response && index < response->message.parts.size(), "invalid native tool part locator");
-  auto const& part = response->message.parts[index];
-  auto* call = std::get_if<ToolCall>(&part);
-  IR_REQUIRE(call && call->call_id == call_id, "native tool part identity changed");
-  return encode_part(part);
+  return visit_response_tool_call(std::move(response), index, call_id, encode_tool_call);
 }
 #undef IR_REQUIRE
 #undef IR_STATUS

@@ -724,7 +724,7 @@ class TurnExecutor:
         if outcome.finish_reason != LLMFinishReason.COMPACT_REQUIRED:
             continuation.finalization_attempted = True
         if outcome.finish_reason != LLMFinishReason.COMPACT_REQUIRED and (
-            outcome.response.message.has_tool_calls or not outcome.text.strip()
+            outcome.response.message.has_tool_calls or not outcome.response.message.has_nonblank_answer
         ):
             self._discard_l1_assistant(
                 continuation,
