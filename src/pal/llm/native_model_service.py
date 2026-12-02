@@ -16,7 +16,7 @@ from typing import Any, Mapping, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
-from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_to_payload, response_from_native_facts, response_from_payload
+from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
 
@@ -264,10 +264,11 @@ def read_native_preview(pin: NativeIRPin) -> tuple[ContentPartIR, ...]:
 
 NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeCompactionProposal
 
-RequestValue = tuple[str, str, int] | tuple[str, str, int, object]
+RequestValue = tuple[str, str, int] | tuple[str, str, int, object] | tuple[str, str, int, object | None, object]
 Tagged = tuple[int, Any]
 BudgetValue = (tuple[str, str, str, str, tuple[object, ...], str, str]
-               | tuple[str, str, str, str, tuple[object, ...], str, str, object])
+               | tuple[str, str, str, str, tuple[object, ...], str, str, object]
+               | tuple[str, str, str, str, tuple[object, ...], str, str, object | None, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
 
@@ -375,12 +376,24 @@ class NativeModelHost:
     def _request(endpoint: str, request: LLMRequestIR, timeout_ms: int) -> RequestValue:
         if not 0 < timeout_ms <= 0xFFFFFFFF:
             raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
-        right = request.messages
-        if isinstance(right, NativeRightMessages):
-            envelope = replace(request, messages=right.tail, native_history_projection=None)
-            return (endpoint, json.dumps(request_to_payload(envelope), ensure_ascii=False, allow_nan=False,
-                                         separators=(",", ":")), timeout_ms, right.batch.handle)
-        return endpoint, json.dumps(request_to_payload(request), ensure_ascii=False, allow_nan=False, separators=(",", ":")), timeout_ms
+        payload, right, tools = NativeModelHost._encode_right(request)
+        if tools is not None:
+            return endpoint, payload, timeout_ms, right, tools
+        if right is not None:
+            return endpoint, payload, timeout_ms, right
+        return endpoint, payload, timeout_ms
+
+    @staticmethod
+    def _encode_right(request: LLMRequestIR) -> tuple[str, object | None, object | None]:
+        messages = request.messages
+        frozen = request.native_tools
+        right = None
+        if isinstance(messages, NativeRightMessages):
+            right = messages.batch.handle
+            messages = messages.tail
+        envelope = request_envelope(request, messages, () if frozen is not None else request.tools)
+        payload = json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        return payload, right, frozen.handle if frozen is not None else None
 
     def prepare_left(
         self, endpoint: str, scope: str, segment: tuple[LLMMessageIR, ...], *,
@@ -441,14 +454,13 @@ class NativeModelHost:
         else:
             payload = json.dumps([message_to_payload(message) for message in preamble],
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        right_messages = right.messages
-        if isinstance(right_messages, NativeRightMessages):
-            right = replace(right, messages=right_messages.tail, native_history_projection=None)
-        right_payload = json.dumps(request_to_payload(right), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        right_payload, right_pin, tools = NativeModelHost._encode_right(right)
         guard = "" if replay_policy is None else json.dumps(dict(replay_policy), ensure_ascii=False,
             allow_nan=False, separators=(",", ":"))
-        if isinstance(right_messages, NativeRightMessages):
-            return endpoint, scope, boundary, payload, pins, right_payload, guard, right_messages.batch.handle
+        if tools is not None:
+            return endpoint, scope, boundary, payload, pins, right_payload, guard, right_pin, tools
+        if right_pin is not None:
+            return endpoint, scope, boundary, payload, pins, right_payload, guard, right_pin
         return endpoint, scope, boundary, payload, pins, right_payload, guard
 
     @staticmethod

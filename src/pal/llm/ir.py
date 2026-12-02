@@ -17,6 +17,7 @@ from pal.shared.json_values import freeze_json_mapping
 from pal.shared.tool_protocol import (
     ToolCallIR as _ToolCallIR,
     ToolDefinitionIR as _ToolDefinitionIR,
+    NativeFrozenTools,
     ToolResultIR as _ToolResultIR,
 )
 
@@ -962,6 +963,7 @@ class LLMRequestIR:
     # Owner-local projection provenance, excluded from canonical semantic
     # serialization/equality and never sent to a provider.
     native_history_projection: NativeHistoryProjection | None = field(default=None, compare=False, repr=False)
+    native_tools: NativeFrozenTools | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not (isinstance(self.messages, NativeRightMessages) or
@@ -969,6 +971,8 @@ class LLMRequestIR:
                  and self.native_history_projection.source_messages is self.messages)):
             object.__setattr__(self, "messages", tuple(self.messages))
         object.__setattr__(self, "tools", tuple(self.tools))
+        if self.native_tools is not None and self.native_tools.definitions is not self.tools:
+            object.__setattr__(self, "native_tools", None)
         object.__setattr__(self, "logical_scope_id", str(self.logical_scope_id or "").strip())
         object.__setattr__(self, "metadata", freeze_json_mapping(self.metadata))
         recipe = self.native_history_projection

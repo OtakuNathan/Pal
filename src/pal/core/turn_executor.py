@@ -1742,8 +1742,11 @@ class TurnExecutor:
                 or all(message.prompt_region == PromptRegionIR.STABLE_SYSTEM for message in stable_messages)):
             recipe = NativeHistoryProjection(len(stable_messages), tuple(native_batches), source_messages,
                 frozen_preamble=frozen_native if selected_history is not None else None)
+        surface = (self.context.execution_runtime.frozen_tool_surface
+                   if tool_definitions and self._frozen_llm_tool_definitions is not None else None)
         prompt = replace(
             prompt,
+            native_tools=surface.native_tools if surface is not None else None,
             messages=source_messages,
             native_history_projection=recipe,
             tools=(tool_definitions if tool_definitions is not None else

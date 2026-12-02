@@ -110,3 +110,52 @@ def test_native_surface_receipts(native_module):
     assert surface.contracts() == (0, ("provider",))
     bad = native_module.FrozenToolSurface((("same", "signature", "provider"), ("same", "signature", "provider")))
     assert bad.status() == (1, "same")
+
+
+def test_frozen_model_tools_preserve_budget_and_revoke_on_override(native_module):
+    import json
+    from dataclasses import replace
+    from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.runtime import _estimate_request_tokens
+    from pal.shared.tool_protocol import ToolDefinitionIR
+
+    if not getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False):
+        pytest.skip("native frozen model tools required")
+    runtime = ExecutionRuntime()
+    host = NativeModelHost(native_module)
+    try:
+        mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE, description="中文"))
+        runtime.freeze_tool_surface(native_surface_constructor(native_module))
+        frozen = runtime.frozen_tool_surface.native_tools
+        user = LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="u")
+        reply = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("ok"),), message_id="r")
+        req = LLMRequestIR((user,), frozen.definitions, GenerationPolicyIR(128), native_tools=frozen)
+        inline = replace(req, tools=tuple(list(req.tools)))
+        disabled = replace(req, tools=())
+        override = replace(req, tools=(ToolDefinitionIR("another", "override", {}),))
+        assert replace(req).native_tools is frozen
+        assert inline == req and inline.native_tools is disabled.native_tools is override.native_tools is None
+        for request in (req, inline, override, disabled):
+            sent = host._request("ep", request, 1000)
+            if request.native_tools is not None:
+                assert sent[3:] == (None, frozen.handle) and json.loads(sent[1])["tools"] == []
+            else:
+                assert len(sent) == 3
+                assert [tool["name"] for tool in json.loads(sent[1])["tools"]] == [tool.name for tool in request.tools]
+            assert host.measure_budget("ep", "scope", "", request).estimate == _estimate_request_tokens(request)
+        for source in (req, inline):
+            host.remember_budget("ep", "scope", "boundary", source, reply, 81)
+            for followup in (req, inline, override, disabled):
+                receipt = host.measure_budget("ep", "scope", "boundary", replace(followup, messages=(user, reply)))
+                assert receipt.matched is (followup.tools == req.tools)
+                assert receipt.baseline == (81 if receipt.matched else 0)
+        conflict = (*host._budget_value("ep", "scope", "", inline), None, frozen.handle)
+        code, diagnostic, *_ = host._require().measure_budget(conflict)
+        assert code != 0 and "conflicting" in diagnostic
+        malformed = native_module.FrozenToolSurface((("bad", "sig", '{"type":"function","function":{}}'),))
+        code, diagnostic, pin = malformed.model_tools()
+        assert code != 0 and diagnostic and pin is None
+    finally:
+        host.close()
+        runtime.shutdown()

@@ -732,12 +732,38 @@ Status validate_request(Request const& request) {
   return validate_policy(request.policy);
 }
 }
+namespace {
+Result<ToolDefinition> decode_tool_definition(Json& t) {
+  IR_STATUS(fields(t, {"name", "description", "input_schema"}));
+  ToolDefinition tool;
+  IR_ASSIGN(tool.name, id(t, "name"));
+  IR_ASSIGN(tool.description, text(t, "description"));
+  IR_ASSIGN(tool.input_schema, take_object(t, "input_schema"));
+  return tool;
+}
+}
+Result<ToolBatch> NativeValues::seal_provider_tools(std::vector<std::string> contracts) {
+  std::vector<ToolDefinition> tools;
+  tools.reserve(contracts.size());
+  for(auto const& bytes : contracts) {
+    IR_TRY(provider, parse_json(bytes));
+    IR_STATUS(fields(provider, {"type", "function"}));
+    IR_REQUIRE(field(provider, "type") == "function", "invalid frozen tool type");
+    IR_TRY(tool, decode_tool_definition(field(provider, "function")));
+    IR_REQUIRE(tools.empty() || tools.back().name < tool.name, "unordered frozen tool names");
+    tools.push_back(std::move(tool));
+  }
+  return ToolBatch(std::make_shared<const std::vector<ToolDefinition>>(std::move(tools)));
+}
 Result<RequestRef> NativeValues::seal_request(Request request) {
   IR_STATUS(validate_request(request));
   return RequestRef(std::make_shared<const Request>(std::move(request)));
 }
 Result<RequestRef> decode_request(Json v, std::size_t hint) { return decode_request_with_prefix(std::move(v), {}, hint); }
 Result<RequestRef> decode_request_with_prefix(Json v, MessageBatch prefix, std::size_t hint) {
+  return decode_request_with_tools(std::move(v), std::move(prefix), {}, hint);
+}
+Result<RequestRef> decode_request_with_tools(Json v, MessageBatch prefix, ToolBatch frozen, std::size_t hint) {
   IR_STATUS(fields(v, {"messages", "tools", "policy", "model_hint", "logical_scope_id", "metadata", "request_instructions"}));
   Request request;
   auto& suffix = field(v, "messages");
@@ -757,13 +783,12 @@ Result<RequestRef> decode_request_with_prefix(Json v, MessageBatch prefix, std::
   }
   auto& tools = field(v, "tools");
   IR_STATUS(array(tools));
-  request.tools.reserve(tools.size());
+  if(frozen) {
+    IR_REQUIRE(tools.empty(), "conflicting frozen and inline tools");
+    request.tools = *frozen;
+  } else request.tools.reserve(tools.size());
   for(auto& t : tools) {
-    IR_STATUS(fields(t, {"name", "description", "input_schema"}));
-    ToolDefinition tool;
-    IR_ASSIGN(tool.name, id(t, "name"));
-    IR_ASSIGN(tool.description, text(t, "description"));
-    IR_ASSIGN(tool.input_schema, take_object(t, "input_schema"));
+    IR_TRY(tool, decode_tool_definition(t));
     request.tools.push_back(std::move(tool));
   }
   IR_ASSIGN(request.policy, decode_policy(std::move(field(v, "policy"))));

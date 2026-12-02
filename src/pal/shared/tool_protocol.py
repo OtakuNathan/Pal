@@ -29,6 +29,14 @@ class ToolDefinitionIR:
         object.__setattr__(self, "input_schema", freeze_json_mapping(self.input_schema))
 
 
+@dataclass(frozen=True)
+class NativeFrozenTools:
+    """Execution's immutable definitions and their owner-issued native batch."""
+
+    definitions: tuple[ToolDefinitionIR, ...]
+    handle: object = field(repr=False, compare=False)
+
+
 @dataclass(frozen=True, init=False)
 class ToolCallIR:
     """A well-formed tool invocation. Received calls must already have an id."""
@@ -297,6 +305,7 @@ __all__ = [
     "ToolCallIR",
     "ToolContextMessageIR",
     "ToolDefinitionIR",
+    "NativeFrozenTools",
     "ToolExecutionResult",
     "ToolInvocationResult",
     "ToolResultIR",

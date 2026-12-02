@@ -659,7 +659,13 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                     altered = replace(update, response=replace(update.response, message=msg))
                     assert altered.native_delta is None
         if getattr(native_module, "HISTORY_ACTIVE_PROJECTION_ENABLED", False):
-            assert right_budgets and all(len(value) == 8 for _, value in right_budgets)
+            pinned_tools = getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False)
+            assert right_budgets and all(len(value) == (9 if pinned_tools else 8) for _, value in right_budgets)
+            if pinned_tools:
+                frozen = right_budgets[0][0].native_tools
+                assert frozen is not None and frozen.definitions
+                assert all(request.native_tools is frozen and value[8] is frozen.handle and json.loads(value[5])["tools"] == []
+                           for request, value in right_budgets)
             if getattr(native_module, "HISTORY_PREAMBLE_BATCH_ENABLED", False):
                 receipts = [(request.native_history_projection.frozen_preamble, value) for request, value in right_budgets
                             if request.native_history_projection is not None]
@@ -667,7 +673,10 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                                         for pin, value in receipts)
                 assert len({id(pin.handle) for pin, _ in receipts}) == 1
                 assert len(preamble_sends) == 2 and all(pin is receipts[0][0] for pin in preamble_sends)
-            assert len(right_sends) == 2 and all(len(value) == 4 for _, value in right_sends)
+            assert len(right_sends) == 2 and all(len(value) == (5 if pinned_tools else 4) for _, value in right_sends)
+            if pinned_tools:
+                assert all(request.native_tools is frozen and value[4] is frozen.handle and json.loads(value[1])["tools"] == []
+                           for request, value in right_sends)
             for request, value in right_sends:
                 assert isinstance(request.messages, NativeRightMessages)
                 assert value[3] is request.messages.batch.handle
@@ -1013,6 +1022,17 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
             pytest.fail("Python constructed the native opening turn")
         return portable_begin(service, turn_id, **kwargs)
     monkeypatch.setattr(MemoryService, "begin_l1_turn", guard_opening)
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.shapes.openai_completion import openai_tool_definition
+    sends = []
+    previous_request = NativeModelHost._request
+
+    def encode(endpoint, request, timeout):
+        value = previous_request(endpoint, request, timeout)
+        sends.append((request, value))
+        return value
+
+    monkeypatch.setattr(NativeModelHost, "_request", staticmethod(encode))
     original = effects.NativeRoundEffects._invoke
     async def interject(owner, active, *args):
         channel = owner.agent.context.require_port("channel:channel")
@@ -1029,6 +1049,15 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
     test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True, native_streaming=True,
         native_tool_round=True, default_profile=True, capture_wire=wire)
+    if getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False):
+        assert sends and len(wire) == 2
+        frozen = sends[0][0].native_tools
+        assert frozen is not None and frozen.definitions
+        reference = [openai_tool_definition(tool) for tool in frozen.definitions]
+        assert all(body["tools"] == reference for body in wire)
+        for request, value in sends:
+            assert request.native_tools is frozen and value[4] is frozen.handle
+            assert json.loads(value[1])["tools"] == []
     expected = "first interjection\n\nsecond interjection"
     messages = wire[1]["messages"]
     assert any(m["role"] == "user" and expected in "".join(p.get("text", "") for p in m["content"])

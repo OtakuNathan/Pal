@@ -99,6 +99,7 @@ struct ToolDefinition {
   std::string name, description;
   Json input_schema = Json::object();
 };
+using ToolBatch = Ref<std::vector<ToolDefinition>>;
 struct Policy {
   std::uint64_t max_output_tokens = 0;
   std::optional<double> temperature;
@@ -218,6 +219,7 @@ struct Response {
 // response may remain in history after its converter image has unloaded.
 class NativeValues final {
 public:
+  [[nodiscard]] static Result<ToolBatch> seal_provider_tools(std::vector<std::string>);
   [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
   [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
   [[nodiscard]] static Result<RequestRef> seal_request(Request);
@@ -240,6 +242,7 @@ public:
 // The JSON envelope carries only externally authored suffix messages.
 // A sealed owner batch is consumed directly, never serialized through it.
 [[nodiscard]] Result<RequestRef> decode_request_with_prefix(Json, MessageBatch, std::size_t reserve_hint = 0);
+[[nodiscard]] Result<RequestRef> decode_request_with_tools(Json, MessageBatch, ToolBatch, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<Json> encode_request(Request const&);
 [[nodiscard]] Result<ResponseRef> decode_response(Json);
 [[nodiscard]] Result<Json> encode_response(Response const&);

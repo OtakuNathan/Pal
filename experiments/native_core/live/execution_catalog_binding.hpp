@@ -1,6 +1,9 @@
 #pragma once
 #include "discovery_catalog.hpp"
 #include "frozen_surface.hpp"
+#ifdef PAL_NATIVE_MODEL_SERVICE
+#include "pal_native/prompt_ir.hpp"
+#endif
 namespace portal::pal_live {
 class FrozenToolSurface {
   const ::pal::native_v1::execution::FrozenSurface surface_;
@@ -11,6 +14,13 @@ public:
   ::pal::native_v1::execution::SurfaceReceipt validate(::pal::native_v1::execution::SurfaceManifest manifest) const {
     return surface_.validate(std::move(manifest));
   }
+#ifdef PAL_NATIVE_MODEL_SERVICE
+  ::pal::native_v1::ir::Result<::pal::native_v1::ir::ToolBatch> model_tools() const {
+    namespace ir = ::pal::native_v1::ir;
+    if(surface_.status().code != ::pal::native_v1::execution::SurfaceCode::ok) return ir::Error{ir::ErrorKind::schema, "invalid frozen tool surface"};
+    return ir::NativeValues::seal_provider_tools(surface_.contracts());
+  }
+#endif
   ::pal::native_v1::execution::CatalogBatch contracts() const {
     using namespace ::pal::native_v1::execution;
     if(surface_.status().code != SurfaceCode::ok) return {CatalogCode::invalid_manifest, {}};

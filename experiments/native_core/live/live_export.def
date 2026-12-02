@@ -390,6 +390,11 @@ BEGIN_CLASS(pal_live, FrozenToolSurface)
     BEGIN_MEMBER_CALLABLE_GROUP(validate)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::SurfaceReceipt, ::pal::native_v1::execution::SurfaceManifest)
     END_MEMBER_CALLABLE_GROUP
+#ifdef PAL_NATIVE_MODEL_SERVICE
+    BEGIN_MEMBER_CALLABLE_GROUP(model_tools)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::ir::Result<::pal::native_v1::ir::ToolBatch>)
+    END_MEMBER_CALLABLE_GROUP
+#endif
     BEGIN_MEMBER_CALLABLE_GROUP(contracts)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogBatch)
     END_MEMBER_CALLABLE_GROUP

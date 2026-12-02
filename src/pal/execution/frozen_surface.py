@@ -6,11 +6,12 @@ route. Withdrawal is never delayed by the model's immutable schema.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Callable, Protocol, cast
 
 from pal.shared.json_values import freeze_json_mapping, thaw_json
-from pal.shared.tool_protocol import ToolDefinitionIR
+from pal.shared.tool_protocol import NativeFrozenTools, ToolDefinitionIR
 
 if TYPE_CHECKING:
     from pal.execution.tool_registry import ToolRegistryGeneration
@@ -38,10 +39,24 @@ class NativeSurfaceBinding(Protocol):
     def contracts(self) -> tuple[int, tuple[str, ...]]: ...
 
 
+class _ModelSurfaceBinding(Protocol):
+    def model_tools(self) -> tuple[int, str, object | None]: ...
+
+
 SurfaceConstructor = Callable[[SurfaceRows], NativeSurfaceBinding]
 
 
+@dataclass(frozen=True)
+class _NativeSurfaceFactory:
+    construct: SurfaceConstructor
+    model_tools_enabled: bool
+
+    def __call__(self, rows: SurfaceRows) -> NativeSurfaceBinding:
+        return self.construct(rows)
+
+
 class NativeSurfaceModule(Protocol):
+    FROZEN_MODEL_TOOLS_ENABLED: int
     FROZEN_TOOL_SURFACE_ENABLED: int
     FrozenToolSurface: SurfaceConstructor
 
@@ -50,7 +65,11 @@ def native_surface_constructor(module: object) -> SurfaceConstructor:
     binding = cast(NativeSurfaceModule, module)
     if binding.FROZEN_TOOL_SURFACE_ENABLED != 1:
         raise RuntimeError("native tool surface capability is unavailable")
-    return binding.FrozenToolSurface
+    try:
+        enabled = binding.FROZEN_MODEL_TOOLS_ENABLED
+    except AttributeError:
+        enabled = 0  # Older manifest-only ABI.
+    return _NativeSurfaceFactory(binding.FrozenToolSurface, enabled == 1)
 
 
 def _canonical(value: Any) -> str:
@@ -103,6 +122,13 @@ class FrozenToolSurface:
         self._contracts = tuple(freeze_json_mapping(json.loads(payload)) for payload in encoded)
         self._definitions = tuple(ToolDefinitionIR(str(contract["function"]["name"]),
             str(contract["function"]["description"]), contract["function"]["input_schema"]) for contract in self._contracts)
+
+        self.native_tools: NativeFrozenTools | None = None
+        if isinstance(constructor, _NativeSurfaceFactory) and constructor.model_tools_enabled and self._definitions:
+            status, diagnostic, pin = cast(_ModelSurfaceBinding, self._native).model_tools()
+            if status != 0 or pin is None:
+                raise RuntimeError(f"native frozen tool definitions rejected ({status}): {diagnostic}")
+            self.native_tools = NativeFrozenTools(self._definitions, pin)
 
     def definitions(self) -> tuple[ToolDefinitionIR, ...]:
         return self._definitions

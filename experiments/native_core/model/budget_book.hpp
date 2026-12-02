@@ -238,6 +238,7 @@ class Book {
   struct Boundary {
     Sequence prefix;
     std::vector<ir::ToolDefinition> tools;
+    ir::ToolBatch frozen_tools;
     std::optional<ir::ReasoningContext> reasoning;
     std::string instructions;
     std::uint64_t tokens = 0, ordinal = 0;
@@ -246,10 +247,14 @@ class Book {
     Recipe recipe;
     Sequence sequence;
     ir::RequestRef request;
+    ir::ToolBatch frozen_tools;
+    auto const& tools() const noexcept { return frozen_tools ? *frozen_tools : request->tools; }
     std::size_t stable_prepared = 0;
   };
   std::map<LeftKey, Recipe> recipes_;
   std::map<BoundaryKey, Boundary> boundaries_;
+  ir::ToolBatch sized_tools_{};
+  Size tool_size_{};
   std::size_t capacity_;
   std::uint64_t ordinal_ = 1;
   static bool valid(Input const& input) noexcept {
@@ -269,6 +274,8 @@ class Book {
     if(auto* error = std::get_if<ir::Error>(&right)) return *error;
     Prepared value;
     value.request = std::move(std::get<0>(right));
+    if(input.frozen_tools && !value.request->tools.empty()) return schema("conflicting frozen and inline tools");
+    value.frozen_tools = std::move(input.frozen_tools);
     auto previous = recipes_.find(input.key);
     auto& recipe = value.recipe;
     recipe.preamble_bytes = std::move(input.preamble);
@@ -325,6 +332,20 @@ class Book {
     if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return *error;
     return value;
   }
+  ir::Result<Size> measure_surface(Prepared const& value, bool matched, std::string_view instructions) {
+    static const std::vector<ir::ToolDefinition> empty;
+    if(matched || !value.frozen_tools) return measure_tools(matched ? empty : value.tools(), instructions);
+    auto result = measure_tools(empty, instructions);
+    if(auto* error = std::get_if<ir::Error>(&result)) return *error;
+    if(sized_tools_ != value.frozen_tools) {
+      auto measured = measure_tools(value.tools(), {});
+      if(auto* error = std::get_if<ir::Error>(&measured)) return *error;
+      tool_size_ = std::get<Size>(measured);
+      sized_tools_ = value.frozen_tools;
+    }
+    if(auto error = sum(std::get<Size>(result), tool_size_)) return *error;
+    return result;
+  }
   void commit_recipe(LeftKey key, Recipe recipe) {
     if(key.scope.empty()) return;
     auto found = recipes_.find(key);
@@ -358,19 +379,19 @@ public:
     }
     auto found = boundaries_.find(bk);
     bool matched = !bk.identity.empty() && found != boundaries_.end() && found->second.reasoning == value.request->policy.reasoning_context &&
-                   tools_equal(found->second.tools, value.request->tools) && prefix_matches(value.sequence, found->second.prefix);
+                   ((value.frozen_tools && found->second.frozen_tools == value.frozen_tools) ||
+                    tools_equal(found->second.frozen_tools ? *found->second.frozen_tools : found->second.tools, value.tools())) &&
+                   prefix_matches(value.sequence, found->second.prefix);
     auto start = matched ? found->second.prefix.count : 0;
     auto measured = measure_tail(value.sequence, start);
     if(auto* error = std::get_if<ir::Error>(&measured)) return reply_error(*error);
     auto size = std::get<0>(measured);
     auto instructions = matched && found->second.instructions == value.request->request_instructions ? std::string_view{}
                                                                                                      : std::string_view(value.request->request_instructions);
-    static const std::vector<ir::ToolDefinition> empty_tools;
-    auto const& tools = matched ? empty_tools : value.request->tools;
-    auto extra = measure_tools(tools, instructions);
+    auto extra = measure_surface(value, matched, instructions);
     if(auto* error = std::get_if<ir::Error>(&extra)) return reply_error(*error);
     if(auto error = sum(size, std::get<0>(extra))) return reply_error(*error);
-    auto tokens = token_count(size, start < value.sequence.count || !tools.empty() || !instructions.empty());
+    auto tokens = token_count(size, start < value.sequence.count || (!matched && !value.tools().empty()) || !instructions.empty());
     if(auto* error = std::get_if<ir::Error>(&tokens)) return reply_error(*error);
     auto growth = std::get<0>(tokens);
     auto baseline = matched ? found->second.tokens : 0;
@@ -402,8 +423,13 @@ public:
     auto facts = segment_facts(std::span<ir::Message const>(&message, 1));
     if(auto* error = std::get_if<ir::Error>(&facts)) return reply_error(*error);
     if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return reply_error(*error);
-    Boundary boundary{std::move(value.sequence),           value.request->tools, value.request->policy.reasoning_context,
-                      value.request->request_instructions, input.tokens,         0};
+    Boundary boundary{std::move(value.sequence),
+                      value.request->tools,
+                      std::move(value.frozen_tools),
+                      value.request->policy.reasoning_context,
+                      value.request->request_instructions,
+                      input.tokens,
+                      0};
     auto found = boundaries_.find(bk);
     if(found != boundaries_.end()) boundary.ordinal = found->second.ordinal;
     else {
@@ -423,6 +449,7 @@ public:
     std::erase_if(boundaries_, [&](auto const& item) { return !endpoints.contains(item.first.key.endpoint); });
   }
   void clear() {
+    sized_tools_ = {};
     recipes_.clear();
     boundaries_.clear();
   }

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.foundation.native_ir_pin import NativeIRPin
 
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from pal.llm.ir import (
     InstructionScopeIR,
@@ -27,6 +27,7 @@ from pal.llm.ir import (
 from pal.shared.json_values import thaw_json
 from pal.shared.tool_protocol import (
     ToolCallIR,
+    ToolDefinitionIR,
     ToolResultIR,
     EffectOutcome,
 )
@@ -37,11 +38,17 @@ def request_to_payload(request: LLMRequestIR) -> dict[str, Any]:
 
     Not the provider wire format or a new durable checkpoint schema.
     """
+    return request_envelope(request, request.messages, request.tools)
+
+
+def request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
+                     tools: tuple[ToolDefinitionIR, ...]) -> dict[str, Any]:
+    """Encode the inline portion selected at the model boundary."""
     policy = request.policy
     return {
-        "messages": [message_to_payload(message) for message in request.messages],
+        "messages": [message_to_payload(message) for message in messages],
         "tools": [{"name": tool.name, "description": tool.description,
-                   "input_schema": thaw_json(tool.input_schema)} for tool in request.tools],
+                   "input_schema": thaw_json(tool.input_schema)} for tool in tools],
         "policy": {"max_output_tokens": policy.max_output_tokens, "temperature": policy.temperature,
                    "thinking_level": policy.thinking_level.value if policy.thinking_level is not None else None,
                    "thinking_budget_tokens": policy.thinking_budget_tokens, "tool_choice": policy.tool_choice,
