@@ -2433,3 +2433,88 @@ ordered histories. Settled resident PSS measured 195,562 KiB for Python and
 171,091 KiB for native. Resident CPU was 0.67 and 0.33 seconds respectively.
 Client median latency was 54.65 and 64.32 ms, and p95 was 74.13 and
 66.75 ms. These single-run measurements exclude sidecar memory.
+
+## Active generation metadata, scoped reminders and shutdown
+
+The native L1 receipt provides effort presence and runtime-source visibility.
+In a restored two-turn SSE session, both preflights and both generations
+selected the same effective root with full active metadata reads forbidden.
+Ten portable/native cases compared active settings, endpoint aliases,
+alternate-route lookup, compaction epochs with and without retained updates,
+unsupported roots and missing pins. A retained snapshot could still read its
+original immutable metadata after table destruction. A stale generation query
+returned the typed stale error before consulting the changed record.
+
+A separate Anthropic scoped-instruction fixture exercised preflight, first
+commit and repeat. Before scoped publication, the first commit read 1,463
+serialized bytes of active metadata in Python and submitted 1,438 bytes of
+unchanged prompt state. The native append now passes the same fixture with
+all full metadata reads forbidden. The portable and native runs produced equal
+request messages, persisted instruction payload and revision at all three
+steps. A conflicting message ID and a stale revision preserved the prior
+published turn. A missing state and an existing state with extension fields
+both matched portable publication.
+
+The resident verifier on the preceding kernel reported two libuv loop
+allocations and two internal reallocations totalling 1,280 bytes under
+LeakSanitizer. During view publication, a stop could arrive after the
+reduction tested for shutdown work and before its separate test for closing
+the FF executor. A deterministic test stopped the resident at that point
+and checked timer closure at I/O service shutdown. It failed on the preceding
+kernel. The fix uses a single stop observation and the existing FF stop tick.
+Loop-close errors now contribute to the final drain verdict.
+
+On the final implementation (`3978da1e`), the full resident verifier passed
+and the ASan/UBSan concurrency corpus completed 20 additional runs with leak
+detection enabled. The anchored stop interleaving passed in the independent
+exception-disabled driver. Unsuppressed Memcheck on that driver and on the
+L1 detached-publication driver reported zero errors and no remaining heap
+blocks. Seven existing TLC models passed and their 15 mutants produced the
+expected counterexamples. The timer/service close ordering is covered by the
+native regression test. The 41 CTest cases, optional minimal build, developer
+corpus, 249-file compact format check and 102-file domain type check passed.
+The existing TSan atomic-fence instrumentation warning was still present.
+All 13 external scenario projections matched their Python reference. Their
+internal trace files differed.
+
+The wheel archived from the same commit passed 195 installed history, model,
+compaction and host checks. Both previous/current Python/extension pairings
+completed the loopback session. Python/native/Python and native/Python/native
+private restart sequences each recovered three settled turns. Three installed
+tests covering SSE effort, multipart interjection, checkpoint and first scoped
+commit passed under unsuppressed Memcheck. The integrated process returned 99
+with 2,664 definite bytes, zero indirect bytes and 1,264 possible bytes.
+Allocation stacks account for 2,360 bytes in cryptography, 240 in pydantic-core
+and 64 in glibc loader scope resizing. Importing just the two third-party
+packages on the same interpreter reproduced the 2,600 definite bytes. No
+invalid reads or writes were reported. The resident release extension's ELF
+text increased by 22,016 bytes to 3,037,304 bytes. No hardware I-cache
+measurement was available.
+
+All four full regression batches passed with 9,334 passes and 109 skips.
+After those jobs finished, separate processes loaded the preceding and
+final wheels. Each sample published a new record revision outside the timer,
+then measured active record acquisition, root effort selection and legacy
+instruction-source detection. A second call reused the cached record view.
+The table gives medians from 80 samples after five warmups. The metadata
+column counts only complete serialized metadata sent at record acquisition.
+
+| Stable system text | Prior / current metadata bytes | Prior / current fresh view (µs) | Prior / current cached view (µs) |
+| --- | ---: | ---: | ---: |
+| 0 B | 147 / 0 | 17.86 / 10.66 | 6.34 / 3.94 |
+| 1,024 B | 1,420 / 0 | 31.32 / 12.48 | 6.84 / 4.13 |
+| 16,384 B | 16,780 / 0 | 69.43 / 14.02 | 6.92 / 4.26 |
+| 131,072 B | 131,468 / 0 | 324.77 / 18.58 | 7.36 / 4.53 |
+
+In a separate twelve-turn private loopback SSE workload, the two backends
+produced equal ordered L1 histories. Python/native settled resident PSS was
+195,675/171,204 KiB. Resident CPU was 0.68/0.32 seconds.
+Client median latency was 55.24/63.98 ms and p95 was 74.51/68.03 ms.
+The reported memory excludes sidecars. These are single-run measurements.
+
+A remaining compatibility read occurs when a resident epoch lacks a frozen
+preamble and prompt assembly checks for a pre-upgrade dated preamble. In an
+installed 256-turn fixture with 4 KiB user messages and no date pin, this
+lookup decoded all 256 records (1,111,844 serialized characters) to return
+the empty result. The earlier two-turn instrumented run observed this lookup
+only on the first preamble assembly.

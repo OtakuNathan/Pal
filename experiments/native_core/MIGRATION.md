@@ -1088,3 +1088,28 @@ retained records. A compact seed provides the prior settings; admission
 assigns the current history epoch. A cold status read can request the
 selected pin through the typed history reader. Dynamic prompt contributors,
 endpoint configuration and channel delivery callbacks still run in Python.
+
+## Generation settings, scoped instructions and resident stop
+
+The native history table exposes two facts for an active record: presence of
+an effort pin and presence of legacy runtime instruction sources. Preflight,
+generation and compaction use the exact record token to resolve the root
+effort for the configured endpoint and epoch. The result is an optional level.
+An unsupported level leaves the turn snapshot in force. A stale record token
+raises the history owner's stale error. A caller requesting the full metadata
+can still load the immutable original record's metadata after replacement
+or destruction of the table. Keeping this view alive retains only its
+selected record.
+
+On images declaring `HISTORY_SCOPED_PROMPT_ENABLED`, adding a turn-scoped
+reminder preserves the current prompt state in the same revision-checked
+L1 publication. A missing state becomes the empty object used by portable
+history. Retries preserve the existing revision and reject an identity
+reused with different content. Earlier images and full-record observers can
+still receive the portable publication. Endpoint selection, request hooks
+and prompt extensions keep their existing facade contracts.
+
+A resident reduction takes one stop observation for draining timers, owner
+work and closing its FF executor. If a stop arrives later during that
+reduction, the queued stop tick performs the drain. A libuv loop-close error
+adds an unresolved transport fault to the drain report.
