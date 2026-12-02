@@ -1739,3 +1739,29 @@ legacy receipts and reading after host shutdown across all four shapes.
   contexts. The private native SSE process restored both settled turns
   with 240 bytes definite in three pydantic_core allocation stacks, zero
   indirect and 1,216 possible. Both integrated checks exited 99.
+
+## Replay member presence on the sealed owner — `1da95c4b`
+
+A Python membership query with an exact string key reaches the selected
+native canonical or source object. It preserves the difference between an
+absent key and a present null or false value. The lookup reads neither
+the field value nor the other replay member. NUL and Unicode key tests,
+missing-source refusals, legacy-image selection and the four actual shape
+images cover the boundary after host shutdown.
+
+- Release/minimal and 41 CTest cases passed. The four pytest batches passed
+  2,984/2 skipped, 2,822/11 skipped, 1,833/44 skipped and 1,624/52 skipped
+  (9,263 passed, 109 skipped). The architecture checks passed 21 tests and
+  mypy checked 102 files. The installed wheel passed 41 targeted tests
+  and both three-turn cross-backend restarts.
+- A fresh replay view was tested for an absent compact marker and a present
+  message key, using seven alternating CPU-affined samples after warmup.
+  With 32 B of answer content, full materialization/native lookup took
+  3.932/1.531 microseconds. At 64 KiB that was 282.683/1.856, and at
+  512 KiB 1,187.112/1.015. These timings exclude network and generation.
+- Unsuppressed standalone Memcheck freed all 2,166,187 allocations with
+  zero errors. All four installed shape checks passed under Memcheck,
+  reporting 240 bytes definite, zero indirect and 1,696 possible (exit
+  99). A private native process completed two local SSE turns, restored
+  both from its checkpoint and reported 240 bytes definite, zero indirect,
+  1,216 possible and three errors (exit 99).
