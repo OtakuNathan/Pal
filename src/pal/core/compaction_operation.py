@@ -294,7 +294,7 @@ class CompactionOperation:
             return CompactionRunResult(status="source_unavailable", failures=(exception_report(exc),),
                                        clock_kind=engine.policy.clock_kind, clock_value=clock_value)
         metadata.update(preferred_endpoint_id=source.endpoint_id, preferred_model_id=source.model_id,
-            compact_source_ids=tuple(message.message_id for turn in left_snapshot.turns for message in turn.messages))
+            compact_source_ids=left_snapshot.message_ids())
 
         def close_run_terminal(*, cancel: bool, reason: str) -> None:
             """Idempotent close of OUR run (F1 / review R2-b).

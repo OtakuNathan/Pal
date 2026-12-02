@@ -678,15 +678,7 @@ class HistoryRoot:
         if include_completed_tail:
             whole, intra = self.promotable_turn_count(include_active=True)
             captured_cut = replace(owner.cut, turn_count=whole, intra_messages=intra)
-        left = self._turns_through(captured_cut)
-        if not left:
-            raise NoBeneficialCompaction("left is empty; nothing to compact", run_id=key)
-        if not allow_summary and all(self._is_summary_only(turn) for turn in left):
-            raise NoBeneficialCompaction(
-                "left is already the minimal summary seed", run_id=key,
-                left_turn_count=len(left),
-            )
-        snapshot = self._capture_snapshot(key, captured_cut, left)
+        snapshot = self._open_snapshot(key, captured_cut, allow_summary=allow_summary)
         run = CompactRun(
             run_id=key,
             reason=str(reason or "unspecified"),
@@ -712,7 +704,7 @@ class HistoryRoot:
                 raise NoBeneficialCompaction("no smaller complete source fits the standard tier", run_id=run_id)
             whole, intra = restriction.position
             cut = replace(cut, turn_count=whole, intra_messages=intra)
-            run.snapshot = self._capture_snapshot(run_id, cut, self._turns_through(cut))
+            run.snapshot = self._open_snapshot(run_id, cut, allow_summary=True)
             return run.snapshot
         turns = self._turns_through(cut)
         if not turns or all(self._is_summary_only(turn) for turn in turns):
@@ -741,6 +733,23 @@ class HistoryRoot:
             turns = self._turns_through(cut)
         run.snapshot = self._capture_snapshot(run_id, cut, turns)
         return run.snapshot
+
+    def _open_snapshot(self, run_id: str, cut: CutPosition, *, allow_summary: bool) -> LeftSnapshot:
+        count = cut.turn_count + bool(cut.intra_messages)
+        if not count:
+            raise NoBeneficialCompaction("left is empty; nothing to compact", run_id=run_id)
+        source = self.store.capture_frozen_source(cut.turn_count, cut.intra_messages, f"@{cut.revision}:{cut.cut_id}")
+        if source is not None:
+            if allow_summary or not source.summary_only:
+                return LeftSnapshot(run_id, cut, source, source.proof.stamp, source.proof)
+        else:
+            turns = self._turns_through(cut)
+            if not turns:
+                raise NoBeneficialCompaction("left is empty; nothing to compact", run_id=run_id)
+            if allow_summary or not all(self._is_summary_only(turn) for turn in turns):
+                return self._capture_snapshot(run_id, cut, turns)
+            count = len(turns)
+        raise NoBeneficialCompaction("left is already the minimal summary seed", run_id=run_id, left_turn_count=count)
 
     def _capture_snapshot(self, run_id: str, cut: CutPosition, turns: tuple[L1TurnIR, ...]) -> LeftSnapshot:
         current = self._cut

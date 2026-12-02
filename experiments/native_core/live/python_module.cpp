@@ -529,6 +529,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_interjection_body(*state->context, module, portal::pal_live::read_interjection_body);
     portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
     portal::export_read_tool_references(*state->context, module, portal::pal_live::read_tool_references);
+    portal::export_read_frozen_turn(*state->context, module, portal::pal_live::read_frozen_turn);
+    portal::export_read_frozen_ids(*state->context, module, portal::pal_live::read_frozen_ids);
     portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
     portal::export_read_selected_metadata(*state->context, module, portal::pal_live::read_selected_metadata);
     portal::export_read_selected_message(*state->context, module, portal::pal_live::read_selected_message);
@@ -567,6 +569,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_CONTEXT_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SELECTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SUBMISSION_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SPAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_BOUNDARY_READ_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_RESTRICTION_ENABLED", payload_enabled) != 0 ||

@@ -439,6 +439,28 @@ template <> struct py_backend::converter<::pal::native_v1::history::FrozenSpanPi
     return capsule;
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::BorrowedTurnTokens> {
+  static optional<::pal::native_v1::history::BorrowedTurnTokens> from(context_t&, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    if(!PyTuple_CheckExact(value)) return {};
+    BorrowedTurnTokens borrowed;
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+      auto token = history_py_detail::integer(PyTuple_GET_ITEM(value, i));
+      if(!token || !*token) return {};
+      borrowed.values.insert(*token);
+    }
+    return optional<BorrowedTurnTokens>(std::move(borrowed));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableFrozenSource> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableFrozenSource value) {
+    using namespace ::pal::native_v1::history;
+    auto stamp = value.pin.value ? value.pin.value->stamp : std::string{};
+    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    history_py_detail::checked(converter<std::string>::to(ctx, stamp)), PyBool_FromLong(value.summary_only),
+                                                    history_py_detail::checked(converter<FrozenSpanPin>::to(ctx, std::move(value.pin)))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableFrozenSpan> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableFrozenSpan value) {
     return history_py_detail::checked(

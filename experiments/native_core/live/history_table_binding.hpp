@@ -39,6 +39,8 @@ inline ::pal::native_v1::history::TableRead read_submission(::pal::native_v1::hi
     }
   return {{}, values.dump()};
 }
+using ::pal::native_v1::history::read_frozen_ids;
+using ::pal::native_v1::history::read_frozen_turn;
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;
   using TableNumber = ::pal::native_v1::history::TableNumber;
@@ -168,6 +170,9 @@ public:
   }
   auto restrict_compact_cut(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole, TableNumber intra) const {
     return read_owner([pin = std::move(pin), whole, intra](Table const& table) { return table.restrict_compact_cut(pin, {whole.value, intra.value}); });
+  }
+  auto capture_frozen_source(TableNumber whole, TableNumber intra, std::string suffix, ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
+    return read_owner([&](Table const& table) { return table.capture_frozen_source({whole.value, intra.value}, std::move(suffix), borrowed); });
   }
   auto capture_frozen_span(TableNumber whole, TableNumber intra, std::string stamp) const {
     return read_owner([whole, intra, stamp = std::move(stamp)](Table const& table) mutable {

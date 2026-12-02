@@ -41,9 +41,13 @@ struct SubmissionPin {
   std::thread::id owner;
 };
 // A compact proof owns exact immutable L spans, not a record/table borrow.
+enum class TurnState { active, settled, interrupted, aborted };
 struct FrozenTurnSpan {
   std::string turn_id;
   SubmissionSpan messages;
+  TurnState state{};
+  std::uint64_t revision{};
+  ir::Json metadata;
 };
 struct FrozenSpanProof {
   std::uint64_t table = 0;

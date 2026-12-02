@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import overload
+from typing import TYPE_CHECKING, overload
+
+if TYPE_CHECKING:
+    from pal.memory.turn_ir import L1TurnIR
 
 from pal.llm.ir import LLMMessageIR
 
@@ -68,6 +71,26 @@ class NativeFrozenSpan:
     intra: int
     stamp: str
     _pin: object = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeFrozenTextSource:
+    proof: NativeFrozenSpan
+    summary_only: bool
+    _read_turn: Callable[[object, int], L1TurnIR] = field(repr=False)
+    _read_ids: Callable[[object], tuple[str, ...]] = field(repr=False)
+    _turns: tuple[L1TurnIR, ...] | None = field(default=None, init=False, repr=False)
+
+    def materialize(self) -> tuple[L1TurnIR, ...]:
+        if self._turns is None:
+            count = self.proof.whole + bool(self.proof.intra)
+            turns = tuple(self._read_turn(self.proof._pin, index) for index in range(count))
+            object.__setattr__(self, "_turns", turns)
+            return turns
+        return self._turns
+
+    def message_ids(self) -> tuple[str, ...]:
+        return self._read_ids(self.proof._pin)
 
 
 @dataclass(frozen=True, slots=True)

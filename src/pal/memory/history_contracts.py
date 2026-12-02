@@ -7,7 +7,7 @@ from typing import Any, Callable, Iterable, Mapping, NamedTuple, Protocol, TYPE_
 from uuid import uuid4
 
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
-from pal.memory.native_submission import NativeFrozenSpan, NativeSubmissionMessages
+from pal.memory.native_submission import NativeFrozenTextSource, NativeFrozenSpan, NativeSubmissionMessages
 from pal.shared.tool_protocol import ToolResultIR
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 
@@ -101,18 +101,46 @@ class CutPosition:
         )
 
 
+class _SnapshotTurns:
+    """Dataclass field descriptor preserving the public tuple on a cold read."""
+
+    def __get__(self, snapshot: LeftSnapshot | None, owner: type | None = None) -> tuple[L1TurnIR, ...]:
+        if snapshot is None:
+            raise AttributeError("turns")  # Required constructor argument.
+        records = snapshot._frozen_records
+        return records.materialize() if isinstance(records, NativeFrozenTextSource) else records
+
+    def __set__(self, snapshot: LeftSnapshot, records: tuple[L1TurnIR, ...] | NativeFrozenTextSource) -> None:
+        object.__setattr__(snapshot, "_frozen_records", records)
+
+
+class _SnapshotFields:
+    _frozen_records: tuple[L1TurnIR, ...] | NativeFrozenTextSource
+
+
 @dataclass(frozen=True)
-class LeftSnapshot:
+class LeftSnapshot(_SnapshotFields):
     """Frozen view of L captured when a compact run opens (I04, I10)."""
 
     run_id: str
     cut: CutPosition
-    turns: tuple[L1TurnIR, ...]
+    turns: _SnapshotTurns
+    if not TYPE_CHECKING:
+        turns = _SnapshotTurns()  # __get__ marks this as a required dataclass field.
     stamp: str
     native_span: NativeFrozenSpan | None = field(default=None, repr=False, compare=False)
 
+    def replay_messages(self) -> tuple[LLMMessageIR, ...]:
+        records = self._frozen_records
+        if isinstance(records, NativeFrozenTextSource):
+            return ()  # This source contract admits only text without replay envelopes.
+        return tuple(message for turn in records for message in turn.messages if message.replay is not None)
+
     def message_ids(self) -> tuple[str, ...]:
-        return tuple(message.message_id for turn in self.turns for message in turn.messages)
+        records = self._frozen_records
+        if isinstance(records, NativeFrozenTextSource):
+            return records.message_ids()
+        return tuple(message.message_id for turn in records for message in turn.messages)
 
 
 @dataclass(frozen=True)
