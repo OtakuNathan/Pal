@@ -15,7 +15,7 @@ import re
 from typing import Any, Mapping, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_to_payload, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -546,7 +546,9 @@ class NativeModelHost:
                 call = json.loads(view)
                 return NativeTool(ToolCallIR(call["call_id"], call["name"], call["arguments"]), pin, preview)
             return NativeItem(*view, pin, preview)
-        if kind == 5:
+        if kind in (5, 14):
+            if kind == 14 and (type(payload) is not tuple or len(payload) != 4):
+                raise LLMTransportError("invalid indexed native terminal receipt")
             if isinstance(payload, tuple):
                 if len(payload) not in (2, 3, 4):
                     raise LLMTransportError("invalid native terminal receipt")
@@ -564,7 +566,8 @@ class NativeModelHost:
                     parts = None
                     if len(payload) == 4:
                         count, text, reasoning, locators = payload[3]
-                        parts = NativeTerminalParts(NativeTerminalPartsReceipt(pin, count, text, reasoning,
+                        receipt_type = NativeIndexedTerminalReceipt if kind == 14 else NativeTerminalPartsReceipt
+                        parts = NativeTerminalParts(receipt_type(pin, count, text, reasoning,
                             tuple(NativeCallLocator(call_id, position) for call_id, position in locators)))
                     return NativeComplete(response_from_native_facts(fields, replay, pin, parts))
                 response = response_from_payload(fields)

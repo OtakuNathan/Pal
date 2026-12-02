@@ -207,17 +207,54 @@ class NativeTerminalPartsReceipt:
     calls: tuple[NativeCallLocator, ...]
 
     def __post_init__(self) -> None:
-        if (self.pin.kind is not NativeIRPinKind.RESPONSE or type(self.part_count) is not int or self.part_count < 0
-                or type(self.text) is not str or type(self.reasoning_text) is not str or type(self.calls) is not tuple):
+        if type(self.text) is not str or type(self.reasoning_text) is not str:
             raise ValueError("invalid native terminal parts receipt")
-        ids: set[str] = set()
-        prior = -1
-        for call in self.calls:
-            if (type(call) is not NativeCallLocator or call.call_id in ids
-                    or not prior < call.part_index < self.part_count):
-                raise ValueError("invalid native terminal tool locators")
-            ids.add(call.call_id)
-            prior = call.part_index
+        _validate_terminal_index(self.pin, self.part_count, self.calls)
+
+
+def _validate_terminal_index(pin: NativeIRPin, count: int, calls: tuple[NativeCallLocator, ...]) -> None:
+    if pin.kind is not NativeIRPinKind.RESPONSE or type(count) is not int or count < 0 or type(calls) is not tuple:
+        raise ValueError("invalid native terminal parts receipt")
+    ids: set[str] = set()
+    prior = -1
+    for call in calls:
+        if type(call) is not NativeCallLocator or call.call_id in ids or not prior < call.part_index < count:
+            raise ValueError("invalid native terminal tool locators")
+        ids.add(call.call_id)
+        prior = call.part_index
+
+
+@dataclass(frozen=True, slots=True)
+class NativeIndexedTerminalReceipt:
+    pin: NativeIRPin
+    part_count: int
+    answer_bytes: int
+    reasoning_bytes: int
+    calls: tuple[NativeCallLocator, ...]
+    _answer: str | None = field(default=None, init=False, compare=False, repr=False)
+    _reasoning: str | None = field(default=None, init=False, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        _validate_terminal_index(self.pin, self.part_count, self.calls)
+        if (type(self.answer_bytes) is not int or self.answer_bytes < 0
+                or type(self.reasoning_bytes) is not int or self.reasoning_bytes < 0):
+            raise ValueError("invalid native terminal text extent")
+
+    @property
+    def text(self) -> str:
+        value = self._answer
+        if value is None:
+            value = self.pin.read_response_text(False, self.answer_bytes)
+            object.__setattr__(self, "_answer", value)
+        return value
+
+    @property
+    def reasoning_text(self) -> str:
+        value = self._reasoning
+        if value is None:
+            value = self.pin.read_response_text(True, self.reasoning_bytes)
+            object.__setattr__(self, "_reasoning", value)
+        return value
 
 
 def _native_assistant_part(value: Mapping[str, Any]) -> ContentPartIR:
@@ -239,7 +276,7 @@ def _native_assistant_part(value: Mapping[str, Any]) -> ContentPartIR:
 class NativeToolCallSequence(Sequence[_ToolCallIR]):
     """Only the addressed tool Facade reads its exact argument value."""
 
-    receipt: NativeTerminalPartsReceipt
+    receipt: NativeTerminalPartsReceipt | NativeIndexedTerminalReceipt
     _cache: dict[int, _ToolCallIR] = field(default_factory=dict, init=False, repr=False)
 
     def __len__(self) -> int:
@@ -292,7 +329,7 @@ class NativeToolCallSequence(Sequence[_ToolCallIR]):
 class NativeTerminalParts(Sequence[ContentPartIR]):
     """Immutable semantic facts and an explicit cold complete parts reader."""
 
-    receipt: NativeTerminalPartsReceipt
+    receipt: NativeTerminalPartsReceipt | NativeIndexedTerminalReceipt
     _parts: tuple[ContentPartIR, ...] | None = field(default=None, init=False, repr=False)
     _calls: NativeToolCallSequence = field(init=False, repr=False)
 

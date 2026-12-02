@@ -394,7 +394,7 @@ from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 
 
 @pytest.mark.parametrize("shape", list(WireShape))
-def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
+def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monkeypatch):
     from pal.llm.ir import NativePreviewParts, NativeReplayPayload, NativeTerminalParts, TextPartIR
     from pal.llm.native_model_service import (
         NativeActivity, NativeComplete, NativeEndpointConfig, NativeItem,
@@ -403,6 +403,24 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
 
     if not getattr(native_module, "MODEL_RESPONSE_PIN_ENABLED", False):
         pytest.skip("typed native model response/preview required")
+    text_reads = []
+    if hasattr(native_module, "read_response_text"):
+        raw_terminal = []
+        interpret = NativeModelHost._observation
+
+        def observe(value):
+            if value[0] == 14:
+                raw_terminal.append(value[1])
+            return interpret(value)
+
+        monkeypatch.setattr(NativeModelHost, "_observation", staticmethod(observe))
+        original_read = native_module.read_response_text
+
+        def read_text(pin, reasoning, extent):
+            text_reads.append(reasoning)
+            return original_read(pin, reasoning, extent)
+
+        monkeypatch.setattr(native_module, "read_response_text", read_text)
     completion = shape == WireShape.OPENAI_COMPLETION
     anthropic = shape == WireShape.ANTHROPIC_MESSAGES
     frames = event_frames(anthropic) if completion or anthropic else item_frames(shape)
@@ -484,9 +502,30 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape):
     assert type(parts) is NativeTerminalParts and not parts.materialized
     assert "NativeTerminalParts" in repr(parts) and not parts.materialized
     assert len(parts) == len(expected)
-    assert terminal.message.text == "".join(p.text for p in expected if isinstance(p, TextPartIR))
-    assert terminal.message.reasoning_text == "".join(p.text for p in expected if isinstance(p, ReasoningPartIR))
     assert terminal.message.tool_call_ids == ("call-a", "call-b") and terminal.message.has_tool_calls
+    assert text_reads == []
+    answer = "".join(p.text for p in expected if isinstance(p, TextPartIR))
+    reasoning = "".join(p.text for p in expected if isinstance(p, ReasoningPartIR))
+    assert terminal.message.text == answer
+    assert terminal.message.text == answer
+    if hasattr(native_module, "read_response_text"):
+        assert text_reads == [False]
+    assert terminal.message.reasoning_text == reasoning
+    assert terminal.message.reasoning_text == reasoning
+    if hasattr(native_module, "read_response_text"):
+        assert text_reads == [False, True]
+        raw, handle, identity, (count, answer_bytes, reasoning_bytes, locators) = raw_terminal.pop()
+        assert answer_bytes == len(answer.encode()) and reasoning_bytes == len(reasoning.encode())
+        eager = interpret((5, (raw, handle, identity, (count, answer, reasoning, locators))))
+        assert eager.response.message.text == answer and eager.response.message.reasoning_text == reasoning
+        with pytest.raises(ValueError, match="terminal text extent"):
+            interpret((14, (raw, handle, identity, (count, True, reasoning_bytes, locators))))
+        with pytest.raises(ValueError, match="terminal parts receipt"):
+            interpret((5, (raw, handle, identity, (count, answer_bytes, reasoning_bytes, locators))))
+        pin = terminal.message.native_response_pin
+        assert original_read(pin.handle, False, len(answer.encode()) + 1)[0] != 0
+        assert original_read(None, True, 0)[0] != 0
+        assert original_read(pin.handle, 1, 0)[0] != 0
     assert parts.call_view.materialized_count == 0
     if getattr(native_module, "NATIVE_BATCH_PIN_ENABLED", False):
         import asyncio

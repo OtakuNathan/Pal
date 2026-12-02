@@ -50,6 +50,16 @@ class NativeIRPin:
             raise RuntimeError(f"native response parts read refused: {diagnostic}")
         return payload
 
+    def read_response_text(self, reasoning: bool, expected_bytes: int) -> str:
+        import _pal_native_resident
+        if (self.kind is not NativeIRPinKind.RESPONSE or type(reasoning) is not bool
+                or type(expected_bytes) is not int or expected_bytes < 0):
+            raise ValueError("invalid native terminal text read")
+        code, diagnostic, payload = _pal_native_resident.read_response_text(self.handle, reasoning, expected_bytes)
+        if code != 0:
+            raise RuntimeError(f"native terminal text read refused: {diagnostic}")
+        return payload
+
     def read_response_tool_call(self, part_index: int, call_id: str) -> str:
         import _pal_native_resident
         if self.kind is not NativeIRPinKind.RESPONSE or type(part_index) is not int or part_index < 0 or type(call_id) is not str:

@@ -299,6 +299,26 @@ PyObject* read_response_parts(PyObject*, PyObject* value) {
   return Py_BuildValue("(iss)", 1, "native response parts unavailable", "");
 #endif
 }
+PyObject* read_response_text(PyObject*, PyObject* args) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  namespace ir = ::pal::native_v1::ir;
+  PyObject *value, *reasoning, *length;
+  if(!PyArg_ParseTuple(args, "OOO", &value, &reasoning, &length)) return nullptr;
+  if(PyBool_Check(reasoning) && PyLong_CheckExact(length)) {
+    auto size = PyLong_AsSsize_t(length);
+    if(PyErr_Occurred()) return nullptr;
+    if(size >= 0) {
+      auto decode = [](std::string_view bytes) { return PyUnicode_DecodeUTF8(bytes.data(), static_cast<Py_ssize_t>(bytes.size()), "strict"); };
+      auto result = reasoning == Py_True ? ir::read_terminal_text<ir::Reasoning>(response_pin(value), size, decode)
+                                         : ir::read_terminal_text<ir::Text>(response_pin(value), size, decode);
+      if(auto* error = std::get_if<ir::Error>(&result)) return Py_BuildValue("(iss)", 1, error->diagnostic.data(), "");
+      auto* text = std::get<PyObject*>(result);
+      return text ? Py_BuildValue("(isN)", 0, "", text) : nullptr;
+    }
+  }
+#endif
+  return Py_BuildValue("(iss)", 1, "invalid native terminal text read", "");
+}
 PyObject* read_response_tool_call(PyObject*, PyObject* args) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
   PyObject* value = nullptr;
@@ -321,6 +341,7 @@ PyObject* read_response_tool_call(PyObject*, PyObject* args) {
 PyMethodDef module_methods[] = {{"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
                                 {"read_preview_parts", read_preview_parts, METH_O, nullptr},
                                 {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},
+                                {"read_response_text", read_response_text, METH_VARARGS, nullptr},
                                 {"read_response_parts", read_response_parts, METH_O, nullptr},
                                 {"read_response_tool_call", read_response_tool_call, METH_VARARGS, nullptr},
                                 {nullptr, nullptr, 0, nullptr}};

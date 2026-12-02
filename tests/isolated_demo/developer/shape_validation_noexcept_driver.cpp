@@ -695,11 +695,11 @@ int terminal_parts_benchmark() {
       auto start = std::chrono::steady_clock::now();
       for(std::size_t i = 0; i < count; ++i) {
         if(summary) {
-          auto encoded = ir::encode_terminal_facts(*pin);
-          auto* value = std::get_if<ir::TerminalFacts>(&encoded);
+          auto encoded = ir::encode_terminal_index(*pin);
+          auto* value = std::get_if<ir::TerminalIndex>(&encoded);
           check(value);
           calls += value->parts.calls.size();
-          wire += value->semantic.dump().size() + value->parts.text.size() + value->parts.reasoning.size();
+          wire += value->semantic.dump().size() + sizeof(value->parts.answer_bytes) + sizeof(value->parts.reasoning_bytes);
           for(auto const& call : value->parts.calls) wire += call.call_id.size();
         } else {
           auto encoded = ir::encode_response_facts(*pin);
@@ -814,9 +814,22 @@ int main(int argc, char** argv) {
     check(complete && complete->at("message").at("replay").is_object());
     (*complete)["message"]["replay"] = nullptr;
     check(complete->dump() == view->semantic.dump());
-    auto terminal = ir::encode_terminal_facts(done->response);
-    auto* summary = std::get_if<ir::TerminalFacts>(&terminal);
-    check(summary && summary->parts.count == 1 && summary->parts.text == "hello" && summary->parts.calls.empty());
+    auto terminal = ir::encode_terminal_index(done->response);
+    auto* summary = std::get_if<ir::TerminalIndex>(&terminal);
+    check(summary && summary->parts.count == 1 && summary->parts.answer_bytes == 5 && summary->parts.calls.empty());
+    auto capture = [](std::string_view bytes) { return std::string(bytes); };
+    check(std::get<std::string>(ir::read_terminal_text<ir::Reasoning>(done->response, 0, capture)).empty());
+    auto mixed = *done->response;
+    mixed.message.parts = {ir::Text{std::string("a\0", 2)}, ir::Reasoning{"一"}, ir::Text{"界"}, ir::Reasoning{"二", true}, ir::Text{""}};
+    auto mixed_pin = std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(mixed)));
+    auto indexed = std::get<ir::TerminalIndex>(ir::encode_terminal_index(mixed_pin));
+    auto legacy = std::get<ir::TerminalFacts>(ir::encode_terminal_facts(mixed_pin));
+    check(legacy.parts.text == std::string("a\0界", 5) && legacy.parts.reasoning == "一二" && legacy.semantic == indexed.semantic);
+    check(indexed.parts.answer_bytes == 5 && indexed.parts.reasoning_bytes == 6);
+    check(std::get<std::string>(ir::read_terminal_text<ir::Text>(mixed_pin, 5, capture)) == std::string("a\0界", 5));
+    check(std::get<std::string>(ir::read_terminal_text<ir::Reasoning>(mixed_pin, 6, capture)) == "一二");
+    check(std::holds_alternative<ir::Error>(ir::read_terminal_text<ir::Text>(mixed_pin, 4, capture)));
+    check(std::holds_alternative<ir::Error>(ir::read_terminal_text<ir::Text>(mixed_pin, 6, capture)));
     check(summary->semantic.at("message").at("parts").empty());
     check(std::get<ir::Json>(ir::read_response_parts(done->response)).at(0).at("text") == "hello");
     check(std::holds_alternative<ir::Error>(ir::encode_response_facts({})));
@@ -857,8 +870,8 @@ int main(int argc, char** argv) {
     auto* done = std::get_if<m::Completed>(&result);
     check(done && done->response->finish_reason == ir::Finish::tool_calls);
     check(std::get<ir::ToolCall>(done->response->message.parts[0]).arguments["x"] == 1);
-    auto terminal = ir::encode_terminal_facts(done->response);
-    auto* summary = std::get_if<ir::TerminalFacts>(&terminal);
+    auto terminal = ir::encode_terminal_index(done->response);
+    auto* summary = std::get_if<ir::TerminalIndex>(&terminal);
     check(summary && summary->parts.count == 1 && summary->parts.calls.size() == 1 && summary->parts.calls[0].call_id == "c" &&
           summary->parts.calls[0].part_index == 0);
     auto call = ir::read_response_tool_call(done->response, 0, "c");

@@ -941,32 +941,34 @@ Result<ResponseFacts> encode_response_facts(ResponseRef response) {
   auto const& replay = *response->message.replay;
   return ResponseFacts{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}};
 }
-Result<TerminalFacts> encode_terminal_facts(ResponseRef response) {
+Result<TerminalIndex> encode_terminal_index(ResponseRef response) {
   IR_REQUIRE(response && response->message.replay, "missing terminal replay facts");
   auto semantic = encode_validated_response(*response, ReplayEncoding::omitted, PartsEncoding::omitted);
   auto const& replay = *response->message.replay;
-  TerminalPartsFacts facts;
+  TerminalPartsIndex facts;
   auto const& parts = response->message.parts;
   facts.count = parts.size();
-  std::size_t text_size = 0, reasoning_size = 0, call_size = 0;
-  for(auto const& part : parts) {
-    if(auto* text = std::get_if<Text>(&part)) text_size += text->text.size();
-    else if(auto* thought = std::get_if<Reasoning>(&part)) reasoning_size += thought->text.size();
-    else if(std::holds_alternative<ToolCall>(part)) ++call_size;
-  }
-  facts.text.reserve(text_size);
-  facts.reasoning.reserve(reasoning_size);
-  facts.calls.reserve(call_size);
   for(std::size_t i = 0; i < parts.size(); ++i) {
-    if(auto* text = std::get_if<Text>(&parts[i])) facts.text += text->text;
-    else if(auto* thought = std::get_if<Reasoning>(&parts[i])) facts.reasoning += thought->text;
+    if(auto* text = std::get_if<Text>(&parts[i])) facts.answer_bytes += text->text.size();
+    else if(auto* thought = std::get_if<Reasoning>(&parts[i])) facts.reasoning_bytes += thought->text.size();
     else if(auto* call = std::get_if<ToolCall>(&parts[i])) {
       IR_REQUIRE(std::none_of(facts.calls.begin(), facts.calls.end(), [&](auto const& prior) { return prior.call_id == call->call_id; }),
                  "duplicate native terminal tool identity");
       facts.calls.push_back({call->call_id, i});
     }
   }
-  return TerminalFacts{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}, std::move(facts)};
+  return TerminalIndex{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}, std::move(facts)};
+}
+Result<TerminalFacts> encode_terminal_facts(ResponseRef response) {
+  IR_TRY(index, encode_terminal_index(response));
+  TerminalPartsFacts facts{index.parts.count, {}, {}, std::move(index.parts.calls)};
+  facts.text.reserve(index.parts.answer_bytes);
+  facts.reasoning.reserve(index.parts.reasoning_bytes);
+  for(auto const& part : response->message.parts) {
+    if(auto* text = std::get_if<Text>(&part)) facts.text += text->text;
+    else if(auto* thought = std::get_if<Reasoning>(&part)) facts.reasoning += thought->text;
+  }
+  return TerminalFacts{std::move(index.semantic), std::move(index.replay), std::move(facts)};
 }
 Result<Json> read_response_parts(ResponseRef response) {
   IR_REQUIRE(response, "missing native response pin");

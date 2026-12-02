@@ -12,6 +12,8 @@
 #include <utility>
 #include <cstdint>
 #include <memory>
+#include <cstring>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -279,9 +281,45 @@ struct TerminalFacts {
   ReplayLocator replay;
   TerminalPartsFacts parts;
 };
-// Semantic facts and exact locators, not materialized assistant parts.
-// Individual Facade reads must name the sealed native part identity.
 [[nodiscard]] Result<TerminalFacts> encode_terminal_facts(ResponseRef);
+
+struct TerminalPartsIndex {
+  std::size_t count = 0, answer_bytes = 0, reasoning_bytes = 0;
+  std::vector<ToolCallLocator> calls;
+};
+struct TerminalIndex {
+  Json semantic;
+  ReplayLocator replay;
+  TerminalPartsIndex parts;
+};
+[[nodiscard]] Result<TerminalIndex> encode_terminal_index(ResponseRef);
+// The consumer reads synchronously while the response (or joined buffer) is pinned.
+template <class Member, class Consume>
+  requires(std::is_same_v<Member, Text> || std::is_same_v<Member, Reasoning>)
+[[nodiscard]] auto read_terminal_text(ResponseRef response, std::size_t expected, Consume consume) -> Result<std::invoke_result_t<Consume, std::string_view>> {
+  if(!response) return Error{ErrorKind::schema, "missing terminal response pin"};
+  std::string_view single = "";
+  std::size_t extent = 0;
+  for(auto const& part : response->message.parts) {
+    auto* member = std::get_if<Member>(&part);
+    if(!member || member->text.empty()) continue;
+    if(member->text.size() > expected - extent) return Error{ErrorKind::schema, "terminal text extent changed"};
+    extent += member->text.size();
+    single = member->text;
+  }
+  if(extent != expected) return Error{ErrorKind::schema, "terminal text extent changed"};
+  if(single.size() == extent) return consume(single);
+  auto bytes = std::unique_ptr<char[]>(new(std::nothrow) char[extent]);
+  if(!bytes) return Error{ErrorKind::limit, "terminal text allocation failed"};
+  std::size_t position = 0;
+  for(auto const& part : response->message.parts) {
+    if(auto* member = std::get_if<Member>(&part)) {
+      std::memcpy(bytes.get() + position, member->text.data(), member->text.size());
+      position += member->text.size();
+    }
+  }
+  return consume(std::string_view(bytes.get(), extent));
+}
 [[nodiscard]] Result<Json> read_response_parts(ResponseRef);
 [[nodiscard]] Result<Json> read_response_tool_call(ResponseRef, std::size_t part_index, std::string call_id);
 
