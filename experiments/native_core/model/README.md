@@ -471,3 +471,47 @@ configuration. Raw source_payload is diagnostic only; accepted payload
 semantics (including ordered merged Completion messages) are checked before
 send. Generation replacement revokes removed alias authority even when a
 prior immutable L token is retained.
+
+## Responses: compiled scalar event envelope pilot
+
+Responses is the first shape to consume the common `JsonTokenSink` grammar
+rather than materializing an SSE event into an ordered JSON DOM. The
+provider-neutral scalar scanner lives in the common IR library. It emits
+owning string values, numeric and structural tokens to one synchronous sink.
+`responses_event_parser.hpp` compiles two finite-name DFAs with TMP:
+decoded field keys and accepted event names. The event declarations also
+generate the required-field masks and result-kind dispatch. Compile-time
+checks disallow duplicate/empty names and mismatched kind-table positions.
+
+A valid event contains typed indices, sequence evidence, strings and its
+declared payload. Wrong types, missing required fields, duplicate keys,
+invalid JSON/UTF-8, excessive depth/nodes and out-of-range counters return
+typed protocol errors before the semantic reducer sees the event. Field order
+is immaterial. Existing top-level extension metadata is still allowed; its
+tokens are checked for syntax, limits and duplicate keys but not turned into
+a DOM. The explicitly retained `response`, `item` and `part` subtrees keep
+their original ordered replay JSON and existing semantic validators. The
+legacy bare terminal and provider-error detail use an explicit cold whole-
+object decode, not a fallback when the compiled parser refuses input.
+Non-streaming response bodies, tool arguments, request serialization and
+other shape grammars retain their existing implementation in this pilot.
+
+The Responses item/semantic lifecycle remains the existing Jacquard relation;
+the TMP DFA is a finite lexical name matcher generated from its declarative
+language, not a parallel business-state machine. The SSE layer still supplies
+a complete event; the scanner does not retain input references across FF
+suspension. The next SIMD scanner can emit the same tokens to the same sink,
+without changing the shape or its lifecycle. This version has no SIMD claim.
+
+Use the exception-disabled shape validation driver for the malformed, valid,
+Unicode/escaped-key, depth and duplicate-key tests. Compare the scalar
+envelope with DOM parsing on three common delta shapes using:
+
+```sh
+cmake --build build/native-http-live-noexcept --target native_shape_validation_noexcept_driver pal_model_openai_response
+build/native-http-live-noexcept/native_shape_validation_noexcept_driver --benchmark-responses-parser
+```
+
+The common IR token entrypoint is additive to the native shared-library ABI:
+a new Responses image requires the rebuilt IR library. An older incompatible
+library fails image loading explicitly; no alternate parser is selected.

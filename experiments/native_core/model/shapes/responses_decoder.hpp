@@ -1,5 +1,6 @@
 #pragma once
 #include "codec_values.hpp"
+#include "responses_event_parser.hpp"
 #define SM_DEF "responses_item_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -190,19 +191,18 @@ class ResponsesDecoder final {
     }
     return {};
   }
-  ir::Status index_check(ir::Json const& event) const {
-    RESP_TRY(index, required_counter(event, "output_index"));
-    RESP_REQUIRE(item_open() && active && std::uint64_t(index) == items.size(), "responses event outside active item");
-    RESP_REQUIRE(!present(event, "item_id") || (present(*active, "id") && event.at("item_id") == active->at("id")), "responses event item identity mismatch");
+  ir::Status index_check(responses_wire::Event const& event) const {
+    RESP_REQUIRE(item_open() && active && std::uint64_t(event.output) == items.size(), "responses event outside active item");
+    RESP_REQUIRE(!event.item_id || (present(*active, "id") && active->at("id") == *event.item_id), "responses event item identity mismatch");
     return {};
   }
-  ir::Status block_check(ir::Json const& event, bool reasoning) const {
+  ir::Status block_check(responses_wire::Event const& event, bool reasoning) const {
     RESP_STATUS(index_check(event));
     auto s = phase.state();
     RESP_REQUIRE(s == Phase::State::BlockOpen || s == Phase::State::BlockTextDone, "responses event outside active block");
     RESP_REQUIRE(active->at("type") == (reasoning ? "reasoning" : "message"), "responses event outside active block");
     auto const& array = active->at(reasoning ? "summary" : "content");
-    RESP_TRY(index, required_counter(event, reasoning ? "summary_index" : "content_index"));
+    auto index = reasoning ? event.summary : event.content;
     RESP_REQUIRE(!array.empty() && std::uint64_t(index) == array.size() - 1, "responses event outside active block");
     return {};
   }
@@ -242,15 +242,18 @@ class ResponsesDecoder final {
     return result;
   }
   ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& frame) {
+    using enum responses_wire::Kind;
     RESP_REQUIRE(frame.data != "[DONE]", "responses stream lacks semantic terminal");
-    RESP_TRY(value, ir::parse_json(frame.data));
-    RESP_REQUIRE(value.is_object(), "invalid responses event");
-    if(present(value, "sequence_number")) {
-      RESP_TRY(next, required_counter(value, "sequence_number"));
-      RESP_REQUIRE(!sequence || next > *sequence, "repeated responses event sequence");
-      sequence = next;
+    RESP_TRY(event, responses_wire::parse(frame.data));
+    if(event.sequence) {
+      RESP_REQUIRE(!sequence || *event.sequence > *sequence, "repeated responses event sequence");
+      sequence = event.sequence;
     }
-    if(!present(value, "type")) {
+    auto kind = event.kind;
+    // Explicit cold variants retain the complete original provider detail or
+    // the legacy bare terminal object. No retry on a refused typed parse.
+    if(kind == bare) {
+      RESP_TRY(value, ir::parse_json(frame.data));
       if(present(value, "error") || (present(value, "status") && value.at("status") == "failed"))
         return ObservationBatchCore(provider_failure(std::move(value)));
       RESP_TRY(status, required_text(value, "status"));
@@ -258,114 +261,103 @@ class ResponsesDecoder final {
       RESP_REQUIRE(status != "completed" || !responses_evidence(value, "incomplete_details"), "contradictory response status");
       return ObservationBatchCore(response_observation(settle(config, value, status == "completed" ? ir::Finish::stop : ir::Finish::length)));
     }
-    RESP_TRY(type, required_text(value, "type"));
-    RESP_STATUS(event_identity_result(frame, type));
-    if(type == "error" || type == "response.failed") return ObservationBatchCore(provider_failure(std::move(value)));
-    if(type == "response.created" || type == "response.in_progress") {
-      RESP_REQUIRE(value.contains("response") && (type != "response.created" || phase.state() == Phase::State::Waiting) &&
-                       phase.state() != Phase::State::Settled,
-                   "invalid response start");
-      auto const& response = value.at("response");
+    RESP_REQUIRE(frame.event.empty() || frame.event == "message" || frame.event == event.name, "SSE event identity mismatch");
+    auto provider_error = [&]() -> ir::Result<ObservationBatchCore> {
+      RESP_TRY(value, ir::parse_json(frame.data));
+      return ObservationBatchCore(provider_failure(std::move(value)));
+    };
+    if(kind == error || kind == failed) return provider_error();
+    if(kind == created || kind == progress) {
+      RESP_REQUIRE((kind != created || phase.state() == Phase::State::Waiting) && phase.state() != Phase::State::Settled, "invalid response start");
+      auto const& response = event.payload;
       RESP_STATUS(observe(response));
       RESP_REQUIRE(!responses_evidence(response, "output") && (!present(response, "status") || response.at("status") == "in_progress"),
                    "unsupported response start");
-      if(type == "response.created") transition<Phase::Event::Start>();
+      if(kind == created) transition<Phase::Event::Start>();
       else transition<Phase::Event::Progress>();
       return ObservationBatchCore(Activity{});
     }
-    if(type == "response.completed" || type == "response.incomplete") {
-      RESP_REQUIRE(value.contains("response") && value.at("response").is_object(), "missing responses terminal");
-      auto const& response = value.at("response");
-      auto status = type == "response.completed" ? "completed" : "incomplete";
-      if(present(response, "error")) return ObservationBatchCore(provider_failure(std::move(value)));
+    if(kind == completed || kind == incomplete) {
+      auto const& response = event.payload;
+      auto status = kind == completed ? "completed" : "incomplete";
+      if(present(response, "error")) return provider_error();
       RESP_REQUIRE(!present(response, "status") || response.at("status") == status, "responses terminal status mismatch");
-      RESP_REQUIRE(type != "response.completed" || !responses_evidence(response, "incomplete_details"), "contradictory response status");
-      return ObservationBatchCore(response_observation(settle(config, response, type == "response.completed" ? ir::Finish::stop : ir::Finish::length)));
+      RESP_REQUIRE(kind != completed || !responses_evidence(response, "incomplete_details"), "contradictory response status");
+      return ObservationBatchCore(response_observation(settle(config, response, kind == completed ? ir::Finish::stop : ir::Finish::length)));
     }
     RESP_REQUIRE(phase.state() != Phase::State::Waiting && phase.state() != Phase::State::Settled, "responses item event outside active response");
-    if(type == "response.output_item.added") {
-      RESP_TRY(index, required_counter(value, "output_index"));
-      RESP_REQUIRE(phase.state() == Phase::State::BetweenItems && !active && std::uint64_t(index) == items.size() && value.contains("item"),
-                   "invalid responses item start");
-      auto const& item = value.at("item");
-      RESP_TRY(observed, read_response_item(draft, item, items.size(), false, true));
-      active = item;
+    if(kind == item_added) {
+      RESP_REQUIRE(phase.state() == Phase::State::BetweenItems && !active && std::uint64_t(event.output) == items.size(), "invalid responses item start");
+      RESP_TRY(observed, read_response_item(draft, event.payload, items.size(), false, true));
+      active = std::move(event.payload);
       transition<Phase::Event::OpenItem>();
       return observed;
     }
-    if(type == "response.content_part.added" || type == "response.reasoning_summary_part.added") {
-      RESP_STATUS(index_check(value));
-      bool reasoning = type == "response.reasoning_summary_part.added";
+    if(kind == content_added || kind == summary_added) {
+      RESP_STATUS(index_check(event));
+      bool reasoning = kind == summary_added;
       RESP_REQUIRE(phase.state() == Phase::State::ItemOpen && active->at("type") == (reasoning ? "reasoning" : "message"), "responses block type mismatch");
-      RESP_TRY(index, required_counter(value, reasoning ? "summary_index" : "content_index"));
+      auto index = reasoning ? event.summary : event.content;
       auto& content = (*active)[reasoning ? "summary" : "content"];
       if(content.is_null()) content = ir::Json::array();
-      RESP_REQUIRE(std::uint64_t(index) == content.size() && value.contains("part"), "invalid responses block start");
-      auto const& part = value.at("part");
-      RESP_TRY(text, response_block_text(part, reasoning));
+      RESP_REQUIRE(std::uint64_t(index) == content.size(), "invalid responses block start");
+      RESP_TRY(text, response_block_text(event.payload, reasoning));
       RESP_TRY(observed, reasoning ? draft.reason_result(std::move(text)) : draft.append_result(std::move(text)));
-      content.push_back(part);
+      content.push_back(std::move(event.payload));
       transition<Phase::Event::OpenBlock>();
       return ObservationBatchCore(std::move(observed));
     }
-    if(type == "response.output_text.delta" || type == "response.reasoning_summary_text.delta") {
-      bool reasoning = type == "response.reasoning_summary_text.delta";
-      RESP_STATUS(block_check(value, reasoning));
+    if(kind == text_delta || kind == summary_delta) {
+      bool reasoning = kind == summary_delta;
+      RESP_STATUS(block_check(event, reasoning));
       RESP_REQUIRE(phase.state() == Phase::State::BlockOpen, "responses text after block finish");
-      RESP_TRY(delta, required_text(value, "delta"));
       auto& part = (*active)[reasoning ? "summary" : "content"].back();
-      part.at("text").get_ref<std::string&>() += delta;
-      RESP_TRY(observed, reasoning ? draft.reason_result(std::move(delta)) : draft.append_result(std::move(delta)));
+      part.at("text").get_ref<std::string&>() += event.delta;
+      RESP_TRY(observed, reasoning ? draft.reason_result(std::move(event.delta)) : draft.append_result(std::move(event.delta)));
       transition<Phase::Event::TextDelta>();
       return ObservationBatchCore(std::move(observed));
     }
-    if(type == "response.output_text.done" || type == "response.reasoning_summary_text.done") {
-      bool reasoning = type == "response.reasoning_summary_text.done";
-      RESP_STATUS(block_check(value, reasoning));
+    if(kind == text_done || kind == summary_done) {
+      bool reasoning = kind == summary_done;
+      RESP_STATUS(block_check(event, reasoning));
       RESP_REQUIRE(phase.state() == Phase::State::BlockOpen, "responses repeated block finish");
       RESP_TRY(expected, response_block_text(active->at(reasoning ? "summary" : "content").back(), reasoning));
-      RESP_TRY(text, required_text(value, "text"));
-      RESP_REQUIRE(expected == text, "responses final block text mismatch");
+      RESP_REQUIRE(expected == event.text, "responses final block text mismatch");
       transition<Phase::Event::TextDone>();
       return ObservationBatchCore(Activity{});
     }
-    if(type == "response.content_part.done" || type == "response.reasoning_summary_part.done") {
-      bool reasoning = type == "response.reasoning_summary_part.done";
-      RESP_STATUS(block_check(value, reasoning));
-      RESP_REQUIRE(value.contains("part"), "missing responses final block");
+    if(kind == content_done || kind == summary_done_part) {
+      bool reasoning = kind == summary_done_part;
+      RESP_STATUS(block_check(event, reasoning));
       auto& part = (*active)[reasoning ? "summary" : "content"].back();
-      auto const& final = value.at("part");
       RESP_TRY(a, response_block_text(part, reasoning));
-      RESP_TRY(b, response_block_text(final, reasoning));
+      RESP_TRY(b, response_block_text(event.payload, reasoning));
       RESP_REQUIRE(a == b, "responses block content mismatch");
-      part = final;
+      part = std::move(event.payload);
       transition<Phase::Event::CloseBlock>();
       return ObservationBatchCore(Activity{});
     }
-    if(type == "response.function_call_arguments.delta" || type == "response.function_call_arguments.done") {
-      RESP_STATUS(index_check(value));
+    if(kind == arguments_delta || kind == arguments_done) {
+      RESP_STATUS(index_check(event));
       RESP_REQUIRE(phase.state() == Phase::State::ItemOpen && active->at("type") == "function_call", "responses tool arguments outside active call");
       auto& raw = (*active)["arguments"];
       if(raw.is_null()) raw = "";
       RESP_REQUIRE(raw.is_string(), "mixed responses argument representations");
       auto& text = raw.get_ref<std::string&>();
-      if(type == "response.function_call_arguments.delta") {
-        RESP_TRY(delta, required_text(value, "delta"));
-        text += delta;
+      if(kind == arguments_delta) {
+        text += event.delta;
         transition<Phase::Event::ArgumentDelta>();
       } else {
-        RESP_TRY(final, required_text(value, "arguments"));
-        RESP_REQUIRE(text.empty() || text == final, "responses argument final mismatch");
-        text = std::move(final);
+        RESP_REQUIRE(text.empty() || text == event.arguments, "responses argument final mismatch");
+        text = std::move(event.arguments);
         transition<Phase::Event::ArgumentDone>();
       }
       return ObservationBatchCore(Activity{});
     }
-    if(type == "response.output_item.done") {
-      RESP_STATUS(index_check(value));
-      RESP_REQUIRE((phase.state() == Phase::State::ItemOpen || phase.state() == Phase::State::ArgumentsDone) && value.contains("item"),
-                   "responses item closed before block");
-      auto const& final = value.at("item");
+    if(kind == item_done) {
+      RESP_STATUS(index_check(event));
+      RESP_REQUIRE(phase.state() == Phase::State::ItemOpen || phase.state() == Phase::State::ArgumentsDone, "responses item closed before block");
+      auto const& final = event.payload;
       RESP_TRY(a, response_item_id(draft, *active, items.size()));
       RESP_TRY(id, response_item_id(draft, final, items.size()));
       RESP_REQUIRE(a == id, "responses item identity changed");
@@ -374,8 +366,8 @@ class ResponsesDecoder final {
       RESP_TRY(same, same_response_content(*active, final, true));
       RESP_REQUIRE(same, "responses item content mismatch");
       ObservationBatchCore observations;
-      RESP_TRY(kind, required_text(final, "type"));
-      if(kind == "function_call") {
+      RESP_TRY(item_kind, required_text(final, "type"));
+      if(item_kind == "function_call") {
         RESP_TRY(call, response_call(final));
         auto call_id = call.call_id;
         RESP_TRY(observed, draft.call_result(std::move(call)));
@@ -383,10 +375,10 @@ class ResponsesDecoder final {
         RESP_TRY(committed, draft.commit_result(std::move(id), ItemKind::tool_call, std::move(call_id)));
         RESP_STATUS(observations.add_result(std::move(committed)));
       } else {
-        RESP_TRY(committed, draft.commit_result(std::move(id), kind == "reasoning" ? ItemKind::reasoning : ItemKind::message));
+        RESP_TRY(committed, draft.commit_result(std::move(id), item_kind == "reasoning" ? ItemKind::reasoning : ItemKind::message));
         RESP_STATUS(observations.add_result(std::move(committed)));
       }
-      items.push_back(final);
+      items.push_back(std::move(event.payload));
       active.reset();
       transition<Phase::Event::CloseItem>();
       return observations;

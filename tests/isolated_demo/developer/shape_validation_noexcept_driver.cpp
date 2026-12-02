@@ -8,6 +8,8 @@
 #include "frozen_projection.hpp"
 #include <type_traits>
 #include <cstdlib>
+#include <chrono>
+#include <cstdio>
 namespace m = pal::native_v1::model;
 namespace s = m::shapes;
 namespace ir = pal::native_v1::ir;
@@ -53,7 +55,86 @@ auto exchange(std::shared_ptr<Io> io, std::shared_ptr<Settlement> settled) {
   };
   return std::make_shared<s::JsonExchange<m::CountResult, decode, decltype(complete)>>(std::move(io), std::move(complete));
 }
-int main() {
+namespace rw = s::responses_wire;
+void responses_parser_contract() {
+  auto parse = [](std::string_view v) { return rw::parse(v); };
+  // The tag may appear last, keys can be escaped, and envelope extensions
+  // remain admitted without affecting the generated required-field rules.
+  auto value = parse(
+      R"({"delta":"hi \uD83C\uDF31","item_id":"m","output_index":0,"content_index":1,"extension":{"list":[null,1,{"x":true}]},"sequence_number":17,"t\u0079pe":"response.output_text.delta"})");
+  auto* event = std::get_if<rw::Event>(&value);
+  check(event && event->kind == rw::Kind::text_delta && event->name == "response.output_text.delta" && event->sequence == 17 && event->item_id == "m" &&
+        event->output == 0 && event->content == 1 && event->delta == "hi 🌱");
+  for(auto invalid : {R"({"type":"response.output_text.delta","output_index":0,"content_index":0})",
+                      R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":null})",
+                      R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":{}})",
+                      R"({"type":"response.output_text.delta","output_index":-1,"content_index":0,"delta":"hi"})",
+                      R"({"type":"response.output_text.delta","output_index":0.0,"content_index":0,"delta":"hi"})",
+                      R"({"type":"response.output_text.delta","output_index":9223372036854775808,"content_index":0,"delta":"hi"})",
+                      R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hi","item_id":{}})",
+                      R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hi","sequence_number":false})",
+                      R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hi","d\u0065lta":"dup"})",
+                      R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hi","extension":[{"x":1,"x":2}]})",
+                      R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"\uD800"})",
+                      R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hi"} {})",
+                      R"({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hi","unknown":1,"unknown":2})",
+                      R"({"type":"response.output_text.delta.extra","output_index":0,"content_index":0,"delta":"hi"})",
+                      R"({"type":"response.output_item.added","output_index":0,"item":[]})", R"({"type":"response.created","response":null})", R"([])",
+                      R"(null)", R"({"type":42})"})
+    check(std::holds_alternative<ir::Error>(parse(invalid)));
+  std::string nul = R"({"type":"error"})";
+  nul.push_back('\0');
+  check(std::holds_alternative<ir::Error>(parse(nul)));
+  std::string deep = R"({"type":"error","extra":)";
+  deep.append(128, '[');
+  deep += "null";
+  deep.append(128, ']');
+  deep += '}';
+  auto depth = parse(deep);
+  check(std::holds_alternative<ir::Error>(depth) && std::get<ir::Error>(depth).kind == ir::ErrorKind::limit);
+  auto complex = parse(R"({"item":{"id":"x","type":"function_call","arguments":{"q":[1,2]}},"output_index":0,"type":"response.output_item.added"})");
+  auto* item = std::get_if<rw::Event>(&complex);
+  check(item && item->kind == rw::Kind::item_added && item->payload.at("arguments").at("q").at(1) == 2);
+}
+int responses_parser_benchmark() {
+  constexpr std::array<std::string_view, 3> samples{
+      R"({"type":"response.output_text.delta","item_id":"msg_1234567890","output_index":0,"content_index":0,"sequence_number":13,"delta":"hello","logprobs":[]})",
+      R"({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"item_id":"rs_1234","sequence_number":14,"delta":"think more"})",
+      R"({"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_1234","sequence_number":15,"delta":"{\"query\":\"hello\"}"})"};
+  constexpr std::size_t iterations = 150'000;
+  auto measure = [&](bool typed) {
+    std::size_t bytes = 0;
+    auto start = std::chrono::steady_clock::now();
+    for(std::size_t i = 0; i < iterations; ++i) {
+      auto wire = samples[i % samples.size()];
+      if(typed) {
+        auto result = rw::parse(wire);
+        auto* event = std::get_if<rw::Event>(&result);
+        check(event);
+        bytes += event->delta.size() + static_cast<std::size_t>(event->output) + event->name.size();
+      } else {
+        auto result = ir::parse_json(wire);
+        auto* event = std::get_if<ir::Json>(&result);
+        check(event);
+        auto type = event->at("type").get<std::string>();
+        auto delta = event->at("delta").get<std::string>();
+        bytes += delta.size() + std::get<0>(s::required_counter(*event, "output_index")) + type.size();
+      }
+    }
+    auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    return std::pair{elapsed, bytes};
+  };
+  // Alternate order to reduce warm-up/order bias. Keep an observable checksum.
+  for(int i = 0; i < 5; ++i) {
+    auto a = measure(i % 2 != 0), b = measure(i % 2 == 0);
+    check(a.second == b.second);
+    std::printf("dom_ms=%.3f typed_ms=%.3f checksum=%zu\n", i % 2 ? b.first : a.first, i % 2 ? a.first : b.first, a.second);
+  }
+  return 0;
+}
+int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--benchmark-responses-parser") return responses_parser_benchmark();
+  responses_parser_contract();
   m::EndpointConfig config{"endpoint", "model", "http://example.invalid", {"openai_completion"}, {}, ir::Json::object()};
   static_assert(!std::is_copy_constructible_v<s::SemanticDraftCore> && !std::is_move_constructible_v<s::SemanticDraftCore>);
   {

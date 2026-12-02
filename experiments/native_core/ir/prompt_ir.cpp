@@ -2,6 +2,7 @@
 #error "Native IR must compile with exceptions disabled"
 #endif
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/json_tokens.hpp"
 #include <map>
 #include <set>
 #include <algorithm>
@@ -35,7 +36,26 @@ namespace {
 
 // The SAX parser owns parser progress. The sink retains order and refuses
 // bounds/duplicate fields with the SAX boolean contract. No throw on input.
-struct Builder final : nlohmann::json_sax<Json> {
+// The common IR library owns exactly one scalar lexer instantiation. The
+// shape compiler and ordinary DOM builder consume the same token contract.
+struct ScalarLexer final : nlohmann::json_sax<Json> {
+  JsonTokenSink& sink; // synchronous, non-escaping
+  explicit ScalarLexer(JsonTokenSink& consumer) : sink(consumer) {}
+  bool null() override { return sink.null(); }
+  bool boolean(bool value) override { return sink.boolean(value); }
+  bool number_integer(number_integer_t value) override { return sink.number_integer(value); }
+  bool number_unsigned(number_unsigned_t value) override { return sink.number_unsigned(value); }
+  bool number_float(number_float_t value, string_t const& lexical) override { return sink.number_float(value, lexical); }
+  bool string(string_t& value) override { return sink.string(value); }
+  bool binary(binary_t&) override { return false; }
+  bool start_object(std::size_t size) override { return sink.start_object(size); }
+  bool key(string_t& value) override { return sink.key(value); }
+  bool end_object() override { return sink.end_object(); }
+  bool start_array(std::size_t size) override { return sink.start_array(size); }
+  bool end_array() override { return sink.end_array(); }
+  bool parse_error(std::size_t, std::string const&, nlohmann::detail::exception const&) override { return false; }
+};
+struct Builder final : JsonTokenSink {
   Json root;
   struct Frame {
     Json* value;
@@ -85,7 +105,6 @@ struct Builder final : nlohmann::json_sax<Json> {
     return add(value) != nullptr;
   }
   bool string(string_t& value) override { return add(std::move(value)) != nullptr; }
-  bool binary(binary_t&) override { return reject(ErrorKind::schema, "unsupported IR binary"); }
   bool push(Json value) {
     if(stack.size() >= 128) return reject(ErrorKind::limit, "IR JSON depth limit");
     auto* child = add(std::move(value));
@@ -107,10 +126,7 @@ struct Builder final : nlohmann::json_sax<Json> {
     stack.pop_back();
     return true;
   }
-  bool parse_error(std::size_t, std::string const&, nlohmann::detail::exception const&) override {
-    if(!failure) reject(ErrorKind::syntax, "invalid canonical IR JSON");
-    return false;
-  }
+  Status error() const noexcept override { return failure; }
 };
 #define ENUM_TABLE(Type, ...) constexpr auto Type##_names = std::to_array<std::pair<Type, std::string_view>>({__VA_ARGS__})
 ENUM_TABLE(Role, {Role::system, "system"}, {Role::developer, "developer"}, {Role::user, "user"}, {Role::assistant, "assistant"}, {Role::tool, "tool"});
@@ -428,14 +444,20 @@ Json encode_policy(Policy const& p) {
           {"reasoning_context", p.reasoning_context ? Json(*name(*p.reasoning_context, ReasoningContext_names)) : Json(nullptr)}};
 }
 } // namespace
-Result<Json> parse_json(std::string_view input) {
+Status scan_json(std::string_view input, JsonTokenSink& sink) {
   if(input.size() > 128 * 1024 * 1024) return Error{ErrorKind::limit, "IR JSON byte limit"};
-  // nlohmann's text lexer treats a raw NUL as end-of-input; a strict
-  // canonical boundary must not accept a truncated prefix as the document.
+  // The scalar text lexer treats raw NUL as end of input. Refuse a truncated
+  // prefix before scanning, including for schema-specific consumers.
   if(input.find('\0') != input.npos) return Error{ErrorKind::syntax, "raw NUL in JSON input"};
+  ScalarLexer lexer(sink);
+  if(!Json::sax_parse(input.begin(), input.end(), &lexer)) return sink.error().value_or(Error{ErrorKind::syntax, "invalid canonical IR JSON"});
+  return sink.error();
+}
+
+Result<Json> parse_json(std::string_view input) {
   Builder builder;
-  if(!Json::sax_parse(input.begin(), input.end(), &builder) || !builder.have_root || !builder.stack.empty())
-    return builder.failure.value_or(Error{ErrorKind::syntax, "invalid canonical IR JSON"});
+  if(auto error = scan_json(input, builder)) return *error;
+  if(!builder.have_root || !builder.stack.empty()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
   return std::move(builder.root);
 }
 Result<Message> decode_message(Json v) {

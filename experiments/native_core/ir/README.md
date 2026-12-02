@@ -97,3 +97,18 @@ the lightweight `pal_native/tool_effect.hpp` header. Its type identity,
 layout, ordinals and provider/history serialization are unchanged. This
 does not require loading JSON or a shape module to reduce a tool result's
 effect and retry semantics.
+
+## Shared lexical token contract
+
+The scalar JSON lexer now exposes `pal_native/json_tokens.hpp`. It owns
+lexical syntax validation and the raw-NUL and byte boundary, and emits
+tokens to a synchronous `JsonTokenSink`. The existing canonical ordered
+DOM builder and the new compiled Responses envelope parser both consume
+this contract. The scanner is compiled in the common IR library rather
+than instantiated again inside each provider image. Sinks own their field,
+depth, node and duplicate-key obligations and return typed refusals.
+String values may be moved at the synchronous callback boundary; no
+retained pointer or string view to scanner storage crosses it. Future
+scalar/SIMD lexer implementations must produce equivalent token values,
+error semantics and bounds. This is not a claim of SIMD throughput or of
+eliminating all open replay JSON.
