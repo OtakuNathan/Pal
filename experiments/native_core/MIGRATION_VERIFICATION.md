@@ -1228,3 +1228,56 @@ and no definite/indirect loss. Therefore the observed native worker
 leak is fixed and the remaining external allocations are reported
 rather than suppressed; whole-process leak freedom is **not** claimed.
 The final all-native migration acceptance must rerun this gate.
+
+## Detached terminal semantic parts — `7ee44261`
+
+The certified terminal transfers the exact response/replay pin, text facts,
+part count and ordered tool locators. It does not serialize the tool
+arguments or remaining semantic parts to build another Python response.
+The addressed tool Facade reads the exact call once; explicit full-message
+or replay readers retain observable values. All four native shapes were
+checked against the portable projections, including locator refusal, lazy
+materialization, authored transformations and replay fingerprint parity.
+
+- Exact compact development build, linked native no-exception IR/shape
+  driver, 41/41 CTest tests, ASan/UBSan shape driver, formal inventory and
+  relation conformance, 115 model-registry and 10 turn-program TLC runs
+  (including the expected counterexample cases) passed. Architecture:
+  21 passed; mypy: 102 source files. The terminal-parts reducer adds no
+  lifecycle state machine.
+- Focused developer/runtime regressions: 197 passed. Full private Python
+  regression: core-a 2,971/2 skipped; core-b 2,774/11 skipped; bunshin-a
+  1,833/44 skipped; bunshin-b 1,624/52 skipped. Total 9,202 passed, 109
+  skipped. The runtime tool-round test forbids full semantic-parts reads
+  and verifies exactly one addressed call read and native result publication.
+- Built and installed a wheel from the exact commit in an isolated target:
+  170 installed model/runtime/snapshot tests passed, 1 skipped. Both
+  native→portable→native and portable→native→portable checkpoint restart
+  sequences settled three turns. No active runtime was modified.
+- Valgrind 3.24: the native shape driver freed all 2,165,498 allocations,
+  0 remaining bytes, 0 errors. Exact installed integrated real tool-round
+  test passed under Memcheck. Unsuppressed process totals: 2,664 B definite,
+  0 B indirect, 1,264 B possible; 23 error contexts, exit 99. The definite
+  loss stacks account for 240 B in Pydantic Core, 2,360 B in cryptography's
+  Rust extension, and the previously observed 64 B glibc loader scope
+  allocation; no native-owned lost block or invalid access was observed in
+  this workload. The loader allocation remains unisolated. No new
+  suppressions were added and whole-process leak freedom is not claimed.
+
+Local terminal encoding benchmark, five alternating-order samples of 12,000
+receipts each, comparing the preceding semantic JSON encoder with the new
+summary encoder on the same sealed response (both omit replay). Text bytes
+include summary JSON, answer/reasoning text and call ID text, not tuple/pin
+object overhead or the numeric locator positions:
+
+| Tool argument text | Previous median | Summary median | Speedup | Previous/summary text bytes per receipt |
+|---|---:|---:|---:|---:|
+| 4 KiB | 231.706 ms | 86.434 ms | 2.68× | 4,894 / 695 |
+| 64 KiB | 1,604.785 ms | 83.432 ms | 19.23× | 66,334 / 695 |
+
+These are local encoding measurements, not per-turn latency, total RSS or
+network throughput. Exact installed release image `size -A` compared with
+`913feb63`: extension `.text` 2,716,536 → 2,720,696 B, `.rodata`
+66,504 → 66,600 B; IR `.text` 220,789 → 223,861 B, `.rodata` 13,560 →
+13,752 B. Model host sections unchanged. No I-cache improvement is
+inferred from these sizes.
