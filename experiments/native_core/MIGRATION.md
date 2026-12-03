@@ -545,7 +545,11 @@ still explicit boundaries. No new state machine or shape ABI was introduced.
 ## Follow-up: native tool-result publication and exact rollback
 
 Tool Facade output enters as one canonical authored result part, not an
-already native-owned turn snapshot. The history table checks pending call
+already native-owned turn snapshot. The current Portal contract transfers
+fixed result fields (including snapshots, effect and optional authored
+success guidance) as owning typed values, with JSON only for open structured
+and context objects. It does not serialize and deserialize the whole result.
+Old images retain an explicitly selected envelope compatibility contract. The history table checks pending call
 identity, constructs the result message and conversation timestamp, and
 prepares the replacement under the existing generated TurnPublication
 contract. Its publication retires the open round, preserves the prior

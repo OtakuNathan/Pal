@@ -5156,3 +5156,79 @@ these L sizes. Resident extension .text grows 8,192 bytes (3,413,944
 to 3,422,136); model host 790,312 and IR 251,765 bytes are unchanged.
 Hardware I-cache counters remain unavailable; no I-cache speedup is
 inferred from this measurement.
+
+## Typed authored tool-result boundary
+
+Business commit `16ce304e` adds `HISTORY_TYPED_TOOL_RESULT_ENABLED`.
+Fixed result strings, ok, effect enum, replay identity, typed snapshot
+references and optional success guidance enter the native history owner
+as owning values through Portal. Only the two open structured/context
+objects carry JSON. Old installed images select the canonical whole
+result compatibility entry before preparation. The typed owner never
+retries a refusal via that entry. Both converge on the same generated
+publication relation, exact pending-call and alias guards, epoch fence,
+reference pin, and rollback proof. No new state machine was introduced.
+
+Native admission preserves the prior aggregate 128 MiB ASCII-encoded
+byte, 2M-node and 128-depth limits. The usual scalar path admits with a
+conservative bound; only near the byte limit does it count the exact
+escaped extent without allocating a JSON envelope. Both open objects
+share the node limit and charge the old envelope's surrounding depth.
+Native tests exercise exact bytes at/over the limit including escaped
+control characters, Unicode, two references, effect and open objects;
+combined object node overflow, depth edge, invalid UTF-8, reference
+identity, enum, JSON syntax, duplicate keys and numeric-range refusal.
+Python differential tests compare both inputs on the same owner for
+all effects, hint, metadata, Unicode, typed references and rollback;
+malformed values preserve refusal kind and leave no publication.
+The ordinary scalar publication succeeds with JSON dumps/loads patched
+to fail. The full result serde functions are forbidden during the
+native/portable parity test, even with open fields present.
+
+The exception-disabled build passed 41/41 CTest targets, including
+compiled native table admission. Focused source tests passed 183;
+the preceding installed image passed 23 with one expected feature
+skip. Mypy checked 102 sources; architecture tests passed 22; formal
+inventory passed. Existing generated publication, history round/cut,
+Compact run and model registry checks were rerun: 46 positive and 131
+expected mutant counterexamples passed. The standalone table Memcheck
+freed all 336,989 allocations (263,386,944 bytes cumulatively allocated,
+including large-boundary negative cases) with zero errors.
+
+Full local CI on the exact business commit passed all four batches in
+both configurations: 9,439 native passes (99 skipped), 8,620 portable
+passes (918 skipped). The installed CPython 3.12 wheel passed all 183
+focused tests. Eight integrated native HTTP/restore/tool and result
+publication tests passed under Memcheck. Unsuppressed process loss
+remains 2,664 bytes definite, zero indirect and 1,264 possible, in the
+previously identified dependency and glibc loader stacks; no invalid
+memory accesses were reported. This is not a whole-process leak-free
+claim.
+
+Publication-only timings used the installed CPython 3.12 images and
+identical final facade. Each sample replaced only R before timing; L
+had 1 or 1024 settled batches. Four processes on distinct physical
+cores each warmed eight calls, then measured five groups of 30,
+reversing variant order on alternating cores. Scalar is a routine
+four-byte success; large is an 8192-byte ASCII body; open includes a
+Unicode body, two open objects, a snapshot reference, replay identity,
+effect and first-success hint. Warmup checks exact published results.
+Previous uses the preceding image; legacy and typed use the same new
+image, differing only in the authored input boundary. Units are
+microseconds; median and p95 are medians across the four processes.
+
+| Settled batches | Result profile | Previous median / p95 | Current legacy median / p95 | Typed median / p95 |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | scalar | 22.19 / 24.58 | 22.27 / 24.62 | 12.99 / 14.65 |
+| 1 | large | 40.57 / 43.92 | 41.53 / 44.66 | 18.80 / 20.40 |
+| 1 | open | 114.19 / 121.14 | 113.70 / 121.92 | 87.36 / 91.66 |
+| 1024 | scalar | 21.56 / 24.24 | 21.74 / 24.12 | 12.78 / 14.40 |
+| 1024 | large | 40.92 / 44.79 | 42.15 / 49.17 | 19.04 / 20.26 |
+| 1024 | open | 113.47 / 119.65 | 118.34 / 129.60 | 86.85 / 94.18 |
+
+Compared with the same-image legacy path, p95 improves 40% for routine
+results, 54–59% for 8192-byte bodies, and 25–27% with open fields.
+These are local publication measurements, not provider/tool execution
+or end-to-end turn latency. Resident .text increases from 3,422,136 to
+3,436,408; IR from 251,765 to 256,629; model host remains 790,312 bytes.
+No hardware I-cache counters were available.
