@@ -27,7 +27,7 @@ from pal.llm.native_model_service import (
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits,
 )
-from pal.llm.request_contracts import NativeGenerationInput
+from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest
 from pal.llm.serde import message_to_payload
 from pal.llm.transport_contracts import (
@@ -38,24 +38,7 @@ from pal.shared import LLMFinishReason
 from pal.shared.json_values import thaw_json
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
-# These fields are consumed by the owner, prompt compiler or accounting, not
-# the provider codec. Unknown fields are refused until explicitly audited.
-_LOCAL_REQUEST = frozenset({
-    "_pal_replay_compatible_bindings", "artifact_scope_key", "artifact_turn_id",
-    "cache_policy_selection", "cache_policy_snapshot", "context_candidates",
-    "continuity_id", "developer_sections", "failure_context", "fragment_sections",
-    "history_states", "history_visibility", "llm_capabilities", "llm_round_index",
-    "prompt_cache_scope_id", "prompt_ir", "prompt_log_enabled", "reminder_sections",
-    "runtime_reminder_text", "system_sections", "task_id", "think_levels",
-    "turn_id", "user_context_blocks", "timeout_seconds", "stream_wall_timeout_seconds",
-    "preferred_endpoint_id", "preferred_model_id", "purpose", "compaction_policy", "compact_includes_right_tail",
-    "compaction_strategy", "compaction_op_id", "retained_result_call_ids", "typed_l1_projection",
-    "compaction_attempt", "compaction_clock_kind", "compaction_clock_value", "response_mode_hint",
-    "model_hooks_already_applied", "single_compaction_attempt", "preferred_endpoint_source",
-    "endpoint_fallback_policy", "projection_scope_id", "transient_history",
-    "max_output_recovery_enabled", "max_output_recovery_stage", "max_output_recovery_attempt",
-    "retry_cause",
-})
+_LOCAL_REQUEST = NATIVE_LOCAL_REQUEST_FIELDS
 _LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_id", "continuity_part_index", "interjection_sources"})
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update"})
 _AUTH = {

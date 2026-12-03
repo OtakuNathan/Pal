@@ -587,6 +587,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_REPLAY_GUARD_PIN_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_BUDGET_SURFACE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_PRESENTATION_POLL_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_PREVIEW_COMMITS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||

@@ -252,24 +252,10 @@ struct InlineEnvelope {
   std::vector<m::replay::CompactMessageSlot> slots;
   std::optional<ir::ResolvedPolicy> policy;
 };
-inline optional<InlineEnvelope> inline_envelope(py_backend::context_t& ctx, PyObject* value) {
-  PyObject* entries = nullptr;
-  std::optional<ir::ResolvedPolicy> policy;
-  if(tuple(value, 3)) {
-    auto* resolved = read_resolved_policy(PyTuple_GET_ITEM(value, 2));
-    if(!resolved) return {};
-    policy = *resolved;
-  }
-  if(tuple(value, 2) || policy) {
-    entries = PyTuple_GET_ITEM(value, 1);
-    if(!PyTuple_CheckExact(entries) || (!policy && !PyTuple_GET_SIZE(entries))) return {};
-    value = PyTuple_GET_ITEM(value, 0);
-  }
-  auto bytes = py_backend::converter<std::string>::from(ctx, value);
-  if(!bytes) return {};
-  InlineEnvelope result{std::move(*bytes), {}, policy};
-  if(!entries) return result;
-  result.slots.reserve(PyTuple_GET_SIZE(entries));
+inline optional<std::vector<m::replay::CompactMessageSlot>> read_compact_slots(py_backend::context_t& ctx, PyObject* entries) {
+  if(!PyTuple_CheckExact(entries)) return {};
+  std::vector<m::replay::CompactMessageSlot> slots;
+  slots.reserve(PyTuple_GET_SIZE(entries));
   for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
     auto* row = PyTuple_GET_ITEM(entries, i);
     if(!tuple(row, 3)) return {};
@@ -291,8 +277,30 @@ inline optional<InlineEnvelope> inline_envelope(py_backend::context_t& ctx, PyOb
     }
     auto output = py_backend::converter<m::replay::CompactOutputPin>::from(ctx, pins);
     if(!output) return {};
-    result.slots.push_back({static_cast<std::size_t>(*position), std::move(*id), std::move(*output), std::move(prefix), std::move(marker)});
+    slots.push_back({static_cast<std::size_t>(*position), std::move(*id), std::move(*output), std::move(prefix), std::move(marker)});
   }
+  return slots;
+}
+inline optional<InlineEnvelope> inline_envelope(py_backend::context_t& ctx, PyObject* value) {
+  PyObject* entries = nullptr;
+  std::optional<ir::ResolvedPolicy> policy;
+  if(tuple(value, 3)) {
+    auto* resolved = read_resolved_policy(PyTuple_GET_ITEM(value, 2));
+    if(!resolved) return {};
+    policy = *resolved;
+  }
+  if(tuple(value, 2) || policy) {
+    entries = PyTuple_GET_ITEM(value, 1);
+    if(!PyTuple_CheckExact(entries) || (!policy && !PyTuple_GET_SIZE(entries))) return {};
+    value = PyTuple_GET_ITEM(value, 0);
+  }
+  auto bytes = py_backend::converter<std::string>::from(ctx, value);
+  if(!bytes) return {};
+  InlineEnvelope result{std::move(*bytes), {}, policy};
+  if(!entries) return result;
+  auto slots = read_compact_slots(ctx, entries);
+  if(!slots) return {};
+  result.slots = std::move(*slots);
   return result;
 }
 }
@@ -464,6 +472,41 @@ template <> struct py_backend::converter<::pal::native_v1::model::replay::GuardR
     return Request(std::move(*encoded));
   }
 };
+namespace model_host_py_detail {
+struct BudgetSurfaceWire {
+  m::budget::Surface surface;
+  std::vector<m::replay::CompactMessageSlot> slots;
+};
+inline optional<BudgetSurfaceWire> read_budget_surface(py_backend::context_t& ctx, PyObject* value) {
+  if(!tuple(value, 8)) return {};
+  auto suffix = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+  auto slots = read_compact_slots(ctx, PyTuple_GET_ITEM(value, 1));
+  auto* resolved = read_resolved_policy(PyTuple_GET_ITEM(value, 2));
+  auto* temperature = PyTuple_GET_ITEM(value, 3);
+  auto tool_choice = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 4));
+  auto* model = PyTuple_GET_ITEM(value, 5);
+  auto scope = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 6));
+  auto instructions = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 7));
+  if(!suffix || !slots || !resolved || !tool_choice || !scope || !instructions) return {};
+  std::optional<std::string> hint;
+  if(model != Py_None) {
+    auto text = py_backend::converter<std::string>::from(ctx, model);
+    if(!text) return {};
+    hint = std::move(*text);
+  }
+  std::optional<double> temp;
+  if(temperature != Py_None) {
+    if(!PyFloat_CheckExact(temperature) && !PyLong_CheckExact(temperature)) return {};
+    auto number = PyFloat_AsDouble(temperature);
+    if(PyErr_Occurred() || !std::isfinite(number)) return {};
+    temp = number;
+  }
+  ir::Policy policy{
+      resolved->max_output_tokens, temp, resolved->thinking_level, resolved->thinking_budget_tokens, std::move(*tool_choice), resolved->thinking_selection,
+      resolved->reasoning_context};
+  return BudgetSurfaceWire{{std::move(policy), std::move(hint), std::move(*scope), std::move(*instructions), std::move(*suffix)}, std::move(*slots)};
+}
+}
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Input> {
   static optional<::pal::native_v1::model::budget::Input> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
@@ -473,7 +516,15 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
     auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
     auto preamble = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
     auto stable = converter<ir::StableBatchList>::from(ctx, PyTuple_GET_ITEM(value, 4));
-    auto right = inline_envelope(ctx, PyTuple_GET_ITEM(value, 5));
+    auto* encoded = PyTuple_GET_ITEM(value, 5);
+    std::optional<m::budget::Surface> surface;
+    optional<InlineEnvelope> right;
+    if(tuple(encoded, 8)) {
+      auto typed = read_budget_surface(ctx, encoded);
+      if(!typed) return {};
+      surface = std::move(typed->surface);
+      right = InlineEnvelope{"", std::move(typed->slots), {}};
+    } else right = inline_envelope(ctx, encoded);
     auto policy = converter<m::replay::GuardRequest>::from(ctx, PyTuple_GET_ITEM(value, 6));
     if(!endpoint || !scope || !boundary || !preamble || !right || !policy || !stable) return {};
     ir::ToolBatch tools;
@@ -500,7 +551,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
                             std::move(tools),
                             std::move(frozen),
                             std::move(right->slots),
-                            right->policy};
+                            right->policy,
+                            std::move(surface)};
   }
 };
 namespace model_host_py_detail {

@@ -312,6 +312,7 @@ class Book {
   std::map<LeftKey, Recipe> recipes_;
   std::map<BoundaryKey, Boundary> boundaries_;
   ir::ToolBatch sized_tools_{};
+  ir::MessageBatch empty_suffix_{}; // Reused immutable empty authored suffix on this owner.
   Size tool_size_{};
   std::size_t capacity_;
   std::uint64_t ordinal_ = 1;
@@ -324,14 +325,42 @@ class Book {
     auto old = std::min_element(values.begin(), values.end(), [](auto const& a, auto const& b) { return a.second.ordinal < b.second.ordinal; });
     values.erase(old);
   }
+  ir::Result<ir::RequestRef> assemble_surface(Surface surface, ir::ToolBatch tools, std::vector<replay::CompactMessageSlot> slots) {
+    ir::MessageBatch messages;
+    if(surface.suffix.empty()) {
+      if(!slots.empty()) return schema("compact slots without authored suffix");
+      if(!empty_suffix_) {
+        auto empty = ir::NativeValues::seal_messages({});
+        if(auto* error = std::get_if<ir::Error>(&empty)) return *error;
+        empty_suffix_ = std::move(std::get<0>(empty));
+      }
+      messages = empty_suffix_;
+    } else {
+      auto parsed = ir::parse_json(surface.suffix);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
+      auto suffix = std::move(std::get<0>(parsed));
+      if(auto error = replay::attach_compact_messages(suffix, std::move(slots))) return *error;
+      auto decoded = ir::decode_messages(std::move(suffix));
+      if(auto* error = std::get_if<ir::Error>(&decoded)) return *error;
+      messages = std::move(std::get<0>(decoded));
+    }
+    return ir::NativeValues::seal_request({std::move(messages), std::move(tools), std::move(surface.policy), std::move(surface.model_hint),
+                                           std::move(surface.logical_scope_id), ir::Json::object(), std::move(surface.request_instructions)});
+  }
   ir::Result<Prepared> prepare(Input input, ir::RequestRef retained = {}) {
     if(!valid(input)) return schema("invalid native budget identity");
     Prepared value;
     if(retained) {
-      if(retained->left || !input.right.empty() || input.right_batch || !input.stable.empty() || retained->frozen_input != input.frozen_input)
+      if(retained->left || !input.right.empty() || input.surface || input.right_batch || !input.stable.empty() || retained->frozen_input != input.frozen_input)
         return schema("invalid native prepared budget input");
       value.request = std::move(retained);
       value.frozen_tools = true;
+    } else if(input.surface) {
+      if(!input.right.empty() || input.resolved_policy) return schema("conflicting typed and legacy request surface");
+      value.frozen_tools = bool(input.frozen_tools);
+      auto assembled = assemble_surface(std::move(*input.surface), std::move(input.frozen_tools), std::move(input.compact_slots));
+      if(auto* error = std::get_if<ir::Error>(&assembled)) return *error;
+      value.request = std::move(std::get<0>(assembled));
     } else {
       auto parsed = replay::parse_request_envelope(input.right, std::move(input.compact_slots));
       if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
@@ -423,9 +452,11 @@ class Book {
       if(auto error = value.sequence.append(facts)) return *error;
       recipe.active.emplace(Stable{source.identity(), std::move(facts)});
     }
-    auto facts = segment_facts(*value.request->messages);
-    if(auto* error = std::get_if<ir::Error>(&facts)) return *error;
-    if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return *error;
+    if(!value.request->messages->empty()) {
+      auto facts = segment_facts(*value.request->messages);
+      if(auto* error = std::get_if<ir::Error>(&facts)) return *error;
+      if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return *error;
+    }
     return value;
   }
   ir::Result<Size> measure_surface(Prepared const& value, bool matched, std::string_view instructions) {

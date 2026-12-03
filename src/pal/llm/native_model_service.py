@@ -13,13 +13,13 @@ import json
 from pathlib import Path
 import re
 import weakref
-from typing import Any, Callable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
+from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.llm.compaction import native_origin
 from pal.llm.endpoint_spec import LLMEndpointSpec
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
-from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput, NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -471,11 +471,13 @@ NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool |
 
 CompactSlot = tuple[int, str, object]
 InlineEnvelope = str | tuple[str, tuple[CompactSlot, ...]] | tuple[str, tuple[CompactSlot, ...], object]
+BudgetSurfaceWire = tuple[str, tuple[CompactSlot, ...], object, float | None, str, str | None, str, str]
+BudgetEnvelope = InlineEnvelope | BudgetSurfaceWire
 RequestValue = tuple[str, InlineEnvelope, int] | tuple[str, InlineEnvelope, int, object] | tuple[str, InlineEnvelope, int, object | None, object]
 Tagged = tuple[int, Any]
-BudgetValue = (tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, ReplayGuardWire]
-               | tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, ReplayGuardWire, object]
-               | tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, ReplayGuardWire, object | None, object])
+BudgetValue = (tuple[str, str, str, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire]
+               | tuple[str, str, str, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object]
+               | tuple[str, str, str, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object | None, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
@@ -599,6 +601,7 @@ class NativeModelModule(Protocol):
     def prepare_model_mount(self, value: MountValue) -> MountPinValue: ...
     def prepare_replay_policy(self, value: ReplayPolicyValue) -> ReplayPinValue: ...
     MODEL_REPLAY_GUARD_PIN_ENABLED: int
+    MODEL_BUDGET_SURFACE_ENABLED: int
     MODEL_BATCH_SERIES_ENABLED: int
     MODEL_PRESENTATION_POLL_ENABLED: int
     MODEL_MOUNT_PIN_ENABLED: int
@@ -654,6 +657,10 @@ class NativeModelHost:
         except AttributeError:
             self._prepare_replay_policy = None
         self.retains_replay_guard = self._prepare_replay_policy is not None
+        try:
+            self.retains_budget_surface = binding_module.MODEL_BUDGET_SURFACE_ENABLED == 1
+        except AttributeError:
+            self.retains_budget_surface = False
         try:
             self.retains_batch_series = binding_module.MODEL_BATCH_SERIES_ENABLED == 1
         except AttributeError:
@@ -895,6 +902,43 @@ class NativeModelHost:
             return endpoint, payload, timeout_ms, right
         return endpoint, payload, timeout_ms
 
+    @staticmethod
+    def _inline_messages(messages: Iterable[LLMMessageIR], slots: list[CompactSlot]) -> Iterator[LLMMessageIR]:
+        for index, message in enumerate(messages):
+            replay = message.replay
+            if replay is not None and isinstance(replay.payload, NativeCompactPayload):
+                marker, pins = replay.payload.seed_fields(prefix_pins=True)
+                slots.append((index, message.message_id, pins))
+                message = replace(message, replay=replace(replay, payload={"_pal_compaction": marker}))
+            yield message
+
+    def _encode_budget_surface(self, request: LLMRequestIR,
+                               messages: tuple[LLMMessageIR, ...] | NativeRightMessages | NativeProjectedMessages
+                               ) -> tuple[BudgetEnvelope, object | None, object | None]:
+        policy = request.policy
+        frozen = request.native_tools
+        # The typed budget surface has no inline tool definitions or
+        # extension metadata. Unported surfaces keep the full legacy codec.
+        if (not self.retains_budget_surface or not self.retains_policy or policy.native_policy_pin is None
+                or (frozen is None and request.tools) or not NATIVE_LOCAL_REQUEST_FIELDS.issuperset(request.metadata)):
+            return self._encode_right(request if messages is request.messages else replace(
+                request, messages=messages, native_history_projection=None))
+        right = None
+        if isinstance(messages, NativeRightMessages):
+            right = messages.batch.handle
+            messages = messages.tail
+        slots: list[CompactSlot] = []
+        suffix = ""
+        if messages:
+            authored = self._inline_messages(messages, slots) if self._compact_slots else messages
+            suffix = json.dumps([message_to_payload(message) for message in authored],
+                                ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        value: BudgetSurfaceWire = (
+            suffix, tuple(slots), policy.native_policy_pin, policy.temperature, policy.tool_choice,
+            request.model_hint, request.logical_scope_id, request.request_instructions,
+        )
+        return value, right, frozen.handle if frozen is not None else None
+
     def _encode_right(self, request: LLMRequestIR) -> tuple[InlineEnvelope, object | None, object | None]:
         messages = request.messages
         frozen = request.native_tools
@@ -904,17 +948,8 @@ class NativeModelHost:
             messages = messages.tail
         slots: list[CompactSlot] = []
 
-        def inline_messages() -> Iterator[LLMMessageIR]:
-            for index, message in enumerate(messages):
-                replay = message.replay
-                if replay is not None and isinstance(replay.payload, NativeCompactPayload):
-                    marker, pins = replay.payload.seed_fields(prefix_pins=True)
-                    slots.append((index, message.message_id, pins))
-                    message = replace(message, replay=replace(replay, payload={"_pal_compaction": marker}))
-                yield message
-
         policy_pin = request.policy.native_policy_pin if self.retains_policy else None
-        envelope = request_envelope(request, inline_messages() if self._compact_slots else messages,
+        envelope = request_envelope(request, self._inline_messages(messages, slots) if self._compact_slots else messages,
                                     () if frozen is not None else request.tools, retained_policy=policy_pin is not None)
         payload = json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         encoded: InlineEnvelope = (payload, tuple(slots)) if slots else payload
@@ -974,28 +1009,32 @@ class NativeModelHost:
         return NativeLeftToken(endpoint, scope, token, count)
 
     def _budget_value(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
-                      replay_policy: ReplayGuard | None = None) -> BudgetValue:
+                      replay_policy: ReplayGuard | None = None, *, typed_surface: bool = False) -> BudgetValue:
         recipe = request.native_history_projection
         if recipe is None:
             preamble = ()
             pins: tuple[object, ...] = ()
-            right = request
+            right = request.messages
         else:
             if recipe.source_messages is not request.messages:
                 raise NativeBudgetError(BudgetCode.INVALID, "native budget source identity changed")
             preamble = () if recipe.frozen_preamble is not None else request.messages[:recipe.preamble_count]
-            right = replace(request, messages=recipe.right_messages(), native_history_projection=None)
+            right = recipe.right_messages()
         if recipe is not None and recipe.frozen_preamble is not None:
             payload = "[]"
             pins = self.stable_pins(recipe.batches, recipe=recipe, prefix=(recipe.frozen_preamble.handle,), raw=True)
         else:
             if recipe is not None:
                 pins = self.stable_pins(recipe.batches, recipe=recipe, raw=True)
-            payload = json.dumps([message_to_payload(message) for message in preamble],
-                                 ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        right_payload, right_pin, tools = self._encode_right(right)
-        if isinstance(right.messages, NativeRightMessages) and isinstance(right.messages.batch, NativeCompactBatch):
-            right_pin = right.messages.batch.raw_handle
+            payload = (json.dumps([message_to_payload(message) for message in preamble],
+                                  ensure_ascii=False, allow_nan=False, separators=(",", ":")) if preamble else "[]")
+        if typed_surface:
+            right_payload, right_pin, tools = self._encode_budget_surface(request, right)
+        else:
+            right_payload, right_pin, tools = self._encode_right(request if right is request.messages else replace(
+                request, messages=right, native_history_projection=None))
+        if isinstance(right, NativeRightMessages) and isinstance(right.batch, NativeCompactBatch):
+            right_pin = right.batch.raw_handle
         guard = self._guard_value(replay_policy)
         if tools is not None:
             return endpoint, scope, boundary, payload, pins, right_payload, guard, right_pin, tools
@@ -1029,7 +1068,7 @@ class NativeModelHost:
             or limits.verify or not retain_generate or retain_usage
         ):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native compact source preparation")
-        value = self._budget_value(endpoint, scope, boundary, request, replay_policy)
+        value = self._budget_value(endpoint, scope, boundary, request, replay_policy, typed_surface=self.retains_budget_surface)
         if limits is None:
             return self._budget_receipt(binding.measure_budget(value))
         prefix = None
@@ -1100,7 +1139,7 @@ class NativeModelHost:
             # The live cache profile can change while the measured request is in flight.
             self._budget_receipt(binding.remember_usage((usage_prefix.handle, value, tokens, boundary)))
             return
-        self._budget_receipt(binding.remember_budget((self._budget_value(endpoint, scope, boundary, request), value, tokens)))
+        self._budget_receipt(binding.remember_budget((self._budget_value(endpoint, scope, boundary, request, typed_surface=self.retains_budget_surface), value, tokens)))
 
     def forget_left(self, token: NativeLeftToken) -> None:
         code, diagnostic, _, _ = self._require().forget_left(token.access)

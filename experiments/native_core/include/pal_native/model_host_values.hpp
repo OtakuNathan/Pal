@@ -81,6 +81,14 @@ struct Reply {
   std::size_t prepared_stable = 0;
   explicit operator bool() const noexcept { return code == Code::ok; }
 };
+// Typed projected request surface. Metadata owned by the facade never
+// enters this budget/retained-model value; tools must be an owner pin or empty.
+struct Surface {
+  ir::Policy policy;
+  std::optional<std::string> model_hint;
+  std::string logical_scope_id, request_instructions;
+  std::string suffix; // JSON array of newly authored messages only; empty means no suffix.
+};
 struct Input {
   LeftKey key;
   std::string boundary;
@@ -93,6 +101,7 @@ struct Input {
   ir::FrozenInput frozen_input{};
   std::vector<replay::CompactMessageSlot> compact_slots{};
   std::optional<ir::ResolvedPolicy> resolved_policy{};
+  std::optional<Surface> surface{};
 };
 using Tokens = std::uint64_t;
 struct Limits {

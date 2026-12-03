@@ -206,6 +206,63 @@ def test_retained_request_policy_envelope_and_refusal(native_module):
         runtime.close()
 
 
+def test_typed_budget_surface_omits_local_metadata_and_preserves_suffix(native_module, monkeypatch):
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.ir import GenerationPolicyIR
+    from pal.llm.native_model_service import BudgetCode, NativeBudgetError, NativeModelHost
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm import native_model_service
+    from tests.test_llm_runtime_ir import _Invoker, _Settings
+    from tests.test_model_switch import endpoint
+    from pal.shared.tool_protocol import ToolDefinitionIR
+
+    if not getattr(native_module, "MODEL_BUDGET_SURFACE_ENABLED", False):
+        pytest.skip("native typed budget surface required")
+    ep = endpoint("endpoint", "offline", thinking_levels_blob=["off", "high"], default_thinking_level="off")
+    spec = LLMEndpointSpec.from_value(ep)
+    rt = LLMRuntime(EndpointResolver(endpoints=(ep,)), _Settings(), endpoint_invoker=_Invoker())
+    host = NativeModelHost(native_module)
+    source = replace(request(), policy=GenerationPolicyIR(128, temperature=0.25, thinking_level="high"),
+                     model_hint="offline", logical_scope_id="scope", request_instructions="local request",
+                     metadata={"prompt_ir": {"large_local_record": "x" * 50000}})
+    try:
+        policy = rt._compile_native_generation_policy(spec, source.policy, source, host.compile_policy, check_replay=False)
+        req = replace(source, policy=policy)
+        raw = host._budget_value("endpoint", "scope", "", req)
+        typed = host._budget_value("endpoint", "scope", "", req, typed_surface=True)
+        envelope = typed[5]
+        assert len(envelope) == 8 and envelope[2] is policy.native_policy_pin
+        assert envelope[3:] == (0.25, "auto", "offline", "scope", "local request")
+        assert json.loads(envelope[0]) == json.loads(raw[5][0])["messages"]
+        assert "large_local_record" not in envelope[0]
+        binding = host._require()
+        assert binding.measure_budget(raw) == binding.measure_budget(typed)
+        with monkeypatch.context() as guard:
+            guard.setattr(native_model_service, "request_envelope", lambda *_a, **_k: pytest.fail("typed budget rebuilt full envelope"))
+            assert host.measure_budget("endpoint", "scope", "", req).estimate > 0
+            empty = replace(req, messages=())
+            no_suffix = host._budget_value("endpoint", "scope", "", empty, typed_surface=True)
+            assert no_suffix[5][0] == "" and no_suffix[5][1] == ()
+            assert host.measure_budget("endpoint", "scope", "", empty).estimate > 0
+        for bad in (True, float("inf"), "0.25"):
+            with pytest.raises(TypeError):
+                binding.measure_budget((*typed[:5], (*envelope[:3], bad, *envelope[4:]), *typed[6:]))
+        for suffix, code in (("{", BudgetCode.SYNTAX), ("{}", BudgetCode.SCHEMA)):
+            value = (*typed[:5], (suffix, *envelope[1:]), *typed[6:])
+            with pytest.raises(NativeBudgetError) as error:
+                host._budget_receipt(binding.measure_budget(value))
+            assert error.value.code is code
+        with pytest.raises(TypeError):
+            binding.measure_budget((*typed[:5], (*envelope[:2], object(), *envelope[3:]), *typed[6:]))
+        extension = replace(req, metadata={"unknown_extension": "retained legacy"})
+        assert len(host._budget_value("endpoint", "scope", "", extension, typed_surface=True)[5]) == 3
+        inline_tool = replace(req, tools=(ToolDefinitionIR("test", "description", {"type": "object"}),))
+        assert len(host._budget_value("endpoint", "scope", "", inline_tool, typed_surface=True)[5]) == 3
+    finally:
+        host.close()
+        rt.close()
+
+
 def test_compact_admission_limits_and_submission_receipts(native_module):
     from pal.llm.native_model_service import CompactAction as A
     from pal.llm.request_contracts import PreparedLLMRequest
@@ -1399,17 +1456,24 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     return result
                 during_count.setattr(host, "compile_policy", observe_policy)
             if host.retains_policy:
-                original_encode = host._encode_right
+                encode_method = "_encode_budget_surface" if host.retains_budget_surface else "_encode_right"
+                original_encode = host._encode_budget_surface if host.retains_budget_surface else host._encode_right
                 retained_inputs = []
-                def observe_envelope(value):
-                    encoded, right, tools = original_encode(value)
+                def observe_envelope(value, *args):
+                    encoded, right, tools = original_encode(value, *args)
                     if value.policy.native_policy_pin is not None:
-                        assert isinstance(encoded, tuple) and len(encoded) == 3
+                        assert isinstance(encoded, tuple) and len(encoded) in (3, 8)
                         assert encoded[2] is value.policy.native_policy_pin
-                        assert set(json.loads(encoded[0])["policy"]) == {"temperature", "tool_choice"}
+                        if len(encoded) == 8:
+                            assert host.retains_budget_surface
+                            assert encoded[3:] == (value.policy.temperature, value.policy.tool_choice,
+                                                   value.model_hint, value.logical_scope_id, value.request_instructions)
+                            assert not encoded[0] or isinstance(json.loads(encoded[0]), list)
+                        else:
+                            assert set(json.loads(encoded[0])["policy"]) == {"temperature", "tool_choice"}
                         retained_inputs.append(value.policy.native_policy_pin)
                     return encoded, right, tools
-                during_count.setattr(host, "_encode_right", observe_envelope)
+                during_count.setattr(host, encode_method, observe_envelope)
             if hasattr(native_module, "select_compact_prefix"):
                 from pal.llm import compaction
                 from pal.llm.native_model_service import NativeCompactionEvidence
@@ -1528,6 +1592,20 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     changed = json.loads(body)
                     changed["messages"][0]["replay"]["endpoint_id"] = "wrong-route"
                     assert measure((json.dumps(changed), slots))[0] == BudgetCode.SCHEMA
+                if host.retains_budget_surface and host.retains_policy:
+                    from pal.llm.endpoint_spec import LLMEndpointSpec
+                    effective = runtime._compile_native_generation_policy(
+                        LLMEndpointSpec.from_value(ep), authored.policy, authored, host.compile_policy, check_replay=False)
+                    typed_request = replace(authored, policy=effective)
+                    typed = host._budget_value("endpoint", "", "", typed_request, typed_surface=True)
+                    envelope = typed[5]
+                    assert len(envelope) == 8 and envelope[2] is effective.native_policy_pin
+                    assert json.loads(envelope[0]) == rows and envelope[1] == slots
+                    encoded_legacy = host._budget_value("endpoint", "", "", typed_request)
+                    assert host._binding.measure_budget(typed) == host._binding.measure_budget(encoded_legacy)
+                    for invalid in ((slots[0], slots[0]), slots[::-1], ((3, first.message_id, slots[0][2]),)):
+                        assert host._binding.measure_budget((*typed[:5], (envelope[0], invalid, *envelope[2:]), *typed[6:]))[0] == BudgetCode.SCHEMA
+                    assert host._binding.measure_budget((*typed[:5], ("", *envelope[1:]), *typed[6:]))[0] == BudgetCode.SCHEMA
                     changed = json.loads(body)
                     changed["messages"][0]["replay"]["payload"][NATIVE_WINDOW_KEY]["version"] = 1
                     assert measure((json.dumps(changed), slots))[0] == BudgetCode.SCHEMA

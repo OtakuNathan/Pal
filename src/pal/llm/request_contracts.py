@@ -10,6 +10,25 @@ from pal.llm.ir import LLMRequestIR
 from pal.llm.projection_contracts import EndpointBinding
 
 
+# These fields are consumed by the owner, prompt compiler or accounting, not
+# the provider codec. Unknown fields are refused until explicitly audited.
+NATIVE_LOCAL_REQUEST_FIELDS = frozenset({
+    "_pal_replay_compatible_bindings", "artifact_scope_key", "artifact_turn_id",
+    "cache_policy_selection", "cache_policy_snapshot", "context_candidates",
+    "continuity_id", "developer_sections", "failure_context", "fragment_sections",
+    "history_states", "history_visibility", "llm_capabilities", "llm_round_index",
+    "prompt_cache_scope_id", "prompt_ir", "prompt_log_enabled", "reminder_sections",
+    "runtime_reminder_text", "system_sections", "task_id", "think_levels",
+    "turn_id", "user_context_blocks", "timeout_seconds", "stream_wall_timeout_seconds",
+    "preferred_endpoint_id", "preferred_model_id", "purpose", "compaction_policy", "compact_includes_right_tail",
+    "compaction_strategy", "compaction_op_id", "retained_result_call_ids", "typed_l1_projection",
+    "compaction_attempt", "compaction_clock_kind", "compaction_clock_value", "response_mode_hint",
+    "model_hooks_already_applied", "single_compaction_attempt", "preferred_endpoint_source",
+    "endpoint_fallback_policy", "projection_scope_id", "transient_history",
+    "max_output_recovery_enabled", "max_output_recovery_stage", "max_output_recovery_attempt",
+    "retry_cause",
+})
+
 @dataclass(frozen=True)
 class RequestSubmission:
     """Observed response admission, independent of output or cache success."""

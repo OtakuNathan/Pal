@@ -62,6 +62,45 @@ int main() {
     return b::Input{{"endpoint", "scope"}, "key", preamble, std::move(pins), encode(r)};
   };
   {
+    b::Book typed_book;
+    auto typed = [&](ir::Request const& r, bool suffix = true) {
+      auto value = input(r);
+      value.right.clear();
+      value.frozen_tools = r.tools;
+      value.surface =
+          b::Surface{r.policy, r.model_hint, r.logical_scope_id, r.request_instructions, suffix ? ir_test::take(ir::encode_messages(r.messages)).dump() : ""};
+      return value;
+    };
+    auto authored = first;
+    authored.model_hint = "model";
+    authored.logical_scope_id = "scope";
+    authored.policy.temperature = 0.25;
+    authored.policy.thinking_level = ir::Thinking::high;
+    authored.policy.tool_choice = "none";
+    auto raw = typed_book.measure_request(input(authored));
+    auto owned = typed_book.measure_request(typed(authored));
+    check(raw.reply && owned.reply && raw.reply.estimate == owned.reply.estimate);
+    check(owned.right->tools == authored.tools && ir_test::take(ir::encode_request(*raw.right)) == ir_test::take(ir::encode_request(*owned.right)));
+    auto empty = authored;
+    empty.messages = batch({});
+    auto first_empty = typed_book.measure_request(typed(empty, false));
+    auto second_empty = typed_book.measure_request(typed(empty, false));
+    check(first_empty.reply && second_empty.reply && first_empty.right->messages == second_empty.right->messages);
+    check(first_empty.reply.estimate == typed_book.measure(input(empty)).estimate);
+    auto conflict = typed(authored);
+    conflict.right = encode(authored);
+    check(typed_book.measure(std::move(conflict)).code == b::Code::schema);
+    auto malformed = typed(authored);
+    malformed.surface->suffix = "{";
+    check(typed_book.measure(std::move(malformed)).code == b::Code::syntax);
+    auto wrong = typed(authored);
+    wrong.surface->suffix = "{}";
+    check(typed_book.measure(std::move(wrong)).code == b::Code::schema);
+    auto invalid = typed(authored);
+    invalid.surface->policy.max_output_tokens = 0;
+    check(typed_book.measure(std::move(invalid)).code == b::Code::schema);
+  }
+  {
     b::Book lookup;
     auto source = batch({user, reply});
     auto identity = source.identity();

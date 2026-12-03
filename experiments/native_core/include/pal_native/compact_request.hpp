@@ -57,24 +57,29 @@ inline ir::Status attach_compact_envelope(ir::Json& replay, ir::Json const& outp
   }
   return attach_compact_payload(*payload, output, std::move(prefix), std::move(sealed), endpoint, model);
 }
-inline ir::Result<ir::Json> parse_request_envelope(std::string_view bytes, std::vector<CompactMessageSlot> slots) {
-  auto parsed = ir::parse_json(bytes);
-  if(slots.empty() || std::holds_alternative<ir::Error>(parsed)) return parsed;
-  auto& envelope = std::get<ir::Json>(parsed);
-  auto messages = envelope.find("messages");
-  if(messages == envelope.end() || !messages->is_array()) return ir::Error{ir::ErrorKind::schema, "missing pinned compact messages"};
+inline ir::Status attach_compact_messages(ir::Json& messages, std::vector<CompactMessageSlot> slots) {
+  if(!messages.is_array()) return ir::Error{ir::ErrorKind::schema, "missing pinned compact messages"};
   std::size_t next = 0;
   for(auto& slot : slots) {
-    if(!slot.output.value || slot.position < next || slot.position >= messages->size())
+    if(!slot.output.value || slot.position < next || slot.position >= messages.size())
       return ir::Error{ir::ErrorKind::schema, "invalid pinned compact position"};
     next = slot.position + 1;
-    auto& message = (*messages)[slot.position];
+    auto& message = messages[slot.position];
     auto id = message.find("message_id"), replay = message.find("replay");
     if(id == message.end() || *id != slot.message_id || replay == message.end() || !replay->contains("payload") || !replay->contains("wire_shape") ||
        replay->at("wire_shape") != "openai_response")
       return ir::Error{ir::ErrorKind::schema, "invalid pinned compact message"};
     if(auto error = attach_compact_envelope(*replay, *slot.output.value, std::move(slot.prefix), std::move(slot.marker))) return *error;
   }
+  return {};
+}
+inline ir::Result<ir::Json> parse_request_envelope(std::string_view bytes, std::vector<CompactMessageSlot> slots) {
+  auto parsed = ir::parse_json(bytes);
+  if(slots.empty() || std::holds_alternative<ir::Error>(parsed)) return parsed;
+  auto& envelope = std::get<ir::Json>(parsed);
+  auto messages = envelope.find("messages");
+  if(messages == envelope.end()) return ir::Error{ir::ErrorKind::schema, "missing pinned compact messages"};
+  if(auto error = attach_compact_messages(*messages, std::move(slots))) return *error;
   return parsed;
 }
 }

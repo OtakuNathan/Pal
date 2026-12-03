@@ -19,6 +19,11 @@ from tests.test_runtime_stability import _MemoryEndpoint
 
 
 def _inline_payload(envelope):
+    if isinstance(envelope, tuple) and len(envelope) == 8:
+        suffix, _, _, temperature, tool_choice, model, scope, instructions = envelope
+        return {"messages": json.loads(suffix) if suffix else [], "tools": [],
+                "policy": {"temperature": temperature, "tool_choice": tool_choice},
+                "model_hint": model, "logical_scope_id": scope, "request_instructions": instructions}
     return json.loads(envelope[0] if isinstance(envelope, tuple) else envelope)
 
 
@@ -736,7 +741,18 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                 retained = [(request, value[5]) for request, value in right_budgets if request.policy.native_policy_pin is not None]
                 assert retained
                 for request, envelope in retained:
-                    assert isinstance(envelope, tuple) and len(envelope) == 3
+                    assert isinstance(envelope, tuple)
+                    if getattr(native_module, "MODEL_BUDGET_SURFACE_ENABLED", False) and pinned_tools:
+                        assert len(envelope) == 8
+                        assert envelope[3:] == (request.policy.temperature, request.policy.tool_choice,
+                                               request.model_hint, request.logical_scope_id, request.request_instructions)
+                        assert isinstance(request.messages, (NativeRightMessages, NativeProjectedMessages))
+                        right = request.messages.right if isinstance(request.messages, NativeProjectedMessages) else request.messages
+                        assert isinstance(right, NativeRightMessages)
+                        if not right.tail:
+                            assert envelope[0] == ""
+                    else:
+                        assert len(envelope) == 3
                     assert envelope[2] is request.policy.native_policy_pin
                     assert set(_inline_payload(envelope)["policy"]) == {"temperature", "tool_choice"}
             if getattr(native_module, "HISTORY_PREAMBLE_BATCH_ENABLED", False):
