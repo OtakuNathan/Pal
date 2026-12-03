@@ -783,8 +783,7 @@ public:
   budget::Planned plan_budget(budget::PlanningInput input) noexcept {
     return wait<budget::Planned>(
         [input = std::move(input)](ModelHostState& state, auto done) mutable {
-          auto measured = state.measure_budget(std::move(input.request));
-          done(budget::Planned{measured, measured ? budget::plan_budget(measured, input.limits) : budget::Plan{}});
+          budget::plan_budget(state.measure_budget(std::move(input.request)), input.limits, std::move(done));
         },
         {{budget::Code::closed, "native model host closed"}, {}}, {{budget::Code::capacity, "native model host queue full"}, {}});
   }

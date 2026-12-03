@@ -1019,20 +1019,23 @@ class LLMRuntime:
             self.think_level = normalized
         return normalized
 
-    def _preflight_response(self, request: LLMPreflightRequest, *, stream_control: LLMStreamControl | None = None) -> LLMPreflightAdvice:
+    def _preflight_endpoint(self, request: LLMPreflightRequest) -> LLMEndpointModel:
         self.refresh_runtime_settings()
         endpoints = self._enabled_endpoints(request.request)
         endpoint = endpoints[0] if endpoints else None
         if endpoint is None:
             raise LLMEndpointInvocationError("Selected LLM endpoint is unavailable or not configured. Select one with /model.")
-        prepared = self._compile_request(endpoint, request.request, stream_control=stream_control)
+        return endpoint
+
+    @staticmethod
+    def _preflight_advice(prepared: PreparedLLMRequest) -> LLMPreflightAdvice:
         return LLMPreflightAdvice(
             status=(
                 LLMPreflightStatus.COMPACT_REQUIRED
                 if prepared.compact_required
                 else LLMPreflightStatus.READY
             ),
-            active_model=endpoint.model_id,
+            active_model=prepared.endpoint.model_id,
             fallback_chain=[],
             target_input_budget=prepared.target_input_budget,
             reserved_output_tokens=prepared.request.policy.max_output_tokens,
@@ -1043,11 +1046,24 @@ class LLMRuntime:
             },
         )
 
+    def _preflight_response(self, request: LLMPreflightRequest, *, stream_control: LLMStreamControl | None = None) -> LLMPreflightAdvice:
+        endpoint = self._preflight_endpoint(request)
+        return self._preflight_advice(self._compile_request(endpoint, request.request, stream_control=stream_control))
+
     async def preflight(self, request: LLMPreflightRequest) -> LLMPreflightAdvice:
-        if any(self.model_adapters[ep.endpoint_id].input_counter for ep in self._enabled_endpoints(request.request)):
+        endpoint = self._preflight_endpoint(request)
+        if self._native_direct_for(endpoint, request.request):
+            prepared = await _run_native_async(self._compile_request_program(
+                endpoint, request.request, stream_control=LLMStreamControl(), poll_native=True,
+            ))
+        elif self.model_adapters[endpoint.endpoint_id].input_counter:
             control = LLMStreamControl()
-            return await self._await_native_job(lambda: self._preflight_response(request, stream_control=control), control)
-        return self._preflight_response(request)
+            prepared = await self._await_native_job(
+                lambda: self._compile_request(endpoint, request.request, stream_control=control), control,
+            )
+        else:
+            prepared = self._compile_request(endpoint, request.request)
+        return self._preflight_advice(prepared)
 
     def metadata(self, *, preferred_endpoint_id: str | None = None, preferred_endpoint_source: str | None = None) -> LLMMetadata:
         return LLMMetadata(**self._endpoint_facts(preferred_endpoint_id=preferred_endpoint_id,

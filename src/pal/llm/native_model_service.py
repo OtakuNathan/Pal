@@ -342,6 +342,7 @@ class NativeModelBinding(Protocol):
 
 
 class NativeModelModule(Protocol):
+    MODEL_BUDGET_POLICY_ENABLED: int
     MODEL_SERVICE_ENABLED: int
     __file__: str
     def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
@@ -374,12 +375,10 @@ class NativeModelHost:
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         try:
-            self._settle_count = binding_module.settle_budget_count
-        except AttributeError:
-            self._settle_count = None
-        self.plans_budget = self._settle_count is not None
-        if self.plans_budget != hasattr(self._binding, "plan_budget"):
-            raise RuntimeError("incomplete native model budget planning contract")
+            self.plans_budget = binding_module.MODEL_BUDGET_POLICY_ENABLED == 1
+        except AttributeError:  # Earlier model images expose measurement only.
+            self.plans_budget = False
+        self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
         code, system = self._binding.status()
         if code != 0:
             raise NativeModelMountError(RegistryCode.BIND_REFUSED, system=system, pool_code=code)

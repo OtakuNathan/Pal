@@ -264,6 +264,7 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
 def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatch):
     import asyncio
     from pal.llm import model_adapter
+    from pal.llm.contracts import LLMPreflightRequest
     from pal.llm.endpoint import ShapeEndpointInvoker
     from pal.llm.native_model_invocation import NativeProjectionBridge, NativePull
     from pal.llm.native_model_service import NativeModelHost
@@ -336,6 +337,10 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
     monkeypatch.setattr(runtime, "_budget_program", record_budget)
 
     async def run():
+        advice = await runtime.preflight(LLMPreflightRequest(request=req))
+        assert advice.breakdown["estimated_input_tokens"] == 12
+        assert advice.breakdown["budget_source"] == "provider"
+        assert effects and len(seen) == 1
         result = await _run_native_async(runtime._compile_request_program(ep, req, stream_control=control, poll_native=True))
         assert result.estimated_input_tokens == 12
         assert result.budget_details["budget_source"] == "provider"
