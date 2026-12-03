@@ -21,6 +21,7 @@ class Attempts {
     std::optional<CompactionEvidence> evidence;
     replay::CompactMarkerPin marker;
     replay::CompactOutputPin output;
+    ir::RequestRef successor_base;
     std::optional<Tokens> successor_count;
     Entry(CompactStart input)
         : endpoint(std::move(input.seed.endpoint)), source(input.seed.right.identity()),
@@ -89,7 +90,7 @@ public:
     Step step;
     bool retained = false;
   };
-  Description authorize(AttemptId id, OwnedOp operation, budget::GenerateSeed const& seed, CompactionEvidence& evidence) noexcept {
+  Description authorize(AttemptId id, OwnedOp operation, budget::GenerateSeed const& seed, ir::RequestRef projection, CompactionEvidence& evidence) noexcept {
     const Step refused{Action::refused, 0, "Compact admission received an out-of-order receipt"};
     auto found = entries_.find(id.value);
     if(found == entries_.end()) return {refused};
@@ -110,8 +111,10 @@ public:
       auto marker = source ? seal_evidence(std::move(evidence), {}, *entry.route, entry.endpoint, entry.base)
                            : seal_evidence(std::move(*entry.evidence), std::move(evidence), *entry.route, entry.endpoint, entry.base);
       entry.evidence.reset();
-      if(auto* pin = std::get_if<replay::CompactMarkerPin>(&marker)) entry.marker = std::move(*pin);
-      else return {{Action::refused, 0, "invalid native compact replay evidence"}, true};
+      if(auto* pin = std::get_if<replay::CompactMarkerPin>(&marker)) {
+        entry.marker = std::move(*pin);
+        entry.successor_base = entry.has_pending ? std::move(projection) : seed.right;
+      } else return {{Action::refused, 0, "invalid native compact replay evidence"}, true};
     }
     return {entry.admission.described(), bool(entry.route)};
   }
@@ -149,6 +152,44 @@ public:
     if(found == entries_.end()) return false;
     auto const& entry = found->second;
     return !entry.route || (entry.admission.awaits(CountStage::successor) && matches_successor(request, entry.marker, entry.output));
+  }
+  class SuccessorCandidate {
+    friend class Attempts;
+    AttemptId attempt_;
+    ir::RequestRef request_;
+    SuccessorCandidate(AttemptId attempt, ir::RequestRef request) noexcept : attempt_(attempt), request_(std::move(request)) {}
+
+  public:
+    SuccessorCandidate(SuccessorCandidate&&) noexcept = default;
+    SuccessorCandidate(SuccessorCandidate const&) = delete;
+    ir::RequestRef request() const noexcept { return request_; }
+  };
+  std::variant<SuccessorCandidate, Failure> successor(AttemptId id, std::string_view endpoint, std::string_view model) const {
+    auto found = entries_.find(id.value);
+    if(found == entries_.end()) return stale();
+    auto const& entry = found->second;
+    if(!entry.route || entry.endpoint != endpoint || entry.route->model != model || entry.active || entry.submitting ||
+       !entry.admission.awaits(CountStage::successor) || !entry.successor_base)
+      return stale();
+    auto identity = compact_seed_identity();
+    if(auto* failure = std::get_if<Failure>(&identity)) return std::move(*failure);
+    auto built = build_successor(entry.successor_base, entry.has_pending, entry.marker, entry.output, std::move(std::get<std::string>(identity)));
+    if(auto* error = std::get_if<ir::Error>(&built)) {
+      auto failure = host_failure(FailureKind::invalid_request, Extent::not_submitted, std::string(error->diagnostic));
+      failure.ir_error = error->kind;
+      return failure;
+    }
+    return SuccessorCandidate(id, std::get<ir::RequestRef>(std::move(built)));
+  }
+  std::variant<CountTerms, Failure> reserve_successor(SuccessorCandidate candidate, Tokens target) {
+    auto found = entries_.find(candidate.attempt_.value);
+    if(found == entries_.end()) return stale();
+    auto& entry = found->second;
+    if(!entry.route || entry.active || entry.submitting || !entry.admission.awaits(CountStage::successor) || !entry.successor_base) return stale();
+    if(!candidate.request_) return stale();
+    CountTerms terms{candidate.attempt_, CountStage::successor, target};
+    entry.active = terms;
+    return terms;
   }
   ReplayCompleted complete_replay(CompleteReplay input) noexcept {
     auto found = entries_.find(input.attempt.value);

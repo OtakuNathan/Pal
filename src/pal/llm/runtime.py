@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -569,6 +569,29 @@ class LLMRuntime:
                     assert host is not None
                     if not isinstance(output, NativeCompactOutput) or proposal.marker_pin is None:
                         raise LLMRequestPreparationError("Native compact proposal omitted its owned replay pin")
+                    base_request = (pending or prepared).request
+                    reuse = (self._compact_successor_context(endpoint, next_request if next_request is not None else base_request,
+                              base_request, adapter, pending=next_request is not None) if host.reuses_compact_successor else None)
+                    if reuse is not None:
+                        assert attempt is not None
+                        try:
+                            successor_receipt = yield from invoker.native_auxiliary_program(
+                                endpoint, base_request, kind=NativeAuxKind.COUNT, stream_control=control.for_auxiliary_request(),
+                                poll_native=poll_native, owned_successor=(attempt, reuse))
+                        except NativeBudgetError as exc:
+                            translated = self._native_budget_failure(exc)
+                            if translated is exc:
+                                raise
+                            raise translated from exc
+                        if not isinstance(successor_receipt, NativeCompactCount):
+                            raise LLMRequestPreparationError("Native compact successor omitted its count receipt")
+                        _compact_step(successor_receipt.step, CompactAction.CHECK_BINDING)
+                        tokens = successor_receipt.input_tokens
+                        bound = host.complete_compact_replay(attempt, same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter)
+                        attempt = None
+                        marker = host.compact_marker_from_pin(bound, endpoint.endpoint_id, endpoint.model_id)
+                        return ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id,
+                                              NativeCompactPayload(output, marker)), tokens, usage
                     sealed_marker = host.compact_marker_from_pin(proposal.marker_pin.handle, endpoint.endpoint_id, endpoint.model_id)
                 elif host is not None and host.seals_compact_marker:
                     if not isinstance(output, NativeCompactOutput):
@@ -2331,19 +2354,7 @@ class LLMRuntime:
                 and self.endpoint_invoker.native_model_auto and not self._native_direct_for(endpoint, prepared)):
             raise LLMEndpointSpecStaleError("native request route changed during compilation")
         if self._native_budget_host(endpoint, prepared) is not None:
-            from pal.llm.cache_capabilities import supports_effort_updates
-            origin = native_origin(endpoint)
-            replay_policy = {
-                "endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
-                "wire_shape": endpoint.wire_shape, "route_origin": origin,
-                "bindings": replay_bindings,
-                "aliases": [alias for alias, fingerprint in endpoint.capabilities_blob.get("replay_endpoint_aliases", {}).items()
-                            if fingerprint == origin],
-                "thinking_levels": endpoint.thinking_levels_blob,
-                "effort_updates": supports_effort_updates(endpoint.wire_shape, endpoint.model_id,
-                                                            endpoint.base_url, endpoint.capabilities_blob),
-                "check_route": check_replay, "check_payload": True,
-            }
+            replay_policy = self._native_replay_policy(endpoint, replay_bindings, check_replay=check_replay)
             # Original and effective projections have separate authority.
             # Only an identical immutable message tuple can share a guard.
             if check_replay and request.messages is not prepared.messages:
@@ -2543,6 +2554,65 @@ class LLMRuntime:
         return bool(endpoints) and all(invoker.native_model_for(endpoint, self._native_route_request(endpoint, request))
                                        for endpoint in endpoints)
 
+    @staticmethod
+    def _native_replay_policy(endpoint, replay_bindings, *, check_replay: bool) -> dict[str, Any]:
+        from pal.llm.cache_capabilities import supports_effort_updates
+        origin = native_origin(endpoint)
+        return {
+            "endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
+            "wire_shape": endpoint.wire_shape, "route_origin": origin,
+            "bindings": replay_bindings,
+            "aliases": [alias for alias, fingerprint in endpoint.capabilities_blob.get("replay_endpoint_aliases", {}).items()
+                        if fingerprint == origin],
+            "thinking_levels": endpoint.thinking_levels_blob,
+            "effort_updates": supports_effort_updates(endpoint.wire_shape, endpoint.model_id,
+                                                        endpoint.base_url, endpoint.capabilities_blob),
+            "check_route": check_replay, "check_payload": True,
+        }
+
+    def _native_budget_limits(self, endpoint, request, *, verify: bool, price, counter) -> NativeBudgetLimits:
+        return NativeBudgetLimits(
+            window=physical_window(endpoint), max_input=provider_input_maximum(endpoint) or 0,
+            reserved_output=min(request.policy.max_output_tokens, OUTPUT_LIMIT), safety_margin=self.safety_margin_tokens,
+            standard=price or 0, watermark=endpoint.context_window or 0, verify=verify, counter=bool(counter),
+            compact=request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy")),
+        )
+
+    def _compact_successor_context(self, endpoint: LLMEndpointSpec, original: LLMRequestIR, compiled: LLMRequestIR,
+                                   adapter, *, pending: bool) -> NativeCompactSuccessorContext | None:
+        # Only the already-admitted compiled projection is reusable. Authored
+        # hooks or changed external policy require the ordinary compiler before
+        # any successor operation is opened, never after a native refusal.
+        if self.model_adapters.get(endpoint.endpoint_id) is not adapter:
+            return None
+        hook = adapter.hook
+        if pending and not original.metadata.get("model_hooks_already_applied") and (
+            hook.adjust_messages is not None or hook.adjust_tools is not None or hook.developer_instructions
+        ):
+            return None
+        snapshot = original.metadata.get("cache_policy_snapshot")
+        if snapshot is None:
+            snapshot = self.cache_policy_snapshot()
+        selection = snapshot.get(endpoint.endpoint_id)
+        identity = (endpoint.model_id, endpoint.provider, endpoint.wire_shape, endpoint.base_url)
+        if (selection is None or tuple(selection.get(key) for key in ("model_id", "provider", "wire_shape", "base_url")) != identity
+                or thaw_json(selection["policy"]) != thaw_json(compiled.metadata.get("cache_policy_selection"))):
+            return None
+        bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+        if bindings != thaw_json(compiled.metadata.get(REPLAY_BINDINGS_KEY, ())):
+            return None
+        policy = original.policy
+        levels = original.metadata.get("think_levels")
+        if (policy.thinking_level is None and policy.thinking_selection != "lowest_supported"
+                and not (isinstance(levels, Mapping) and endpoint.endpoint_id in levels)):
+            selected = self._effective_thinking_level(endpoint)
+            if selected != (compiled.policy.thinking_level.value if compiled.policy.thinking_level is not None else None):
+                return None
+        scope, boundary = self._native_budget_key(self._boundary_key(endpoint, compiled))
+        limits = self._native_budget_limits(endpoint, compiled, verify=False,
+            price=standard_input_limit(endpoint), counter=adapter.input_counter)
+        return NativeCompactSuccessorContext(scope, boundary, self._native_replay_policy(endpoint, bindings, check_replay=True), limits)
+
     def _native_budget_host(self, endpoint, request: LLMRequestIR | None = None) -> NativeModelHost | None:
         if self._native_direct_for(endpoint, request):
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
@@ -2569,19 +2639,26 @@ class LLMRuntime:
                                            compact_preparation=compact_preparation)
             return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy)
         except NativeBudgetError as exc:
-            if exc.code is BudgetCode.EFFORT_BINDING:
-                raise LLMRequestPreparationError("Retained effort updates require semantic handoff on the previous route") from exc
-            if exc.code is BudgetCode.WINDOW_SCHEMA:
-                raise ValueError("invalid native compaction window") from exc
-            if exc.code is BudgetCode.WINDOW_ORIGIN:
-                raise LLMRequestPreparationError("Native compact history belongs to another model or service; hand off on the previous endpoint first") from exc
-            if exc.code is BudgetCode.OPAQUE_BINDING:
-                raise LLMRequestPreparationError(
-                    "History contains reasoning/replay bound to another model. "
-                    "Complete /compact on the previous model before switching, or use /reset.") from exc
-            if exc.code is BudgetCode.REPLAY_PAYLOAD:
-                raise ProviderResponseHookError("Native continuation cannot be replayed: " + exc.diagnostic) from exc
-            raise
+            translated = self._native_budget_failure(exc)
+            if translated is exc:
+                raise
+            raise translated from exc
+
+    @staticmethod
+    def _native_budget_failure(exc: NativeBudgetError) -> Exception:
+        if exc.code is BudgetCode.EFFORT_BINDING:
+            return LLMRequestPreparationError("Retained effort updates require semantic handoff on the previous route")
+        if exc.code is BudgetCode.WINDOW_SCHEMA:
+            return ValueError("invalid native compaction window")
+        if exc.code is BudgetCode.WINDOW_ORIGIN:
+            return LLMRequestPreparationError("Native compact history belongs to another model or service; hand off on the previous endpoint first")
+        if exc.code is BudgetCode.OPAQUE_BINDING:
+            return LLMRequestPreparationError(
+                "History contains reasoning/replay bound to another model. "
+                "Complete /compact on the previous model before switching, or use /reset.")
+        if exc.code is BudgetCode.REPLAY_PAYLOAD:
+            return ProviderResponseHookError("Native continuation cannot be replayed: " + exc.diagnostic)
+        return exc
 
     def _remember_usage(self, endpoint, request, response, prefix: NativeUsagePrefix | None = None):
         usage = response.usage
@@ -2624,12 +2701,7 @@ class LLMRuntime:
         if host is not None:
             limits = None
             if host.plans_budget:
-                limits = NativeBudgetLimits(
-                    window=physical_window(endpoint), max_input=provider_input_maximum(endpoint) or 0,
-                    reserved_output=min(request.policy.max_output_tokens, OUTPUT_LIMIT), safety_margin=self.safety_margin_tokens,
-                    standard=price or 0, watermark=endpoint.context_window or 0, verify=verify, counter=bool(counter),
-                    compact=request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy")),
-                )
+                limits = self._native_budget_limits(endpoint, request, verify=verify, price=price, counter=counter)
             measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits,
                                                    retain_generate=retain_for == "generate" or (retain_for == "auxiliary" and host.retains_aux_input),
                                                    retain_usage=retain_for == "generate" and not request.metadata.get("compaction_policy"),

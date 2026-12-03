@@ -334,6 +334,15 @@ struct CompactCountOpening {
   compact::AttemptId attempt;
   compact::CountStage stage;
 };
+struct OwnedSuccessorOpening {
+  compact::AttemptId attempt;
+  MountInput mount;
+  std::string scope, boundary, guard;
+  budget::Limits limits;
+  std::uint32_t timeout_ms;
+  bool poll;
+};
+using OwnedSuccessorResult = std::variant<HostOpened, compact::CountReceipt, Failure, MountReply, budget::Reply>;
 using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
 struct OwnedCompactProposal {
   replay::CompactOutputPin output;

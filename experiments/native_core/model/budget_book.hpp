@@ -271,16 +271,22 @@ class Book {
     auto old = std::min_element(values.begin(), values.end(), [](auto const& a, auto const& b) { return a.second.ordinal < b.second.ordinal; });
     values.erase(old);
   }
-  ir::Result<Prepared> prepare(Input input) {
+  ir::Result<Prepared> prepare(Input input, ir::RequestRef retained = {}) {
     if(!valid(input)) return schema("invalid native budget identity");
-    auto parsed = replay::parse_request_envelope(input.right, std::move(input.compact_slots));
-    if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
-    bool frozen_tools = bool(input.frozen_tools);
-    auto right = ir::decode_request_with_policy(std::move(std::get<0>(parsed)), {}, std::move(input.frozen_tools), {}, input.resolved_policy);
-    if(auto* error = std::get_if<ir::Error>(&right)) return *error;
     Prepared value;
-    value.request = std::move(std::get<0>(right));
-    value.frozen_tools = frozen_tools;
+    if(retained) {
+      if(retained->left || !input.right.empty() || input.right_batch || !input.stable.empty() || retained->frozen_input != input.frozen_input)
+        return schema("invalid native prepared budget input");
+      value.request = std::move(retained);
+      value.frozen_tools = true;
+    } else {
+      auto parsed = replay::parse_request_envelope(input.right, std::move(input.compact_slots));
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
+      value.frozen_tools = bool(input.frozen_tools);
+      auto right = ir::decode_request_with_policy(std::move(std::get<0>(parsed)), {}, std::move(input.frozen_tools), {}, input.resolved_policy);
+      if(auto* error = std::get_if<ir::Error>(&right)) return *error;
+      value.request = std::move(std::get<0>(right));
+    }
     auto previous = recipes_.find(input.key);
     auto& recipe = value.recipe;
     recipe.preamble_bytes = std::move(input.preamble);
@@ -377,7 +383,7 @@ class Book {
 public:
   explicit Book(std::size_t capacity = 256) : capacity_(std::max<std::size_t>(1, capacity)) {}
   Reply measure(Input input) { return measure_request(std::move(input)).reply; }
-  MeasuredRequest measure_request(Input input, bool retain_usage = false) {
+  MeasuredRequest measure_request(Input input, bool retain_usage = false, ir::RequestRef retained = {}) {
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.key;
     BoundaryKey bk{key, input.boundary};
@@ -388,7 +394,7 @@ public:
       policy = std::move(std::get<0>(decoded));
       if(policy->target.endpoint != key.endpoint) return {Code::invalid, "native replay policy endpoint mismatch"};
     }
-    auto prepared = prepare(std::move(input));
+    auto prepared = prepare(std::move(input), std::move(retained));
     if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
     auto value = std::move(std::get<0>(prepared));
     if(policy) {

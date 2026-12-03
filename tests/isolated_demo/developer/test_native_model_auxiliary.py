@@ -672,7 +672,8 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
                 replay_pending_seed = host.measure_budget("endpoint", "", "", replay_pending,
                     limits=NativeBudgetLimits(1000, 0, 100, 0, 900, 900, False, True, False), retain_generate=True).generation_input
                 assert replay_pending_seed is not None
-                for same_adapter in (True, False):
+                dispositions = (True, False, None) if host.reuses_compact_successor else (True, False)
+                for same_adapter in dispositions:
                     started = []
                     prepared = NativeCompactPreparation(True, False, started.append, route)
                     with pytest.raises(NativeModelError):
@@ -722,8 +723,37 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
                         with pytest.raises(NativeModelError, match="invalid_request"):
                             open_count(attempt, CompactCountStage.SUCCESSOR, wrong, wrong_seed)
                     assert len(seen) == sent
-                    exact_seed = host.measure_budget("endpoint", "", "", exact, limits=next_limits, retain_generate=True).generation_input
-                    assert (await joined(open_count(attempt, CompactCountStage.SUCCESSOR, exact, exact_seed))).step[0] == CompactAction.CHECK_BINDING
+                    if host.reuses_compact_successor and same_adapter is not False:
+                        from pal.llm.native_model_service import NativeCompactSuccessorContext
+                        guard = {"endpoint_id": "endpoint", "model_id": config.model_id, "wire_shape": "openai_response",
+                                 "route_origin": origin, "bindings": [], "aliases": [], "thinking_levels": ["off"],
+                                 "effort_updates": False, "check_route": True, "check_payload": True}
+                        # The pending request was admitted with a large target.
+                        # Recompute the successor's tier: a compact pricing
+                        # allowance permits the physical window, while an
+                        # ordinary one-token standard must refuse count=42.
+                        context = NativeCompactSuccessorContext("", "", guard,
+                            next_limits._replace(standard=1, compact=same_adapter is True))
+                        with pytest.raises(NativeBudgetError):
+                            host.open_owned_successor(attempt, replace(context, guard={}), config, timeout_ms=5000, poll=True)
+                        with pytest.raises(NativeBudgetError):
+                            host.open_owned_successor(attempt, replace(context, limits=next_limits._replace(verify=True)),
+                                config, timeout_ms=5000, poll=True)
+                        with pytest.raises(NativeModelError):
+                            host.open_owned_successor(attempt, context, replace(config, model_id="wrong"), timeout_ms=5000, poll=True)
+                        assert len(seen) == sent
+                        receipt = await joined(host.open_owned_successor(attempt, context, config, timeout_ms=5000, poll=True))
+                        if same_adapter is None:
+                            assert receipt.step[0] == CompactAction.REFUSED and receipt.input_tokens == 42
+                            assert "next request budget" in receipt.step[2]
+                            assert host.finish_compact(attempt, False) is True
+                            continue
+                        assert receipt.step[0] == CompactAction.CHECK_BINDING and receipt.input_tokens == 42
+                        with pytest.raises(NativeModelError):
+                            host.open_owned_successor(attempt, context, config, timeout_ms=5000, poll=True)
+                    else:
+                        exact_seed = host.measure_budget("endpoint", "", "", exact, limits=next_limits, retain_generate=True).generation_input
+                        assert (await joined(open_count(attempt, CompactCountStage.SUCCESSOR, exact, exact_seed))).step[0] == CompactAction.CHECK_BINDING
                     assert host.control_compact(attempt, CompactControl.COMPLETE_BINDING, same_adapter=True)[0] == CompactAction.REFUSED
                     if same_adapter:
                         final = host.complete_compact_replay(attempt, same_adapter=True)
@@ -1163,9 +1193,11 @@ def test_responses_native_window_and_effort_wire_parity(native_module, split, pr
         thread.join(timeout=2)
 
 
-@pytest.mark.parametrize(("frozen", "with_pending"), [(False, True), (True, True), (False, False)],
-                         ids=["False", "True", "no-pending"])
-def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(native_module, monkeypatch, caplog, frozen, with_pending):
+@pytest.mark.parametrize(("frozen", "with_pending", "authored_hook", "dynamic_policy"),
+                         [(False, True, False, False), (True, True, False, False), (False, False, False, False),
+                          (False, True, True, False), (False, True, False, True)],
+                         ids=["False", "True", "no-pending", "authored-hook", "dynamic-policy"])
+def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(native_module, monkeypatch, caplog, frozen, with_pending, authored_hook, dynamic_policy):
     import asyncio
     import logging
     from pal.llm import cache_capabilities, effort_updates, model_adapter
@@ -1221,20 +1253,36 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
     monkeypatch.setattr(effort_updates, "supports_effort_updates", local_effort)
     # An independent compatibility transport captures exactly what the old
     # Python program would send while the native route uses real loopback I/O.
+    legacy_settings, native_settings = Settings("endpoint"), Settings("endpoint")
     class Legacy(OperationTransport):
         def frames(self, endpoint, request):
             self.requests.append(request)
+            if dynamic_policy and request.operation == "compact":
+                legacy_settings.set_think_level("endpoint", "low")
             yield _JSONFrame(0, compact_value if request.operation == "compact" else {"input_tokens": 41})
 
+    if authored_hook:
+        from pal.llm.model_hooks import ModelHook, ModelHookRegistry
+        hooks = ModelHookRegistry({ep.model_id: ModelHook(ep.model_id, developer_instructions=("Authored adapter instruction",))})
+        monkeypatch.setattr(ModelHookRegistry, "load", classmethod(lambda *_: hooks))
     legacy_transport = Legacy()
-    legacy = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"),
+    legacy = LLMRuntime(EndpointResolver(endpoints=(ep,)), legacy_settings,
                         endpoint_invoker=ShapeEndpointInvoker(transport=legacy_transport))
     host = NativeModelHost(native_module)
     attempts = []
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
         native_model_host=host, native_model_auto=frozen, native_projection_bridge=NativeProjectionBridge(host, direct=True))
-    runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"), endpoint_invoker=invoker)
+    runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), native_settings, endpoint_invoker=invoker)
     invoker.configure_attempt_sink(attempts.append)
+    if dynamic_policy:
+        from pal.llm.native_model_service import NativeAuxKind
+        auxiliary = invoker.native_auxiliary_program
+        def refresh_after_compact(*args, **kwargs):
+            result = yield from auxiliary(*args, **kwargs)
+            if kwargs["kind"] is NativeAuxKind.COMPACT:
+                native_settings.set_think_level("endpoint", "low")
+            return result
+        monkeypatch.setattr(invoker, "native_auxiliary_program", refresh_after_compact)
     try:
         base = request()
         system, developer = (replace(m, prompt_region=PromptRegionIR.STABLE_SYSTEM) for m in base.messages[:2])
@@ -1245,7 +1293,11 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
         answer = replace(base.messages[3], prompt_region=PromptRegionIR.SETTLED_HISTORY)
         src = replace(base, messages=(system, dated, user, answer), logical_scope_id="compact",
                       policy=replace(base.policy, thinking_level=ThinkingLevel.HIGH), request_instructions="" if frozen else "temporary")
-        pending = replace(src, messages=(system, developer, replace(base.messages[4], prompt_region=PromptRegionIR.ACTIVE_INPUT)))
+        fresh = replace(base.messages[4], prompt_region=PromptRegionIR.ACTIVE_INPUT,
+                        metadata={"conversation_origin": "fixture"} if frozen else {})
+        pending = replace(src, messages=(system, developer, fresh))
+        if dynamic_policy:
+            pending = replace(pending, policy=replace(pending.policy, thinking_level=None))
         if not with_pending:
             pending = None
         expected = asyncio.run(legacy.acompact_native(src, next_request=pending))
@@ -1305,7 +1357,25 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             assert runtime._native_direct_for(ep, src)
             monkeypatch.setattr(NativeRightMessages, "_materialize", forbidden)
         openings = []
+        native_successors = []
+        reuse_expected = host.reuses_compact_successor and not authored_hook and not dynamic_policy
         with monkeypatch.context() as during_count:
+            if reuse_expected:
+                compile_request = runtime._compile_request_program
+                compile_calls = []
+                def observe_compile(*args, **kwargs):
+                    compile_calls.append(1)
+                    assert len(compile_calls) <= (2 if with_pending else 1)
+                    return compile_request(*args, **kwargs)
+                during_count.setattr(runtime, "_compile_request_program", observe_compile)
+                open_successor = host.open_owned_successor
+                def observe_successor(attempt, context, config, **kwargs):
+                    native_successors.append(attempt)
+                    assert not context.limits.verify
+                    return open_successor(attempt, context, config, **kwargs)
+                during_count.setattr(host, "open_owned_successor", observe_successor)
+            elif host.reuses_compact_successor:
+                during_count.setattr(host, "open_owned_successor", forbidden)
             if host.compact_admission is not None:
                 from pal.llm.request_contracts import PreparedLLMRequest
                 during_count.setattr(PreparedLLMRequest, "compact_required", property(forbidden))
@@ -1403,7 +1473,11 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 assert isinstance(marker, NativeSealedCompactMarker)
                 assert marker._fields is None and marker._prefix is None
                 assert len(sealed_inputs) == 1 and sealed_inputs[0]._fields is None
-                assert "input_token_upper_bound" not in sealed_inputs[0]
+                if reuse_expected:
+                    assert sealed_inputs[0] is marker and len(native_successors) == 1
+                    assert len(compile_calls) == (2 if with_pending else 1)
+                else:
+                    assert "input_token_upper_bound" not in sealed_inputs[0]
                 assert marker["input_token_upper_bound"] == 41
                 from pal.llm.native_model_service import NativeModelError
                 with pytest.raises(NativeModelError):
@@ -1411,10 +1485,11 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 from pal.llm.compaction import validate_native_window
                 with pytest.raises(ValueError, match="invalid native compaction window"):
                     validate_native_window(replace(actual[0], endpoint_id="wrong-route"))
+            expected_preparations = (2 if with_pending else 1) if reuse_expected else (3 if with_pending else 2)
             if host.compile_policy is not None:
-                assert decisions.count(RequestPolicyCode.OK) >= (3 if with_pending else 2)
+                assert decisions.count(RequestPolicyCode.OK) == expected_preparations
             if host.retains_policy:
-                assert len(retained_inputs) >= (3 if with_pending else 2)
+                assert len(retained_inputs) >= expected_preparations
             if not frozen and getattr(native_module, "MODEL_COMPACT_SLOTS_ENABLED", False):
                 from pal.llm.native_model_service import BudgetCode, FailureKind, SubmissionExtent
                 replay = actual[0]
@@ -1457,7 +1532,10 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 assert (kind, mode) == (NativeAuxKind.COUNT, NativeCountMode.COMPACT_SOURCE)
                 assert [kind for seed, kind, _ in openings if seed is source] == [
                     NativeAuxKind.COUNT, NativeAuxKind.DESCRIBE_COMPACT, NativeAuxKind.COMPACT]
-                assert openings[-1][0] is not source and openings[-1][1:] == (NativeAuxKind.COUNT, NativeCountMode.GENERATION)
+                if reuse_expected:
+                    assert openings[-1][0] is source and openings[-1][1:] == (NativeAuxKind.COMPACT, NativeCountMode.GENERATION)
+                else:
+                    assert openings[-1][0] is not source and openings[-1][1:] == (NativeAuxKind.COUNT, NativeCountMode.GENERATION)
             if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
                 assert type(actual[0].payload) is NativeCompactPayload
                 assert actual[0].payload.body._items is None

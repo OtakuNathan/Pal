@@ -900,6 +900,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(open_owned_compact)
         DECL_MEMBER_FUNCTION(::portal::pal_live::CompactEvidenceOpening, ::pal::native_v1::model::OwnedCompactOpening)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(open_owned_successor)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::OwnedSuccessorResult, ::pal::native_v1::model::OwnedSuccessorOpening)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(open_compact_count)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostBudgetOpening, ::pal::native_v1::model::CompactCountOpening)
     END_MEMBER_CALLABLE_GROUP

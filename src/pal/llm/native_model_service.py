@@ -125,6 +125,17 @@ class NativeBudgetLimits(NamedTuple):
     compact: bool
 
 
+@dataclass(frozen=True, slots=True)
+class NativeCompactSuccessorContext:
+    scope: str
+    boundary: str
+    guard: Mapping[str, Any]
+    limits: NativeBudgetLimits
+
+
+OwnedSuccessorQuery = tuple[int, NativeCompactSuccessorContext]
+
+
 class BudgetCountAction(IntEnum):
     LOCAL = 0
     PROBE = 1
@@ -429,6 +440,7 @@ class NativeModelBinding(Protocol):
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
+    def open_owned_successor(self, value: tuple[int, MountValue, tuple[str, str, str, NativeBudgetLimits], int, bool]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
     def complete_compact_replay(self, value: tuple[int, bool]) -> Tagged: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
@@ -514,6 +526,7 @@ class NativeModelModule(Protocol):
     def bound_compact_marker(self, pin: object, count: int) -> Tagged: ...
     def read_compact_marker_fields(self, pin: object) -> str: ...
     def read_compact_marker_prefix(self, pin: object) -> str: ...
+    MODEL_COMPACT_SUCCESSOR_ENABLED: int
     MODEL_COMPACT_REPLAY_OWNER_ENABLED: int
     MODEL_COMPACT_MARKER_ENABLED: int
     MODEL_COMPACT_PREPARE_ENABLED: int
@@ -621,6 +634,10 @@ class NativeModelHost:
             self._select_compact_prefix = binding_module.select_compact_prefix
         except AttributeError:
             self._select_compact_prefix = None
+        try:
+            self.reuses_compact_successor = binding_module.MODEL_COMPACT_SUCCESSOR_ENABLED == 1
+        except AttributeError:
+            self.reuses_compact_successor = False
         try:
             self.owns_compact_replay = binding_module.MODEL_COMPACT_REPLAY_OWNER_ENABLED == 1
         except AttributeError:
@@ -949,6 +966,25 @@ class NativeModelHost:
         if not self.seals_compact_marker or handle is None:
             raise LLMTransportError("native compact marker omitted its pin")
         return NativeSealedCompactMarker(handle, endpoint, model, self._read_compact_marker_fields, self._read_compact_marker_prefix)
+
+    def open_owned_successor(self, attempt: int, context: NativeCompactSuccessorContext,
+                             config: NativeEndpointConfig, *, timeout_ms: int, poll: bool) -> NativeStreamReceipt | NativeCompactCount:
+        if not self.reuses_compact_successor or context.limits.verify or not 0 < timeout_ms <= 0xFFFFFFFF:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native successor preparation")
+        if any(type(n) is not int or not 0 <= n < 2**64 for n in context.limits[:6]):
+            raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
+        guard = json.dumps(dict(context.guard), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        tagged = self._require().open_owned_successor((attempt, self._mount_value(config),
+            (context.scope, context.boundary, guard, context.limits), timeout_ms, poll))
+        if tagged[0] == 10:
+            self._budget_receipt(tagged[1])
+            raise LLMTransportError("invalid native successor budget refusal")
+        if tagged[0] == 8:
+            return NativeCompactCount(*tagged[1])
+        if tagged[0] == 2:
+            self._mount_receipt(tagged[1])
+            raise LLMTransportError("invalid native successor mount refusal")
+        return self._stream_receipt(_tagged(tagged), poll)
 
     def complete_compact_replay(self, attempt: int, *, same_adapter: bool) -> object:
         tagged = self._require().complete_compact_replay((attempt, same_adapter))

@@ -379,6 +379,7 @@ public:
   [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
   [[nodiscard]] static Result<FrozenInput> seal_input(std::vector<MessageSlice>);
   [[nodiscard]] static Result<FrozenInput> insert_input(FrozenInput const&, std::size_t, MessageBatch);
+  [[nodiscard]] static Result<FrozenInput> splice_input(FrozenInput const&, std::size_t, MessageBatch);
   [[nodiscard]] static Result<FrozenInput> model_input(FrozenInput const&);
   [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
   [[nodiscard]] static Result<RequestRef> seal_request(Request);

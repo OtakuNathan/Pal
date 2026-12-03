@@ -432,11 +432,12 @@ public:
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.synchronize(std::move(input)); });
   }
   budget::Reply measure_budget(budget::Input input) { return measure_request(std::move(input)).reply; }
-  budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false) {
+  budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false, ir::RequestRef retained = {}) {
     auto admission = registry_.bind(input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
-    return budgets_.write(
-        [input = std::move(input), retain_usage](budget::Book& book) mutable { return book.measure_request(std::move(input), retain_usage); });
+    return budgets_.write([input = std::move(input), retain_usage, retained = std::move(retained)](budget::Book& book) mutable {
+      return book.measure_request(std::move(input), retain_usage, std::move(retained));
+    });
   }
   budget::Reply remember_budget(budget::Remember input) {
     auto admission = registry_.bind(input.input.key.endpoint).status();
@@ -592,24 +593,64 @@ public:
     auto terms = std::get<compact::CountTerms>(prepared);
     prepare_scored_count(std::move(input), terms, std::move(std::get<ir::RequestRef>(wire)), std::move(done));
   }
+  template <class Done> void prepare_owned_successor(OwnedSuccessorOpening input, Done done) {
+    auto built = streams_.read(
+        [&input](HostStreams const& streams) { return streams.compacts.successor(input.attempt, input.mount.endpoint_id, input.mount.model_id); });
+    if(auto* failure = std::get_if<Failure>(&built)) {
+      done(OwnedSuccessorResult(std::move(*failure)));
+      return;
+    }
+    auto candidate = std::get<compact::Attempts::SuccessorCandidate>(std::move(built));
+    auto request = candidate.request();
+    budget::Input context{{input.mount.endpoint_id, std::move(input.scope)}, std::move(input.boundary), "[]", {}, {}, std::move(input.guard)};
+    context.frozen_input = request->frozen_input;
+    context.frozen_tools = request->tools;
+    auto measured = measure_request(std::move(context), false, request);
+    if(!measured.reply) {
+      done(OwnedSuccessorResult(measured.reply));
+      return;
+    }
+    if(measured.right != request) {
+      done(OwnedSuccessorResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native successor measurement lost its exact input")));
+      return;
+    }
+    // The constexpr budget runner settles synchronously; only owning
+    // values are transferred to the subsequent I/O effect.
+    budget::plan_budget(measured.reply, input.limits, [this, &input, &request, &candidate, &done](budget::Planned plan) noexcept {
+      if(!plan.measured || plan.policy.count != budget::CountAction::local) {
+        done(OwnedSuccessorResult(budget::Reply{budget::Code::invalid, "invalid native successor budget plan"}));
+        return;
+      }
+      auto reserved = streams_.write(
+          [&candidate, target = plan.policy.target](HostStreams& streams) { return streams.compacts.reserve_successor(std::move(candidate), target); });
+      if(auto* refusal = std::get_if<Failure>(&reserved)) {
+        done(OwnedSuccessorResult(std::move(*refusal)));
+        return;
+      }
+      HostAux args{{input.mount.endpoint_id, {}, input.timeout_ms}, AuxKind::count, CountMode::generation, 0, std::move(input.mount), input.poll, {}};
+      prepare_scored_count(std::move(args), std::get<compact::CountTerms>(reserved), std::move(request),
+                           [done = std::move(done)](HostBudgetOpening result) mutable noexcept {
+                             std::visit(
+                                 [&done](auto& item) {
+                                   using T = std::decay_t<decltype(item)>;
+                                   if constexpr(std::is_same_v<T, budget::ProviderCount> || std::is_same_v<T, budget::SourceTier>)
+                                     done(OwnedSuccessorResult(host_failure(FailureKind::protocol, Extent::unknown, "invalid native successor receipt")));
+                                   else done(OwnedSuccessorResult(std::move(item)));
+                                 },
+                                 result);
+                           });
+    });
+  }
+  struct OwnedDescription {
+    compact::AttemptId attempt;
+    compact::OwnedOp operation;
+    budget::GenerateSeed seed;
+  };
   template <class Done>
   void prepare_owned_compact(HostAux input, compact::AttemptId attempt, compact::OwnedOp operation, budget::GenerateSeed seed, ir::RequestRef retained,
                              Done done) {
     if(operation != compact::OwnedOp::submit) {
-      prepare_aux(
-          std::move(input),
-          [this, attempt, operation, seed = std::move(seed), done = std::move(done)](HostAuxResult value) mutable {
-            if(auto* evidence = std::get_if<CompactionEvidence>(&value)) {
-              auto decision = streams_.write(
-                  [attempt, operation, &seed, evidence](HostStreams& streams) { return streams.compacts.authorize(attempt, operation, seed, *evidence); });
-              if(decision.retained || (decision.step.action != compact::Action::submit && decision.step.action != compact::Action::describe)) {
-                done(HostAuxResult(decision.step));
-                return;
-              }
-            }
-            done(std::move(value));
-          },
-          {}, std::move(retained));
+      prepare_aux(std::move(input), std::move(done), {}, std::move(retained), {}, OwnedDescription{attempt, operation, std::move(seed)});
       return;
     }
     auto step = streams_.write([attempt, &seed](HostStreams& streams) { return streams.compacts.reserve_submission(attempt, seed); });
@@ -638,7 +679,7 @@ public:
   }
   template <class Done>
   void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms = {}, ir::RequestRef retained = {},
-                   std::optional<compact::AttemptId> submission = {}) {
+                   std::optional<compact::AttemptId> submission = {}, std::optional<OwnedDescription> description = {}) {
     if(input.mount) {
       if(input.mount->endpoint_id != input.input.endpoint) {
         done(HostAuxResult(host_failure(FailureKind::invalid_request)));
@@ -669,12 +710,25 @@ public:
       return;
     }
     if(input.kind == AuxKind::describe_compact) {
-      auto op = service.prepare_aux({std::move(std::get<ir::RequestRef>(decoded)), input.kind, input.mode, input.target, input.input.timeout_ms, split});
-      invoke(std::move(op), Extent::not_submitted, [done = std::move(done)](AuxPrepareResult result) mutable noexcept {
-        if(auto* evidence = std::get_if<CompactionEvidence>(&result)) done(HostAuxResult(std::move(*evidence)));
-        else if(auto* failure = std::get_if<Failure>(&result)) done(HostAuxResult(std::move(*failure)));
-        else host_invariant("compact evidence unexpectedly opened stream");
-      });
+      auto projected = std::move(std::get<ir::RequestRef>(decoded));
+      auto retained = description ? projected : ir::RequestRef{};
+      auto op = service.prepare_aux({std::move(projected), input.kind, input.mode, input.target, input.input.timeout_ms, split});
+      invoke(std::move(op), Extent::not_submitted,
+             [this, done = std::move(done), description = std::move(description), retained = std::move(retained)](AuxPrepareResult result) mutable noexcept {
+               if(auto* evidence = std::get_if<CompactionEvidence>(&result)) {
+                 if(description) {
+                   auto decision = streams_.write([&description, &retained, evidence](HostStreams& streams) {
+                     return streams.compacts.authorize(description->attempt, description->operation, description->seed, std::move(retained), *evidence);
+                   });
+                   if(decision.retained || (decision.step.action != compact::Action::submit && decision.step.action != compact::Action::describe)) {
+                     done(HostAuxResult(decision.step));
+                     return;
+                   }
+                 }
+                 done(HostAuxResult(std::move(*evidence)));
+               } else if(auto* failure = std::get_if<Failure>(&result)) done(HostAuxResult(std::move(*failure)));
+               else host_invariant("compact evidence unexpectedly opened stream");
+             });
       return;
     }
     auto number = streams_.write(
@@ -1154,6 +1208,13 @@ public:
     return open_stream<HostBudgetOpening>(std::move(args), [seed = std::move(opening.seed), projection = std::move(opening.projection), attempt = input.attempt,
                                                             stage](ModelHostState& state, HostAux args, auto done) mutable {
       state.prepare_compact_count(std::move(args), attempt, stage, std::move(seed), std::move(projection), std::move(done));
+    });
+  }
+  OwnedSuccessorResult open_owned_successor(OwnedSuccessorOpening input) noexcept {
+    if(input.limits.verify || !input.timeout_ms)
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native successor preparation");
+    return open_stream<OwnedSuccessorResult>(std::move(input), [](ModelHostState& state, OwnedSuccessorOpening args, auto done) {
+      state.prepare_owned_successor(std::move(args), std::move(done));
     });
   }
   HostBudgetOpening open_source_price(GenerateOpening input) noexcept {

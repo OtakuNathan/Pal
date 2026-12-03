@@ -473,25 +473,60 @@ inline PyObject* count_terms(std::optional<m::budget::CountTerms> const& terms) 
   return result;
 }
 }
+namespace model_host_py_detail {
+inline optional<m::budget::Limits> read_budget_limits(PyObject* policy) {
+  if(!PyTuple_Check(policy) || PyTuple_GET_SIZE(policy) != 9) return {};
+  std::array<std::uint64_t, 6> limits{};
+  for(std::size_t i = 0; i < limits.size(); ++i) {
+    auto n = history_py_detail::integer(PyTuple_GET_ITEM(policy, i));
+    if(!n) return {};
+    limits[i] = *n;
+  }
+  for(auto i = 6; i < 9; ++i)
+    if(!PyBool_Check(PyTuple_GET_ITEM(policy, i))) return {};
+  return m::budget::Limits{limits[0],
+                           limits[1],
+                           limits[2],
+                           limits[3],
+                           limits[4],
+                           limits[5],
+                           PyTuple_GET_ITEM(policy, 6) == Py_True,
+                           PyTuple_GET_ITEM(policy, 7) == Py_True,
+                           PyTuple_GET_ITEM(policy, 8) == Py_True};
+}
+}
 template <> struct py_backend::converter<::pal::native_v1::model::budget::PlanningInput> {
   static optional<::pal::native_v1::model::budget::PlanningInput> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
     if(!tuple(value, 2)) return {};
-    auto* policy = PyTuple_GET_ITEM(value, 1);
-    if(!PyTuple_Check(policy) || PyTuple_GET_SIZE(policy) != 9) return {};
-    std::array<std::uint64_t, 6> limits{};
-    for(std::size_t i = 0; i < limits.size(); ++i) {
-      auto n = history_py_detail::integer(PyTuple_GET_ITEM(policy, i));
-      if(!n) return {};
-      limits[i] = *n;
-    }
-    for(auto i = 6; i < 9; ++i)
-      if(!PyBool_Check(PyTuple_GET_ITEM(policy, i))) return {};
+    auto limits = read_budget_limits(PyTuple_GET_ITEM(value, 1));
     auto request = converter<m::budget::Input>::from(ctx, PyTuple_GET_ITEM(value, 0));
-    if(!request) return {};
-    return m::budget::PlanningInput{std::move(*request),
-                                    {limits[0], limits[1], limits[2], limits[3], limits[4], limits[5], PyTuple_GET_ITEM(policy, 6) == Py_True,
-                                     PyTuple_GET_ITEM(policy, 7) == Py_True, PyTuple_GET_ITEM(policy, 8) == Py_True}};
+    if(!request || !limits) return {};
+    return m::budget::PlanningInput{std::move(*request), *limits};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::OwnedSuccessorOpening> {
+  static optional<::pal::native_v1::model::OwnedSuccessorOpening> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 5) || !PyBool_Check(PyTuple_GET_ITEM(value, 4))) return {};
+    auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto mount = converter<m::MountInput>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto* context = PyTuple_GET_ITEM(value, 2);
+    auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 3));
+    if(!id || !*id || !mount || !tuple(context, 4) || !timeout || !*timeout || *timeout > UINT32_MAX) return {};
+    auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(context, 0));
+    auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(context, 1));
+    auto guard = converter<std::string>::from(ctx, PyTuple_GET_ITEM(context, 2));
+    auto limits = read_budget_limits(PyTuple_GET_ITEM(context, 3));
+    if(!scope || !boundary || !guard || !limits) return {};
+    return m::OwnedSuccessorOpening{{*id},
+                                    std::move(*mount),
+                                    std::move(*scope),
+                                    std::move(*boundary),
+                                    std::move(*guard),
+                                    *limits,
+                                    static_cast<std::uint32_t>(*timeout),
+                                    PyTuple_GET_ITEM(value, 4) == Py_True};
   }
 };
 namespace model_host_py_detail {
@@ -944,6 +979,18 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetOpen
           else if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::compact::CountReceipt>)
             return tagged(8, converter<m::compact::CountReceipt>::to(ctx, item));
           else return converter<m::HostAuxResult>::to(ctx, m::HostAuxResult(item));
+        },
+        value);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::OwnedSuccessorResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::OwnedSuccessorResult value) {
+    using namespace model_host_py_detail;
+    if(auto* reply = std::get_if<m::budget::Reply>(&value)) return tagged(10, converter<m::budget::Reply>::to(ctx, *reply));
+    return std::visit(
+        [&](auto& item) -> PyObject* {
+          if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::budget::Reply>) return nullptr;
+          else return converter<m::HostBudgetOpening>::to(ctx, m::HostBudgetOpening(std::move(item)));
         },
         value);
   }

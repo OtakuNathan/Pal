@@ -23,7 +23,7 @@ from pal.llm.ir import (
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
-    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
+    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview,
 )
@@ -626,6 +626,7 @@ def iterate_native_auxiliary(
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool,
     projection_bridge: NativeProjectionBridge | None, budget_plan: NativeBudgetPlan | None = None,
     measured_input: NativeGenerationInput | None = None, compact_count: CompactCountQuery | None = None, owned_compact: OwnedCompactQuery | None = None,
+    owned_successor: OwnedSuccessorQuery | None = None,
 ) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence | NativeCompactDescription]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
@@ -650,7 +651,14 @@ def iterate_native_auxiliary(
     if control is not None:
         control.raise_if_cancelled()
     with admission(binding):
-        if measured_input is not None:
+        if owned_successor is not None:
+            if (kind is not NativeAuxKind.COUNT or mode is not NativeCountMode.GENERATION or target
+                    or measured_input is not None or budget_plan is not None or compact_count is not None or owned_compact is not None):
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid owned successor opening")
+            attempt, context = owned_successor
+            receipt = host.open_owned_successor(attempt, context, _native_config(binding, request),
+                timeout_ms=int(timeout_seconds * 1000), poll=poll)
+        elif measured_input is not None:
             if (budget_plan is not None or measured_input.source() is not request or measured_input.endpoint != spec.endpoint_id
                     or projection_bridge is None or not projection_bridge.direct):
                 raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
@@ -712,7 +720,7 @@ def iterate_native_auxiliary(
                         control.mark_provider_started()
                     elif value.http_status is None and control.provider_started:
                         control.touch_network()
-            elif isinstance(value, NativeCompactCount) and compact_count is not None:
+            elif isinstance(value, NativeCompactCount) and (compact_count is not None or owned_successor is not None):
                 return value
             elif isinstance(value, NativeSourceTier) and kind is NativeAuxKind.COUNT and mode is NativeCountMode.COMPACT_SOURCE_PRICE:
                 return value

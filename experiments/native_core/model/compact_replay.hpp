@@ -3,6 +3,7 @@
 #include "../history/compact_preamble.hpp"
 #include <array>
 #include <algorithm>
+#include <openssl/rand.h>
 
 namespace pal::native_v1::model::compact {
 inline std::optional<std::string> marker_base(std::optional<ir::Thinking> level) {
@@ -75,6 +76,82 @@ inline bool matches_successor(ir::RequestRef const& request, replay::CompactMark
     for(auto slice : request->frozen_input->slices())
       if(auto found = inspect(slice.messages())) return *found;
   return inspect(ir::MessageRange(*request->messages)).value_or(false);
+}
+
+inline std::variant<std::string, Failure> compact_seed_identity() {
+  std::array<unsigned char, 16> random{};
+  if(RAND_bytes(random.data(), random.size()) != 1)
+    return host_failure(FailureKind::unavailable, Extent::not_submitted, "compact seed identity generation failed");
+  constexpr std::string_view digits = "0123456789abcdef";
+  std::string identity;
+  identity.reserve(random.size() * 2);
+  for(auto byte : random) {
+    identity.push_back(digits[byte >> 4]);
+    identity.push_back(digits[byte & 15]);
+  }
+  return identity;
+}
+// Reuse the retained semantic batches; only the new continuity seed is authored.
+inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pending, replay::CompactMarkerPin marker, replay::CompactOutputPin output,
+                                                  std::string identity) {
+  if(!base || !base->messages || !marker.value || !output.value) return ir::Error{ir::ErrorKind::schema, "missing native compact successor base"};
+  ir::Json payload{{"_pal_compaction", ir::Json::object()}};
+  if(auto error = replay::attach_compact_payload(payload, *output.value, {}, marker, marker.value->endpoint, marker.value->model)) return *error;
+  ir::Message message;
+  message.role = ir::Role::assistant;
+  message.message_id = std::move(identity);
+  message.semantic_kind = "conversation_continuity";
+  message.replay.emplace(ir::Replay{{"openai_response"}, marker.value->endpoint, marker.value->model, std::move(payload), {}});
+  std::vector<ir::Message> messages;
+  messages.push_back(std::move(message));
+  auto created = ir::NativeValues::seal_messages(std::move(messages));
+  if(auto* error = std::get_if<ir::Error>(&created)) return *error;
+  auto seed = std::get<ir::MessageBatch>(std::move(created));
+  ir::Request next{seed, base->tools, base->policy, base->model_hint, base->logical_scope_id, ir::Json::object(), base->request_instructions};
+  if(!pending) return ir::NativeValues::seal_request(std::move(next));
+
+  auto frozen = base->frozen_input;
+  if(!frozen) {
+    std::vector<ir::MessageSlice> ranges;
+    auto append = [&](ir::MessageBatch batch) -> ir::Status {
+      if(!batch || batch->empty()) return {};
+      auto range = ir::MessageSlice::select(batch, 0, batch->size());
+      if(auto* error = std::get_if<ir::Error>(&range)) return *error;
+      ranges.push_back(std::move(std::get<ir::MessageSlice>(range)));
+      return {};
+    };
+    std::vector<ir::FrozenLeftRef> chain;
+    for(auto left = base->left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
+    for(auto it = chain.rbegin(); it != chain.rend(); ++it)
+      if(auto error = append((*it)->read([](ir::FrozenLeftData const& data) { return data.segment; }))) return *error;
+    if(auto error = append(base->messages)) return *error;
+    auto joined = ir::NativeValues::seal_input(std::move(ranges));
+    if(auto* error = std::get_if<ir::Error>(&joined)) return *error;
+    frozen = std::get<ir::FrozenInput>(std::move(joined));
+  } else if(!base->messages->empty()) {
+    auto appended = ir::NativeValues::splice_input(frozen, frozen->count, base->messages);
+    if(auto* error = std::get_if<ir::Error>(&appended)) return *error;
+    frozen = std::get<ir::FrozenInput>(std::move(appended));
+  }
+  std::size_t leading = 0;
+  bool found = false;
+  for(auto slice : frozen->slices()) {
+    for(auto item : slice.messages()) {
+      if(item.role != ir::Role::system && item.role != ir::Role::developer) {
+        found = true;
+        break;
+      }
+      ++leading;
+    }
+    if(found) break;
+  }
+  auto inserted = ir::NativeValues::splice_input(frozen, leading, std::move(seed));
+  if(auto* error = std::get_if<ir::Error>(&inserted)) return *error;
+  auto empty = ir::NativeValues::seal_messages({});
+  if(auto* error = std::get_if<ir::Error>(&empty)) return *error;
+  next.messages = std::get<ir::MessageBatch>(std::move(empty));
+  next.frozen_input = std::get<ir::FrozenInput>(std::move(inserted));
+  return ir::NativeValues::seal_request(std::move(next));
 }
 
 }

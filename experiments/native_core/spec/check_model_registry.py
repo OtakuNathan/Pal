@@ -595,8 +595,12 @@ def main() -> int:
              "markerReady'=markerReady", "MarkerReady"),
             ("compact_proposal_not_joined", r"""proposalReady'=(proposalReady \/ event'="Submitted")""",
              "proposalReady'=proposalReady", "ProposalJoined"),
-            ("compact_wrong_successor_replay", r"""/\ (event'="CheckSuccessor" => proposalReady /\ replayExact)""",
+            ("compact_wrong_successor_replay", r"""/\ (event'="CheckSuccessor" => proposalReady /\ replayExact /\ budgeted)""",
              r"""/\ (event'="CheckSuccessor" => proposalReady)""", "CountExact"),
+            ("compact_unmeasured_successor", r"""/\ (event'="CheckSuccessor" => proposalReady /\ replayExact /\ budgeted)""",
+             r"""/\ (event'="CheckSuccessor" => proposalReady /\ replayExact)""", "CountExact"),
+            ("compact_missing_successor_base", r"""baseReady'=(baseReady \/ event'="Authorize")""",
+             "baseReady'=baseReady", "BaseRetained"),
             ("compact_wrong_bound_count", """published'=IF event'="Accept" THEN counted ELSE published""",
              """published'=IF event'="Accept" THEN (counted+1)%3 ELSE published""", "PublicationExact"),
         ):
