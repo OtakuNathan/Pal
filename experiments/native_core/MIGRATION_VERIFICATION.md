@@ -3902,3 +3902,52 @@ description and selection. It excludes provider IO, initial measurement,
 history installation and explicit public reads. Authored successor
 messages still pass through the Python request serializer, and the
 outer compact count and submission sequence still runs in Python.
+
+## Pinned compact replay in Python-authored request suffixes
+
+At `a1f85f41`, ordinary authored messages can carry a compact replay into
+native budget measurement, direct generation, Count and Compact. The facade
+serializes a small replay envelope and binds each attached native value to
+its inline message position and identity. The model lane validates those
+positions before publishing the request. Old model images still receive
+the portable envelope. The C++ model-host shared library has SONAME version
+2 because its input values now own the slot records.
+
+Loopback parity with Python covers the complete compact operation with a
+frozen successor, an authored successor and a seed-only successor. The
+test forbids public Python reads of the compact output and prefix during
+native preparation. Cases added at `609d6a09` exercise the seed-only path
+and verify four raw operations reject out-of-order slots before submission.
+A separate installed-wheel check issues a valid raw Count after those
+refusals and inspects its HTTP body. The budget test covers two pinned
+messages separated by authored data, incorrect identities, duplicate
+positions and invalid handle kinds.
+
+The eight local Linux CI batches on the implementation revision recorded
+9,412 passes and 99 skips on native CPython 3.13, and 8,619 passes and
+892 skips on portable CPython 3.12. All 41 native CTest cases, 22
+architecture checks and the 102-file mypy check passed. A fresh CPython
+3.12 native wheel and the current facade against the previous wheel each
+passed 52 auxiliary and HTTP cases with 20 skips. All three final parity
+cases passed separately on both wheels and the local 3.13 build. The
+history-only extension also built and imported. Model-registry and compact
+TLC checks verified 33 safety models and found the 94 expected mutant
+counterexamples.
+
+Standalone Memcheck covered malformed admission, subsequent budget
+measurement, Count and Compact with the pinned output present in both HTTP
+bodies. All 7,523 allocations were freed with zero errors. Three integrated
+cases passed under Memcheck with no invalid reads or writes. It reported
+2,600 bytes definitely lost in third-party initialization (2,360 bytes in
+cryptography and 240 in pydantic_core), zero indirectly lost, and 160
+possibly lost.
+
+A local CPython 3.12 benchmark obtained a real compact output over loopback
+before timing repeated native budget measurements of an authored successor.
+Three fresh processes per wheel each timed five groups of twenty warm calls
+on the same CPU after CI. Median latency for a 64 KiB opaque item went
+from 416 to 254 µs, and for a 1 MiB item from 5.74 to 4.28 ms. At 1 MiB
+the inline envelope shrank from 1,049,841 to 1,209 bytes. Traced Python
+allocation peak during the first measurement went from 7,356,884 to 17,343
+bytes. The token estimates agreed at both sizes. The outer compact
+preparation and count/submission sequence still runs in Python.
