@@ -198,22 +198,24 @@ inline ir::Result<Size> measure_tail(Sequence const& value, std::size_t start) n
 inline bool native_window(Sequence const& value) noexcept {
   return std::any_of(value.segments.begin(), value.segments.end(), [](auto const& part) { return part->all.native_window; });
 }
-inline Reply guard_replay(Sequence const& sequence, replay::Policy const& policy) {
-  for(auto const& segment : sequence.segments)
-    if(segment->replay.effort_issue(policy) != replay::Issue::none) return {Code::effort_binding, "retained effort update route or level"};
-  for(auto const& segment : sequence.segments) {
-    switch(segment->replay.route_issue(policy)) {
-    case replay::Issue::window_schema:
-      return {Code::window_schema, "invalid native compaction window"};
-    case replay::Issue::window_origin:
-      return {Code::window_origin, "native compaction window origin"};
-    case replay::Issue::opaque_binding:
-      return {Code::opaque_binding, "opaque continuation route"};
-    default:
-      break;
+inline Reply guard_replay(Sequence const& sequence, replay::Policy const& policy, bool check_route, bool check_payload) {
+  if(check_route) {
+    for(auto const& segment : sequence.segments)
+      if(segment->replay.effort_issue(policy) != replay::Issue::none) return {Code::effort_binding, "retained effort update route or level"};
+    for(auto const& segment : sequence.segments) {
+      switch(segment->replay.route_issue(policy)) {
+      case replay::Issue::window_schema:
+        return {Code::window_schema, "invalid native compaction window"};
+      case replay::Issue::window_origin:
+        return {Code::window_origin, "native compaction window origin"};
+      case replay::Issue::opaque_binding:
+        return {Code::opaque_binding, "opaque continuation route"};
+      default:
+        break;
+      }
     }
   }
-  if(policy.check_payload)
+  if(check_payload)
     for(auto const& segment : sequence.segments) {
       if(segment->replay.invalid_payload_window) return {Code::window_schema, "invalid native compaction window"};
       if(!segment->replay.valid_payload) return {Code::replay_payload, "native continuation structural or accepted call inventory mismatch"};
@@ -459,18 +461,33 @@ public:
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.key;
     BoundaryKey bk{key, input.boundary};
-    std::optional<replay::Policy> policy;
-    if(!input.replay_policy.empty()) {
-      auto decoded = replay::decode_policy(input.replay_policy);
-      if(auto* error = std::get_if<ir::Error>(&decoded)) return reply_error(*error);
-      policy = std::move(std::get<0>(decoded));
-      if(policy->target.endpoint != key.endpoint) return {Code::invalid, "native replay policy endpoint mismatch"};
+    // Keep the owning guard separate from the request consumed by prepare.
+    auto guard_request = std::move(input.replay_policy);
+    std::optional<replay::LegacyGuard> decoded_policy;
+    replay::Policy const* policy = nullptr;
+    bool check_route = false, check_payload = false;
+    if(auto* encoded = std::get_if<std::string>(&guard_request)) {
+      if(!encoded->empty()) {
+        auto decoded = replay::decode_policy(*encoded);
+        if(auto* error = std::get_if<ir::Error>(&decoded)) return reply_error(*error);
+        decoded_policy = std::move(std::get<0>(decoded));
+        policy = &decoded_policy->policy;
+        check_route = decoded_policy->check_route;
+        check_payload = decoded_policy->check_payload;
+      }
+    } else {
+      auto const& guard = std::get<replay::GuardUse>(guard_request);
+      if(!guard.pin.valid()) return {Code::invalid, "invalid native replay policy pin"};
+      policy = &guard.pin.policy();
+      check_route = guard.check_route;
+      check_payload = guard.check_payload;
     }
+    if(policy && policy->target.endpoint != key.endpoint) return {Code::invalid, "native replay policy endpoint mismatch"};
     auto prepared = prepare(std::move(input), std::move(retained));
     if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
     auto value = std::move(std::get<0>(prepared));
     if(policy) {
-      auto guard = guard_replay(value.sequence, *policy);
+      auto guard = guard_replay(value.sequence, *policy, check_route, check_payload);
       if(!guard) return guard;
     }
     auto found = boundaries_.find(bk);

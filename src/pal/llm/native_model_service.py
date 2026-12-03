@@ -16,6 +16,8 @@ import weakref
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+from pal.llm.compaction import native_origin
+from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
@@ -125,11 +127,40 @@ class NativeBudgetLimits(NamedTuple):
     compact: bool
 
 
+ReplayPinValue = NewType("ReplayPinValue", object)
+ReplayBindings = tuple[tuple[str, str, str], ...]
+ReplayPolicyValue = tuple[str, str, str, str, ReplayBindings, tuple[str, ...], tuple[str, ...], bool]
+ReplayGuardWire = str | tuple[ReplayPinValue, bool, bool]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeReplayGuard:
+    pin: ReplayPinValue = field(repr=False)
+    check_route: bool
+    check_payload: bool = True
+
+
+ReplayGuard = Mapping[str, Any] | NativeReplayGuard
+
+
+@dataclass(frozen=True, slots=True)
+class _ReplayPolicyCache:
+    spec: LLMEndpointSpec
+    bindings: ReplayBindings
+    pin: ReplayPinValue = field(repr=False)
+
+
+def without_replay_payload(guard: ReplayGuard) -> ReplayGuard:
+    if isinstance(guard, NativeReplayGuard):
+        return replace(guard, check_payload=False)
+    return {**guard, "check_payload": False}
+
+
 @dataclass(frozen=True, slots=True)
 class NativeCompactSuccessorContext:
     scope: str
     boundary: str
-    guard: Mapping[str, Any]
+    guard: ReplayGuard
     limits: NativeBudgetLimits
 
 
@@ -442,9 +473,9 @@ CompactSlot = tuple[int, str, object]
 InlineEnvelope = str | tuple[str, tuple[CompactSlot, ...]] | tuple[str, tuple[CompactSlot, ...], object]
 RequestValue = tuple[str, InlineEnvelope, int] | tuple[str, InlineEnvelope, int, object] | tuple[str, InlineEnvelope, int, object | None, object]
 Tagged = tuple[int, Any]
-BudgetValue = (tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, str]
-               | tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, str, object]
-               | tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, str, object | None, object])
+BudgetValue = (tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, ReplayGuardWire]
+               | tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, ReplayGuardWire, object]
+               | tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, ReplayGuardWire, object | None, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
@@ -478,7 +509,7 @@ class NativeModelBinding(Protocol):
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
-    def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, str, str, NativeBudgetLimits], int, bool]) -> Tagged: ...
+    def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, str, ReplayGuardWire, NativeBudgetLimits], int, bool]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
     def complete_compact_replay(self, value: tuple[int, bool]) -> Tagged: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
@@ -566,6 +597,8 @@ class NativeModelModule(Protocol):
     def read_compact_marker_fields(self, pin: object) -> str: ...
     def read_compact_marker_prefix(self, pin: object) -> str: ...
     def prepare_model_mount(self, value: MountValue) -> MountPinValue: ...
+    def prepare_replay_policy(self, value: ReplayPolicyValue) -> ReplayPinValue: ...
+    MODEL_REPLAY_GUARD_PIN_ENABLED: int
     MODEL_BATCH_SERIES_ENABLED: int
     MODEL_PRESENTATION_POLL_ENABLED: int
     MODEL_MOUNT_PIN_ENABLED: int
@@ -615,6 +648,12 @@ class NativeModelHost:
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
+        self._replay_policies: dict[str, _ReplayPolicyCache] = {}
+        try:
+            self._prepare_replay_policy = binding_module.prepare_replay_policy if binding_module.MODEL_REPLAY_GUARD_PIN_ENABLED == 1 else None
+        except AttributeError:
+            self._prepare_replay_policy = None
+        self.retains_replay_guard = self._prepare_replay_policy is not None
         try:
             self.retains_batch_series = binding_module.MODEL_BATCH_SERIES_ENABLED == 1
         except AttributeError:
@@ -779,8 +818,48 @@ class NativeModelHost:
         self._endpoint_plans[config.endpoint_id] = _EndpointPlanCache(generation, credential, bindings, plan)
         return plan
 
+    def prepare_replay_guard(self, spec: LLMEndpointSpec, bindings: ReplayBindings, *, check_route: bool) -> NativeReplayGuard:
+        if self._prepare_replay_policy is None:
+            raise LLMTransportError("native replay policy pins unavailable")
+        self._require()
+        # Only a sealed immutable endpoint snapshot and exact registry bindings
+        # can select a cache hit. Recreated snapshots compare validated values;
+        # the route origin fields (including access profile) are text/null.
+        # No mutable endpoint identity is trusted.
+        spec = LLMEndpointSpec.from_value(spec)
+        if not self._exact_plan_bindings(bindings) or type(check_route) is not bool:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid replay policy facts")
+        cached = self._replay_policies.get(spec.endpoint_id)
+        if cached is not None and (cached.spec is spec or cached.spec == spec) and cached.bindings == bindings:
+            return NativeReplayGuard(cached.pin, check_route)
+        from pal.llm.cache_capabilities import supports_effort_updates
+        origin = native_origin(spec)
+        aliases = tuple(alias for alias, fingerprint in spec.capabilities_blob.get("replay_endpoint_aliases", {}).items()
+                        if fingerprint == origin)
+        value: ReplayPolicyValue = (
+            spec.wire_shape, spec.endpoint_id, spec.model_id, origin, bindings,
+            aliases, spec.thinking_levels_blob, supports_effort_updates(
+                spec.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
+        )
+        pin = self._prepare_replay_policy(value)
+        if pin is None:
+            raise NativeBudgetError(BudgetCode.INVALID, "native replay policy pin missing")
+        if spec.endpoint_id not in self._replay_policies and len(self._replay_policies) >= self._endpoint_plan_limit:
+            self._replay_policies.pop(next(iter(self._replay_policies)))
+        self._replay_policies[spec.endpoint_id] = _ReplayPolicyCache(spec, bindings, pin)
+        return NativeReplayGuard(pin, check_route)
+
+    @staticmethod
+    def _guard_value(policy: ReplayGuard | None) -> ReplayGuardWire:
+        if policy is None:
+            return ""
+        if isinstance(policy, NativeReplayGuard):
+            return policy.pin, policy.check_route, policy.check_payload
+        return json.dumps(dict(policy), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
     def clear_endpoint_plans(self) -> None:
         self._endpoint_plans.clear()
+        self._replay_policies.clear()
 
     @staticmethod
     def _mount_receipt(receipt: tuple[int, int, int, int]) -> None:
@@ -796,6 +875,7 @@ class NativeModelHost:
         if code != RegistryCode.OK:
             raise NativeModelMountError(RegistryCode(code), system)
         self._endpoint_plans.pop(endpoint, None)
+        self._replay_policies.pop(endpoint, None)
 
     def retain_endpoints(self, endpoints: tuple[str, ...]) -> None:
         code, system = self._require().retain(endpoints)
@@ -803,6 +883,7 @@ class NativeModelHost:
             raise NativeModelMountError(RegistryCode(code), system)
         retained = frozenset(endpoints)
         self._endpoint_plans = {key: value for key, value in self._endpoint_plans.items() if key in retained}
+        self._replay_policies = {key: value for key, value in self._replay_policies.items() if key in retained}
 
     def _request(self, endpoint: str, request: LLMRequestIR, timeout_ms: int) -> RequestValue:
         if not 0 < timeout_ms <= 0xFFFFFFFF:
@@ -893,7 +974,7 @@ class NativeModelHost:
         return NativeLeftToken(endpoint, scope, token, count)
 
     def _budget_value(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
-                      replay_policy: Mapping[str, Any] | None = None) -> BudgetValue:
+                      replay_policy: ReplayGuard | None = None) -> BudgetValue:
         recipe = request.native_history_projection
         if recipe is None:
             preamble = ()
@@ -915,8 +996,7 @@ class NativeModelHost:
         right_payload, right_pin, tools = self._encode_right(right)
         if isinstance(right.messages, NativeRightMessages) and isinstance(right.messages.batch, NativeCompactBatch):
             right_pin = right.messages.batch.raw_handle
-        guard = "" if replay_policy is None else json.dumps(dict(replay_policy), ensure_ascii=False,
-            allow_nan=False, separators=(",", ":"))
+        guard = self._guard_value(replay_policy)
         if tools is not None:
             return endpoint, scope, boundary, payload, pins, right_payload, guard, right_pin, tools
         if right_pin is not None:
@@ -935,7 +1015,7 @@ class NativeModelHost:
         return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan, usage_prefix, generation_input)
 
     def measure_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
-                       *, replay_policy: Mapping[str, Any] | None = None, limits: NativeBudgetLimits | None = None,
+                       *, replay_policy: ReplayGuard | None = None, limits: NativeBudgetLimits | None = None,
                        retain_usage: bool = False, retain_generate: bool = False,
                        compact_preparation: NativeCompactPreparation | None = None) -> NativeBudgetReceipt:
         binding = self._require()
@@ -1093,7 +1173,7 @@ class NativeModelHost:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native successor preparation")
         if any(type(n) is not int or not 0 <= n < 2**64 for n in context.limits[:6]):
             raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
-        guard = json.dumps(dict(context.guard), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        guard = self._guard_value(context.guard)
         tagged = self._require().open_owned_successor((attempt, self._mount_value(config),
             (context.scope, context.boundary, guard, context.limits), timeout_ms, poll))
         if tagged[0] == 10:

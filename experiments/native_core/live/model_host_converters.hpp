@@ -391,6 +391,79 @@ template <> struct py_backend::converter<::pal::native_v1::model::LeftReceipt> {
         Py_BuildValue("(iNNN)", static_cast<int>(value.code), text(ctx, std::string(value.diagnostic)), number(value.token), number(value.count)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::replay::Policy> {
+  using Policy = ::pal::native_v1::model::replay::Policy;
+  static optional<Policy> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 8) || !PyBool_Check(PyTuple_GET_ITEM(value, 7))) return {};
+    auto read = [&](PyObject* item) -> optional<std::string> {
+      if(!PyUnicode_CheckExact(item)) return {};
+      return converter<std::string>::from(ctx, item);
+    };
+    auto shape = read(PyTuple_GET_ITEM(value, 0)), endpoint = read(PyTuple_GET_ITEM(value, 1)), model = read(PyTuple_GET_ITEM(value, 2)),
+         origin = read(PyTuple_GET_ITEM(value, 3));
+    if(!shape || !endpoint || !model || !origin || shape->empty() || endpoint->empty() || model->empty() || origin->empty()) return {};
+    Policy policy{{std::move(*shape), std::move(*endpoint), std::move(*model)}, std::move(*origin), {}, {}, {}, PyTuple_GET_ITEM(value, 7) == Py_True};
+    auto* bindings = PyTuple_GET_ITEM(value, 4);
+    if(!PyTuple_CheckExact(bindings)) return {};
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(bindings); ++i) {
+      auto* row = PyTuple_GET_ITEM(bindings, i);
+      if(!tuple(row, 3)) return {};
+      auto sh = read(PyTuple_GET_ITEM(row, 0)), ep = read(PyTuple_GET_ITEM(row, 1)), mo = read(PyTuple_GET_ITEM(row, 2));
+      if(!sh || !ep || !mo) return {};
+      policy.accepted.insert({std::move(*sh), std::move(*ep), std::move(*mo)});
+    }
+    auto read_set = [&](PyObject* items, auto& output) {
+      if(!PyTuple_CheckExact(items)) return false;
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items); ++i) {
+        auto item = read(PyTuple_GET_ITEM(items, i));
+        if(!item) return false;
+        output.insert(std::move(*item));
+      }
+      return true;
+    };
+    if(!read_set(PyTuple_GET_ITEM(value, 5), policy.aliases) || !read_set(PyTuple_GET_ITEM(value, 6), policy.levels)) return {};
+    return policy;
+  }
+};
+namespace model_host_py_detail {
+inline constexpr char replay_policy_name[] = "pal.native.replay_policy.v1";
+inline m::replay::PolicyPin* read_replay_policy(PyObject* value) noexcept {
+  if(!PyCapsule_IsValid(value, replay_policy_name)) return nullptr;
+  return static_cast<m::replay::PolicyPin*>(PyCapsule_GetPointer(value, replay_policy_name));
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::model::replay::PolicyPin> {
+  using Pin = ::pal::native_v1::model::replay::PolicyPin;
+  static PyObject* to(context_t&, Pin value) {
+    using namespace model_host_py_detail;
+    if(!value.valid()) {
+      PyErr_SetString(PyExc_ValueError, "invalid replay policy pin");
+      return nullptr;
+    }
+    auto owned = std::unique_ptr<Pin>(new(std::nothrow) Pin(std::move(value)));
+    if(!owned) return PyErr_NoMemory();
+    auto* capsule = PyCapsule_New(owned.get(), replay_policy_name, [](PyObject* item) { delete read_replay_policy(item); });
+    if(capsule) (void)owned.release();
+    return capsule;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::replay::GuardRequest> {
+  using Request = ::pal::native_v1::model::replay::GuardRequest;
+  static optional<Request> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(tuple(value, 3)) {
+      auto* pin = read_replay_policy(PyTuple_GET_ITEM(value, 0));
+      auto* route = PyTuple_GET_ITEM(value, 1);
+      auto* payload = PyTuple_GET_ITEM(value, 2);
+      if(!pin || !pin->valid() || !PyBool_Check(route) || !PyBool_Check(payload)) return {};
+      return Request(m::replay::GuardUse{*pin, route == Py_True, payload == Py_True});
+    }
+    auto encoded = converter<std::string>::from(ctx, value);
+    if(!encoded) return {};
+    return Request(std::move(*encoded));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Input> {
   static optional<::pal::native_v1::model::budget::Input> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
@@ -401,7 +474,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
     auto preamble = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
     auto stable = converter<ir::StableBatchList>::from(ctx, PyTuple_GET_ITEM(value, 4));
     auto right = inline_envelope(ctx, PyTuple_GET_ITEM(value, 5));
-    auto policy = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 6));
+    auto policy = converter<m::replay::GuardRequest>::from(ctx, PyTuple_GET_ITEM(value, 6));
     if(!endpoint || !scope || !boundary || !preamble || !right || !policy || !stable) return {};
     ir::ToolBatch tools;
     if(tuple(value, 9)) {
@@ -561,7 +634,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::OwnedSuccessor
     if(!id || !*id || !mount || !tuple(context, 4) || !timeout || !*timeout || *timeout > UINT32_MAX) return {};
     auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(context, 0));
     auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(context, 1));
-    auto guard = converter<std::string>::from(ctx, PyTuple_GET_ITEM(context, 2));
+    auto guard = converter<m::replay::GuardRequest>::from(ctx, PyTuple_GET_ITEM(context, 2));
     auto limits = read_budget_limits(PyTuple_GET_ITEM(context, 3));
     if(!scope || !boundary || !guard || !limits) return {};
     return m::OwnedSuccessorOpening{{*id},

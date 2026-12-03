@@ -4,6 +4,7 @@
 #include "pal_native/compact_admission_values.hpp"
 #include "pal_native/compact_request.hpp"
 #include "pal_native/model_registry_status.hpp"
+#include "pal_native/replay_policy_values.hpp"
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -86,7 +87,7 @@ struct Input {
   std::string preamble;
   ir::StableBatchList stable;
   std::string right;
-  std::string replay_policy{};
+  replay::GuardRequest replay_policy{};
   ir::MessageBatch right_batch{};
   ir::ToolBatch frozen_tools{};
   ir::FrozenInput frozen_input{};
@@ -380,7 +381,8 @@ struct CompactCountOpening {
 struct OwnedSuccessorOpening {
   compact::AttemptId attempt;
   MountRequest mount;
-  std::string scope, boundary, guard;
+  std::string scope, boundary;
+  replay::GuardRequest guard;
   budget::Limits limits;
   std::uint32_t timeout_ms;
   bool poll;

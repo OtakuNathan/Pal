@@ -245,11 +245,35 @@ int main() {
                      {"effort_updates", true},
                      {"check_route", true},
                      {"check_payload", true}};
+  namespace replay = pal::native_v1::model::replay;
   auto guard = [&](ir::Json const& p, ir::MessageBatch pin) {
     auto value = input(request({next}), {std::move(pin)});
     value.replay_policy = p.dump();
+    auto typed = value;
+    auto decoded = ir_test::take(replay::decode_policy(p.dump()));
+    typed.replay_policy = replay::GuardUse{replay::PolicyPin(std::move(decoded.policy)), decoded.check_route, decoded.check_payload};
+    auto raw = book.measure(std::move(value));
+    auto retained = book.measure(std::move(typed));
+    check(raw.code == retained.code && raw.estimate == retained.estimate && raw.growth == retained.growth && raw.baseline == retained.baseline &&
+          raw.matched == retained.matched && raw.native_window == retained.native_window);
+    return raw;
+  };
+  auto pinned = replay::PolicyPin(ir_test::take(replay::decode_policy(policy.dump())).policy);
+  auto pinned_guard = [&](ir::MessageBatch batch, bool route, bool payload, std::string endpoint = "endpoint") {
+    auto value = input(request({next}), {std::move(batch)});
+    value.key.endpoint = std::move(endpoint);
+    value.replay_policy = replay::GuardUse{pinned, route, payload};
     return book.measure(std::move(value));
   };
+  check(pinned_guard(guarded, true, true, "foreign").code == b::Code::invalid);
+  {
+    auto value = input(request({next}), {});
+    value.replay_policy = "{}";
+    check(book.measure(std::move(value)).code == b::Code::schema);
+    value = input(request({next}), {});
+    value.replay_policy = replay::GuardUse{replay::PolicyPin(replay::Policy{}), true, true};
+    check(book.measure(std::move(value)).code == b::Code::invalid);
+  }
   auto valid = guard(policy, guarded);
   check(valid && valid.prepared_stable == 3);
   valid = guard(policy, guarded);
@@ -269,6 +293,10 @@ int main() {
   malformed.replay->payload.at("output")[0].erase("encrypted_content");
   auto invalid_payload = batch({malformed, mark, window});
   check(guard(policy, invalid_payload).code == b::Code::replay_payload);
+  check(pinned_guard(invalid_payload, true, true).code == b::Code::replay_payload);
+  check(bool(pinned_guard(invalid_payload, true, false)));
+  check(pinned_guard(invalid_payload, false, true).code == b::Code::replay_payload);
+  check(bool(pinned_guard(invalid_payload, false, false)));
   // A hook may erase replay from its output, but original route checking
   // cannot be skipped. Payload validation is intentionally prepared-only.
   wrong = policy;

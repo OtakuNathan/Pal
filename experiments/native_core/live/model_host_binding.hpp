@@ -39,6 +39,9 @@ inline std::string read_compact_marker_prefix(CompactMarkerPin marker) { return 
 inline ::pal::native_v1::model::MountPin prepare_model_mount(::pal::native_v1::model::MountInput value) {
   return ::pal::native_v1::model::MountPin(std::move(value));
 }
+inline ::pal::native_v1::model::replay::PolicyPin prepare_replay_policy(::pal::native_v1::model::replay::Policy value) {
+  return ::pal::native_v1::model::replay::PolicyPin(std::move(value));
+}
 // A projection of an already-joined observation, not a separate poll authority.
 struct PresentationPoll {
   ::pal::native_v1::model::ObservedPoll joined;

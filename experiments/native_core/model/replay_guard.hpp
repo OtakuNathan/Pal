@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/compact_request.hpp"
+#include "pal_native/replay_policy_values.hpp"
 #include <algorithm>
 #include <set>
 
@@ -7,21 +8,10 @@ namespace pal::native_v1::model::replay {
 // Only detached route/validation evidence is cached. No payload or borrowed
 // message crosses its native batch owner.
 enum class Issue { none, effort_binding, window_schema, window_origin, opaque_binding, payload };
-struct Binding {
-  std::string shape, endpoint, model;
-  auto operator<=>(Binding const&) const = default;
-};
 struct Effort {
   Binding binding;
   std::string origin, level;
   auto operator<=>(Effort const&) const = default;
-};
-struct Policy {
-  Binding target;
-  std::string origin;
-  std::set<Binding> accepted;
-  std::set<std::string, std::less<>> aliases, levels;
-  bool updates = false, check_route = true, check_payload = true;
 };
 inline std::string text(ir::Json const& object, char const* key) {
   if(!object.is_object()) return {};
@@ -32,7 +22,11 @@ inline bool has_text(ir::Json const& object, char const* key) {
   auto item = object.find(key);
   return item != object.end() && item->is_string() && item->get_ref<std::string const&>().find_first_not_of(" \t\r\n\v\f") != std::string::npos;
 }
-inline ir::Result<Policy> decode_policy(std::string const& encoded) {
+struct LegacyGuard {
+  Policy policy;
+  bool check_route, check_payload;
+};
+inline ir::Result<LegacyGuard> decode_policy(std::string const& encoded) {
   auto parsed = ir::parse_json(encoded);
   if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
   auto value = std::move(std::get<0>(parsed));
@@ -60,9 +54,7 @@ inline ir::Result<Policy> decode_policy(std::string const& encoded) {
     p.levels.insert(item.get<std::string>());
   }
   p.updates = updates->get<bool>();
-  p.check_route = route->get<bool>();
-  p.check_payload = payload->get<bool>();
-  return p;
+  return LegacyGuard{std::move(p), route->get<bool>(), payload->get<bool>()};
 }
 inline bool contains_opaque(ir::Json const& value) {
   if(value.is_object()) {
@@ -192,7 +184,6 @@ struct Summary {
     if(opaque && valid_payload && !payload_valid(message, equal)) valid_payload = false;
   }
   Issue effort_issue(Policy const& policy) const {
-    if(!policy.check_route) return Issue::none;
     for(auto const& mark : efforts) {
       if(!policy.updates || !policy.levels.contains(mark.level) || mark.binding.shape != policy.target.shape || mark.binding.model != policy.target.model ||
          (!mark.origin.empty() && mark.origin != policy.origin))
@@ -203,7 +194,6 @@ struct Summary {
     return Issue::none;
   }
   Issue route_issue(Policy const& policy) const {
-    if(!policy.check_route) return Issue::none;
     for(auto const& fact : routes) {
       if(fact.window) {
         if(!fact.valid_window) return Issue::window_schema;

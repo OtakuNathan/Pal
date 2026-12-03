@@ -541,6 +541,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_compact_marker_prefix(*state->context, module, portal::pal_live::read_compact_marker_prefix);
     portal::export_read_compact_output(*state->context, module, portal::pal_live::read_compact_output);
     portal::exports::CompactAdmission::register_all(*state->context, module);
+    portal::export_prepare_replay_policy(*state->context, module, portal::pal_live::prepare_replay_policy);
     portal::export_prepare_model_mount(*state->context, module, portal::pal_live::prepare_model_mount);
     portal::exports::ModelHost::register_all(*state->context, module);
     constexpr int model_enabled = 1;
@@ -585,6 +586,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_REPLAY_GUARD_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_PRESENTATION_POLL_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_PREVIEW_COMMITS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||

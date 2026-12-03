@@ -844,6 +844,9 @@ END_CLASS
 BEGIN_CALLABLE_GROUP(prepare_model_mount)
     DECL_CALLABLE(::pal::native_v1::model::MountPin, ::pal::native_v1::model::MountInput)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(prepare_replay_policy)
+    DECL_CALLABLE(::pal::native_v1::model::replay::PolicyPin, ::pal::native_v1::model::replay::Policy)
+END_CALLABLE_GROUP
 BEGIN_CLASS(pal_live, ModelHost)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(status)

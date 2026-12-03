@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem, materialize_presentation
-from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -2402,12 +2402,13 @@ class LLMRuntime:
         if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
                 and self.endpoint_invoker.native_model_auto and not self._native_direct_for(endpoint, prepared)):
             raise LLMEndpointSpecStaleError("native request route changed during compilation")
-        if self._native_budget_host(endpoint, prepared) is not None:
-            replay_policy = self._native_replay_policy(endpoint, replay_bindings, check_replay=check_replay)
+        native_host = self._native_budget_host(endpoint, prepared)
+        if native_host is not None:
+            replay_policy = self._native_replay_policy(endpoint, replay_bindings, check_replay=check_replay, host=native_host)
             # Original and effective projections have separate authority.
             # Only an identical immutable message tuple can share a guard.
             if check_replay and request.messages is not prepared.messages:
-                self._measure_native_budget(endpoint, request, replay_policy={**replay_policy, "check_payload": False})
+                self._measure_native_budget(endpoint, request, replay_policy=without_replay_payload(replay_policy))
             return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
                                                    control=stream_control, poll_native=poll_native,
                                                    replay_policy=replay_policy, retain_for=retain_for,
@@ -2604,7 +2605,10 @@ class LLMRuntime:
                                        for endpoint in endpoints)
 
     @staticmethod
-    def _native_replay_policy(endpoint, replay_bindings, *, check_replay: bool) -> dict[str, Any]:
+    def _native_replay_policy(endpoint, replay_bindings, *, check_replay: bool, host: NativeModelHost | None = None) -> ReplayGuard:
+        if host is not None and host.retains_replay_guard:
+            return host.prepare_replay_guard(endpoint, tuple((shape, ep, model) for shape, ep, model in replay_bindings),
+                                             check_route=check_replay)
         from pal.llm.cache_capabilities import supports_effort_updates
         origin = native_origin(endpoint)
         return {
@@ -2661,7 +2665,7 @@ class LLMRuntime:
         scope, boundary = self._native_budget_key(self._boundary_key(endpoint, compiled))
         limits = self._native_budget_limits(endpoint, compiled, verify=False,
             price=standard_input_limit(endpoint), counter=adapter.input_counter)
-        return NativeCompactSuccessorContext(scope, boundary, self._native_replay_policy(endpoint, bindings, check_replay=True), limits)
+        return NativeCompactSuccessorContext(scope, boundary, self._native_replay_policy(endpoint, bindings, check_replay=True, host=self._native_budget_host(endpoint, compiled)), limits)
 
     def _native_budget_host(self, endpoint, request: LLMRequestIR | None = None) -> NativeModelHost | None:
         if self._native_direct_for(endpoint, request):
