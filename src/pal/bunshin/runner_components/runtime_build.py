@@ -119,9 +119,7 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
     from pal.execution.worker_extensions import activate_worker_extension
     activate_worker_extension(context, Path(runtime_root), database_path=configured_db_path or None)
     register_artifact_with_core(context, artifact_service)
-    memory_service = MemoryService(
-
-    )
+    memory_service = MemoryService(l2_store=None, role_recall_refs={} if memory_workflow_id else None)
     register_memory_with_core(context, memory_service)
     register_skill_with_core(
         context,

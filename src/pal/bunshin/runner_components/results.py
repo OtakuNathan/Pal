@@ -31,9 +31,8 @@ class Results:
         }
         if self.memory_results.memory_generation_id:
             experience_payload["memory_generation_id"] = self.memory_results.memory_generation_id
-            entries = self.memory_results.result_memory_service.l2_entries() if self.memory_results.result_memory_service is not None else ()
-            experience_payload["memory_refs"] = sorted({entry.source_ref for entry in entries
-                if entry.source_ref.startswith(("fact:", "case:"))})
+            service = self.memory_results.result_memory_service
+            experience_payload["memory_refs"] = service.result_memory_refs() if service is not None else []
         payload = {
             "status": resolved_status,
             "summary": summary_text,

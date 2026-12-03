@@ -658,7 +658,6 @@ class NativeRoundEffects:
             self.agent.state.diagnostics.append({"kind": "native.llm.close_failed", "error": exception_report(error)})
         if exit_kind == "completed" and not self.transient:
             try:
-                memory.tick_heat()
                 self.executor._reap_expired_artifacts()
                 if self.on_settled is not None:
                     await self.on_settled(ctx)

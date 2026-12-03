@@ -33,6 +33,7 @@ from uuid import uuid4
 
 from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, ReplayEnvelope, WireShape
 from pal.llm.compaction import validate_native_window
+from pal.memory.compaction_candidate import CompactionCandidate
 from pal.memory.turn_ir import (
     L1TurnIR,
     L1TurnState,
@@ -109,6 +110,16 @@ def _summary_turn(text: str, payload: Mapping[str, Any] | None = None) -> L1Turn
 
 def default_summary_builder(candidate: Any) -> L1TurnIR:
     """Render a v2-compatible summary seed from an L2Entry-like candidate."""
+
+    if isinstance(candidate, CompactionCandidate):
+        replay = candidate.native_window
+        if replay is None or candidate.checkpoint is not None:
+            raise ValueError("L1 installation requires one native window")
+        validate_native_window(replay)
+        return L1TurnIR(turn_id=SUMMARY_TURN_ID, state=L1TurnState.SETTLED, messages=(
+            LLMMessageIR(role=MessageRole.ASSISTANT, replay=replay, semantic_kind="runtime_context_summary",
+                         metadata=candidate.seed_metadata()),),
+            metadata={"compact_retained_result_refs": list(candidate.retained_result_refs)})
 
     rendered = str(getattr(candidate, "rendered", "") or "").strip()
     summary = str(getattr(candidate, "summary", "") or "").strip()

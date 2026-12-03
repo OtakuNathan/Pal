@@ -12,6 +12,7 @@ import threading
 from typing import Callable, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from pal.memory.compaction_candidate import CompactArchiveReference
 from pal.memory.persistence.checkpoint import _fsync_directory
 from pal.execution.result_snapshots import snapshot_hint_variants
 from pal.foundation.diagnostics import diagnostic_text
@@ -277,7 +278,7 @@ class ConversationTextJournal:
 
 
 @dataclass(frozen=True)
-class ConversationHistoryReference:
+class ConversationHistoryReference(CompactArchiveReference):
     """Stage frozen L privately before compact and attach future lookup ranges."""
 
     writer: ConversationTextJournal
@@ -310,8 +311,11 @@ class ConversationHistoryReference:
                   "record_count": len(records), "timezone": str(writer.timezone), "ranges": ranges}
         return cls(writer, paths, header, tuple(records), stage_batch)
 
+    def history_reference(self) -> dict:
+        return {**self.header, "paths": [str(path) for path in self.paths]}
+
     def decorate(self, entry: L2Entry) -> L2Entry:
-        reference = {**self.header, "paths": [str(path) for path in self.paths]}
+        reference = self.history_reference()
         payload = {**thaw_json(entry.payload), "conversation_history": reference}
         hint = (
             "\n\n<conversation_history>\n"

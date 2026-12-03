@@ -365,7 +365,7 @@ class CompactionOperation:
             )
             if run_result.status == "candidate":
                 installed = await memory_service.install_compaction(snapshot,
-                    summary_entry=run_result.summary_entry, after_commit=after_compact,
+                    summary_entry=run_result.summary_entry or run_result.candidate, after_commit=after_compact,
                     commit_guard=commit_guard, commit_hooks=history_reference)
                 if isinstance(installed, Exception):
                     run_result = replace(run_result, status="commit_failed", failures=(*run_result.failures, exception_report(installed)))

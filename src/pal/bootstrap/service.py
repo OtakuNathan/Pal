@@ -262,10 +262,11 @@ def compose_runtime(
         ),
         config=config,
     )
-    from pal.memory.service import InMemoryL1Store
+    from pal.memory.service import InMemoryL1Store, InMemoryL2Store
     from pal.memory.turn_ir import L1TurnStore
     memory_service = MemoryService(
         l1_store=InMemoryL1Store(L1TurnStore(table_factory=turn_table_factory)),
+        l2_store=None if native_core else InMemoryL2Store(),
         review_storage=memory_storage,
         history_owner_factory=history_owner_factory,
     )

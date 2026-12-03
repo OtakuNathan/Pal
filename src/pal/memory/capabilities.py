@@ -569,7 +569,7 @@ def inspect_memory(provider: MemoryIntrospectionProvider) -> MemorySnapshot:
     service = provider.service
     return MemorySnapshot(
         l1_count=len(service.l1_store.items),
-        l2_count=len(service.l2_store.items),
+        l2_count=len(service.l2_store.items) if service.l2_store is not None else 0,
         active_l3_provider=service.l3_selector.active_provider_id,
         available_l3_providers=sorted(provider.service.providers.plugins),
     )

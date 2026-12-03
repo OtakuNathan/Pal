@@ -641,6 +641,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
         monkeypatch.setattr(invoker, "encode_compact_request", forbidden)
         monkeypatch.setattr(invoker, "invoke_operation", forbidden)
         monkeypatch.setattr(runtime, "_count_native_input_legacy", forbidden)
+        archive_worker = asyncio.to_thread
         monkeypatch.setattr(asyncio, "to_thread", forbidden)
         if frozen:
             from pal.llm.history_projection import HistoryProjection
@@ -653,7 +654,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore
             if not getattr(native_module, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED", False):
                 pytest.skip("frozen native compact input required")
-            memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))),
+            memory = MemoryService(l2_store=None, l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))),
                                    history_owner_factory=native_history_owner_factory(native_module))
             hidden = replace(user, message_id="excluded")
             memory.history_root.store.append(L1TurnIR("L", (user, hidden, answer), L1TurnState.SETTLED,
@@ -704,6 +705,38 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 rejected = native_module.insert_pinned_compact_seed(successor, json.dumps(message_to_payload(message)),
                                                                    replay.payload.body.pin.handle)
                 assert rejected[0] == TableCode.SCHEMA
+                if hasattr(table, "prepare_pinned_compact_install"):
+                    from pal.llm.compaction_engine import CompactionClockKind, CompactionEngine
+                    from pal.llm.resident_compaction import PalCompactionPolicy
+                    from pal.memory.compaction_candidate import CompactionCandidate
+                    from pal.memory.persistence.conversation import ConversationHistoryReference
+
+                    class CompletedModel:
+                        async def acompact_native(self, *_args, **_kwargs):
+                            return actual
+
+                    staged = []
+                    archive = ConversationHistoryReference(None, (), {"compact_op_id": "frozen",
+                        "conversation_id": "session", "source_stamp": cut.stamp, "timezone": "UTC"}, (), staged.append)
+                    snapshot = memory.capture_compaction(cut, target_input_budget=2048, reserved_output_tokens=128,
+                        clock_kind=CompactionClockKind.USER_TURN, clock_value=1, replay_request=src, next_request=pending,
+                        metadata={"compaction_strategy": "openai_responses"})
+                    during_count.setattr(CompactionCandidate, "as_entry", forbidden)
+                    decision = asyncio.run(CompactionEngine(PalCompactionPolicy()).run(snapshot, llm_runtime=CompletedModel(),
+                                                                                      commit_hooks=archive))
+                    assert decision.status == "candidate" and decision.summary_entry is None
+                    during_count.setattr(asyncio, "to_thread", archive_worker)  # The archive stage owns its worker.
+                    installed = asyncio.run(memory.install_compaction(snapshot, summary_entry=decision.candidate, commit_hooks=archive))
+                    assert installed.metadata["status"] == "committed" and installed.projected_entries == []
+                    assert staged[0]["operation_id"] == "frozen"
+                    code, _, token = table.lookup("compact-summary")
+                    assert code == TableCode.OK
+                    code, _, raw = table.read("compact-summary", token)
+                    assert code == TableCode.OK
+                    seed = json.loads(raw)["messages"][0]
+                    assert seed["replay"]["payload"]["output"] == compact_output
+                    assert seed["metadata"]["conversation_history"]["conversation_id"] == "session"
+                    assert actual[0].payload.body._items is None
         if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
             from pal.memory.compaction_candidate import CompactionCandidate
             stored = CompactionCandidate(native_window=actual[0]).as_entry().payload["native_window"]["payload"]

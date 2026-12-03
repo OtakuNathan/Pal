@@ -1,5 +1,6 @@
 #pragma once
 #include "visibility.hpp"
+#include "../model/replay_guard.hpp"
 #include "effort.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/utf8_whitespace.hpp"
@@ -439,7 +440,7 @@ using TurnResult = std::variant<DecodedTurn, TableOutcome>;
   if(turn.state != TurnState::active && calls.size() != results.size()) return TableOutcome{TableCode::schema, "closed turn has pending calls"};
   return DecodedTurn{std::move(turn), std::move(protocol)};
 }
-[[nodiscard]] inline TurnResult decode_turn(std::string_view payload) {
+[[nodiscard]] inline TurnResult decode_turn(std::string_view payload, model::replay::CompactOutputPin output = {}) {
   auto parsed = ir::parse_json(payload);
   if(auto* e = std::get_if<ir::Error>(&parsed)) return table_error(*e);
   auto v = std::move(std::get<ir::Json>(parsed));
@@ -457,9 +458,30 @@ using TurnResult = std::variant<DecodedTurn, TableOutcome>;
   else if(state == "interrupted") phase = TurnState::interrupted;
   else if(state == "aborted") phase = TurnState::aborted;
   else return TableOutcome{TableCode::schema, "unknown turn state"};
+  if(output.value) {
+    auto& items = v["messages"];
+    if(!items.is_array() || items.size() != 1 || !items[0].is_object() || !items[0].contains("replay"))
+      return TableOutcome{TableCode::schema, "invalid compact install message"};
+    auto& envelope = items[0]["replay"];
+    if(!envelope.is_object() || !envelope.contains("payload")) return TableOutcome{TableCode::schema, "missing compact install replay"};
+    auto& shell = envelope["payload"];
+    if(!shell.is_object() || shell.size() != 1 || !shell.contains("_pal_compaction"))
+      return TableOutcome{TableCode::schema, "invalid pinned compact install envelope"};
+    auto full = ir::Json::object();
+    full["output"] = *output.value;
+    full["_pal_compaction"] = std::move(shell.at("_pal_compaction"));
+    shell = std::move(full);
+  }
   auto messages = ir::decode_messages(std::move(v["messages"]));
   if(auto* e = std::get_if<ir::Error>(&messages)) return table_error(*e);
   auto batch = std::move(std::get<ir::MessageBatch>(messages));
+  if(output.value) {
+    auto const& msg = batch->front();
+    if(phase != TurnState::settled || msg.role != ir::Role::assistant || msg.semantic_kind != "runtime_context_summary" ||
+       msg.instruction_scope != ir::Scope::persistent || !msg.parts.empty() || !msg.replay || msg.replay->source_payload ||
+       !model::replay::window_schema(*msg.replay))
+      return TableOutcome{TableCode::schema, "invalid native compact install window"};
+  }
   return validate_turn({std::move(id), phase, v["revision"].get<std::uint64_t>(), std::move(v["metadata"]), std::move(batch)});
 }
 using EncodedTurn = std::variant<ir::Json, TableOutcome>;
@@ -2921,11 +2943,11 @@ public:
     return prepare_owned_value(pin.value->previous, {}, include_refs);
   }
   [[nodiscard]] TableCompactPrepared prepare_compact_install(FrozenSpanPin pin, SubmissionPosition cut, std::string stamp, std::string seed_payload,
-                                                             bool include_refs) {
+                                                             bool include_refs, model::replay::CompactOutputPin output = {}) {
     auto fence = validate_frozen_span(std::move(pin), cut, stamp);
     if(!fence.outcome) return {fence.outcome};
     if(!fence.seen) return {{TableCode::stale, "frozen compact span changed"}};
-    auto decoded = decode_turn(seed_payload);
+    auto decoded = decode_turn(seed_payload, std::move(output));
     if(auto* error = std::get_if<TableOutcome>(&decoded)) return {*error};
     auto seed = std::get<DecodedTurn>(std::move(decoded));
     if(seed.value.state != TurnState::settled || seed.value.messages->empty()) return {{TableCode::schema, "compact seed must be a settled record"}};

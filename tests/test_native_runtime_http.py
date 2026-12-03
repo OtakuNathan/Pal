@@ -159,6 +159,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         if default_profile:
             assert handle.native_profile.mode == "default" and handle.native_profile.persistence
         from pal.memory.history_owner import NativeHistoryOwner
+        assert handle.memory_service.l2_store is None
         assert isinstance(handle.memory_service.history_root._owner, NativeHistoryOwner) is history_cut
         from pal.memory.native_turn_storage import NativeTurnTable
         assert isinstance(handle.memory_service.l1_store.turns._records, NativeTurnTable) is history_payload
@@ -305,6 +306,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                 await rollback._restore_checkpoint_async()
                 assert rollback.last_checkpoint_status == "restored", rollback.last_checkpoint_error
                 assert rollback.history.store.sequence > recovered["sequence"]
+                assert rollback.handle.memory_service.l2_store is not None
                 assert rollback.handle.memory_service.history_root.all_turns()
                 if default_profile:
                     # Restore/rebase alone never exercises newly authored

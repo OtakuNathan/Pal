@@ -22,7 +22,7 @@ from pal.llm.contracts import (
 )
 from pal.llm.conversions import request_ir_from_prompt
 from pal.llm.compaction import PremiumCompactionError, request_has_native_window
-from pal.memory.compaction_candidate import CompactionCandidate
+from pal.memory.compaction_candidate import CompactArchiveReference, CompactionCandidate
 from pal.llm.ir import (
     LLMMessageIR,
     LLMRequestIR,
@@ -136,6 +136,7 @@ class CompactionSnapshot(_SnapshotStorage):
     source_stamp: str = ""
     source_epoch: int = 0
     active_turn_ids: tuple[str, ...] = ()
+    install_window_in_l1: bool = False
 
     def result_snapshot_refs(self) -> list[dict[str, Any]]:
         records = self._transcripts
@@ -658,6 +659,11 @@ class CompactionEngine:
                 candidate = CompactionCandidate(native_window=replay,
                     source_ids=tuple(snapshot.metadata.get("compact_source_ids") or ()),
                     retained_result_refs=tuple(sorted(call_ids)), result_snapshots=tuple(refs.values()), usage=usage)
+                if snapshot.install_window_in_l1 and (commit_hooks is None or isinstance(commit_hooks, CompactArchiveReference)):
+                    if commit_hooks is not None:
+                        candidate = replace(candidate, conversation_history=commit_hooks.history_reference())
+                    return replace(self._result(snapshot, status="candidate", attempts=attempt, usage=usage,
+                                                failures=failures), candidate=candidate)
                 entry = candidate.as_entry()
                 if commit_hooks is not None:
                     entry = commit_hooks.decorate(entry)

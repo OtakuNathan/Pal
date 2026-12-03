@@ -931,3 +931,40 @@ class BunshinProposalCapabilityTests(unittest.IsolatedAsyncioTestCase):
             args={"candidates": []}))
         self.assertTrue(result.ok)
         self.assertEqual(sink.records, [])
+
+
+def test_role_keeps_only_live_l3_references_and_native_restore_retires_the_old_cache():
+    from pal.memory.contracts import L2Entry, MemoryPackRequest
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import MemoryService
+    from pal.memory.turn_ir import L1TurnIR, L1TurnState
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+
+    entry = L2Entry("row", "case", "project", "old title", "old body", source_ref="case:7")
+    legacy = MemoryService()
+    legacy.l1_store.turns.append(L1TurnIR("keep", (LLMMessageIR(MessageRole.USER, (TextPartIR("live L1"),)),), L1TurnState.SETTLED))
+    legacy.project_l3_entries([entry], touch=True)
+    prior = MemoryRuntimeStatePort(legacy).snapshot_state()
+    assert prior["l2_entries"] and prior["l2_heat"]
+
+    native = MemoryService(l2_store=None)
+    port = MemoryRuntimeStatePort(native)
+    port.install_prepared_state(port.prepare_restore_state(prior))
+    assert native.l1_store.turns.get("keep").messages[0].text == "live L1"
+    assert native.borrow_context().l2_store is None
+    native.project_l3_entries([entry], touch=True)
+    assert native.l2_entries() == () and native.build_pack(MemoryPackRequest()).l2_working_memory == []
+    saved = port.snapshot_state()
+    assert set(saved).isdisjoint({"l2_entries", "l2_heat", "l2_top_of_mind_refs"})
+    legacy_port = MemoryRuntimeStatePort(legacy)
+    legacy_port.install_prepared_state(legacy_port.prepare_restore_state(saved))
+    assert legacy.l2_entries() == () and legacy.l1_store.turns.get("keep").messages[0].text == "live L1"
+
+    role = MemoryService(l2_store=None, role_recall_refs={})
+    role.project_l3_entries([entry, entry], touch=True)
+    assert role.result_memory_refs() == ["case:7"] and role.l2_entries() == ()
+    role.remove_projected_entries(["row"])
+    assert role.result_memory_refs() == []
+    role.project_l3_entries([entry], touch=True)
+    role.soft_reset()
+    assert role.result_memory_refs() == []

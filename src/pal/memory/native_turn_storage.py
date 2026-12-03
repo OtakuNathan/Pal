@@ -132,6 +132,7 @@ class NativeTableBinding(Protocol):
     def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
     def prepare_compact_install(self, pin: object, whole: int, intra: int, stamp: str, seed: str, references: bool) -> tuple[int, str, int, int, tuple[tuple[str, object, bool, int], ...], tuple[str, ...]]: ...
+    def prepare_pinned_compact_install(self, pin: object, whole: int, intra: int, stamp: str, seed: str, references: bool, output: object) -> tuple[int, str, int, int, tuple[tuple[str, object, bool, int], ...], tuple[str, ...]]: ...
     def project_compact_successor(self, pin: object, stable: str) -> tuple[CompactInputWire, object | None]: ...
     def capture_frozen_source(self, whole: int, intra: int, suffix: str, borrowed: tuple[int, ...]) -> FrozenSourceWire: ...
     def capture_mixed_source(self, whole: int, intra: int, suffix: str, borrowed: tuple[int, ...]) -> tuple[FrozenSourceWire, object | None, tuple[str | BorrowedFrozenTurn, ...], bool, tuple[tuple[str, str, str], ...]]: ...
@@ -423,6 +424,10 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         self._context_facts = context_facts
         self._submission = submission
         self._frozen_span = frozen_span
+        try:
+            self._prepare_pinned_install = self._native.prepare_pinned_compact_install
+        except AttributeError:  # Existing installed images accept the complete compatibility seed.
+            self._prepare_pinned_install = None
         self._frozen_readers = frozen_readers
         self._complete_source = complete_source
         self._boundary_read = boundary_read
@@ -623,8 +628,14 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
     def prepare_compact_install(self, seed: L1TurnIR, proof: NativeFrozenSpan, *, references: bool) -> NativeCompactMutation:
         if not self._compact_install or type(proof) is not NativeFrozenSpan:
             raise L1TurnProtocolError("native compact install unavailable")
-        code, diagnostic, ticket, token, rows, retired = self._native.prepare_compact_install(
-            proof._pin, proof.whole, proof.intra, proof.stamp, _encode(seed), references)
+        replay = seed.messages[0].replay if len(seed.messages) == 1 else None
+        if self._prepare_pinned_install is not None and replay is not None and type(replay.payload) is NativeCompactPayload:
+            message = replace(seed.messages[0], replay=replace(replay, payload={"_pal_compaction": replay.payload.marker}))
+            reply = self._prepare_pinned_install(proof._pin, proof.whole, proof.intra, proof.stamp,
+                _encode(replace(seed, messages=(message,))), references, replay.payload.body.pin.handle)
+        else:
+            reply = self._native.prepare_compact_install(proof._pin, proof.whole, proof.intra, proof.stamp, _encode(seed), references)
+        code, diagnostic, ticket, token, rows, retired = reply
         _check("prepare_compact_install", code, diagnostic)
         if ticket <= 0:
             raise L1TurnProtocolError("invalid native compact ticket")

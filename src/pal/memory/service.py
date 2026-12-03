@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
 
 from pal.foundation import HeatPolicy, HeatStateMachine, utc_now
+from pal.memory.compaction_candidate import CompactionCandidate
 from pal.memory.contracts import (
     OpeningInput, OpeningPublishedError, RegisteredOpeningOwner, RegisteredInterjectionPrefix,
     DEFAULT_GHOST_TTL,
@@ -323,7 +324,7 @@ class InMemoryL2Store(L2Store):
 @dataclass
 class MemoryService(RegisteredOpeningOwner):
     l1_store: InMemoryL1Store = field(default_factory=InMemoryL1Store)
-    l2_store: InMemoryL2Store = field(default_factory=InMemoryL2Store)
+    l2_store: InMemoryL2Store | None = field(default_factory=InMemoryL2Store)
     providers: L3PluginRegistry = field(default_factory=L3PluginRegistry)
     l3_selector: L3ProviderSelector | None = None
     failed_commits: list[MemoryCommitRequest] = field(default_factory=list)
@@ -338,6 +339,9 @@ class MemoryService(RegisteredOpeningOwner):
     on_generation_work: Callable[[], None] | None = field(default=None, repr=False)
     _l3_catalog: Any = field(default=None, init=False, repr=False)
     history_owner_factory: HistoryOwnerFactory | None = field(default=None, repr=False)
+
+    # A role's result cites L3 identities. The resident needs no recall ledger.
+    role_recall_refs: dict[str, str] | None = field(default=None, repr=False)
 
     @property
     def reviews(self):
@@ -370,7 +374,8 @@ class MemoryService(RegisteredOpeningOwner):
         turns = tuple(replace(t, state=L1TurnState.SETTLED)
                       for t in self.history_root.left_turns())
         context = MemoryService(l1_store=InMemoryL1Store(self.l1_store.turns.new_like(turns)), providers=self.providers,
-                                l3_selector=self.l3_selector, history_owner_factory=self.history_owner_factory)
+                                l3_selector=self.l3_selector, history_owner_factory=self.history_owner_factory,
+                                l2_store=InMemoryL2Store() if self.l2_store is not None else None)
         context.history_root.promote()
         return context
 
@@ -416,15 +421,29 @@ class MemoryService(RegisteredOpeningOwner):
         self.providers.unregister(provider)
 
     def tick_heat(self) -> None:
-        self.l2_store.tick_heat()
+        if self.l2_store is not None:
+            self.l2_store.tick_heat()
 
     def settled_transcripts(self) -> list[list[L1TranscriptMessage]]:
         return list(self.l1_store.items)
 
     def l2_entries(self) -> tuple[L2Entry, ...]:
-        return tuple(self.l2_store.items.values())
+        return tuple(self.l2_store.items.values()) if self.l2_store is not None else ()
+
+    def result_memory_refs(self) -> list[str]:
+        if self.role_recall_refs is not None:
+            refs = set(self.role_recall_refs.values())
+            if refs:
+                provider = self._resolve_l3_provider()
+                port = provider.generation_port if provider is not None else None
+                if port is not None:
+                    refs.difference_update(port.repository.catalog.deleted_refs())
+            return sorted(refs)
+        return sorted({entry.source_ref for entry in self.l2_entries() if entry.source_ref.startswith(("fact:", "case:"))})
 
     def upsert_l2_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = False) -> list[L2Entry]:
+        if self.l2_store is None:
+            return []
         return self.l2_store.upsert_entries(entries, touch=touch, top_of_mind=top_of_mind)
 
     @property
@@ -516,7 +535,7 @@ class MemoryService(RegisteredOpeningOwner):
     def compact_left(
         self,
         run_id: str,
-        summary_entry: L2Entry,
+        summary_entry: L2Entry | CompactionCandidate,
         *,
         candidate_id: str = "",
         after_commit: Callable[[], None] | None = None,
@@ -532,13 +551,16 @@ class MemoryService(RegisteredOpeningOwner):
 
         from pal.memory.history_root import CompactPhase
 
-        if not isinstance(summary_entry, L2Entry):
+        if isinstance(summary_entry, CompactionCandidate):
+            if self.l2_store is not None or summary_entry.native_window is None or summary_entry.checkpoint is not None:
+                raise ValueError("direct L1 compact requires a native window")
+        elif not isinstance(summary_entry, L2Entry):
             raise ValueError(
                 "left compaction requires a validated and rendered summary_entry"
             )
-        if not str(summary_entry.summary or "").strip():
+        elif not str(summary_entry.summary or "").strip():
             raise ValueError("left compaction summary_entry is empty")
-        if not str(summary_entry.rendered or "").strip():
+        elif not str(summary_entry.rendered or "").strip():
             raise ValueError("left compaction summary_entry is not rendered")
         root = self.history_root
         run = root.run_record(run_id)
@@ -566,7 +588,8 @@ class MemoryService(RegisteredOpeningOwner):
                     failures.append(exception_report(exc))
         if failures:
             # F13/I07: retain all diagnostics alongside the committed generation.
-            self.failed_retirements.append(summary_entry)
+            if isinstance(summary_entry, L2Entry):
+                self.failed_retirements.append(summary_entry)
             outcome = replace(outcome, detail="\n".join(filter(None, (
                 outcome.detail, "Post-commit cleanup failed:\n" + "\n".join(failures)))))
         return outcome
@@ -615,6 +638,7 @@ class MemoryService(RegisteredOpeningOwner):
             clock_kind=clock_kind,
             clock_value=max(0, int(clock_value or 0)),
             memory_items=memory_items,
+            install_window_in_l1=self.l2_store is None,
             replay_request=replay_request,
             next_request=next_request,
             replay_dialect=str(replay_dialect or "").strip(),
@@ -630,7 +654,7 @@ class MemoryService(RegisteredOpeningOwner):
         self,
         snapshot: CompactionSnapshot,
         *,
-        summary_entry: L2Entry,
+        summary_entry: L2Entry | CompactionCandidate,
         after_commit: Callable[[], None] | None = None,
         commit_guard: Callable[[], bool] | None = None,
         commit_hooks: CompactionCommitHooks | None = None,
@@ -675,8 +699,8 @@ class MemoryService(RegisteredOpeningOwner):
                 return exc
             LOGGER.info("compact finished run=%s status=compacted", two_segment_run_id)
             return MemoryCompactResult(
-                summary=summary_entry.summary,
-                projected_entries=[summary_entry],
+                summary=summary_entry.summary if isinstance(summary_entry, L2Entry) else "Native compacted history",
+                projected_entries=[summary_entry] if isinstance(summary_entry, L2Entry) else [],
                 metadata={
                     "two_segment": True,
                     "run_id": two_segment_run_id,
@@ -784,6 +808,10 @@ class MemoryService(RegisteredOpeningOwner):
 
     def clear_generation_projection(self) -> None:
         """Drop this runtime's L2 after reconnecting, preserving its L1."""
+        if self.role_recall_refs is not None:
+            self.role_recall_refs.clear()
+        if self.l2_store is None:
+            return
         self.l2_store.items.clear()
         self.l2_store.heat_registry.clear()
         self.l2_store.top_of_mind_refs.clear()
@@ -1248,15 +1276,17 @@ class MemoryService(RegisteredOpeningOwner):
         return self.commit_l1(request)
 
     def build_pack(self, request: MemoryPackRequest) -> MemoryPack:
-        provider = self._resolve_l3_provider()
-        catalog = getattr(getattr(provider, "repository", None), "catalog", None)
-        if catalog is not None:
-            deleted = catalog.deleted_refs()
-            self.remove_projected_entries([key for key, entry in self.l2_store.items.items()
-                                           if key in deleted or entry.source_ref in deleted])
+        hot_entries = []
+        if self.l2_store is not None:
+            provider = self._resolve_l3_provider()
+            catalog = getattr(getattr(provider, "repository", None), "catalog", None)
+            if catalog is not None:
+                deleted = catalog.deleted_refs()
+                self.remove_projected_entries([key for key, entry in self.l2_store.items.items()
+                                               if key in deleted or entry.source_ref in deleted])
+            hot_entries = self.l2_store.list_hot_entries()
         continuity = self.l1_store.turns.continuity
         current_summary = continuity.entry if continuity is not None else None
-        hot_entries = self.l2_store.list_hot_entries()
         active_input_id = str(request.active_input_id or "").strip()
         selected = (self.l1_store.turns.select_native_history(active_input_id)
                     if request.native_history_projection and not request.include_l1_recent_context and continuity is None
@@ -1313,9 +1343,16 @@ class MemoryService(RegisteredOpeningOwner):
         return self.build_pack(request)
 
     def project_l3_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None:
-        self.project_l2_entries(entries, touch=touch, top_of_mind=top_of_mind)
+        if self.role_recall_refs is not None:
+            for entry in entries:
+                if _is_memory_projection_entry(entry) and entry.source_ref.startswith(("fact:", "case:")):
+                    self.role_recall_refs[entry.entry_id] = entry.source_ref
+        if self.l2_store is not None:
+            self.project_l2_entries(entries, touch=touch, top_of_mind=top_of_mind)
 
     def project_l2_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None:
+        if self.l2_store is None:
+            return
         memory_entries = [entry for entry in entries if _is_memory_projection_entry(entry)]
         provider = self._resolve_l3_provider()
         catalog = getattr(getattr(provider, "repository", None), "catalog", None)
@@ -1334,6 +1371,12 @@ class MemoryService(RegisteredOpeningOwner):
         removed = set(entry_ids)
         self.failed_retirements[:] = [entry for entry in self.failed_retirements
                                       if entry.entry_id not in removed and entry.source_ref not in removed]
+        if self.role_recall_refs is not None:
+            for key in tuple(self.role_recall_refs):
+                if key in removed or self.role_recall_refs[key] in removed:
+                    del self.role_recall_refs[key]
+        if self.l2_store is None:
+            return
         for entry_id in entry_ids:
             self.l2_store.items.pop(entry_id, None)
             self.l2_store.top_of_mind_refs = [value for value in self.l2_store.top_of_mind_refs if value != entry_id]
@@ -1352,9 +1395,7 @@ class MemoryService(RegisteredOpeningOwner):
                 root.reset()  # also fence an old, replaced store's producers
         self._conversation_turns.clear()
         self._conversation_times.clear()
-        self.l2_store.items = {}
-        self.l2_store.top_of_mind_refs = []
-        self.l2_store.heat_registry = {}
+        self.clear_generation_projection()
         self.context_epoch = int(self.context_epoch) + 1
 
     async def asoft_reset(self) -> None:

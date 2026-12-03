@@ -127,10 +127,10 @@ class MemoryRuntimeStatePort:
         return self._snapshot_shell([]), capture
 
     def _snapshot_shell(self, turns: list[dict[str, Any]]) -> Mapping[str, Any]:
-        return {
-            "l1_turns": turns,
-            "l2_entries": [_entry_to_payload(entry) for entry in self.service.l2_store.items.values()],
-            "l2_top_of_mind_refs": list(self.service.l2_store.top_of_mind_refs),
+        store = self.service.l2_store
+        projection = {} if store is None else {
+            "l2_entries": [_entry_to_payload(entry) for entry in store.items.values()],
+            "l2_top_of_mind_refs": list(store.top_of_mind_refs),
             "l2_heat": {
                 key: {
                     "key": state.key,
@@ -139,8 +139,12 @@ class MemoryRuntimeStatePort:
                     "ghost_ttl": state.ghost_ttl,
                     "renewal_count": state.renewal_count,
                 }
-                for key, state in self.service.l2_store.heat_registry.items()
+                for key, state in store.heat_registry.items()
             },
+        }
+        return {
+            "l1_turns": turns,
+            **projection,
             "context_epoch": int(self.service.context_epoch or 0),
             "background_handoff_ids": sorted(self.service.background_handoff_ids),
             "compaction_receipts": {
@@ -274,9 +278,11 @@ class MemoryRuntimeStatePort:
         self.service.l1_store.turns = prepared.turns
         self.service._conversation_turns = set(prepared.conversation_turns)
         self.service._conversation_times.clear()
-        self.service.l2_store.items = prepared.entries
-        self.service.l2_store.top_of_mind_refs = list(prepared.top_of_mind_refs)
-        self.service.l2_store.heat_registry = prepared.heat
+        store = self.service.l2_store
+        if store is not None:
+            store.items = prepared.entries
+            store.top_of_mind_refs = list(prepared.top_of_mind_refs)
+            store.heat_registry = prepared.heat
         self.service.context_epoch = int(prepared.context_epoch)
         self.service.compaction_receipts = dict(prepared.compaction_receipts)
         self.service.background_handoff_ids = set(prepared.background_handoff_ids)

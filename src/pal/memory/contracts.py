@@ -18,6 +18,7 @@ if False:  # pragma: no cover - typing-only names without runtime import cycles
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
     from pal.memory.history_contracts import LeftSnapshot
     from pal.memory.turn_ir import L1TurnIR
+    from pal.memory.compaction_candidate import CompactionCandidate
     from pal.memory.native_selection import NativeActiveTurn
     from pal.memory.turn_storage import NativeToolPublication
     from pal.memory.context_view import L1ContextView
@@ -393,7 +394,7 @@ class MemoryServicePort(Protocol):
         next_request: LLMRequestIR | None = None, replay_dialect: str = "",
         replay_wire_shape: str = "") -> CompactionSnapshot: ...
 
-    async def install_compaction(self, snapshot: CompactionSnapshot, *, summary_entry: L2Entry,
+    async def install_compaction(self, snapshot: CompactionSnapshot, *, summary_entry: L2Entry | CompactionCandidate,
         after_commit: Callable[[], None] | None = None, commit_guard: Callable[[], bool] | None = None,
         commit_hooks: CompactionCommitHooks | None = None) -> MemoryCompactResult | Exception: ...
 

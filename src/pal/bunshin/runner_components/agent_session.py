@@ -102,9 +102,6 @@ class AgentSession:
             turn_id=turn_id, scope_key=session_id or f"bunshin:{self.run_id}",
             retention_user_turns=_BUNSHIN_TOOL_RESULT_RETENTION_CALLS, input_id=response_key or turn_id,
         )
-        if semantic_input_is_new:
-            with contextlib.suppress(Exception):
-                state.memory_service.tick_heat()
         agent_turn_runtime = self.agent_runtime.build_bunshin_agent_runtime(bundle, state, continuation)
         executor = agent_turn_runtime.executor
         await bind_interaction_boundary(
