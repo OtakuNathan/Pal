@@ -120,3 +120,23 @@ def test_property_validation_does_not_execute_candidate_getter():
     key.validate(State())
     with pytest.raises(PortContractError, match="missing property state"):
         key.validate(object())
+
+
+def test_external_memory_owner_can_publish_without_native_seed_projection():
+    from pal.memory.contracts import MEMORY, StandaloneRequestSeedOwner
+    from pal.memory.service import MemoryService
+
+    service = MemoryService()
+
+    class ExternalMemory:
+        history = service.history
+        history_root = service.history_root
+
+        def __getattr__(self, name):
+            if name == "standalone_request_seed":
+                raise AttributeError(name)
+            return getattr(service, name)
+
+    external = ExternalMemory()
+    MEMORY.validate(external)
+    assert not isinstance(external, StandaloneRequestSeedOwner)

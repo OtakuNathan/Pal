@@ -65,7 +65,7 @@ from pal.llm.ir import (
     TextPartIR,
 )
 from pal.memory.compact import memory_candidates_from_compact_result, compact_normalization_diagnostics
-from pal.memory.contracts import L1MessageKind, MemoryPackRequest, OpeningInput, RegisteredOpeningBody, RegisteredOpeningOwner
+from pal.memory.contracts import L1MessageKind, MemoryPackRequest, OpeningInput, RegisteredOpeningBody, RegisteredOpeningOwner, StandaloneRequestSeedOwner
 from pal.memory.prompt_context import select_stable_instructions
 from pal.memory.effort_pin import generation_think_levels, opening_effort_policy, plan_effort_pin
 from pal.llm.effort_updates import EFFORT_PIN
@@ -1699,7 +1699,7 @@ class TurnExecutor:
                                if selected_active is not None else right)
             read_left = selected_history.projected_left
             seed = (memory_service.standalone_request_seed(continuity_id, selected_history, stable_messages, projected_right)
-                    if continuity_id else None)
+                    if continuity_id and isinstance(memory_service, StandaloneRequestSeedOwner) else None)
             if seed is not None:
                 seed_batch, seed_message = seed
                 native_batches.insert(0, seed_batch)

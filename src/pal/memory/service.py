@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 from pal.foundation import HeatPolicy, HeatStateMachine, utc_now
 from pal.memory.compaction_candidate import CompactionCandidate
 from pal.memory.contracts import (
-    OpeningInput, OpeningPublishedError, RegisteredOpeningOwner, RegisteredInterjectionPrefix,
+    OpeningInput, OpeningPublishedError, RegisteredOpeningOwner, RegisteredInterjectionPrefix, StandaloneRequestSeedOwner,
     DEFAULT_GHOST_TTL,
     DEFAULT_HOT_TTL,
     L1Store,
@@ -323,7 +323,7 @@ class InMemoryL2Store(L2Store):
 
 
 @dataclass
-class MemoryService(RegisteredOpeningOwner):
+class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner):
     l1_store: InMemoryL1Store = field(default_factory=InMemoryL1Store)
     l2_store: InMemoryL2Store | None = field(default_factory=InMemoryL2Store)
     providers: L3PluginRegistry = field(default_factory=L3PluginRegistry)

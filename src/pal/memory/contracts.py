@@ -69,6 +69,15 @@ class RegisteredOpeningOwner(ABC):
     def admit_l1_turn(self, turn_id: str, opening: OpeningInput) -> None: ...
 
 
+class StandaloneRequestSeedOwner(ABC):
+    """Optional memory capability for projecting an installed seed through native history."""
+
+    @abstractmethod
+    def standalone_request_seed(self, source_id: str, settled: NativeSettledHistory,
+                                stable: Sequence[LLMMessageIR], right: tuple[LLMMessageIR, ...] | NativeRightMessages
+                                ) -> tuple[NativeHistoryBatch, LLMMessageIR] | None: ...
+
+
 class OpeningPublishedError(RuntimeError):
     """The opening reached L1 before its reference observer failed."""
 
@@ -504,10 +513,6 @@ class MemoryServicePort(Protocol):
 
     def l1_context_view(self, active_turn_id: str, settled_turns: Sequence[L1TurnIR] | None = None) -> "L1ContextView":
         ...
-
-    def standalone_request_seed(self, source_id: str, settled: NativeSettledHistory,
-                                stable: Sequence[LLMMessageIR], right: tuple[LLMMessageIR, ...] | NativeRightMessages
-                                ) -> tuple[NativeHistoryBatch, LLMMessageIR] | None: ...
 
     def project_continuity(self, messages: list["LLMMessageIR"]) -> list["LLMMessageIR"]:
         ...
