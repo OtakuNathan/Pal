@@ -872,6 +872,12 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableActiveP
                                                     converter<::pal::native_v1::history::TableSelectionPin>::to(ctx, value.raw)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableControlSelection> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableControlSelection const& value) {
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    PyBool_FromLong(value.handoff), PyBool_FromLong(value.unbound_opaque)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableSelection> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSelection const& value) {
     using namespace ::pal::native_v1::history;

@@ -13,6 +13,7 @@ from enum import IntEnum, StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 if False:  # pragma: no cover - typing-only names without runtime import cycles
+    from pal.llm.ir import NativeControlHistory
     from pal.llm.ir import LLMMessageIR, NativeAssistantDelta, LLMRequestIR, NativeHistoryBatch, NativeRightMessages
     from pal.memory.native_selection import NativeSettledHistory
     from pal.foundation.native_ir_pin import NativeIRPin
@@ -67,6 +68,13 @@ class RegisteredOpeningOwner(ABC):
 
     @abstractmethod
     def admit_l1_turn(self, turn_id: str, opening: OpeningInput) -> None: ...
+
+
+class NativeControlHistoryOwner(ABC):
+    """Optional exact native model-switch history, no base-port change."""
+
+    @abstractmethod
+    def native_control_history(self) -> "NativeControlHistory | None": ...
 
 
 class StandaloneRequestSeedOwner(ABC):

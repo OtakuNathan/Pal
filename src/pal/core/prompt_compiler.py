@@ -925,6 +925,7 @@ class PromptCompiler:
                 MemoryPackRequest(
                     turn_kind=assembly_context.turn_kind,
                     include_l1_recent_context=not bool(assembly_context.metadata.get("typed_l1_projection")),
+                    native_history_projection=bool(assembly_context.metadata.get("native_history_projection")),
                     task_id=assembly_context.task_id,
                     work_order_id=assembly_context.work_order_id,
                     active_input_id=assembly_context.event.event_id

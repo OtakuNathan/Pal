@@ -258,6 +258,9 @@ public:
     if(cached) return std::move(*cached);
     return write_owner([&input](Table& table) { return table.select_history(input); });
   }
+  auto control_selection(TableNumber token) const {
+    return read_owner([token](Table const& table) { return table.control_selection(token); });
+  }
   auto read(std::string const& id, TableNumber token) {
     return write_owner([&id, token](Table& table) { return table.read(id, token); });
   }

@@ -291,6 +291,23 @@ record range rather than materializing history before the cut. The remaining
 Python R capture/cut proof, context contributors and some detached identity
 processing are not native ownership yet.
 
+The optional `HISTORY_CONTROL_SELECTION_ENABLED` read reuses that exact
+selection for model-switch advice. It additionally requires the unfiltered
+selection token, current closed epoch, no active records omitted (current
+record count equals the selected count), and no visible next-user-scoped
+instruction omitted by ordinary settled projection. The batch facts
+record ordinary historical handoff evidence and nonempty unbound reasoning;
+these are aggregated when the closed selection is built, not rescanned on
+control reads. The standalone Compact seed uses the existing pinned seed
+contract. Active/scoped history, noncanonical projections, anchored seed
+placement and arbitrary Python model hooks explicitly retain compatibility
+readers; no native authority refusal is retried. The fixed prompt compiler
+can use the same native memory pack. The read-only switch budget path
+consumes the native batch series, including incompatible replay bindings;
+route incompatibility means a compact advisory, not a provider send or
+ordinary generation admission. The `ControlSelectionSafety` bounded model
+checks the derived token/epoch/count/scope guards against TurnPublication.
+
 The closed epoch is derived from the existing Jacquard publication relation,
 not a separate lifecycle machine. Record replacement/draft/reset, exact warm
 receipt reuse, old pin lifetime after retirement and owner affinity are

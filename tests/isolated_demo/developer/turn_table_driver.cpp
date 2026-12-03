@@ -859,6 +859,8 @@ int main(int argc, char** argv) {
   check(!table.validate_submission(submission.pin, fence, {1, 0}, {}).seen);
   check(!table.validate_submission(submission.pin, fence, {0, 1}, {{"m"}}).seen);
   auto selection = table.select_history("");
+  auto control = table.control_selection(selection.token);
+  check(bool(control.outcome) && control.handoff && !control.unbound_opaque);
   check(bool(selection.outcome) && selection.token.value && !selection.unchanged && selection.records.size() == 1);
   auto warm = table.cached_selection("", selection.token);
   check(warm && bool(warm->outcome) && warm->unchanged && warm->records.empty());
@@ -874,6 +876,7 @@ int main(int argc, char** argv) {
   check(bool(old.outcome) && bool(reentrant.outcome));
   check(table.publish(reentrant.ticket).code == TableCode::ok);
   check(table.cached_selection("", selection.token)->unchanged);
+  check(table.control_selection(selection.token).outcome.code == TableCode::unsupported);
   check(table.publish(old.ticket).code == TableCode::stale);
   check(table.abort(old.ticket).code == TableCode::ok);
   check(table.abort(old.ticket).code == TableCode::wrong_ticket);
@@ -881,6 +884,7 @@ int main(int argc, char** argv) {
   auto new_l = table.prepare(TableChange::replace, {{turn("L", "settled", 1)}});
   check(bool(new_l.outcome) && bool(table.publish(new_l.ticket)));
   check(!table.cached_selection("", selection.token));
+  check(table.control_selection(selection.token).outcome.code == TableCode::stale);
   check(!table.validate_submission(submission.pin, fence, {1, 0}, {{"m"}}).seen);
   check(std::get<ir::Text>(submission.pin.value->spans[0].at(0).parts[0]).text == "original");
   auto renewed = table.select_history("");

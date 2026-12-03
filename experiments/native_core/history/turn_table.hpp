@@ -108,6 +108,8 @@ struct TableRead {
 };
 struct ProjectionFacts {
   bool image = false, native_window = false, unbound_reasoning = false, effort_update = false;
+  // Control capture includes otherwise-expired next-user instructions.
+  bool control_exact = true, control_handoff = false, control_unbound_opaque = false;
   std::set<std::array<std::string, 3>> replay_bindings;
   void observe_replay(ir::Message const& message) {
     if(!message.replay) return;
@@ -402,6 +404,10 @@ struct TableSelection {
   ir::BatchSeries series{};
   ProjectionFacts summary{};
   std::size_t message_count = 0;
+};
+struct TableControlSelection {
+  TableOutcome outcome{};
+  bool handoff = false, unbound_opaque = false;
 };
 struct TurnTxn final : jacquard::TurnPublication::Machine<TurnTxn> {
   struct Rules {
@@ -729,6 +735,8 @@ class TurnTable final {
   // Derived closed-record revision, independent of active R mutations.
   std::uint64_t settled_epoch_ = 0, selection_epoch_ = 0, selection_token_ = 0, next_selection_ = 1;
   std::string selection_input_;
+  std::size_t selection_record_count_ = 0;
+  bool selection_control_exact_ = false, selection_control_handoff_ = false, selection_control_unbound_ = false;
   struct SettledChecklistCache {
     std::string active_id;
     std::vector<std::weak_ptr<Turn const>> records;
@@ -1551,7 +1559,17 @@ public:
         if(context_key != message.metadata.end() && *context_key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
         if(message.role == ir::Role::developer && message.instruction_scope != ir::Scope::next_user_message) continue;
       }
-      if(message.instruction_scope == ir::Scope::next_user_message) continue;
+      if(message.instruction_scope == ir::Scope::next_user_message) {
+        facts.control_exact = false;
+        continue;
+      }
+      facts.control_handoff |= (message.replay && message.replay->payload.contains("_pal_compaction")) ||
+                               (message.semantic_kind != "conversation_continuity" && message.semantic_kind != "runtime_context_summary");
+      if(!message.replay && !facts.control_unbound_opaque)
+        facts.control_unbound_opaque = std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) {
+          auto* reasoning = std::get_if<ir::Reasoning>(&part);
+          return reasoning && !reasoning->text.empty();
+        });
       auto projected = wire_projection(message, ir::Region::settled_history, facts);
       if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
       auto value = std::move(std::get<ir::Message>(projected));
@@ -1725,6 +1743,9 @@ public:
       result.summary.native_window |= f.native_window;
       result.summary.unbound_reasoning |= f.unbound_reasoning;
       result.summary.effort_update |= f.effort_update;
+      result.summary.control_exact &= f.control_exact;
+      result.summary.control_handoff |= f.control_handoff;
+      result.summary.control_unbound_opaque |= f.control_unbound_opaque;
       result.summary.replay_bindings.insert(f.replay_bindings.begin(), f.replay_bindings.end());
       result.records.push_back({record.turn.id, std::move(batch), std::move(facts), record.selected_raw});
     }
@@ -1734,8 +1755,20 @@ public:
     selection_input_ = input;
     selection_epoch_ = settled_epoch_;
     selection_token_ = next_selection_++;
+    selection_record_count_ = result.records.size();
+    selection_control_exact_ = result.summary.control_exact;
+    selection_control_handoff_ = result.summary.control_handoff;
+    selection_control_unbound_ = result.summary.control_unbound_opaque;
     result.token = {selection_token_};
     return result;
+  }
+  [[nodiscard]] TableControlSelection control_selection(TableNumber token) const noexcept {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(!token.value || token.value != selection_token_ || selection_epoch_ != settled_epoch_ || !selection_input_.empty())
+      return {{TableCode::stale, "control history selection changed"}};
+    if(!selection_control_exact_ || selection_record_count_ != current_.records.size())
+      return {{TableCode::unsupported, "control history differs from settled projection"}};
+    return {{}, selection_control_handoff_, selection_control_unbound_};
   }
   [[nodiscard]] TablePosition promotable(SubmissionPosition start, bool include_active) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};

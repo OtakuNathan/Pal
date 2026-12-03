@@ -786,3 +786,142 @@ class ModelSwitchControlTests(unittest.IsolatedAsyncioTestCase):
             ))
             await self.core.handle_control_action_async(action)
         self.assertEqual(self.llm.active_endpoint_id, "b", self.replies())
+
+
+# Real native history/model owners. No provider I/O is admitted by advice.
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+def test_native_model_switch_uses_exact_control_history_without_materializing(native_module, tmp_path, monkeypatch):
+    import pytest
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.request_contracts import NativeSwitchPrompt
+    from pal.llm.control import LLMControl
+    from pal.llm.ir import ReasoningPartIR
+    from pal.llm.compaction import native_origin
+    from pal.memory.native_turn_storage import native_turn_table_factory, NativeTurnTable
+    from pal.memory.native_selection import NativeSelectedTurn
+    from pal.memory.turn_ir import L1TurnStore, L1TurnIR, L1TurnState
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.capabilities import register_with_core as register_memory
+    from tests.core_factory import build_core
+
+    if not getattr(native_module, "HISTORY_CONTROL_SELECTION_ENABLED", False) or not getattr(native_module, "MODEL_BUDGET_POLICY_ENABLED", False):
+        pytest.skip("native control selection and model budget required")
+    source, same, target, small = endpoint(), endpoint("same"), endpoint("b", "gpt-6-astra"), endpoint("small", context_window=8192, max_output_tokens=1024)
+    same.capabilities_blob["replay_endpoint_aliases"] = {"a": native_origin(source)}
+    host = NativeModelHost(native_module)
+    invoker = ShapeEndpointInvoker(credential_resolver=lambda _: "offline-test-only", native_model_host=host,
+        native_model_auto=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    settings = Settings()
+    runtime = LLMRuntime(EndpointResolver(endpoints=(source, same, target, small)), settings,
+                         config=RuntimeConfig(runtime_root=tmp_path), endpoint_invoker=invoker)
+    assert runtime.supports_native_switch_advice("b")
+    initial_selection = settings.active, dict(settings.think)
+    def fail(*args, **kwargs):
+        pytest.fail("native switch advice read Python L or attempted provider I/O")
+    def message(identity, text, kind=""):
+        return LLMMessageIR(MessageRole.USER, (TextPartIR(text),), message_id=identity, semantic_kind=kind)
+    ordinary = L1TurnIR("ordinary", (message("u", "hello"),), L1TurnState.SETTLED)
+    opaque = L1TurnIR("opaque", (message("u2", "question"), reasoning_message()), L1TurnState.SETTLED)
+    unbound = L1TurnIR("unbound", (LLMMessageIR(MessageRole.ASSISTANT, (ReasoningPartIR("retained reasoning"),),
+        message_id="unbound-a"),), L1TurnState.SETTLED)
+    continuity_only = L1TurnIR("continuity", (message("continuity", "summary", "conversation_continuity"),), L1TurnState.SETTLED)
+    seed = L1TurnIR("seed", (LLMMessageIR(MessageRole.ASSISTANT, message_id="summary", semantic_kind="runtime_context_summary",
+        replay=ReplayEnvelope(WireShape.OPENAI_RESPONSE, source.endpoint_id, source.model_id, {
+            "_pal_compaction": {"version": 1, "origin": native_origin(source), "input_token_upper_bound": 600},
+            "output": [{"type": "compaction", "encrypted_content": "retained-window"}],
+        })),), L1TurnState.SETTLED)
+    effort = L1TurnIR("effort", (replace(message("effort-u", "update"), metadata={"pal_effort_update": {
+        "endpoint_id": source.endpoint_id, "model_id": source.model_id, "wire_shape": source.wire_shape,
+        "route_origin": native_origin(source), "effort": "high"}}),), L1TurnState.SETTLED)
+    cases = ((), (ordinary,), (opaque,), (unbound,), (continuity_only,), (seed, ordinary), (effort,))
+    try:
+        for history in cases:
+            store = L1TurnStore(history, table_factory=native_turn_table_factory(native_module))
+            memory = MemoryService(l1_store=InMemoryL1Store(store))
+            core = build_core()
+            register_memory(core.context, memory)
+            control = LLMControl(core.context, runtime, lambda: "idle")
+            try:
+                # Actual control host and compiler, including the native pack.
+                for destination in (source, same, target):
+                    oracle = control._model_switch_prompt(destination, "low")
+                    expected = runtime.model_switch_advice(destination.endpoint_id, oracle)
+                    with monkeypatch.context() as m:
+                        m.setattr(NativeTurnTable, "get", fail)
+                        m.setattr(NativeSelectedTurn, "materialize", fail)
+                        m.setattr(runtime, "_count_native_program", fail)
+                        m.setattr(runtime, "_count_payload", fail)
+                        native = control._model_switch_prompt(destination, "low", runtime)
+                        assert isinstance(native, NativeSwitchPrompt)
+                        m.setattr(type(native), "compatibility_request", fail)
+                        actual = runtime.model_switch_advice(destination.endpoint_id, native)
+                        assert actual == expected
+                        assert control._model_switch_advice(runtime, destination.endpoint_id, "low") == expected
+                    # The exact captured reader remains the legacy view for
+                    # explicit extension use; local fixed IDs may differ.
+                    assert native.history.read_left() == tuple(m for m in oracle.messages if m.prompt_region == PromptRegionIR.SETTLED_HISTORY)
+                assert (settings.active, settings.think) == initial_selection
+            finally:
+                core.close()
+        # A smaller same-model target can require compaction strictly for
+        # capacity. Fixed-only overflow must still raise rather than promise
+        # that Compaction can solve the problem.
+        long_turn = L1TurnIR("long", (message("long-u", "word " * 20_000),), L1TurnState.SETTLED)
+        store = L1TurnStore((long_turn,), table_factory=native_turn_table_factory(native_module))
+        memory = MemoryService(l1_store=InMemoryL1Store(store))
+        history = memory.native_control_history()
+        fixed = LLMRequestIR((LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("fixed"),), message_id="fixed"),),
+                            (), GenerationPolicyIR(max_output_tokens=100))
+        capture = NativeSwitchPrompt(fixed, history)
+        expected = runtime.model_switch_advice("small", capture.compatibility_request())
+        assert expected.compact_required
+        with monkeypatch.context() as m:
+            m.setattr(type(capture), "compatibility_request", fail)
+            assert runtime.model_switch_advice("small", capture) == expected
+            huge = replace(fixed, messages=(replace(fixed.messages[0], parts=(TextPartIR("word " * 20_000),)),))
+            with pytest.raises(ValueError, match="fixed prompt"):
+                runtime.model_switch_advice("small", replace(capture, fixed=huge))
+        # Arbitrary Python message hooks are an explicit compatibility owner,
+        # not an excuse to bypass original opaque-replay checks.
+        runtime.model_hooks = ModelHookRegistry({target.model_id: ModelHook(target.model_id, adjust_messages=lambda messages: list(messages))})
+        runtime.model_adapters = runtime._bind_model_adapters(runtime.endpoint_resolver.endpoints, runtime.model_hooks, runtime.provider_response_hooks)
+        assert not runtime.supports_native_switch_advice("b")
+        assert runtime.model_switch_advice("b", capture) == runtime.model_switch_advice("b", capture.compatibility_request())
+    finally:
+        runtime.close()
+
+
+def test_native_control_selection_refuses_scoped_or_active_history_before_using_settled_pin(native_module):
+    import pytest
+    from pal.llm.ir import InstructionScopeIR
+    from pal.memory.native_turn_storage import native_turn_table_factory, TableCode
+    from pal.memory.turn_ir import L1TurnStore, L1TurnIR, L1TurnState
+    from pal.memory.service import MemoryService, InMemoryL1Store
+
+    if not getattr(native_module, "HISTORY_CONTROL_SELECTION_ENABLED", False):
+        pytest.skip("native control selection required")
+    store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    base = L1TurnIR("L", (LLMMessageIR(MessageRole.USER, (TextPartIR("fixed"),), message_id="u"),), L1TurnState.SETTLED)
+    store.append(base)
+    selection = memory.native_control_history()
+    assert selection is not None and selection.handoff and not selection.unbound_opaque
+    token = store._records._selected_cache[1]
+    store.begin("R", user_text="active")
+    # Normal settled read legitimately retains its warm token while R changes;
+    # control may not omit an active record that the legacy capture includes.
+    assert store._records._native.control_selection(token)[0] == TableCode.UNSUPPORTED
+    assert memory.native_control_history() is None
+    store.replace_all((base,))
+    assert memory.native_control_history() is not None
+    scoped = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("scoped"),), message_id="scope",
+                          instruction_scope=InstructionScopeIR.NEXT_USER_MESSAGE)
+    store.replace(replace(base, revision=1, messages=(scoped, *base.messages)))
+    assert memory.native_control_history() is None
+    assert store.select_native_history("").batches[0].message_ids == ("u",)
+    assert selection.read_left()[0].text == "fixed"

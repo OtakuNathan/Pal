@@ -35,7 +35,7 @@ from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgr
 from pal.llm.native_model_service import NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
-from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
+from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
 from pal.llm.ir import (
     GenerationPolicyIR,
     ImagePartIR,
@@ -1228,7 +1228,52 @@ class LLMRuntime:
                     activate(previous)
             raise
 
-    def model_switch_advice(self, endpoint_id: str, request: LLMRequestIR) -> ModelSwitchAdvice:
+    def supports_native_switch_advice(self, endpoint_id: str) -> bool:
+        endpoint = self._endpoint_by_id(endpoint_id)
+        if endpoint is None or self._native_budget_host(endpoint) is None:
+            return False
+        hook = self.model_adapters[endpoint_id].hook
+        return not (hook.adjust_messages or hook.adjust_tools or hook.developer_instructions)
+
+    def _native_switch_advice(self, endpoint: LLMEndpointModel, capture: NativeSwitchPrompt) -> ModelSwitchAdvice | None:
+        from pal.llm.ir import PromptRegionIR
+        fixed = capture.fixed
+        if (not self.supports_native_switch_advice(endpoint.endpoint_id) or self._boundary_scope(fixed)
+                or fixed.native_history_projection is not None
+                or any(m.prompt_region == PromptRegionIR.SETTLED_HISTORY for m in fixed.messages)):
+            return None
+        host = self._native_budget_host(endpoint, fixed)
+        if host is None:
+            return None
+        request = capture.budget_request()
+        # Advice never sends. A history binding refusal is the answer to this
+        # read-only query, not a reason to materialize an incompatible L.
+        prepared = self._compile_request(endpoint, request, check_replay=False, switch_advice_host=host)
+        if prepared.request.messages is not request.messages:
+            raise LLMRequestPreparationError("Model hook changed an admitted native switch projection")
+        bindings = prepared.request.metadata[REPLAY_BINDINGS_KEY]
+        guard = without_replay_payload(self._native_replay_policy(endpoint, bindings, check_replay=True, host=host))
+        incompatible = capture.history.unbound_opaque
+        try:
+            host.measure_budget(endpoint.endpoint_id, "", "", prepared.request, replay_policy=guard)
+        except NativeBudgetError as exc:
+            if exc.code not in {BudgetCode.EFFORT_BINDING, BudgetCode.WINDOW_ORIGIN, BudgetCode.OPAQUE_BINDING}:
+                translated = self._native_budget_failure(exc)
+                if translated is exc:
+                    raise
+                raise translated from exc
+            incompatible = True
+        source = self.active_endpoint()
+        cross_model = source is not None and source.model_id != endpoint.model_id and capture.history.handoff
+        base = replace(prepared.request, messages=fixed.messages, native_history_projection=None)
+        base_tokens = max(1, host.measure_budget(endpoint.endpoint_id, "", "", base).estimate)
+        target = prepared.target_input_budget
+        if target > 0 and base_tokens >= target:
+            raise ValueError("The target model cannot fit Pal's fixed prompt and tools; Compact cannot help.")
+        return ModelSwitchAdvice(cross_model or incompatible or prepared.compact_required,
+                                 max(0, target - base_tokens) if target else 0, prepared.request.policy.max_output_tokens)
+
+    def model_switch_advice(self, endpoint_id: str, request: LLMRequestIR | NativeSwitchPrompt) -> ModelSwitchAdvice:
         """Read-only compatibility and capacity check; never sends a request."""
         from pal.llm.replay_acceptance import has_opaque_continuation
         from pal.llm.ir import PromptRegionIR
@@ -1236,6 +1281,11 @@ class LLMRuntime:
         endpoint = self._endpoint_by_id(endpoint_id)
         if endpoint is None:
             raise ValueError("Target model endpoint is unavailable.")
+        if isinstance(request, NativeSwitchPrompt):
+            native = self._native_switch_advice(endpoint, request)
+            if native is not None:
+                return native
+            request = request.compatibility_request()
         prepared = self._compile_request(endpoint, request, check_replay=False)
         capabilities = {REPLAY_BINDINGS_KEY: prepared.request.metadata[REPLAY_BINDINGS_KEY]}
         incompatible = any(
@@ -2422,16 +2472,20 @@ class LLMRuntime:
         count_native: bool = True,
         retain_for: Literal["generate", "auxiliary"] | None = None,
         stream_control: LLMStreamControl | None = None,
+        switch_advice_host: NativeModelHost | None = None,
     ) -> PreparedLLMRequest:
         return _run_native_sync(self._compile_request_program(
             endpoint, request, check_replay=check_replay, count_native=count_native,
-            stream_control=stream_control, poll_native=False, retain_for=retain_for))
+            stream_control=stream_control, poll_native=False, retain_for=retain_for, switch_advice_host=switch_advice_host))
 
     def _compile_request_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, check_replay: bool = True,
         count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool, retain_for: Literal["generate", "auxiliary"] | None = None,
         compact_preparation: NativeCompactPreparation | None = None,
+        switch_advice_host: NativeModelHost | None = None,
     ) -> Generator[NativePull, None, PreparedLLMRequest]:
+        if switch_advice_host is not None and (check_replay or retain_for is not None or poll_native or compact_preparation is not None):
+            raise LLMRequestPreparationError("Native switch advice cannot submit or retain generation")
         endpoint = LLMEndpointSpec.from_value(endpoint)
         endpoint_request = replace(request, model_hint=endpoint.model_id)
         hooked = (
@@ -2470,7 +2524,7 @@ class LLMRuntime:
         if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
                 and self.endpoint_invoker.native_model_auto and not self._native_direct_for(endpoint, prepared)):
             raise LLMEndpointSpecStaleError("native request route changed during compilation")
-        native_host = self._native_budget_host(endpoint, prepared)
+        native_host = switch_advice_host or self._native_budget_host(endpoint, prepared)
         if native_host is not None:
             replay_policy = self._native_replay_policy(endpoint, replay_bindings, check_replay=check_replay, host=native_host)
             # Original and effective projections have separate authority.
@@ -2480,7 +2534,7 @@ class LLMRuntime:
             return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
                                                    control=stream_control, poll_native=poll_native,
                                                    replay_policy=replay_policy, retain_for=retain_for,
-                                                   compact_preparation=compact_preparation))
+                                                   compact_preparation=compact_preparation, switch_advice_host=switch_advice_host))
 
         if compact_preparation is not None:
             raise LLMRequestPreparationError("Native compact source route changed during preparation")
@@ -2825,10 +2879,11 @@ class LLMRuntime:
 
     def _budget_program(self, endpoint, request, *, verify, control=None,
                         poll_native: bool, replay_policy=None, retain_for: Literal["generate", "auxiliary"] | None = None,
-                        compact_preparation: NativeCompactPreparation | None = None) -> Generator[NativePull, None, PreparedLLMRequest]:
+                        compact_preparation: NativeCompactPreparation | None = None,
+                        switch_advice_host: NativeModelHost | None = None) -> Generator[NativePull, None, PreparedLLMRequest]:
         price = standard_input_limit(endpoint)
         counter = self.model_adapters[endpoint.endpoint_id].input_counter
-        host = self._native_budget_host(endpoint, request)
+        host = switch_advice_host or self._native_budget_host(endpoint, request)
         if compact_preparation is not None and host is None:
             raise LLMRequestPreparationError("Native compact source route changed during preparation")
         plan = None

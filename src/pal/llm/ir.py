@@ -1133,6 +1133,16 @@ class NativeProjectedMessages(Sequence[LLMMessageIR]):
 
 
 @dataclass(frozen=True, slots=True)
+class NativeControlHistory:
+    """Exact owner-proved historical control view and its cold reader."""
+    batches: tuple[NativeHistoryBatch, ...]
+    series: NativeHistorySeries | None
+    read_left: Callable[[], tuple[LLMMessageIR, ...]] = field(repr=False, compare=False)
+    handoff: bool
+    unbound_opaque: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class NativeHistoryProjection:
     preamble_count: int
     batches: tuple[NativeHistoryBatch, ...]

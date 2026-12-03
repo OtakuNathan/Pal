@@ -358,6 +358,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_compact_install)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCompactPrepared, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, std::string, std::string, bool)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(control_selection)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableControlSelection, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(select_history)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSelection, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP

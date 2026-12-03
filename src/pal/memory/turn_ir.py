@@ -14,7 +14,7 @@ from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, 
 from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.contracts import InterjectionPublishedError
-from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, NativeControlSelectionPort, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -382,6 +382,10 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
 
     def select_native_history(self, input_id: str) -> "NativeSettledHistory | None":
         return self._records.select_native_history(input_id)
+
+    def select_native_control_history(self) -> "tuple[NativeSettledHistory, bool, bool] | None":
+        return (self._records.select_native_control_history()
+                if isinstance(self._records, NativeControlSelectionPort) else None)
 
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None:
         return self._records.native_promotable(whole, intra, include_active)

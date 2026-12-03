@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 import asyncio
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
 
 from pal.control.contracts import ControlAction, ControlDelivery, ControlRoute
 from pal.shared.ports import PortKey
@@ -21,10 +21,16 @@ if TYPE_CHECKING:
     from pal.shared.tool_protocol import ToolCallIR, ToolExecutionResult
     from pal.llm.compaction_engine import CompactionRunResult
     from pal.llm.ir import LLMRequestIR
+    from pal.llm.request_contracts import NativeSwitchPrompt
     from pal.memory.contracts import MemoryCompactResult
     from pal.foundation import EventEnvelope
 
 T = TypeVar("T")
+
+
+@runtime_checkable
+class NativeSwitchPromptOwner(Protocol):
+    def capture_native_switch_prompt(self) -> "NativeSwitchPrompt | LLMRequestIR | None": ...
 
 
 class ControlBusyError(RuntimeError):

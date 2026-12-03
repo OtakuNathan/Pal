@@ -90,6 +90,24 @@ def main() -> int:
             (mutant / hint.with_suffix(".cfg").name).write_text(hint.with_suffix(".cfg").read_text())
             check(mutant / hint.name, name, phase, invariant)
 
+        control = SPEC / "ControlSelectionSafety.tla"
+        check(control, "control_selection", phase)
+        original_control = control.read_text()
+        for name, old, new, invariant in (
+            ("control_omits_active", "                  /\\ selected.count=closedCount+(IF active THEN 1 ELSE 0)", "                  /\\ TRUE", "NoActiveOmission"),
+            ("control_omits_scoped", "                  /\\ selected.exact\n", "", "NoScopedOmission"),
+            ("control_stale_epoch", "                  /\\ selected.epoch=settledEpoch\n", "", "ExactEpoch"),
+            ("control_filtered", "                  /\\ ~selected.filtered\n", "", "Unfiltered"),
+            ("control_wrong_token", "asked'#0 /\\ asked'=selected.token", "TRUE", "ExactToken"),
+        ):
+            mutant = work / name
+            mutant.mkdir()
+            assert original_control.count(old) == 1, (name, old)
+            (mutant / control.name).write_text(original_control.replace(old, new, 1))
+            (mutant / control.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION ControlSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(mutant / control.name, name, phase, invariant)
+
         # Dropping the CAS guard permits an older prepared value to overwrite
         # a winner, even though each individual state machine is legal.
         mutant = work / "missing_cas"

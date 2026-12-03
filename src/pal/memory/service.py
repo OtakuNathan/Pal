@@ -23,12 +23,13 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 if TYPE_CHECKING:
+    from pal.llm.ir import NativeControlHistory
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
 
 from pal.foundation import HeatPolicy, HeatStateMachine, utc_now
 from pal.memory.compaction_candidate import CompactionCandidate
 from pal.memory.contracts import (
-    OpeningInput, OpeningPublishedError, RegisteredOpeningOwner, RegisteredInterjectionPrefix, StandaloneRequestSeedOwner,
+    OpeningInput, OpeningPublishedError, RegisteredOpeningOwner, RegisteredInterjectionPrefix, StandaloneRequestSeedOwner, NativeControlHistoryOwner,
     DEFAULT_GHOST_TTL,
     DEFAULT_HOT_TTL,
     L1Store,
@@ -324,7 +325,7 @@ class InMemoryL2Store(L2Store):
 
 
 @dataclass
-class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner):
+class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeControlHistoryOwner):
     l1_store: InMemoryL1Store = field(default_factory=InMemoryL1Store)
     l2_store: InMemoryL2Store | None = field(default_factory=InMemoryL2Store)
     providers: L3PluginRegistry = field(default_factory=L3PluginRegistry)
@@ -901,6 +902,25 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner):
         if settled_turns is None:
             settled_turns = tuple(t for t in self.l1_store.turns.turns if t.state != L1TurnState.ACTIVE)
         return self.l1_store.turns.context_view(active_turn_id, settled_turns)
+
+    def native_control_history(self) -> "NativeControlHistory | None":
+        from pal.llm.ir import NativeControlHistory
+        from pal.llm.compaction import is_native_window
+        selected = self.l1_store.turns.select_native_control_history()
+        if selected is None:
+            return None
+        history, handoff, unbound_opaque = selected
+        continuity = self.l1_store.turns.continuity
+        if continuity is None:
+            return NativeControlHistory(history.batches, history.series, history.projected_left, handoff, unbound_opaque)
+        # Control prefixes the historical view only, not its authored fixed
+        # prompt. Reuse the same exact installed standalone seed admission.
+        seed = self.standalone_request_seed(continuity.source_id, history, (), ())
+        if seed is None:
+            return None  # anchored or noncanonical continuity uses original reader
+        batch, message = seed
+        return NativeControlHistory((batch, *history.batches), history.series,
+                                    lambda: history.projected_left(message), handoff or is_native_window(message), unbound_opaque)
 
     def standalone_request_seed(self, source_id: str, settled: NativeSettledHistory,
                                 stable: Sequence[LLMMessageIR], right: tuple[LLMMessageIR, ...] | NativeRightMessages

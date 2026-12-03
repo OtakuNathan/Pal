@@ -10,11 +10,12 @@ from uuid import uuid4
 
 from pal.control import interactions
 from pal.control.contracts import ControlAction
-from pal.control.runtime_contracts import CORE_CONTROL, ControlBusyError, ControlRuntimePort
+from pal.control.runtime_contracts import CORE_CONTROL, ControlBusyError, ControlRuntimePort, NativeSwitchPromptOwner
 from pal.core.contracts import PendingControlRequest
 from pal.core.control_action_registry import ControlActionSpec
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.ir import LLMRequestIR, ThinkingLevel
+from pal.llm.request_contracts import NativeSwitchPrompt, NativeSwitchAdviceSupport
 from pal.llm import control_presentation as presentation
 from pal.foundation.diagnostics import exception_reason
 
@@ -104,18 +105,24 @@ class LLMControl:
         ]
         return json.dumps([llm.active_endpoint_id, endpoints], sort_keys=True, default=str)
 
-    def _model_switch_prompt(self, endpoint: LLMEndpointModel, think_level: str) -> LLMRequestIR:
-        prompt = self._host.capture_prompt()
-        return replace(prompt, model_hint=endpoint.model_id,
+    def _model_switch_prompt(self, endpoint: LLMEndpointModel, think_level: str,
+                             llm: LLMRuntime | None = None) -> LLMRequestIR | NativeSwitchPrompt:
+        host = self._host
+        native = (host.capture_native_switch_prompt()
+                  if isinstance(host, NativeSwitchPromptOwner) and isinstance(llm, NativeSwitchAdviceSupport)
+                  and llm.supports_native_switch_advice(endpoint.endpoint_id) else None)
+        prompt = native.fixed if isinstance(native, NativeSwitchPrompt) else native if native is not None else host.capture_prompt()
+        fixed = replace(prompt, model_hint=endpoint.model_id,
             policy=replace(prompt.policy, thinking_level=ThinkingLevel(think_level),
                            max_output_tokens=endpoint.max_output_tokens or prompt.policy.max_output_tokens),
             metadata={**dict(prompt.metadata), "preferred_endpoint_id": endpoint.endpoint_id})
+        return replace(native, fixed=fixed) if isinstance(native, NativeSwitchPrompt) else fixed
 
     def _model_switch_advice(self, llm: LLMRuntime, target_id: str, think_level: str) -> ModelSwitchAdvice:
         endpoint = next((ep for ep in llm.endpoint_resolver.enabled() if ep.endpoint_id == target_id), None)
         if endpoint is None:
             raise ValueError("Target endpoint is no longer enabled.")
-        return llm.model_switch_advice(target_id, self._model_switch_prompt(endpoint, think_level))
+        return llm.model_switch_advice(target_id, self._model_switch_prompt(endpoint, think_level, llm))
 
     async def _handle_set_model_async(self, action: ControlAction) -> None:
         if action.route is None:

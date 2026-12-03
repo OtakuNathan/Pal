@@ -1,12 +1,12 @@
 """Generation plans and transport admission receipts, independent of runtime owners."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any, Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, Mapping, Protocol, runtime_checkable
 from weakref import ReferenceType
 
 from pal.llm.endpoint_spec import LLMEndpointSpec
-from pal.llm.ir import LLMRequestIR
+from pal.llm.ir import LLMRequestIR, NativeControlHistory, NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR
 from pal.llm.projection_contracts import EndpointBinding
 
 
@@ -28,6 +28,29 @@ NATIVE_LOCAL_REQUEST_FIELDS = frozenset({
     "max_output_recovery_enabled", "max_output_recovery_stage", "max_output_recovery_attempt",
     "retry_cause",
 })
+
+@dataclass(frozen=True, slots=True)
+class NativeSwitchPrompt:
+    """Read-only control request, never a provider submission contract."""
+    fixed: LLMRequestIR
+    history: NativeControlHistory
+
+    def compatibility_request(self) -> LLMRequestIR:
+        return replace(self.fixed, messages=(*self.fixed.messages, *self.history.read_left()))
+
+    def budget_request(self) -> LLMRequestIR:
+        # Fixed control prompt is authored locally, not part of the L pin.
+        # Its regions matter only to the budget recipe, not to any send.
+        preamble = tuple(replace(m, prompt_region=PromptRegionIR.STABLE_SYSTEM) for m in self.fixed.messages)
+        messages = NativeProjectedMessages(preamble, self.history.batches, (), self.history.read_left, self.history.series)
+        return replace(self.fixed, messages=messages,
+            native_history_projection=NativeHistoryProjection(len(preamble), self.history.batches, messages))
+
+
+@runtime_checkable
+class NativeSwitchAdviceSupport(Protocol):
+    def supports_native_switch_advice(self, endpoint_id: str) -> bool: ...
+
 
 @dataclass(frozen=True)
 class RequestSubmission:

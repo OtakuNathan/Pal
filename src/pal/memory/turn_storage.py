@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
-from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping, Sequence
+from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping, Sequence, runtime_checkable
 
 from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch
 from pal.foundation.native_ir_pin import NativeIRPin
@@ -186,6 +186,11 @@ def portable_conversation_membership(keys: ConversationKeys, read: Callable[[str
             visible = {message.message_id for message in messages}
             present.extend(identity in visible for identity in candidates)
     return bytes(present)
+
+
+@runtime_checkable
+class NativeControlSelectionPort(Protocol):
+    def select_native_control_history(self) -> tuple[NativeSettledHistory, bool, bool] | None: ...
 
 
 class TurnTable(Protocol):
