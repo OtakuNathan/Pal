@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -124,6 +124,15 @@ class LLMEndpointResponseError(LLMEndpointInvocationError):
 
 class LLMRequestPreparationError(LLMEndpointInvocationError):
     pass
+
+
+def _compact_step(step: CompactStep, *expected: CompactAction) -> tuple[CompactAction, int]:
+    action, target, detail = step
+    if action == CompactAction.REFUSED:
+        raise LLMRequestPreparationError(detail)
+    if action not in expected:
+        raise LLMRequestPreparationError("Native compact admission returned an unexpected action")
+    return CompactAction(action), target
 
 
 @dataclass(frozen=True)
@@ -376,28 +385,57 @@ class LLMRuntime:
         direct = (isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request)
                   and (next_request is None or self._native_direct_for(endpoint, next_request)))
 
+        gate: NativeCompactAdmission | None = None
+        def possibly_submitted(error: Exception) -> bool:
+            native = error if isinstance(error, NativeModelError) else error.__cause__
+            return control.provider_started or (
+                isinstance(native, NativeModelError) and native.failure.extent != SubmissionExtent.NOT_SUBMITTED)
+
         def program(*, poll_native: bool):
-            nonlocal premium_submitted
+            nonlocal premium_submitted, gate
             prepared = yield from self._compile_request_program(endpoint, request, count_native=False, retain_for="auxiliary" if direct else None,
                                                                 stream_control=control, poll_native=poll_native)
             source_tokens = yield from self._count_native_program(endpoint, prepared.request, control=control,
                                                                   compact_source=True, poll_native=poll_native, measured_input=prepared.generation_input)
-            if (source_tokens > (provider_input_maximum(endpoint) or physical_window(endpoint))
-                    or source_tokens >= physical_window(endpoint)):
-                raise LLMRequestPreparationError("Native compact source exceeds the model context window")
             pending = None
-            if next_request is not None:
-                pending = yield from self._compile_request_program(endpoint, next_request, count_native=False, retain_for="auxiliary" if direct else None,
-                                                                    stream_control=control, poll_native=poll_native)
-                if pending.compact_required:
-                    pending_count = yield from self._count_native_program(endpoint, pending.request, control=control, measured_input=pending.generation_input,
-                                                                         poll_native=poll_native)
-                    if pending_count >= pending.target_input_budget:
+            above_tier = False
+
+            def compile_pending() -> Generator[NativePull, None, PreparedLLMRequest]:
+                assert next_request is not None
+                return (yield from self._compile_request_program(endpoint, next_request, count_native=False,
+                    retain_for="auxiliary" if direct else None, stream_control=control, poll_native=poll_native))
+
+            def count_pending(value: PreparedLLMRequest) -> Generator[NativePull, None, int]:
+                return (yield from self._count_native_program(endpoint, value.request, control=control,
+                    measured_input=value.generation_input, poll_native=poll_native))
+
+            factory = invoker.native_model_host.compact_admission if (
+                direct and isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_host is not None) else None
+            if factory is not None:
+                gate = factory(physical_window(endpoint), provider_input_maximum(endpoint) or 0,
+                               standard_input_limit(endpoint) or 0, next_request is not None,
+                               bool(request.metadata.get("compact_includes_right_tail")))
+                action, _ = _compact_step(gate.source(source_tokens, prepared.target_input_budget),
+                                          CompactAction.PREPARE_PENDING, CompactAction.DESCRIBE)
+                if action is CompactAction.PREPARE_PENDING:
+                    pending = yield from compile_pending()
+                    action, _ = _compact_step(gate.pending(pending.estimated_input_tokens, pending.target_input_budget),
+                                              CompactAction.COUNT_PENDING, CompactAction.DESCRIBE)
+                    if action is CompactAction.COUNT_PENDING:
+                        exact = yield from count_pending(pending)
+                        _compact_step(gate.pending_count(exact), CompactAction.DESCRIBE)
+            else:
+                if (source_tokens > (provider_input_maximum(endpoint) or physical_window(endpoint))
+                        or source_tokens >= physical_window(endpoint)):
+                    raise LLMRequestPreparationError("Native compact source exceeds the model context window")
+                if next_request is not None:
+                    pending = yield from compile_pending()
+                    if pending.compact_required and (yield from count_pending(pending)) >= pending.target_input_budget:
                         raise LLMRequestPreparationError("Pending input already fills the next request budget")
-            price = standard_input_limit(endpoint)
-            above_tier = price is not None and source_tokens > price
-            if above_tier and request.metadata.get("compact_includes_right_tail"):
-                raise LLMRequestPreparationError("Native compact tail exceeds the standard input tier")
+                price = standard_input_limit(endpoint)
+                above_tier = price is not None and source_tokens > price
+                if above_tier and request.metadata.get("compact_includes_right_tail"):
+                    raise LLMRequestPreparationError("Native compact tail exceeds the standard input tier")
 
             base = prepared.request.policy.thinking_level
             if direct:
@@ -415,9 +453,12 @@ class LLMRuntime:
                         kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input)
                     if not isinstance(pending_evidence, NativeCompactionEvidence):
                         raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
-                target = (pending or prepared).target_input_budget
-                if not target:
-                    raise LLMRequestPreparationError("Native compact target input budget unavailable")
+                if gate is not None:
+                    _, target = _compact_step(gate.described(), CompactAction.SUBMIT)
+                else:
+                    target = (pending or prepared).target_input_budget
+                    if not target:
+                        raise LLMRequestPreparationError("Native compact target input budget unavailable")
                 # A refused prepare never spends the single premium attempt.
                 # The joined or uncertain submission receipt, not an eager
                 # policy flag, grants that expenditure its extent.
@@ -426,11 +467,13 @@ class LLMRuntime:
                         kind=NativeAuxKind.COMPACT, target=target, timeout_seconds=timeout_seconds, measured_input=prepared.generation_input,
                         stream_control=control, poll_native=poll_native)
                 except Exception as exc:
-                    native = exc if isinstance(exc, NativeModelError) else exc.__cause__
-                    premium_submitted = above_tier and (control.provider_started or (
-                        isinstance(native, NativeModelError) and native.failure.extent != SubmissionExtent.NOT_SUBMITTED))
+                    if gate is None:
+                        premium_submitted = above_tier and possibly_submitted(exc)
                     raise
-                premium_submitted = above_tier
+                if gate is not None:
+                    _compact_step(gate.submitted(), CompactAction.VERIFY_SUCCESSOR)
+                else:
+                    premium_submitted = above_tier
                 if not isinstance(proposal, NativeCompactionProposal):
                     raise LLMRequestPreparationError("Native compact proposal receipt is invalid")
                 output, usage = proposal.body, thaw_json(proposal.usage)
@@ -498,10 +541,14 @@ class LLMRuntime:
                                                                      stream_control=control, poll_native=poll_native)
             tokens = yield from self._count_native_program(endpoint, next_prepared.request, control=control, measured_input=next_prepared.generation_input,
                                                            poll_native=poll_native)
-            if next_prepared.target_input_budget and tokens > next_prepared.target_input_budget:
-                raise LLMRequestPreparationError("Native compact output exceeds the next request budget")
-            if self.model_adapters.get(endpoint.endpoint_id) is not adapter:
-                raise LLMRequestPreparationError("Endpoint adapter changed during compaction; retry with the current binding")
+            if gate is not None:
+                _compact_step(gate.successor(tokens, next_prepared.target_input_budget,
+                                             self.model_adapters.get(endpoint.endpoint_id) is adapter), CompactAction.COMPLETE)
+            else:
+                if next_prepared.target_input_budget and tokens > next_prepared.target_input_budget:
+                    raise LLMRequestPreparationError("Native compact output exceeds the next request budget")
+                if self.model_adapters.get(endpoint.endpoint_id) is not adapter:
+                    raise LLMRequestPreparationError("Endpoint adapter changed during compaction; retry with the current binding")
             window["input_token_upper_bound"] = tokens
             replay = replace(replay, payload=make_payload())
             return replay, tokens, usage
@@ -511,6 +558,8 @@ class LLMRuntime:
                 return await _run_native_async(program(poll_native=True))
             return await self._await_native_job(lambda: _run_native_sync(program(poll_native=False)), control)
         except Exception as exc:
+            if gate is not None:
+                premium_submitted = gate.failed(possibly_submitted(exc))
             if premium_submitted:
                 raise PremiumCompactionError(str(exc)) from exc
             raise

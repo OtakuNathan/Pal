@@ -1,0 +1,73 @@
+#include "compact_admission.hpp"
+
+namespace pal::native_v1::model::compact {
+Step Admission::invalid() noexcept { return {Action::refused, 0, "Compact admission received an out-of-order receipt"}; }
+template <Admission::Event E> Step Admission::advance() noexcept {
+  if(!machine_.dispatch<E>()) return invalid();
+  switch(machine_.state()) {
+  case State::Pending:
+    return {Action::prepare_pending, target_};
+  case State::PendingCount:
+    return {Action::count_pending, target_};
+  case State::Describe:
+    return {Action::describe, target_};
+  case State::Submit:
+    return {Action::submit, target_};
+  case State::Successor:
+    return {Action::verify_successor, target_};
+  case State::Complete:
+    return {Action::complete, target_};
+  default:
+    return invalid();
+  }
+}
+Step Admission::reject(std::string_view reason) noexcept {
+  if(!machine_.dispatch<Event::Reject>()) return invalid();
+  return {Action::refused, 0, reason};
+}
+Step Admission::allow_describe() noexcept {
+  if(premium_ && includes_tail_) return reject("Native compact tail exceeds the standard input tier");
+  return advance<Event::AllowDescribe>();
+}
+Admission::Admission(TokenCount window, TokenCount maximum, TokenCount standard, bool pending, bool tail) noexcept
+    : window_(window.value), maximum_(maximum.value), standard_(standard.value), has_pending_(pending), includes_tail_(tail) {}
+Step Admission::source(TokenCount count, TokenCount target) noexcept {
+  if(machine_.state() != State::Source) return invalid();
+  if(count.value >= window_ || (maximum_ && count.value > maximum_)) return reject("Native compact source exceeds the model context window");
+  target_ = target.value;
+  premium_ = standard_ && count.value > standard_;
+  return has_pending_ ? advance<Event::PreparePending>() : allow_describe();
+}
+Step Admission::pending(TokenCount estimate, TokenCount target) noexcept {
+  if(machine_.state() != State::Pending) return invalid();
+  target_ = target.value;
+  return target.value && estimate.value > target.value ? advance<Event::CountPending>() : allow_describe();
+}
+Step Admission::pending_count(TokenCount count) noexcept {
+  if(machine_.state() != State::PendingCount) return invalid();
+  if(count.value >= target_) return reject("Pending input already fills the next request budget");
+  return allow_describe();
+}
+Step Admission::described() noexcept {
+  if(machine_.state() != State::Describe) return invalid();
+  if(!target_) return reject("Native compact target input budget unavailable");
+  return advance<Event::Authorize>();
+}
+Step Admission::submitted() noexcept {
+  auto step = advance<Event::Submitted>();
+  if(step.action == Action::verify_successor) spent_ = premium_;
+  return step;
+}
+Step Admission::successor(TokenCount count, TokenCount target, bool same_adapter) noexcept {
+  if(machine_.state() != State::Successor) return invalid();
+  if(target.value && count.value > target.value) return reject("Native compact output exceeds the next request budget");
+  if(!same_adapter) return reject("Endpoint adapter changed during compaction; retry with the current binding");
+  return advance<Event::Accept>();
+}
+FailureDisposition Admission::failed(bool possibly_submitted) noexcept {
+  auto state = machine_.state();
+  if(state == State::Submit && possibly_submitted) spent_ = premium_;
+  if(state != State::Complete && state != State::Refused && !machine_.dispatch<Event::Reject>()) return FailureDisposition::invalid;
+  return spent_ ? FailureDisposition::premium : FailureDisposition::ordinary;
+}
+}

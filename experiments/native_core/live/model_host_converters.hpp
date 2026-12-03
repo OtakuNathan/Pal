@@ -1,5 +1,29 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::model::compact::FailureDisposition> {
+  using Disposition = ::pal::native_v1::model::compact::FailureDisposition;
+  static PyObject* to(context_t&, Disposition value) {
+    if(value == Disposition::invalid) {
+      PyErr_SetString(PyExc_RuntimeError, "Compact admission could not settle the failed attempt");
+      return nullptr;
+    }
+    return PyBool_FromLong(value == Disposition::premium);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::compact::TokenCount> {
+  using Count = ::pal::native_v1::model::compact::TokenCount;
+  static optional<Count> from(context_t&, PyObject* value) {
+    auto number = history_py_detail::integer(value);
+    if(!number) return {};
+    return Count{*number};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::compact::Step> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::compact::Step const& value) {
+    return history_py_detail::checked(Py_BuildValue("(iKs)", static_cast<int>(value.action), static_cast<unsigned long long>(value.target),
+                                                    value.diagnostic.empty() ? "" : value.diagnostic.data()));
+  }
+};
 namespace model_host_py_detail {
 namespace m = ::pal::native_v1::model;
 namespace ir = ::pal::native_v1::ir;

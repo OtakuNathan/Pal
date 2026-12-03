@@ -799,6 +799,30 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_compact_output)
     DECL_CALLABLE(std::string, ::pal::native_v1::model::replay::CompactOutputPin)
 END_CALLABLE_GROUP
+BEGIN_CLASS(pal_live, CompactAdmission)
+    DECL_CONSTRUCTOR(::pal::native_v1::model::compact::TokenCount, ::pal::native_v1::model::compact::TokenCount, ::pal::native_v1::model::compact::TokenCount, bool, bool)
+    BEGIN_MEMBER_CALLABLE_GROUP(source)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::Step, ::pal::native_v1::model::compact::TokenCount, ::pal::native_v1::model::compact::TokenCount)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(pending)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::Step, ::pal::native_v1::model::compact::TokenCount, ::pal::native_v1::model::compact::TokenCount)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(pending_count)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::Step, ::pal::native_v1::model::compact::TokenCount)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(described)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::Step)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submitted)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::Step)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(successor)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::Step, ::pal::native_v1::model::compact::TokenCount, ::pal::native_v1::model::compact::TokenCount, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(failed)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::FailureDisposition, bool)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
 BEGIN_CLASS(pal_live, ModelHost)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(status)

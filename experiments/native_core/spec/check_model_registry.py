@@ -509,6 +509,35 @@ def main() -> int:
             (path / "CountCacheSafety.cfg").write_text(
                 f"SPECIFICATION Spec\nCONSTANT MaxGeneration=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant)
+        phase = SPEC / "CompactAdmissionPhase.tla"
+        compact = SPEC / "CompactAdmissionSafety.tla"
+        emitter = work / phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="compact_admission_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+        run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Complete", "Refused"}')
+        check(phase, phase.stem)
+        check(compact, compact.stem, extra_support=phase)
+        for name, target, before, after, invariant in (
+            ("compact_early_accept", phase, 'state = "Successor" /\\ state\' = "Complete"',
+             'state = "Submit" /\\ state\' = "Complete"', "SuccessorChecked"),
+            ("compact_unsolicited_count", phase, 'state = "Pending" /\\ state\' = "PendingCount"',
+             'state = "Source" /\\ state\' = "PendingCount"', "CountRequested"),
+            ("compact_early_charge", compact, "charged' = (charged", r"""charged' = (charged \/ (premium /\ event' = "Authorize")""",
+             "ChargeExact"),
+        ):
+            path = work / name
+            path.mkdir()
+            source = target.read_text()
+            if source.count(before) != 1:
+                raise AssertionError(f"mutant {name} did not select one update")
+            (path / phase.name).write_text(phase.read_text())
+            module = path / compact.name
+            module.write_text(compact.read_text())
+            (path / target.name).write_text(source.replace(before, after))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=path / phase.name)
         aux = SPEC / "AuxStreamSafety.tla"
         shape_phase = SPEC / "ShapeStreamPhase.tla"
         check(aux, aux.stem, extra_support=shape_phase)

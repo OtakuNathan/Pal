@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from itertools import product
 import os
 from pathlib import Path
 import subprocess
@@ -106,6 +107,75 @@ def test_native_auxiliary_full_projection(shape, mode, compact_case):
 
 
 from tests.test_native_live_bridge import native_module  # noqa: E402,F401
+
+
+def test_compact_admission_limits_and_submission_receipts(native_module):
+    from pal.llm.native_model_service import CompactAction as A
+    from pal.llm.request_contracts import PreparedLLMRequest
+
+    if not hasattr(native_module, "CompactAdmission"):
+        pytest.skip("image predates compact admission")
+    gate = native_module.CompactAdmission
+    for count, maximum, standard, tail in product(range(7), (0, 3), (0, 2), (False, True)):
+        attempt = gate(6, maximum, standard, False, tail)
+        action, _, detail = attempt.source(count, 4)
+        if count >= 6 or maximum and count > maximum:
+            assert (action, detail) == (A.REFUSED, "Native compact source exceeds the model context window")
+        elif tail and standard and count > standard:
+            assert (action, detail) == (A.REFUSED, "Native compact tail exceeds the standard input tier")
+        else:
+            assert action == A.DESCRIBE
+        assert attempt.failed(True) is False
+
+    for target, estimate, exact in product((0, 3), range(5), range(5)):
+        attempt = gate(6, 0, 0, True, False)
+        assert attempt.source(2, 4)[0] == A.PREPARE_PENDING
+        action = attempt.pending(estimate, target)[0]
+        pending = PreparedLLMRequest(None, None, estimate, target)
+        if pending.compact_required:
+            assert action == A.COUNT_PENDING
+            action, _, detail = attempt.pending_count(exact)
+            if exact >= target:
+                assert (action, detail) == (A.REFUSED, "Pending input already fills the next request budget")
+                continue
+        assert action == A.DESCRIBE
+        action, budget, detail = attempt.described()
+        if target:
+            assert (action, budget) == (A.SUBMIT, target)
+        else:
+            assert (action, detail) == (A.REFUSED, "Native compact target input budget unavailable")
+
+    for premium, possible in product((False, True), repeat=2):
+        attempt = gate(6, 0, 1 if premium else 0, False, False)
+        assert attempt.submitted()[0] == A.REFUSED
+        assert attempt.source(2, 3)[0] == A.DESCRIBE
+        assert attempt.described()[0] == A.SUBMIT
+        assert attempt.failed(possible) is (premium and possible)
+        assert attempt.described()[0] == A.REFUSED
+
+    for count, same in product((2, 3, 4), (False, True)):
+        attempt = gate(6, 0, 1, False, False)
+        assert attempt.source(2, 3)[0] == A.DESCRIBE
+        assert attempt.described()[0] == A.SUBMIT
+        assert attempt.submitted()[0] == A.VERIFY_SUCCESSOR
+        action, _, detail = attempt.successor(count, 3, same)
+        if count > 3:
+            assert (action, detail) == (A.REFUSED, "Native compact output exceeds the next request budget")
+        elif not same:
+            assert (action, detail) == (A.REFUSED, "Endpoint adapter changed during compaction; retry with the current binding")
+        else:
+            assert action == A.COMPLETE
+        assert attempt.failed(False) is True
+
+    attempt = gate(6, 0, 1, True, True)
+    assert attempt.source(2, 3)[0] == A.PREPARE_PENDING
+    assert attempt.pending(4, 3)[0] == A.COUNT_PENDING
+    assert attempt.pending_count(3)[2] == "Pending input already fills the next request budget"
+    for invalid in (True, -1, 2**64):
+        with pytest.raises((TypeError, OverflowError)):
+            gate(invalid, 0, 0, False, False)
+    limit = 2**64 - 1
+    assert gate(limit, 0, 0, False, False).source(limit - 1, limit)[:2] == (A.DESCRIBE, limit)
 
 
 def test_portal_native_compact_proposal_is_opaque_value(native_module):
@@ -865,6 +935,9 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             monkeypatch.setattr(NativeRightMessages, "_materialize", forbidden)
         openings = []
         with monkeypatch.context() as during_count:
+            if host.compact_admission is not None:
+                from pal.llm.request_contracts import PreparedLLMRequest
+                during_count.setattr(PreparedLLMRequest, "compact_required", property(forbidden))
             if hasattr(native_module, "select_compact_prefix"):
                 from pal.llm import compaction
                 from pal.llm.native_model_service import NativeCompactionEvidence

@@ -399,7 +399,31 @@ class NativeModelBinding(Protocol):
     def shutdown(self) -> tuple[int, int, bool]: ...
 
 
+class CompactAction(IntEnum):
+    REFUSED = 0
+    PREPARE_PENDING = 1
+    COUNT_PENDING = 2
+    DESCRIBE = 3
+    SUBMIT = 4
+    VERIFY_SUCCESSOR = 5
+    COMPLETE = 6
+
+
+CompactStep = tuple[int, int, str]
+
+
+class NativeCompactAdmission(Protocol):
+    def source(self, count: int, target: int) -> CompactStep: ...
+    def pending(self, estimate: int, target: int) -> CompactStep: ...
+    def pending_count(self, count: int) -> CompactStep: ...
+    def described(self) -> CompactStep: ...
+    def submitted(self) -> CompactStep: ...
+    def successor(self, count: int, target: int, same_adapter: bool) -> CompactStep: ...
+    def failed(self, possibly_submitted: bool) -> bool: ...
+
+
 class NativeModelModule(Protocol):
+    def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
     def select_compact_prefix(self, source: object, successor: object) -> bool: ...
     def read_compact_prefix(self, pin: object) -> str: ...
     MODEL_AUX_INPUT_ENABLED: int
@@ -464,6 +488,10 @@ class NativeModelHost:
             self.retains_aux_input = binding_module.MODEL_AUX_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_aux_input = False
+        try:
+            self.compact_admission = binding_module.CompactAdmission
+        except AttributeError:
+            self.compact_admission = None
         try:
             self._compact_slots = binding_module.MODEL_COMPACT_SLOTS_ENABLED == 1
         except AttributeError:

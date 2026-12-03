@@ -529,6 +529,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_compact_prefix(*state->context, module, portal::pal_live::read_compact_prefix);
     portal::export_select_compact_prefix(*state->context, module, portal::pal_live::select_compact_prefix);
     portal::export_read_compact_output(*state->context, module, portal::pal_live::read_compact_output);
+    portal::exports::CompactAdmission::register_all(*state->context, module);
     portal::exports::ModelHost::register_all(*state->context, module);
     constexpr int model_enabled = 1;
 #else

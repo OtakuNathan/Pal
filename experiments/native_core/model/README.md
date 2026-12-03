@@ -749,3 +749,12 @@ before the usual budget and request checks. Positions start at the inline
 suffix even when the request has a separate native prefix. The model-host
 library uses ABI version 2 for the owning slot values. Previous model images
 receive ordinary public JSON through the capability-checked facade.
+
+Each direct Responses compact invocation owns a Jacquard admission machine in
+the resident model host. The source must fit strictly inside its physical
+window. A pending estimate above target requires an exact count, and an exact
+pending count at target leaves no room for the compact seed. The counted
+successor may use the entire target. The machine records premium exposure at
+submission or an uncertain submit failure. Python drives the effects and
+assembles the replay envelope. Portable invokers and older resident images
+keep their existing admission path.
