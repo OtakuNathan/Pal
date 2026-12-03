@@ -49,16 +49,20 @@ target. Explicit promotion planning also uses native protocol facts.
 New authored prompt context candidates still enter through the facade.
 Native history owns their digest/revision, event, preamble, checklist and
 visibility decisions, and publishes typed records without round-tripping
-history payloads through Python. Continuity-specific assembly remains a
-facade boundary.
+history payloads through Python. After a compact install, the ordinary
+native-direct request can publish a standalone seed from its original
+record token. The table caches separate immutable budget and wire views.
+The compiler keeps the compatibility projection for text anchored to a
+user message, a seed inside a mixed record, or leading history instructions
+that must precede the seed.
 Native record actions also own discard, conversation-reply metadata and
 turn closure, including exact predecessor rollback proofs. The native
 resident effect consumes the terminal receipt directly; the old public
 L1-returning APIs remain compatibility readers. Incomplete closure
 delegates revoked replay-call repair to the shape image; no native
 history payload round-trips through Python.
-Compact candidate construction, continuity and visibility guards remain
-Python. When native mapped resident persistence is also selected, the table
+The facade still coordinates compact candidates, continuity placement and
+visibility policy. When native mapped resident persistence is also selected, the table
 exports revision-tagged changed turn values and explicit result-reference
 metadata rather than reconstructing Python L1 records for every checkpoint.
 The storage owner validates its independent commit cursor. The Python

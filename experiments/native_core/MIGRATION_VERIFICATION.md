@@ -3425,3 +3425,71 @@ was reported.
 All eight local pytest batches passed on the final production revision
 `1393687c`. Native CPython 3.13 passed 9,390 cases with 99 skips.
 Portable CPython 3.12 passed 8,618 cases with 871 skips.
+
+## Ordinary native requests after a compact install
+
+The table publishes the standalone continuity message from its immutable
+source record. It supplies the budget reader with the logical message and
+the shape with the normalized message. Both carry the same model message
+identity. A warm projection uses a read lease and requires the same
+record token. The wire view can grow with subsequent settled turns.
+History selection and cut membership use index data even with a seed.
+
+The direct route covers an admitted settled selection with a single-message
+seed, a stable instruction preamble, and a seed before the first visible
+history message. An anchored text summary, a mixed seed record, duplicate
+summary projection, leading history instructions, or an incompatible
+artifact/model policy uses the existing compatibility placement. Older
+table images can use their index facade and ordinary request codec.
+External memory owners can still publish the existing public port. The
+resident service advertises native seed projection as an optional capability.
+
+The public turn compiler produced text and Responses window requests with
+settled history and an active user turn. The test prohibited Python reads
+of settled turns and verified the reused native L token. Restoring the
+same checkpoint into an independent portable store produced equal message
+values, estimated input and provider JSON. A private HTTP server received
+both matching JSON requests. Another isolated server returned a 1 MiB
+opaque compact item. The actual next Responses POST contained its exact
+bytes once, matched the portable codec, and left the Python compatibility
+output unread at submission.
+
+The following CPython 3.12 wheel probe started just after installing that
+1 MiB item. It measured ordinary turn assembly, budget measurement,
+admission and L publication. The model estimated 151 tokens in both
+builds. Measurements exclude inference and provider transmission.
+
+| Python allocation peak in bytes | Previous wheel | Current wheel |
+| --- | ---: | ---: |
+| First ordinary request | 4,529,856 | 69,440 |
+| Repeated ordinary request | 2,376,514 | 19,445 |
+
+In three fresh processes per wheel, RSS growth across the first prepare
+ranged from 8,744,960 to 8,769,536 bytes previously and 6,238,208 to
+6,262,784 bytes now. These Linux samples include native allocations and
+allocator retention. They describe this request fixture only. The resident
+extension's ELF text section grew by 11,648 bytes. The IR library and
+Responses image had identical text sizes. No hardware I-cache counter
+was sampled.
+
+The installed wheel passed 156 focused tests. The new Python code with the
+previous wheel passed 122 with three current-binding tests skipped. That
+mixed installation also completed the 1 MiB prepare with its compatibility
+reader and the same estimate. All 41 CTests, 22 architecture and port checks, the
+102-file contract type check, compact formatting and formal inventory
+passed. The history-cut, compact-run and model-registry TLC suites checked
+34 positive models and detected all 93 expected mutants. No state-machine
+topology changed.
+
+Standalone native history Memcheck freed all allocations. Integrated
+post-compact tests reported 240 bytes definitely lost in pydantic_core
+and 1,696 bytes possibly lost. Private resident HTTP/restore/shutdown
+Memcheck reported 2,600 bytes definitely lost, with 240 in pydantic_core
+and 2,360 in cryptography type initialization, and 1,264 possibly lost.
+Neither integrated run reported an invalid read, invalid write or
+indirect loss. The shutdown fixture used a short temporary directory to
+fit the platform's Unix socket pathname limit.
+
+All eight local pytest batches passed on production revision `1c3094e6`.
+Native CPython 3.13 passed 9,394 cases with 99 skips. Portable CPython
+3.12 passed 8,619 with 874 skips.
