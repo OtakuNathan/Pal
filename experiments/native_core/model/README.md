@@ -667,3 +667,9 @@ IR. All four shapes feed its slices through a single projection state before
 appending the authored suffix. A shape can reuse its frozen wire projection
 for the same pin and policy. The generation anchor and a detached compact
 prefix are mutually exclusive. Rebuild the host and its shape images together.
+
+A Responses compact evidence query can prepare the same frozen wire prefix
+as source counting and submission. The converter retains the latest declared
+effort and any invalid effort observed before compact fields are filtered.
+Evidence reads the leading system/developer messages for its covered prefix.
+The full portable envelope remains available for standalone IR requests.

@@ -2995,3 +2995,84 @@ driver check at `0d406c55`. The 102-file contract type check, 21
 architecture checks and formal inventory passed. TLC verified five compact
 and cut models and produced all six expected mutant counterexamples.
 These runs covered Linux x86-64. macOS was not exercised locally.
+
+## Detached compact ranges and Responses evidence reuse
+
+The detached input now pins checked subranges of sealed message batches.
+Unchanged messages share their underlying history storage. Logical reads
+and budgeting preserve local metadata. Wire normalization creates an owned
+replacement for each affected message. A cached projection keeps its latest
+prefix and sealed wire chunks until replacement or endpoint teardown.
+Measurements of input preparation below exclude those later wire allocations.
+
+On Debian x86-64, the following command exercised the Python projector on
+the same native history store as the native projector. Each process
+captured a new cut per sample and timed only source preparation. Run once
+per projector using the installed model-enabled Python interpreter.
+
+```sh
+python experiments/native_core/history/benchmark_compact_input.py --projector python
+python experiments/native_core/history/benchmark_compact_input.py --projector native
+```
+
+For 256 turns with one 4 KiB user message and one brief assistant reply,
+17 warm samples gave median process CPU of 9.860 ms for Python and
+0.089 ms for native. In a separate interleaved run with a fresh projector
+per sample the medians were 13.373 and 0.409 ms. A single Callgrind
+sample per backend recorded 135,189,608 vs 668,827 instructions and
+927,408 vs 4,294 simulated L1 instruction-cache misses. The installed
+Python 3.12 IR shared library's GNU size text column grew from 315,908
+to 320,265 bytes and the Responses image from 436,698 to 451,166 bytes
+relative to the prior native wheel.
+
+With `--body-bytes 65536 --samples 1`, three fresh processes per
+configuration gave these median additional retained PSS values. Each
+process already held the frozen 16 MiB of user text before preparation.
+
+| User message metadata | Python projector | Native projector |
+| --- | ---: | ---: |
+| Empty | 16,724 KiB | 36 KiB |
+| Local conversation timestamp on every user message (`--local-metadata`) | 16,756 KiB | 16,398 KiB |
+
+All four shape modules passed loopback POST comparison with independent
+Python encoders after the source history owner reset. Each request included
+a captured preamble, two history ranges and a separately authored suffix.
+A 1 MiB, 512-message host fixture produced equal wire sizes between flat
+and segmented preparations. Seven warm repeated preparations across the
+four shapes had per-shape median process CPU between 0.150 and 0.190 ms.
+This measurement ends at the staged request and excludes HTTP transfer.
+The flat and segmented native budgets both reported 264,327 tokens.
+The second segmented measurement prepared zero stable messages.
+
+Responses count, compact and evidence can share one compact projection. A
+declared effort update remains visible to evidence even when the compact
+schema omits the update from transmitted bytes. An invalid effort still
+refuses evidence if a later valid update follows it. Cold evidence prepares
+the frozen wire bytes for subsequent operations. Three paired Python 3.12
+process runs measured the previous segmented implementation at 5.396–9.524 ms
+for evidence followed by staging a compact request. The shared projection
+took 4.045–4.438 ms. Each figure is the median of 15 fresh input pins on
+the 1 MiB fixture. Request staging accounted for 0.103–0.125 ms of the
+shared path. Evidence alone on a fresh pin became more expensive.
+
+Model ABI 14 rejects the previous wheel's shape image before preparation.
+Both standalone Memcheck drivers released all allocations and reported
+zero errors. In unsuppressed real HTTP tests, compact/evidence reported
+240 bytes definitely lost and the resident tool round reported 2,664 bytes.
+Importing pydantic_core and using cryptography AES-GCM reproduced 240 and
+2,360 bytes respectively. The remaining 64 bytes in the integrated tool
+round came from the dynamic loader's resize_scopes. Both HTTP runs
+reported zero indirect loss and no invalid memory access.
+
+TLC and Jacquard relation checks passed for history cut, compact run and
+model registry. The suites checked 34 positive models and produced all
+92 expected mutant counterexamples. This change adds no lifecycle transitions.
+
+The eight isolated local batches exercised production commit `0964e5a1`.
+Python 3.13 with native drivers passed 9,374 cases and skipped 99.
+Portable Python 3.12 passed 8,616 and skipped 857. All 41 CTests, 21
+architecture checks, the 102-file mypy contract check and formal inventory
+passed. The installed Python 3.12 native wheel passed 116 focused tests
+and skipped eight Responses-only cases on other shapes. The current Python
+facade with the previous complete native image passed 33 history and model
+host checks. All local results here are for Linux x86-64.
