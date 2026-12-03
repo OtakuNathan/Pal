@@ -33,6 +33,14 @@ class NativeUsagePrefix:
     handle: object = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class NativeGenerationInput:
+    """Decoded input retained for attempts on this exact effective request."""
+    source: ReferenceType[LLMRequestIR] = field(repr=False)
+    endpoint: str
+    handle: object = field(repr=False)
+
+
 @dataclass(frozen=True)
 class PreparedLLMRequest:
     endpoint: LLMEndpointSpec
@@ -41,6 +49,7 @@ class PreparedLLMRequest:
     target_input_budget: int
     budget_details: Mapping[str, Any] | None = None
     usage_prefix: NativeUsagePrefix | None = field(default=None, repr=False, compare=False)
+    generation_input: NativeGenerationInput | None = field(default=None, repr=False, compare=False)
 
     @property
     def compact_required(self) -> bool:

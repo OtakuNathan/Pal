@@ -17,7 +17,7 @@ from typing import Any, Mapping, NamedTuple, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
-from pal.llm.request_contracts import NativeUsagePrefix
+from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -127,6 +127,7 @@ class NativeBudgetReceipt:
     prepared_stable: int
     plan: NativeBudgetPlan | None = None
     usage_prefix: NativeUsagePrefix | None = field(default=None, repr=False, compare=False)
+    generation_input: NativeGenerationInput | None = field(default=None, repr=False, compare=False)
 
 
 class NativeLeftError(LLMTransportError):
@@ -328,6 +329,16 @@ BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
 
 
+OpeningValue = tuple[object, MountValue, int, bool, tuple[str, str, int] | None, int, str, tuple[object, ...], object | None]
+
+
+class NativeInputLayout(NamedTuple):
+    skip: int = 0
+    preamble: str = ""
+    leading: tuple[object, ...] = ()
+    active: object | None = None
+
+
 AuxiliaryValue = tuple[RequestValue, int, int, int, MountValue | None, bool, tuple[str, str, int] | None]
 
 
@@ -338,7 +349,9 @@ class NativeModelBinding(Protocol):
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
-    def open_retained_count(self, value: tuple[object, MountValue, int, bool, tuple[str, str, int] | None, int, str, tuple[object, ...], object | None]) -> Tagged: ...
+    def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
+    def generate_retained(self, value: tuple[OpeningValue, str, bool]) -> Tagged: ...
+    def open_retained_count(self, value: OpeningValue) -> Tagged: ...
     def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
@@ -361,6 +374,7 @@ class NativeModelBinding(Protocol):
 
 
 class NativeModelModule(Protocol):
+    MODEL_GENERATE_INPUT_ENABLED: int
     MODEL_USAGE_PREFIX_ENABLED: int
     MODEL_COUNT_INPUT_ENABLED: int
     MODEL_BUDGET_COUNT_ENABLED: int
@@ -412,6 +426,10 @@ class NativeModelHost:
             self.retains_usage_prefix = binding_module.MODEL_USAGE_PREFIX_ENABLED == 1
         except AttributeError:
             self.retains_usage_prefix = False
+        try:
+            self.retains_generate_input = binding_module.MODEL_GENERATE_INPUT_ENABLED == 1
+        except AttributeError:
+            self.retains_generate_input = False
         self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
         code, system = self._binding.status()
         if code != 0:
@@ -553,17 +571,18 @@ class NativeModelHost:
 
     @staticmethod
     def _budget_receipt(value: BudgetReceiptValue, plan: NativeBudgetPlan | None = None,
-                        usage_prefix: NativeUsagePrefix | None = None) -> NativeBudgetReceipt:
+                        usage_prefix: NativeUsagePrefix | None = None,
+                        generation_input: NativeGenerationInput | None = None) -> NativeBudgetReceipt:
         code, diagnostic, estimate, growth, baseline, matched, uncertain, native_window, prepared = value
         if code != BudgetCode.OK:
             raise NativeBudgetError(BudgetCode(code), diagnostic)
         if min(estimate, growth, baseline, prepared) < 0 or estimate != growth + baseline or (not matched and baseline):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget receipt")
-        return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan, usage_prefix)
+        return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan, usage_prefix, generation_input)
 
     def measure_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
                        *, replay_policy: Mapping[str, Any] | None = None, limits: NativeBudgetLimits | None = None,
-                       retain_usage: bool = False) -> NativeBudgetReceipt:
+                       retain_usage: bool = False, retain_generate: bool = False) -> NativeBudgetReceipt:
         binding = self._require()
         if limits is not None:
             if not self.plans_budget:
@@ -574,21 +593,30 @@ class NativeModelHost:
         if limits is None:
             return self._budget_receipt(binding.measure_budget(value))
         prefix = None
-        if retain_usage and self.retains_usage_prefix and boundary:
-            planned, handle = binding.plan_generation_budget((value, limits))
+        generation = None
+        handle = None
+        need_usage = bool(retain_usage and self.retains_usage_prefix and boundary)
+        if retain_generate and self.retains_generate_input:
+            (planned, handle), seed = binding.prepare_generation(((value, limits), need_usage))
             if planned[0][0] == BudgetCode.OK:
-                if handle is None:
-                    raise NativeBudgetError(BudgetCode.INVALID, "native budget omitted its usage prefix")
-                prefix = NativeUsagePrefix(weakref.ref(request), (endpoint, scope), handle)
+                if seed is None:
+                    raise NativeBudgetError(BudgetCode.INVALID, "native budget omitted its generation input")
+                generation = NativeGenerationInput(weakref.ref(request), endpoint, seed)
+        elif need_usage:
+            planned, handle = binding.plan_generation_budget((value, limits))
         else:
             plan = binding.plan_count_request if self.retains_count_input else binding.plan_budget
             planned = plan((value, limits))
+        if need_usage and planned[0][0] == BudgetCode.OK:
+            if handle is None:
+                raise NativeBudgetError(BudgetCode.INVALID, "native budget omitted its usage prefix")
+            prefix = NativeUsagePrefix(weakref.ref(request), (endpoint, scope), handle)
         measured, physical, target, count, premium, terms = planned
         action = BudgetCountAction(count)
         if (action is BudgetCountAction.LOCAL) != (terms is None):
             raise NativeBudgetError(BudgetCode.INVALID, "inconsistent native budget count plan")
         source = weakref.ref(request) if self.retains_count_input and terms is not None else None
-        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source), prefix)
+        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source), prefix, generation)
 
     def settle_budget(self, plan: NativeBudgetPlan, count: int | None) -> NativeBudgetDecision:
         if plan.terms is None or self._settle_count is None:
@@ -622,10 +650,24 @@ class NativeModelHost:
         if code != LeftCode.OK:
             raise NativeLeftError(LeftCode(code), diagnostic)
 
-    def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int, expected_wire: Mapping[str, Any] | None = None, config: NativeEndpointConfig | None = None, poll: bool = False, left: NativeLeftToken | None = None) -> NativeStreamReceipt:
-        proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int,
+                 expected_wire: Mapping[str, Any] | None = None, config: NativeEndpointConfig | None = None,
+                 poll: bool = False, left: NativeLeftToken | None = None,
+                 generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout()) -> NativeStreamReceipt:
         mount = None if config is None else self._mount_value(config)
-        tagged = self._require().generate((self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll, left.access if left is not None else None))
+        access = left.access if left is not None else None
+        if generation_input is not None:
+            if (generation_input.source() is not request or generation_input.endpoint != endpoint
+                    or config is None or config.endpoint_id != endpoint or mount is None or expected_wire is not None):
+                raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
+                                                     "retained generation request binding changed"))
+            if not 0 < timeout_ms <= 0xFFFFFFFF:
+                raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
+            tagged = self._require().generate_retained(((generation_input.handle, mount, timeout_ms, poll, access,
+                                                        layout.skip, layout.preamble, layout.leading, layout.active), response_id, stream))
+        else:
+            proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            tagged = self._require().generate((self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll, access))
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native model mount refusal")

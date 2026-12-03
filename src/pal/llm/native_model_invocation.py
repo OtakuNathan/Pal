@@ -24,9 +24,10 @@ from pal.llm.ir import (
 )
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
-    NativeFailure, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
+    NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview,
 )
+from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest
 from pal.llm.serde import message_to_payload
 from pal.llm.transport_contracts import (
@@ -170,7 +171,7 @@ class NativeProjectionBridge:
         left = self._publish_left(endpoint, request, end, recipe) if request.logical_scope_id else None
         return wire, left
 
-    def count_left(self, endpoint: str, request: LLMRequestIR) -> tuple[NativeLeftToken | None, int]:
+    def measured_left(self, endpoint: str, request: LLMRequestIR) -> tuple[NativeLeftToken | None, int]:
         if not request.logical_scope_id or isinstance(request.messages, NativeRightMessages):
             return None, 0
         end, recipe = self._left_layout(request)
@@ -366,7 +367,7 @@ class NativeRouteAdmission:
 
 
 def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,
-           chain: bool, split: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
+           chain: bool, split: bool = False, retained: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
     if not isinstance(binding, LLMEndpoint):
         raise _unsupported("unbound endpoint")
     spec = binding.spec
@@ -390,6 +391,8 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
     if ((request.request_instructions and binding.context.wire_shape != WireShape.OPENAI_RESPONSE)
             or set(request.metadata) - _LOCAL_REQUEST):
         raise _unsupported("request instruction or metadata")
+    if retained and split and encoded is None:
+        return binding, request, None
     messages = request.messages if split else tuple(_sanitize_message(message) for message in request.messages)
     # The exact semantic JSON projection is checked by the native converter
     # before it stages a request. Only protocol framing defaults are added.
@@ -590,9 +593,8 @@ def _native_config(bound: LLMEndpoint, request: LLMRequestIR) -> NativeEndpointC
                                 scope, ((header, prefix + key),), options=options)
 
 
-def _open_retained_count(host: NativeModelHost, binding: LLMEndpoint, request: LLMRequestIR,
-                         plan: NativeBudgetPlan, bridge: NativeProjectionBridge | None, timeout_ms: int, poll: bool):
-    left, skip = bridge.count_left(binding.spec.endpoint_id, request) if bridge is not None and bridge.direct else (None, 0)
+def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProjectionBridge | None) -> tuple[NativeLeftToken | None, NativeInputLayout]:
+    left, skip = bridge.measured_left(endpoint, request) if bridge is not None and bridge.direct else (None, 0)
     recipe = request.native_history_projection
     right = request.messages.right if isinstance(request.messages, NativeProjectedMessages) else request.messages
     active = right.batch.handle if isinstance(right, NativeRightMessages) else None
@@ -607,8 +609,14 @@ def _open_retained_count(host: NativeModelHost, binding: LLMEndpoint, request: L
         elif recipe.preamble_count:
             preamble = json.dumps([message_to_payload(_sanitize_message(m)) for m in request.messages[:recipe.preamble_count]],
                                   ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return left, NativeInputLayout(skip, preamble, leading, active)
+
+
+def _open_retained_count(host: NativeModelHost, binding: LLMEndpoint, request: LLMRequestIR,
+                         plan: NativeBudgetPlan, bridge: NativeProjectionBridge | None, timeout_ms: int, poll: bool):
+    left, layout = _measured_layout(binding.spec.endpoint_id, request, bridge)
     return host.open_retained_count(request, plan, _native_config(binding, request), timeout_ms=timeout_ms, poll=poll,
-                                    left=left, skip=skip, preamble=preamble, leading=leading, active=active)
+                                    left=left, skip=layout.skip, preamble=layout.preamble, leading=layout.leading, active=layout.active)
 
 
 def iterate_native_auxiliary(
@@ -721,25 +729,34 @@ def iterate_native_model(
     control: LLMStreamControl | None, on_head: Callable[[int, int], None],
     on_prepared: Callable[[NativePreparedEvidence], None],
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool = False,
-    projection_bridge: NativeProjectionBridge | None = None,
+    projection_bridge: NativeProjectionBridge | None = None, generation_input: NativeGenerationInput | None = None,
 ) -> Iterator[NativeUpdate]:
     bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
-                                           split=projection_bridge is not None)
+                                           split=projection_bridge is not None, retained=generation_input is not None)
     if control is not None:
         control.raise_if_cancelled()
+    spec = bound.spec
+    if generation_input is not None and (generation_input.source() is not request or generation_input.endpoint != spec.endpoint_id
+            or encoded is not None or projection_bridge is None or not projection_bridge.direct):
+        raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
+                                             "retained generation request binding changed"))
     with admission(bound):
         left = None
-        source = NativeProjectionSource.CONTIGUOUS
-        if projection_bridge is not None:
-            native_request, left = projection_bridge.prepare(bound.spec.endpoint_id, native_request)
-            source = projection_bridge.source_kind(left)
-        spec = bound.spec
-        config = _native_config(bound, request)
-        receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream,
-                                timeout_ms=int(timeout_seconds * 1000), expected_wire=proof, config=config, poll=poll, left=left)
+        layout = NativeInputLayout()
+        if generation_input is not None and projection_bridge is not None:
+            left, layout = _measured_layout(spec.endpoint_id, request, projection_bridge)
+            right_count = len(request.messages) - (left.count if left is not None else 0)
+        else:
+            if projection_bridge is not None:
+                native_request, left = projection_bridge.prepare(spec.endpoint_id, native_request)
+            right_count = len(native_request.messages)
+        source = projection_bridge.source_kind(left) if projection_bridge is not None else NativeProjectionSource.CONTIGUOUS
+        receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
+                                expected_wire=proof, config=_native_config(bound, request), poll=poll, left=left,
+                                generation_input=generation_input, layout=layout)
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
-                                           len(native_request.messages), source))
+                                           right_count, source))
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd)
         owner = FdLease(resource_kind="llm.native.model", _resource=resource,
                         closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())

@@ -450,7 +450,7 @@ public:
     }
     return request;
   }
-  template <class Done> void generate(HostGenerate input, Done done) {
+  template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
     // Mount and pin the resulting generation in one FF owner command.
     // Neither a replacement nor a credential change can enter this window.
     if(input.mount) {
@@ -473,8 +473,9 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::closed)));
       return;
     }
-    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
-                                     std::move(input.input.frozen_tools), std::move(input.input.frozen_input));
+    auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
+                            : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
+                                                std::move(input.input.frozen_tools), std::move(input.input.frozen_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostGenerateResult(std::move(*error)));
       return;
@@ -806,19 +807,25 @@ public:
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.measure_budget(std::move(value))); },
                                {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }
-  budget::CountPlan plan_count_request(budget::PlanningInput input) noexcept { return plan_request(std::move(input), false).count; }
-  budget::GenerationBudget plan_generation_budget(budget::PlanningInput input) noexcept { return plan_request(std::move(input), true); }
+  budget::CountPlan plan_count_request(budget::PlanningInput input) noexcept { return plan_request(std::move(input), false, false).budget.count; }
+  budget::GenerationBudget plan_generation_budget(budget::PlanningInput input) noexcept { return plan_request(std::move(input), true, false).budget; }
+
+  budget::PreparedGeneration prepare_generation(budget::PrepareGeneration input) noexcept {
+    return plan_request(std::move(input.budget), input.retain_usage, true);
+  }
 
 private:
-  budget::GenerationBudget plan_request(budget::PlanningInput input, bool retain_usage) noexcept {
-    return wait<budget::GenerationBudget>(
-        [input = std::move(input), retain_usage](ModelHostState& state, auto done) mutable {
+  budget::PreparedGeneration plan_request(budget::PlanningInput input, bool retain_usage, bool retain_input) noexcept {
+    return wait<budget::PreparedGeneration>(
+        [input = std::move(input), retain_usage, retain_input](ModelHostState& state, auto done) mutable {
           auto measured = state.measure_request(std::move(input.request), retain_usage);
           // The constexpr policy runs to completion in this stack frame.
-          budget::plan_budget(measured.reply, input.limits, [&measured, &done](budget::Planned plan) noexcept {
+          budget::plan_budget(measured.reply, input.limits, [&measured, &done, retain_input](budget::Planned plan) noexcept {
+            std::optional<budget::GenerateSeed> generation;
+            if(retain_input && plan.measured) generation.emplace(budget::GenerateSeed{measured.endpoint, measured.right});
             std::optional<budget::CountSeed> seed;
             if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms});
-            done(budget::GenerationBudget{{std::move(plan), std::move(seed)}, std::move(measured.usage)});
+            done(budget::PreparedGeneration{{{std::move(plan), std::move(seed)}, std::move(measured.usage)}, std::move(generation)});
           });
         },
         {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
@@ -899,6 +906,29 @@ public:
     return open_stream<HostGenerateResult>(std::move(value),
                                            [](ModelHostState& state, HostGenerate input, auto done) { state.generate(std::move(input), std::move(done)); });
   }
+  HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
+    auto& opening = value.opening;
+    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint_id || !opening.timeout_ms || value.response_id.empty())
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained generation binding mismatch");
+    if(!valid_measured_prefix(opening.projection, opening.left))
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained generation prefix");
+    HostGenerate args{{std::move(opening.seed.endpoint), {}, opening.timeout_ms},
+                      std::move(value.response_id),
+                      value.stream,
+                      {},
+                      std::move(opening.mount),
+                      opening.poll,
+                      std::move(opening.left)};
+    return open_stream<HostGenerateResult>(std::move(args), [right = std::move(opening.seed.right), projection = std::move(opening.projection)](
+                                                                ModelHostState& state, HostGenerate input, auto done) mutable {
+      auto wire = project_measured_input(std::move(right), std::move(projection));
+      if(auto* error = std::get_if<Failure>(&wire)) {
+        done(HostGenerateResult(std::move(*error)));
+        return;
+      }
+      state.generate(std::move(input), std::move(done), std::move(std::get<ir::RequestRef>(wire)));
+    });
+  }
   HostAuxResult prepare_aux(HostAux value) noexcept {
     if(value.kind == AuxKind::describe_compact) value.poll = false;
     return open_stream<HostAuxResult>(std::move(value),
@@ -913,8 +943,7 @@ public:
   HostBudgetOpening open_retained_count(RetainedCount input) noexcept {
     if(!input.seed.right || input.seed.endpoint != input.mount.endpoint_id || !input.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained count binding mismatch");
-    if((input.projection.skip && !input.left) ||
-       (input.left && (input.projection.detached || !input.projection.leading.empty() || !input.projection.preamble.empty())))
+    if(!valid_measured_prefix(input.projection, input.left))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained count prefix binding");
     HostAux args{{std::move(input.seed.endpoint), {}, input.timeout_ms},
                  AuxKind::count,
@@ -931,7 +960,7 @@ private:
     return open_stream<HostBudgetOpening>(std::move(request), [terms, retained = std::move(retained),
                                                                projection = std::move(projection)](ModelHostState& state, HostAux args, auto done) mutable {
       if(retained) {
-        auto wire = project_count_input(std::move(retained), std::move(projection));
+        auto wire = project_measured_input(std::move(retained), std::move(projection));
         if(auto* failure = std::get_if<Failure>(&wire)) {
           done(HostBudgetOpening(std::move(*failure)));
           return;

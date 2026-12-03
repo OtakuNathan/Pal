@@ -4,7 +4,10 @@
 namespace pal::native_v1::model {
 // The budget owner has already decoded the inline suffix and sealed its tools.
 // Projection supplies only prefix pins and an offset into the measured messages.
-inline std::variant<ir::RequestRef, Failure> project_count_input(ir::RequestRef source, CountProjection layout) {
+inline bool valid_measured_prefix(CountProjection const& layout, std::optional<LeftAccess> const& left) noexcept {
+  return (!layout.skip || left) && (!left || (!layout.detached && layout.leading.empty() && layout.preamble.empty()));
+}
+inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestRef source, CountProjection layout) {
   auto invalid = [](std::string_view reason) { return host_failure(FailureKind::invalid_request, Extent::not_submitted, std::string(reason)); };
   if(!source || !source->messages || source->has_prefix()) return invalid("invalid retained count input");
   if(layout.detached && (layout.active || layout.skip || !layout.leading.empty() || !layout.preamble.empty()))

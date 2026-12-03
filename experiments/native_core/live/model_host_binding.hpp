@@ -69,6 +69,14 @@ public:
     Unlock unlock;
     return lane_->remember_usage(std::move(value));
   }
+  auto prepare_generation(::pal::native_v1::model::budget::PrepareGeneration value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_generation(std::move(value));
+  }
+  auto generate_retained(::pal::native_v1::model::RetainedGenerate value) noexcept {
+    Unlock unlock;
+    return lane_->generate_retained(std::move(value));
+  }
   auto forget_left(::pal::native_v1::model::LeftAccess value) noexcept {
     Unlock unlock;
     return lane_->forget_left(std::move(value));

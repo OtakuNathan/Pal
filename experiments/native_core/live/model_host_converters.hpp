@@ -328,6 +328,37 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Genera
         Py_BuildValue("(NN)", converter<m::budget::CountPlan>::to(ctx, std::move(value.count)), usage_value(std::move(value.usage))));
   }
 };
+namespace model_host_py_detail {
+inline constexpr char generation_name[] = "pal.native.model.generation_input.v1";
+inline m::budget::GenerateSeed const* generation_seed(PyObject* item) noexcept {
+  if(!PyCapsule_IsValid(item, generation_name)) return nullptr;
+  return static_cast<m::budget::GenerateSeed const*>(PyCapsule_GetPointer(item, generation_name));
+}
+inline PyObject* generation_value(std::optional<m::budget::GenerateSeed> seed) {
+  if(!seed) return Py_NewRef(Py_None);
+  auto owned = std::unique_ptr<m::budget::GenerateSeed>(new(std::nothrow) m::budget::GenerateSeed(std::move(*seed)));
+  if(!owned) return PyErr_NoMemory();
+  auto* item = PyCapsule_New(owned.get(), generation_name, [](PyObject* cap) { delete generation_seed(cap); });
+  if(item) (void)owned.release();
+  return item;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::model::budget::PreparedGeneration> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::PreparedGeneration value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(
+        Py_BuildValue("(NN)", converter<m::budget::GenerationBudget>::to(ctx, std::move(value.budget)), generation_value(std::move(value.input))));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::PrepareGeneration> {
+  static optional<::pal::native_v1::model::budget::PrepareGeneration> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2) || !PyBool_Check(PyTuple_GET_ITEM(value, 1))) return {};
+    auto planning = converter<m::budget::PlanningInput>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    if(!planning) return {};
+    return m::budget::PrepareGeneration{std::move(*planning), PyTuple_GET_ITEM(value, 1) == Py_True};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::budget::CountResult> {
   static optional<::pal::native_v1::model::budget::CountResult> from(context_t&, PyObject* value) {
     using namespace model_host_py_detail;
@@ -469,45 +500,62 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostAuxResult>
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };
+namespace model_host_py_detail {
+template <class Opening, class Seed>
+inline optional<Opening> read_opening(py_backend::context_t& ctx, PyObject* value, Seed const* (*read)(PyObject*) noexcept) {
+  if(!tuple(value, 9)) return {};
+  auto* seed = read(PyTuple_GET_ITEM(value, 0));
+  if(!seed) return {};
+  auto mount = py_backend::converter<m::MountInput>::from(ctx, PyTuple_GET_ITEM(value, 1));
+  auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+  auto* poll = PyTuple_GET_ITEM(value, 3);
+  auto* left = PyTuple_GET_ITEM(value, 4);
+  auto skip = history_py_detail::integer(PyTuple_GET_ITEM(value, 5));
+  auto* prefix = PyTuple_GET_ITEM(value, 6);
+  auto* pins = PyTuple_GET_ITEM(value, 7);
+  auto* active = PyTuple_GET_ITEM(value, 8);
+  if(!mount || !timeout || *timeout > std::numeric_limits<std::uint32_t>::max() || !PyBool_Check(poll) || !skip ||
+     *skip > std::numeric_limits<std::size_t>::max() || !PyTuple_CheckExact(pins))
+    return {};
+  std::optional<m::LeftAccess> access;
+  if(left != Py_None) {
+    auto converted = py_backend::converter<m::LeftAccess>::from(ctx, left);
+    if(!converted) return {};
+    access.emplace(std::move(*converted));
+  }
+  m::CountProjection projection;
+  projection.skip = *skip;
+  auto preamble = py_backend::converter<std::string>::from(ctx, prefix);
+  if(!preamble) return {};
+  projection.preamble = std::move(*preamble);
+  projection.leading.reserve(PyTuple_GET_SIZE(pins));
+  for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(pins); ++i) {
+    auto batch = py_backend::converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(pins, i));
+    if(!batch) return {};
+    projection.leading.push_back(std::move(*batch));
+  }
+  if(active != Py_None) {
+    if(auto batch = py_backend::converter<ir::MessageBatch>::from(ctx, active)) projection.active = std::move(*batch);
+    else if(auto frozen = py_backend::converter<ir::FrozenInput>::from(ctx, active)) projection.detached = std::move(*frozen);
+    else return {};
+  }
+  return Opening{*seed, std::move(projection), std::move(*mount), std::move(access), static_cast<std::uint32_t>(*timeout), poll == Py_True};
+}
+}
 template <> struct py_backend::converter<::pal::native_v1::model::RetainedCount> {
   static optional<::pal::native_v1::model::RetainedCount> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 9)) return {};
-    auto* seed = read_count_seed(PyTuple_GET_ITEM(value, 0));
-    auto mount = converter<m::MountInput>::from(ctx, PyTuple_GET_ITEM(value, 1));
-    auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
-    auto* poll = PyTuple_GET_ITEM(value, 3);
-    auto* left = PyTuple_GET_ITEM(value, 4);
-    auto skip = history_py_detail::integer(PyTuple_GET_ITEM(value, 5));
-    auto* prefix = PyTuple_GET_ITEM(value, 6);
-    auto* pins = PyTuple_GET_ITEM(value, 7);
-    auto* active = PyTuple_GET_ITEM(value, 8);
-    if(!seed || !mount || !timeout || *timeout > std::numeric_limits<std::uint32_t>::max() || !PyBool_Check(poll) || !skip ||
-       *skip > std::numeric_limits<std::size_t>::max() || !PyTuple_CheckExact(pins))
-      return {};
-    std::optional<m::LeftAccess> access;
-    if(left != Py_None) {
-      auto converted = converter<m::LeftAccess>::from(ctx, left);
-      if(!converted) return {};
-      access.emplace(std::move(*converted));
-    }
-    m::CountProjection projection;
-    projection.skip = *skip;
-    auto preamble = converter<std::string>::from(ctx, prefix);
-    if(!preamble) return {};
-    projection.preamble = std::move(*preamble);
-    projection.leading.reserve(PyTuple_GET_SIZE(pins));
-    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(pins); ++i) {
-      auto batch = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(pins, i));
-      if(!batch) return {};
-      projection.leading.push_back(std::move(*batch));
-    }
-    if(active != Py_None) {
-      if(auto batch = converter<ir::MessageBatch>::from(ctx, active)) projection.active = std::move(*batch);
-      else if(auto frozen = converter<ir::FrozenInput>::from(ctx, active)) projection.detached = std::move(*frozen);
-      else return {};
-    }
-    return m::RetainedCount{*seed, std::move(projection), std::move(*mount), std::move(access), static_cast<std::uint32_t>(*timeout), poll == Py_True};
+    return read_opening<m::RetainedCount>(ctx, value, read_count_seed);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::RetainedGenerate> {
+  static optional<::pal::native_v1::model::RetainedGenerate> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
+    auto opening = read_opening<m::GenerateOpening>(ctx, PyTuple_GET_ITEM(value, 0), generation_seed);
+    auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    if(!opening || !id) return {};
+    return m::RetainedGenerate{std::move(*opening), std::move(*id), PyTuple_GET_ITEM(value, 2) == Py_True};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetCount> {

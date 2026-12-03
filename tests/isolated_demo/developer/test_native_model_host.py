@@ -524,8 +524,9 @@ def test_live_model_host_owns_exact_frozen_left_tokens(native_module, shape, sha
 
 
 @pytest.mark.parametrize("shape", ["openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"])
-def test_detached_compact_ranges_match_python_wire(native_module, native_root, shape, shape_exchange):
+def test_detached_compact_ranges_match_python_wire(native_module, native_root, shape, shape_exchange, monkeypatch):
     from dataclasses import replace
+    from pal.llm.native_model_service import NativeBudgetLimits, NativeInputLayout, NativeModelError
     from pal.llm.ir import WireShape
     from pal.llm.native_model_service import NativeActivity, NativeComplete, NativeEndpointConfig, NativeModelHost
     from tests.isolated_demo.developer.test_native_lr_projection import expected
@@ -539,8 +540,9 @@ def test_detached_compact_ranges_match_python_wire(native_module, native_root, s
         # The detached compact input owns the preamble and two distinct history
         # batches. Exercise a suffix after owner reset through every shape.
         from pal.memory.turn_ir import L1TurnIR, L1TurnState
-        host.mount(NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
-                                       shape.value, "cut", direct=True))
+        config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                       shape.value, "cut", direct=True)
+        host.mount(config)
         whole = request()
         messages = whole.messages
         history = native_root()
@@ -555,8 +557,24 @@ def test_detached_compact_ranges_match_python_wire(native_module, native_root, s
         pinned = captured.project_compact_input(messages[:2], True)
         detached = replace(whole, messages=pinned).with_message_suffix(messages[4:])
         history.reset()
+        options = {}
+        if host.retains_generate_input:
+            limits = NativeBudgetLimits(32768, 0, 128, 0, 0, 0, False, False, False)
+            measured = host.measure_budget("endpoint", "", "", detached, limits=limits, retain_generate=True)
+            assert measured.generation_input.source() is detached and measured.usage_prefix is None
+            options.update(config=config, generation_input=measured.generation_input,
+                           layout=NativeInputLayout(active=detached.messages.batch.handle))
+            monkeypatch.setattr(host, "_request", lambda *_: pytest.fail("Generate re-encoded measured R"))
+            for endpoint, changed in (("endpoint", replace(detached)), ("other", detached)):
+                with pytest.raises(NativeModelError, match="invalid_request; extent=not_submitted") as invalid:
+                    host.generate(endpoint, changed, "mismatch", stream=False, timeout_ms=3000, **options)
+                assert invalid.value.failure.diagnostic == "retained generation request binding changed"
+            assert not seen
+        streams = set()
         for _ in range(2):
-            staged = host.generate("endpoint", detached, f"compact-{len(seen)}", stream=False, timeout_ms=3000)
+            staged = host.generate("endpoint", detached, f"compact-{len(seen)}", stream=False, timeout_ms=3000, **options)
+            assert staged.stream_id not in streams
+            streams.add(staged.stream_id)
             try:
                 item = host.next(staged.stream_id)
                 while isinstance(item, NativeActivity):

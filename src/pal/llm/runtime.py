@@ -1222,7 +1222,7 @@ class LLMRuntime:
                 prepared = generation_plan.prepared
             else:
                 try:
-                    prepared = self._compile_request(endpoint, request, retain_usage=True)
+                    prepared = self._compile_request(endpoint, request, for_generation=True)
                 except CacheProfileError as exc:
                     self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)
                     return _failure_result(_public_failure_text(exc), exc=exc)
@@ -1257,6 +1257,8 @@ class LLMRuntime:
                             invoke_kwargs["submission_sink"] = on_submitted
                         if attempt_projection is not None:
                             invoke_kwargs["projection"] = attempt_projection
+                        elif prepared.generation_input is not None and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
+                            invoke_kwargs["generation_input"] = prepared.generation_input
                     response, _ = self._invoker().invoke(
                         endpoint,
                         effective,
@@ -1453,7 +1455,7 @@ class LLMRuntime:
             else:
                 try:
                     prepared = yield from self._compile_request_program(endpoint, request, stream_control=stream_control,
-                                                                        poll_native=poll_native, retain_usage=True)
+                                                                        poll_native=poll_native, for_generation=True)
                 except CacheProfileError as exc:
                     self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)
                     yield LLMResponseUpdate(_failure_result(_public_failure_text(exc), exc=exc).response, delta_kind=LLMResponseDeltaKind.STATE)
@@ -1497,6 +1499,8 @@ class LLMRuntime:
                             invoke_kwargs["submission_sink"] = on_submitted
                         if attempt_projection is not None:
                             invoke_kwargs["projection"] = attempt_projection
+                        elif prepared.generation_input is not None and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
+                            invoke_kwargs["generation_input"] = prepared.generation_input
                     invoker = self._invoker()
                     if poll_native:
                         if not isinstance(invoker, ShapeEndpointInvoker):
@@ -2085,16 +2089,16 @@ class LLMRuntime:
         *,
         check_replay: bool = True,
         count_native: bool = True,
-        retain_usage: bool = False,
+        for_generation: bool = False,
         stream_control: LLMStreamControl | None = None,
     ) -> PreparedLLMRequest:
         return _run_native_sync(self._compile_request_program(
             endpoint, request, check_replay=check_replay, count_native=count_native,
-            stream_control=stream_control, poll_native=False, retain_usage=retain_usage))
+            stream_control=stream_control, poll_native=False, for_generation=for_generation))
 
     def _compile_request_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, check_replay: bool = True,
-        count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool, retain_usage: bool = False,
+        count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool, for_generation: bool = False,
     ) -> Generator[NativePull, None, PreparedLLMRequest]:
         endpoint = LLMEndpointSpec.from_value(endpoint)
         endpoint_request = replace(request, model_hint=endpoint.model_id)
@@ -2203,7 +2207,7 @@ class LLMRuntime:
                 self._measure_native_budget(endpoint, request, replay_policy={**replay_policy, "check_payload": False})
             return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
                                                    control=stream_control, poll_native=poll_native,
-                                                   replay_policy=replay_policy, retain_usage=retain_usage))
+                                                   replay_policy=replay_policy, for_generation=for_generation))
 
         from pal.llm.replay_acceptance import has_opaque_continuation, validate_native_for_send
 
@@ -2286,7 +2290,7 @@ class LLMRuntime:
         return str(key[0]), json.dumps(key, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
     def _measure_native_budget(self, endpoint, request, *, replay_policy=None, host: NativeModelHost | None = None,
-                               limits: NativeBudgetLimits | None = None, retain_usage: bool = False):
+                               limits: NativeBudgetLimits | None = None, retain_usage: bool = False, retain_generate: bool = False):
         if host is None:
             host = self._native_budget_host(endpoint, request)
         if host is None:
@@ -2294,7 +2298,7 @@ class LLMRuntime:
         scope, boundary = self._native_budget_key(self._boundary_key(endpoint, request))
         try:
             if limits is not None:
-                return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy, limits=limits, retain_usage=retain_usage)
+                return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy, limits=limits, retain_usage=retain_usage, retain_generate=retain_generate)
             return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy)
         except NativeBudgetError as exc:
             if exc.code is BudgetCode.EFFORT_BINDING:
@@ -2341,7 +2345,7 @@ class LLMRuntime:
         return _run_native_sync(self._budget_program(endpoint, request, verify=verify, control=control, poll_native=False))
 
     def _budget_program(self, endpoint, request, *, verify, control=None,
-                        poll_native: bool, replay_policy=None, retain_usage: bool = False) -> Generator[NativePull, None, PreparedLLMRequest]:
+                        poll_native: bool, replay_policy=None, for_generation: bool = False) -> Generator[NativePull, None, PreparedLLMRequest]:
         price = standard_input_limit(endpoint)
         counter = self.model_adapters[endpoint.endpoint_id].input_counter
         host = self._native_budget_host(endpoint, request)
@@ -2356,7 +2360,7 @@ class LLMRuntime:
                     compact=request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy")),
                 )
             measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits,
-                                                   retain_usage=retain_usage and not request.metadata.get("compaction_policy"))
+                                                   retain_generate=for_generation, retain_usage=for_generation and not request.metadata.get("compaction_policy"))
             plan = measured.plan
             if limits is not None and plan is None:
                 raise NativeBudgetError(BudgetCode.INVALID, "native measurement omitted its requested policy")
@@ -2415,7 +2419,9 @@ class LLMRuntime:
             premium, target = True, physical
         if premium:
             details["premium_compact"] = True
-        return PreparedLLMRequest(endpoint, request, estimate, target, details, measured.usage_prefix if host is not None else None)
+        return PreparedLLMRequest(endpoint, request, estimate, target, details,
+                                  measured.usage_prefix if host is not None else None,
+                                  measured.generation_input if host is not None else None)
 
     def _enabled_endpoints(self, request: LLMRequestIR | None) -> list[LLMEndpointModel]:
         metadata = dict(request.metadata) if request is not None else {}

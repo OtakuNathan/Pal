@@ -30,6 +30,7 @@ from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeModelHost
+from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeUpdate, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
@@ -406,12 +407,13 @@ class ShapeEndpointInvoker:
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
         stream: bool = False, timeout_seconds: float = 600.0,
         projection: EncodedRequest | None = None,
+        generation_input: NativeGenerationInput | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
     ) -> tuple[LLMResponseIR, tuple[LLMResponseUpdate, ...]]:
         updates = tuple(self._sync_updates(self._iterate(endpoint, request, stream=stream,
                                       timeout_seconds=timeout_seconds,
-                                      projection=projection,
+                                      projection=projection, generation_input=generation_input,
                                       native_sink=native_sink, submission_sink=submission_sink)))
         return updates[-1].response, updates
 
@@ -419,12 +421,13 @@ class ShapeEndpointInvoker:
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
         timeout_seconds: float = 600.0, stream_control: LLMStreamControl | None = None,
         projection: EncodedRequest | None = None,
+        generation_input: NativeGenerationInput | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
     ) -> Iterator[LLMResponseUpdate]:
         yield from self._sync_updates(self._update_program(
             endpoint, request, timeout_seconds=timeout_seconds, stream_control=stream_control,
-            projection=projection, native_sink=native_sink, submission_sink=submission_sink,
+            projection=projection, generation_input=generation_input, native_sink=native_sink, submission_sink=submission_sink,
             poll_native=False,
         ))
 
@@ -439,6 +442,7 @@ class ShapeEndpointInvoker:
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
         timeout_seconds: float = 600.0, stream_control: LLMStreamControl | None = None,
         projection: EncodedRequest | None = None,
+        generation_input: NativeGenerationInput | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
     ) -> Iterator[NativeUpdate]:
@@ -446,7 +450,7 @@ class ShapeEndpointInvoker:
             raise RuntimeError("native update program requires the model host")
         yield from self._update_program(
             endpoint, request, timeout_seconds=timeout_seconds, stream_control=stream_control,
-            projection=projection, native_sink=native_sink, submission_sink=submission_sink,
+            projection=projection, generation_input=generation_input, native_sink=native_sink, submission_sink=submission_sink,
             poll_native=True,
         )
 
@@ -541,12 +545,13 @@ class ShapeEndpointInvoker:
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
         timeout_seconds: float, stream_control: LLMStreamControl | None,
         projection: EncodedRequest | None,
+        generation_input: NativeGenerationInput | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None,
         submission_sink: Callable[[RequestSubmission], None] | None, poll_native: bool,
     ) -> Iterator[NativeUpdate]:
         updates = self._iterate(endpoint, request, stream=bool(endpoint.supports_streaming),
                                 timeout_seconds=timeout_seconds, stream_control=stream_control,
-                                projection=projection, native_sink=native_sink,
+                                projection=projection, generation_input=generation_input, native_sink=native_sink,
                                 submission_sink=submission_sink, poll_native=poll_native)
         with contextlib.closing(updates):
             if endpoint.supports_streaming:
@@ -565,6 +570,7 @@ class ShapeEndpointInvoker:
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
         stream: bool, timeout_seconds: float, stream_control: LLMStreamControl | None = None,
         projection: EncodedRequest | None = None,
+        generation_input: NativeGenerationInput | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
         poll_native: bool = False,
@@ -742,7 +748,7 @@ class ShapeEndpointInvoker:
                     timeout_seconds=timeout_seconds, response_id=request_id, chain=chain,
                     control=stream_control, on_head=native_head, on_prepared=native_prepared,
                     admission=self._native_admission, poll=poll_native,
-                    projection_bridge=self.native_projection_bridge,
+                    projection_bridge=self.native_projection_bridge, generation_input=generation_input if native_direct else None,
                 )
             else:
                 capture = decode_with_capture(

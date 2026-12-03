@@ -579,12 +579,17 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     monkeypatch.setattr(NativeTurnTable, "get", get)
     monkeypatch.setattr(HistoryRoot, "prepare_submission", prepare)
     monkeypatch.setattr(HistoryRoot, "commit_submission", commit)
+    retained_sends = []
     native_calls, python_encodes = [], []
     original_generate = NativeModelHost.generate
     original_encode = OpenAICompletionCodec.encode
 
     def generate(host, endpoint, request, response_id, **kwargs):
         native_calls.append((kwargs.get("poll"), kwargs.get("left")))
+        if host.retains_generate_input:
+            seed = kwargs["generation_input"]
+            assert seed.source() is request and seed.endpoint == endpoint
+            retained_sends.append((request, kwargs["layout"]))
         return original_generate(host, endpoint, request, response_id, **kwargs)
 
     def encode(codec, request, context):
@@ -700,15 +705,22 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                                         for pin, value in receipts)
                 assert len({id(pin.handle) for pin, _ in receipts}) == 1
                 assert len(preamble_sends) == 2 and all(pin is receipts[0][0] for pin in preamble_sends)
-            assert len(right_sends) == 2 and all(len(value) == (5 if pinned_tools else 4) for _, value in right_sends)
-            if pinned_tools:
-                assert all(request.native_tools is frozen and value[4] is frozen.handle and json.loads(value[1])["tools"] == []
-                           for request, value in right_sends)
-            for request, value in right_sends:
-                assert isinstance(request.messages, NativeRightMessages)
-                assert value[3] is request.messages.batch.handle
-                assert tuple(m["message_id"] for m in json.loads(value[1])["messages"]) == tuple(
-                    m.message_id for m in request.messages.tail)
+            if getattr(native_module, "MODEL_GENERATE_INPUT_ENABLED", False):
+                assert not right_sends and len(retained_sends) == 2
+                for request, layout in retained_sends:
+                    right = request.messages.right
+                    assert layout.active is right.batch.handle
+                    assert any(source is request for source, _ in right_budgets)
+            else:
+                assert len(right_sends) == 2 and all(len(value) == (5 if pinned_tools else 4) for _, value in right_sends)
+                if pinned_tools:
+                    assert all(request.native_tools is frozen and value[4] is frozen.handle and json.loads(value[1])["tools"] == []
+                               for request, value in right_sends)
+                for request, value in right_sends:
+                    assert isinstance(request.messages, NativeRightMessages)
+                    assert value[3] is request.messages.batch.handle
+                    assert tuple(m["message_id"] for m in json.loads(value[1])["messages"]) == tuple(
+                        m.message_id for m in request.messages.tail)
             assert not right_reads, "\n".join(right_reads)
         if expected_native:
             assert native_replays
@@ -826,7 +838,11 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
     original_generate = NativeModelHost.generate
 
     def observe_generate(host, endpoint, request, response_id, **kwargs):
-        calls.append((request, kwargs.get("left")))
+        seed = kwargs.get("generation_input")
+        if seed is not None:
+            assert seed.source() is request
+            sources.append(request)
+        calls.append((request, kwargs.get("left"), seed))
         return original_generate(host, endpoint, request, response_id, **kwargs)
 
     monkeypatch.setattr(NativeModelHost, "generate", observe_generate)
@@ -839,11 +855,11 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
         native_second_turn=native_route == "direct",
     )
     assert len(calls) == (2 if native_route == "direct" else 1)
-    for right, left in calls:
+    for right, left, seed in calls:
         assert (left is not None) is native_projection
         if native_projection:
             assert left.count > 0
-            assert right.messages[0].prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}
+            assert right.messages[left.count if seed is not None else 0].prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}
 
     if native_route == "direct":
         assert budget_calls and len(boundary_calls) == 2
@@ -1088,6 +1104,16 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         return value
 
     monkeypatch.setattr(NativeModelHost, "_request", staticmethod(encode))
+    retained_sends = []
+    original_generate = NativeModelHost.generate
+    def observe_generation(host, endpoint, request, response_id, **kwargs):
+        if host.retains_generate_input:
+            assert kwargs["generation_input"].source() is request
+            retained_sends.append((request, kwargs["layout"]))
+            sources.append(request)
+        return original_generate(host, endpoint, request, response_id, **kwargs)
+
+    monkeypatch.setattr(NativeModelHost, "generate", observe_generation)
     pinned = getattr(native_module, "REGISTERED_INTERJECTION_BODY_ENABLED", False)
     published = []
     if pinned:
@@ -1171,17 +1197,25 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         with pytest.raises(TypeError):
             table.prepare_interjection(turn_id, ((), True, "now", prefix.handle, 3), False)
     if getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False):
-        assert sends and len(wire) == 2
+        assert len(wire) == 2
+        if getattr(native_module, "MODEL_GENERATE_INPUT_ENABLED", False):
+            assert len(retained_sends) == 2 and not sends
+            for request, layout in retained_sends:
+                assert layout.active is request.messages.right.batch.handle
+        else:
+            assert sends
         if getattr(native_module, "HISTORY_INTERJECTION_PROJECTION_ENABLED", False):
             from pal.llm.ir import NativeRightMessages
-            assert len(sends) == 2 and all(isinstance(request.messages, NativeRightMessages) for request, _ in sends)
+            if not retained_sends:
+                assert len(sends) == 2 and all(isinstance(request.messages, NativeRightMessages) for request, _ in sends)
             assert "interjection_sources" not in json.dumps(wire)
             assert len(sources) == len(wire)
             context = ShapeContext(WireShape.OPENAI_COMPLETION, "test-local", "local", provider_id="test")
             for request, body in zip(sources, wire, strict=True):
                 reference_wire = OpenAICompletionCodec().encode(request, context).payload
                 assert body == {**reference_wire, "stream": True, "stream_options": {"include_usage": True}}
-        frozen = sends[0][0].native_tools
+        frozen = (retained_sends or sends)[0][0].native_tools
+        assert all(request.native_tools is frozen for request, _ in retained_sends)
         assert frozen is not None and frozen.definitions
         reference = [openai_tool_definition(tool) for tool in frozen.definitions]
         assert all(body["tools"] == reference for body in wire)

@@ -141,6 +141,20 @@ struct GenerationBudget {
   GenerationBudget(CountPlan p, UsagePrefix u) noexcept : count(std::move(p)), usage(std::move(u)) {}
   GenerationBudget(Code error, std::string_view diagnostic) noexcept : count{{{error, diagnostic}, {}}, {}} {}
 };
+struct GenerateSeed {
+  std::string endpoint;
+  ir::RequestRef right;
+};
+struct PrepareGeneration {
+  PlanningInput budget;
+  bool retain_usage;
+};
+struct PreparedGeneration {
+  GenerationBudget budget;
+  std::optional<GenerateSeed> input;
+  PreparedGeneration(GenerationBudget b, std::optional<GenerateSeed> i) noexcept : budget(std::move(b)), input(std::move(i)) {}
+  PreparedGeneration(Code code, std::string_view why) noexcept : budget(code, why) {}
+};
 struct RememberUsage {
   UsagePrefix prefix;
   std::string boundary;
@@ -241,6 +255,19 @@ struct RetainedCount {
   std::optional<LeftAccess> left;
   std::uint32_t timeout_ms;
   bool poll;
+};
+struct GenerateOpening {
+  budget::GenerateSeed seed;
+  CountProjection projection;
+  MountInput mount;
+  std::optional<LeftAccess> left;
+  std::uint32_t timeout_ms;
+  bool poll;
+};
+struct RetainedGenerate {
+  GenerateOpening opening;
+  std::string response_id;
+  bool stream;
 };
 using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply>;
 struct Observed : std::variant<HostObservation, budget::ProviderCount> {
