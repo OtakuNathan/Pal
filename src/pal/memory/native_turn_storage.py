@@ -14,7 +14,7 @@ from functools import partial
 from typing import Any, Mapping, Callable, NamedTuple, Protocol, TypeVar, cast
 from weakref import WeakValueDictionary, ref
 
-from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts
+from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts, NativeHistorySeries
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, left_message_digest
 from pal.memory.turn_storage import ConversationKeys, portable_conversation_membership, ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
@@ -88,6 +88,14 @@ InsertPinnedCompactSeed = Callable[[object, str, object], CompactInputWire]
 ReadCompactInput = Callable[[object], tuple[int, str, str]]
 
 
+SelectionFacts = tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]
+SelectionRows = tuple[tuple[str, tuple[int, str, int, int, tuple[str, ...], object | None, SelectionFacts],
+    tuple[int, str, tuple[tuple[str, int], ...], tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]], object,
+    tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]], ...]
+SelectionWire = (tuple[int, str, int, bool, SelectionRows]
+                 | tuple[int, str, int, bool, SelectionRows, tuple[object, SelectionFacts, int] | None])
+
+
 class NativeTableBinding(Protocol):
     def initial_snapshot_references(self) -> tuple[int, str, int, tuple[str | tuple[str, object, bool, int], ...]]: ...
     def check_snapshot_epoch(self, expected: int) -> tuple[int, str]: ...
@@ -117,9 +125,7 @@ class NativeTableBinding(Protocol):
     def submission_candidates(self, whole: int, intra: int) -> tuple[int, str, int, tuple[str, ...]]: ...
     def prepare_submission(self, fence: SubmissionFence, ids: tuple[str, ...], expected: int) -> tuple[int, str, int, int, int, tuple[str, ...], object | None]: ...
     def validate_submission(self, pin: object, fence: SubmissionFence, whole: int, intra: int, ids: tuple[str, ...]) -> tuple[int, str, bool]: ...
-    def select_history(self, input_id: str, known: int) -> tuple[int, str, int, bool, tuple[tuple[str,
-        tuple[int, str, int, int, tuple[str, ...], object | None, tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]],
-        tuple[int, str, tuple[tuple[str, int], ...], tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]], object, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]], ...]]: ...
+    def select_history(self, input_id: str, known: int) -> SelectionWire: ...
     def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def is_active(self, turn_id: str) -> tuple[int, str, bool]: ...
@@ -836,13 +842,17 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             return None
         cached = self._selected_cache
         known = cached[1] if cached is not None and cached[0] == input_id else 0
-        code, diagnostic, token, unchanged, rows = self._native.select_history(input_id, known)
+        receipt = self._native.select_history(input_id, known)
+        if len(receipt) not in (5, 6):
+            raise L1TurnProtocolError("invalid native history selection receipt")
+        code, diagnostic, token, unchanged, rows = receipt[:5]
+        series_wire = receipt[5] if len(receipt) == 6 else None
         if code == TableCode.UNSUPPORTED:
             self._selected_cache = None
             return None  # explicit compatibility projection selected before request construction
         _check("select history", code, diagnostic)
         if unchanged:
-            if cached is None or not known or token != known or rows:
+            if cached is None or not known or token != known or rows or series_wire is not None:
                 raise L1TurnProtocolError("invalid warm native selection receipt")
             return cached[2]
         if not token:
@@ -862,7 +872,14 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
                 (owner, key, freeze_json_mapping(json.loads(proof))) for owner, key, proof in coverage))
             records.append(NativeSelectedTurn(turn_id, batch, record_facts, pin, read_turn,
                 read_message, tools, facts_index))
-        value = NativeSettledHistory(tuple(records))
+        series = None
+        if len(receipt) == 6:
+            if series_wire is None:
+                raise L1TurnProtocolError("native history selection omitted its series")
+            handle, flags, count = series_wire
+            series = NativeHistorySeries(tuple(record.batch for record in records), handle,
+                NativeHistoryFacts(*flags, compact_scope_clean=self._compact_id_reader is not None), count)
+        value = NativeSettledHistory(tuple(records), series)
         self._selected_cache = (input_id, token, value)
         return value
 

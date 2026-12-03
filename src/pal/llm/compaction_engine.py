@@ -248,7 +248,9 @@ def _replay_scope_safe(request: LLMRequestIR, *, preserve_turn_scoped: bool) -> 
         return not any(expired_context(m, active_turn_id="", preserve_turn_scoped=preserve_turn_scoped) for m in messages)
 
     messages = request.messages
-    if isinstance(messages, NativeProjectedMessages) and all(batch.facts and batch.facts.compact_scope_clean for batch in messages.batches):
+    if isinstance(messages, NativeProjectedMessages) and (
+            (messages.settled_series is None or messages.settled_series.facts.compact_scope_clean)
+            and all(batch.facts and batch.facts.compact_scope_clean for batch in messages.batches[:messages.series_offset])):
         if not clean(messages.preamble):
             return False
         messages = messages.right

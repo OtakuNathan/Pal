@@ -19,7 +19,9 @@ Init ==
 Measure ==
   /\ \E pins \in PinSequences, right \in RightSequences, tool \in Tools:
     /\ recipe'=pins /\ old'=recipe
-    /\ facts'=Facts(pins)
+    \* Same exact immutable recipe may reuse its aggregate without
+    \* revisiting individual stable facts.
+    /\ facts'=IF pins=recipe THEN facts ELSE Facts(pins)
     /\ prepared'=Changed(recipe,pins)
     /\ current'=facts' \o right /\ tools'=tool
     /\ matched'=(boundary# <<>> /\ Prefix(current',boundary) /\ tool=boundaryTools)

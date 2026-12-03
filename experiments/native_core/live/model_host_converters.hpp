@@ -350,22 +350,38 @@ template <> struct py_backend::converter<::pal::native_v1::model::LeftUpdate> {
     return m::LeftUpdate{std::move(*base), append == Py_True ? m::LeftChange::append : m::LeftChange::replace, std::move(*segment)};
   }
 };
+// Keep the old tuple of batch pins as an explicit compatibility value.
+template <> struct py_backend::converter<::pal::native_v1::ir::StableBatchList> {
+  static optional<::pal::native_v1::ir::StableBatchList> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!PyTuple_CheckExact(value)) return {};
+    ir::BatchSeries series;
+    auto* leading = value;
+    if(tuple(value, 2) && PyTuple_CheckExact(PyTuple_GET_ITEM(value, 0))) {
+      auto parsed = converter<ir::BatchSeries>::from(ctx, PyTuple_GET_ITEM(value, 1));
+      if(!parsed) return {};
+      series = std::move(*parsed);
+      leading = PyTuple_GET_ITEM(value, 0);
+    }
+    std::vector<ir::MessageBatch> batches;
+    batches.reserve(PyTuple_GET_SIZE(leading));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(leading); ++i) {
+      auto batch = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(leading, i));
+      if(!batch) return {};
+      batches.push_back(std::move(*batch));
+    }
+    return ir::StableBatchList(std::move(batches), std::move(series));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::LeftSync> {
   static optional<::pal::native_v1::model::LeftSync> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
     if(!tuple(value, 3)) return {};
     auto base = converter<m::LeftAccess>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto preamble = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
-    auto* batches = PyTuple_GET_ITEM(value, 2);
-    if(!base || !preamble || !PyTuple_CheckExact(batches)) return {};
-    std::vector<ir::MessageBatch> values;
-    values.reserve(PyTuple_GET_SIZE(batches));
-    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(batches); ++i) {
-      auto batch = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(batches, i));
-      if(!batch) return {};
-      values.push_back(std::move(*batch));
-    }
-    return m::LeftSync{std::move(*base), std::move(*preamble), std::move(values)};
+    auto batches = converter<ir::StableBatchList>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    if(!base || !preamble || !batches) return {};
+    return m::LeftSync{std::move(*base), std::move(*preamble), std::move(*batches)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::LeftReceipt> {
@@ -383,17 +399,10 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
     auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
     auto preamble = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
-    auto* pins = PyTuple_GET_ITEM(value, 4);
+    auto stable = converter<ir::StableBatchList>::from(ctx, PyTuple_GET_ITEM(value, 4));
     auto right = inline_envelope(ctx, PyTuple_GET_ITEM(value, 5));
     auto policy = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 6));
-    if(!endpoint || !scope || !boundary || !preamble || !right || !policy || !PyTuple_CheckExact(pins)) return {};
-    std::vector<ir::MessageBatch> stable;
-    stable.reserve(PyTuple_GET_SIZE(pins));
-    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(pins); ++i) {
-      auto pin = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(pins, i));
-      if(!pin) return {};
-      stable.push_back(std::move(*pin));
-    }
+    if(!endpoint || !scope || !boundary || !preamble || !right || !policy || !stable) return {};
     ir::ToolBatch tools;
     if(tuple(value, 9)) {
       auto pin = converter<ir::ToolBatch>::from(ctx, PyTuple_GET_ITEM(value, 8));
@@ -411,7 +420,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
     return m::budget::Input{{std::move(*endpoint), std::move(*scope)},
                             std::move(*boundary),
                             std::move(*preamble),
-                            std::move(stable),
+                            std::move(*stable),
                             std::move(right->bytes),
                             std::move(*policy),
                             std::move(right_batch),
@@ -820,10 +829,10 @@ inline optional<Opening> read_opening(py_backend::context_t& ctx, PyObject* valu
   auto* left = PyTuple_GET_ITEM(value, 4);
   auto skip = history_py_detail::integer(PyTuple_GET_ITEM(value, 5));
   auto* prefix = PyTuple_GET_ITEM(value, 6);
-  auto* pins = PyTuple_GET_ITEM(value, 7);
+  auto pins = py_backend::converter<ir::StableBatchList>::from(ctx, PyTuple_GET_ITEM(value, 7));
   auto* active = PyTuple_GET_ITEM(value, 8);
   if(!mount || !timeout || *timeout > std::numeric_limits<std::uint32_t>::max() || !PyBool_Check(poll) || !skip ||
-     *skip > std::numeric_limits<std::size_t>::max() || !PyTuple_CheckExact(pins))
+     *skip > std::numeric_limits<std::size_t>::max() || !pins)
     return {};
   std::optional<m::LeftAccess> access;
   if(left != Py_None) {
@@ -836,12 +845,7 @@ inline optional<Opening> read_opening(py_backend::context_t& ctx, PyObject* valu
   auto preamble = py_backend::converter<std::string>::from(ctx, prefix);
   if(!preamble) return {};
   projection.preamble = std::move(*preamble);
-  projection.leading.reserve(PyTuple_GET_SIZE(pins));
-  for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(pins); ++i) {
-    auto batch = py_backend::converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(pins, i));
-    if(!batch) return {};
-    projection.leading.push_back(std::move(*batch));
-  }
+  projection.leading = std::move(*pins);
   if(active != Py_None) {
     if(auto batch = py_backend::converter<ir::MessageBatch>::from(ctx, active)) projection.active = std::move(*batch);
     else if(auto frozen = py_backend::converter<ir::FrozenInput>::from(ctx, active)) projection.detached = std::move(*frozen);

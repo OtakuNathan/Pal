@@ -16,7 +16,7 @@ import weakref
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
@@ -566,6 +566,7 @@ class NativeModelModule(Protocol):
     def read_compact_marker_fields(self, pin: object) -> str: ...
     def read_compact_marker_prefix(self, pin: object) -> str: ...
     def prepare_model_mount(self, value: MountValue) -> MountPinValue: ...
+    MODEL_BATCH_SERIES_ENABLED: int
     MODEL_PRESENTATION_POLL_ENABLED: int
     MODEL_MOUNT_PIN_ENABLED: int
     MODEL_COMPACT_SUCCESSOR_ENABLED: int
@@ -614,6 +615,10 @@ class NativeModelHost:
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
+        try:
+            self.retains_batch_series = binding_module.MODEL_BATCH_SERIES_ENABLED == 1
+        except AttributeError:
+            self.retains_batch_series = False
         try:
             self.presents_native_updates = binding_module.MODEL_PRESENTATION_POLL_ENABLED == 1
         except AttributeError:
@@ -852,22 +857,34 @@ class NativeModelHost:
             raise LLMTransportError("invalid native left publication receipt")
         return NativeLeftToken(endpoint, scope, token, count)
 
+    def stable_pins(self, batches: tuple[NativeHistoryBatch, ...], *, recipe: NativeHistoryProjection | None,
+                    prefix: tuple[object, ...] = (), raw: bool) -> tuple[object, ...]:
+        if recipe is not None and recipe.batches is not batches:
+            raise NativeLeftError(LeftCode.INVALID, "stable projection recipe changed")
+        series = recipe.settled_series if recipe is not None and self.retains_batch_series else None
+        leading = batches[:recipe.series_offset] if series is not None and recipe is not None else batches
+        pins = (*prefix, *(batch.raw_handle if raw and batch.raw_handle is not None else batch.handle
+                           for batch in leading))
+        return (pins, series.handle) if series is not None else pins
+
     def synchronize_left(
         self, endpoint: str, scope: str, preamble: tuple[LLMMessageIR, ...] | NativeFrozenPreamble,
         batches: tuple[NativeHistoryBatch, ...], *, base: NativeLeftToken | None = None,
+        recipe: NativeHistoryProjection | None = None,
     ) -> NativeLeftToken:
         if base is not None and (base.endpoint, base.scope) != (endpoint, scope):
             raise NativeLeftError(LeftCode.INVALID, "left token belongs to another scope")
         access = endpoint, scope, base.token if base is not None else 0
-        pins = tuple(batch.handle for batch in batches)
+        prefix: tuple[object, ...] = ()
         if isinstance(preamble, NativeFrozenPreamble):
             if preamble.wire_handle is None:
                 raise NativeLeftError(LeftCode.INVALID, "missing wire preamble")
             payload = "[]"
-            pins = (preamble.wire_handle, *pins)
+            prefix = (preamble.wire_handle,)
         else:
             payload = json.dumps([message_to_payload(message) for message in preamble],
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        pins = self.stable_pins(batches, recipe=recipe, prefix=prefix, raw=False)
         code, diagnostic, token, count = self._require().synchronize_left((access, payload, pins))
         if code != LeftCode.OK:
             raise NativeLeftError(LeftCode(code), diagnostic)
@@ -886,12 +903,13 @@ class NativeModelHost:
             if recipe.source_messages is not request.messages:
                 raise NativeBudgetError(BudgetCode.INVALID, "native budget source identity changed")
             preamble = () if recipe.frozen_preamble is not None else request.messages[:recipe.preamble_count]
-            pins = tuple(batch.raw_handle if batch.raw_handle is not None else batch.handle for batch in recipe.batches)
             right = replace(request, messages=recipe.right_messages(), native_history_projection=None)
         if recipe is not None and recipe.frozen_preamble is not None:
             payload = "[]"
-            pins = (recipe.frozen_preamble.handle, *pins)
+            pins = self.stable_pins(recipe.batches, recipe=recipe, prefix=(recipe.frozen_preamble.handle,), raw=True)
         else:
+            if recipe is not None:
+                pins = self.stable_pins(recipe.batches, recipe=recipe, raw=True)
             payload = json.dumps([message_to_payload(message) for message in preamble],
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         right_payload, right_pin, tools = self._encode_right(right)

@@ -18,7 +18,7 @@ class LeftTable {
   struct Recipe {
     std::string preamble;
     ir::MessageBatch preamble_batch;
-    std::vector<ir::MessageBatch> batches;
+    ir::StableBatchList batches;
   };
   struct Entry {
     LeftMachine phase;
@@ -126,12 +126,10 @@ public:
     const bool present = found != values_.end();
     if((present ? found->second.token : 0) != base.token) return {LeftCode::stale, "native left base changed"};
     if(!present && values_.size() >= limit_) return {LeftCode::capacity, "native left scope capacity"};
-    for(auto const& batch : input.batches)
-      if(!batch) return {LeftCode::invalid, "missing native history batch"};
+    if(!input.batches.valid()) return {LeftCode::invalid, "missing native history batch"};
     auto* old = present && found->second.recipe ? &*found->second.recipe : nullptr;
     const bool same_preamble = old && old->preamble == input.preamble;
-    const bool prefix =
-        same_preamble && input.batches.size() >= old->batches.size() && std::equal(old->batches.begin(), old->batches.end(), input.batches.begin());
+    const bool prefix = same_preamble && old->batches.prefix_of(input.batches);
     if(prefix && input.batches.size() == old->batches.size()) return {LeftCode::ok, {}, found->second.token, found->second.count};
     ir::MessageBatch preamble;
     if(same_preamble) preamble = old->preamble_batch;

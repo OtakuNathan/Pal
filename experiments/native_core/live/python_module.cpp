@@ -584,6 +584,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_PRESENTATION_POLL_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_PREVIEW_COMMITS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||

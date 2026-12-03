@@ -28,7 +28,7 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     if(auto* error = std::get_if<ir::Error>(&parsed)) return invalid(error->diagnostic);
     auto batch = ir::decode_messages(std::move(std::get<ir::Json>(parsed)));
     if(auto* error = std::get_if<ir::Error>(&batch)) return invalid(error->diagnostic);
-    layout.leading.insert(layout.leading.begin(), std::move(std::get<ir::MessageBatch>(batch)));
+    layout.leading.prepend(std::move(std::get<ir::MessageBatch>(batch)));
   }
   ir::MessageBatch batch;
   if(layout.leading.empty() && pinned.empty() && !layout.skip && !normalize) batch = source->messages;
@@ -42,10 +42,15 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
       return true;
     };
     if(!add(pinned.size())) return invalid("retained count extent overflow");
-    for(auto const& prefix : layout.leading)
+    for(std::size_t i = 0; i < layout.leading.size(); ++i) {
+      auto const& prefix = layout.leading[i];
       if(!prefix || !add(prefix->size())) return invalid("invalid retained count prefix");
+    }
     joined.reserve(total);
-    for(auto const& prefix : layout.leading) joined.insert(joined.end(), prefix->begin(), prefix->end());
+    for(std::size_t i = 0; i < layout.leading.size(); ++i) {
+      auto const& prefix = layout.leading[i];
+      joined.insert(joined.end(), prefix->begin(), prefix->end());
+    }
     joined.insert(joined.end(), pinned.begin(), pinned.end());
     for(auto const& m : tail) {
       joined.push_back({m.role, m.parts, m.message_id, m.state, m.semantic_kind, m.prompt_region, m.replay,

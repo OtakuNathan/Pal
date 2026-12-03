@@ -191,7 +191,7 @@ class NativeProjectionBridge:
             preamble = (recipe.frozen_preamble if recipe.frozen_preamble is not None and recipe.frozen_preamble.wire_handle is not None
                         else tuple(_sanitize_message(m) for m in request.messages[:recipe.preamble_count]))
             token = self.host.synchronize_left(endpoint, scope, preamble, recipe.batches,
-                base=previous.token if previous is not None else None)
+                base=previous.token if previous is not None else None, recipe=recipe)
             if token.count != end:
                 raise _unsupported("native history recipe extent changed")
             self._entries[key] = _LeftPublication(token, None)
@@ -337,30 +337,34 @@ class NativeRouteAdmission:
             return all(isinstance(part, (TextPartIR, ToolCallIR, ToolResultIR))
                        or (isinstance(part, ReasoningPartIR) and replay is not None) for part in message.parts)
 
+        def facts_ok(facts) -> bool:
+            return not (facts.has_image or facts.unbound_reasoning or (facts.effort_update and not responses)
+                        or any(identity not in accepted for identity in facts.replay_bindings))
+
         recipe = request.native_history_projection
         if recipe is not None and recipe.source_messages is request.messages:
             if ((recipe.frozen_preamble is None or not recipe.frozen_preamble.plain_instruction)
                     and not all(message_ok(message) for message in request.messages[:recipe.preamble_count])):
                 return NativeRouteReason.HISTORY
             offset = recipe.preamble_count
-            for batch in recipe.batches:
+            for batch in recipe.batches[:recipe.series_offset]:
                 count = len(batch.message_ids)
                 facts = batch.facts
                 if facts is not None:
-                    if (facts.has_image or facts.unbound_reasoning or (facts.effort_update and not responses)
-                            or any(identity not in accepted for identity in facts.replay_bindings)):
+                    if not facts_ok(facts):
                         return NativeRouteReason.HISTORY
                 elif not all(message_ok(message) for message in request.messages[offset:offset + count]):
                     # Older optional ABI declaration: no native facts.
                     return NativeRouteReason.HISTORY
                 offset += count
+            if recipe.settled_series is not None and not facts_ok(recipe.settled_series.facts):
+                return NativeRouteReason.HISTORY
             messages = recipe.right_messages()
         else:
             messages = request.messages
         if isinstance(messages, NativeRightMessages):
             facts = messages.batch.facts
-            if (facts is None or facts.has_image or facts.unbound_reasoning or (facts.effort_update and not responses)
-                    or any(identity not in accepted for identity in facts.replay_bindings)):
+            if facts is None or not facts_ok(facts):
                 return NativeRouteReason.HISTORY
             messages = messages.tail
         return NativeRouteReason.DIRECT if all(message_ok(message) for message in messages) else NativeRouteReason.HISTORY
@@ -624,12 +628,14 @@ def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProject
     if recipe is not None and left is None:
         # Unscoped requests have no model-lane L publication. Keep the same
         # logical order using the existing wire pins and the authored preamble.
-        leading = tuple(batch.handle for batch in recipe.batches)
+        prefix: tuple[object, ...] = ()
         if recipe.frozen_preamble is not None and recipe.frozen_preamble.wire_handle is not None:
-            leading = (recipe.frozen_preamble.wire_handle, *leading)
+            prefix = (recipe.frozen_preamble.wire_handle,)
         elif recipe.preamble_count:
             preamble = json.dumps([message_to_payload(_sanitize_message(m)) for m in request.messages[:recipe.preamble_count]],
                                   ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        leading = (bridge.host.stable_pins(recipe.batches, recipe=recipe, prefix=prefix, raw=False)
+                   if bridge is not None else (*prefix, *(batch.handle for batch in recipe.batches)))
     return left, NativeInputLayout(skip, preamble, leading, active)
 
 

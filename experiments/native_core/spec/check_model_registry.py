@@ -473,7 +473,7 @@ def main() -> int:
         budget = SPEC / "BudgetBookSafety.tla"
         check(budget, budget.stem)
         for name, before, after, invariant, marker in (
-            ("budget_wrong_facts_same_length", "facts'=Facts(pins)",
+            ("budget_wrong_facts_same_length", "facts'=IF pins=recipe THEN facts ELSE Facts(pins)",
              "facts'=IF Len(pins)=Len(recipe) THEN facts ELSE Facts(pins)", "ExactFacts", "Measure =="),
             ("budget_remeasure_stable", "prepared'=Changed(recipe,pins)", "prepared'=Len(pins)", "StablePrepared", "Measure =="),
             ("budget_match_by_size", "Prefix(current',boundary)", "Len(current')>=Len(boundary)", "MatchExact", "Measure =="),

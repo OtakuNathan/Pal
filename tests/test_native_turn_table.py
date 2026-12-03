@@ -175,6 +175,94 @@ def test_base_only_native_wheel_is_not_accepted():
         native_turn_table_factory(SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1))
 
 
+def test_native_settled_series_exact_recipe_budget_and_wire(native_module, table_factory):
+    from pal.llm.ir import (GenerationPolicyIR, ImagePartIR, LLMMessageIR, LLMRequestIR,
+        MessageRole, NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR, TextPartIR)
+    from pal.llm.native_model_invocation import NativeProjectionBridge, NativeRouteAdmission, NativeRouteReason
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.memory.turn_ir import L1TurnState
+    from tests.test_model_switch import endpoint
+
+    if not getattr(native_module, "MODEL_BATCH_SERIES_ENABLED", False):
+        pytest.skip("native settled series required")
+    store = L1TurnStore(table_factory=table_factory)
+
+    def add(id, part):
+        row = L1TurnIR(id, (LLMMessageIR(MessageRole.USER, (part,), message_id=id + "-u"),), L1TurnState.SETTLED)
+        store.append(row)
+        return row
+
+    add("first", TextPartIR("first"))
+    add("second", TextPartIR("second"))
+    selected = store.select_native_history("")
+    assert selected is not None and selected.series is not None
+    assert selected.series.batches is selected.batches and selected.series.message_count == 2
+    assert store.select_native_history("") is selected
+    preamble = (LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("rules"),), message_id="system",
+        prompt_region=PromptRegionIR.STABLE_SYSTEM),)
+    right = (LLMMessageIR(MessageRole.USER, (TextPartIR("current"),), message_id="right",
+        prompt_region=PromptRegionIR.ACTIVE_INPUT),)
+
+    def forbidden():
+        pytest.fail("native series must not materialize the settled prefix")
+
+    def make(selection, series=True):
+        view = NativeProjectedMessages(preamble, selection.batches, right, forbidden,
+                                       selection.series if series else None)
+        recipe = NativeHistoryProjection(1, selection.batches, view)
+        return LLMRequestIR(view, (), GenerationPolicyIR(128), logical_scope_id="scope",
+                            native_history_projection=recipe)
+
+    host = NativeModelHost(native_module)
+    binding = DirectEndpointTransport(credential_resolver=lambda _: "offline").bind(
+        endpoint("endpoint", "offline", provider="test", transport="http", wire_shape="openai_completion",
+                 base_url="http://127.0.0.1:1/v1", capabilities_blob={}, thinking_levels_blob=["off"],
+                 default_thinking_level="off", supports_response_continuation=False))
+    try:
+        original = make(selected)
+        legacy = make(selected, False)
+        assert original.native_history_projection.settled_series is selected.series
+        assert original.native_history_projection.series_offset == 0
+        packed = host._budget_value("endpoint", "scope", "", original)
+        assert packed[4] == ((), selected.series.handle)
+        assert host._budget_value("endpoint", "scope", "", legacy)[4] == tuple(b.handle for b in selected.batches)
+        a = host.measure_budget("endpoint", "scope", "", original)
+        b = host.measure_budget("endpoint", "scope", "", legacy)
+        assert a.estimate == b.estimate and b.prepared_stable == 0
+        assert NativeRouteAdmission.select(binding, original) is NativeRouteAdmission.select(binding, legacy) is NativeRouteReason.DIRECT
+        bridge = NativeProjectionBridge(host, direct=True)
+        start, _ = bridge.measured_left("endpoint", original)
+        assert start.count == 3
+        assert bridge.measured_left("endpoint", original)[0] == start
+        assert bridge.measured_left("endpoint", legacy)[0] == start
+
+        add("third", TextPartIR("third"))
+        extended = store.select_native_history("")
+        assert extended.series.handle is not selected.series.handle
+        request = make(extended)
+        grown, _ = bridge.measured_left("endpoint", request)
+        assert grown.count == 4 and grown.token != start.token
+        measured = host.measure_budget("endpoint", "scope", "", request)
+        assert measured.prepared_stable == 1
+        # The earlier selection is independently owned even after replacement.
+        restored, _ = bridge.measured_left("endpoint", original)
+        assert restored.count == start.count and restored.token != grown.token
+        assert host.measure_budget("endpoint", "scope", "", original).estimate == a.estimate
+        assert not original.messages.materialized and not request.messages.materialized
+
+        add("image", ImagePartIR("https://example.invalid/image"))
+        image = store.select_native_history("")
+        assert image.series.facts.has_image
+        image_request = make(image)
+        assert image_request.native_history_projection.prefix_has_image
+        assert NativeRouteAdmission.select(binding, image_request) is NativeRouteReason.HISTORY
+        assert NativeRouteAdmission.select(binding, make(image, False)) is NativeRouteReason.HISTORY
+        assert not image_request.messages.materialized
+    finally:
+        host.close()
+
+
 def test_native_history_projection_batch_identity_and_left_recipe(native_module, table_factory):
     from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR
     from pal.llm.native_model_service import NativeModelHost

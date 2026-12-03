@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_types.hpp"
+#include "pal_native/batch_series.hpp"
 #include "pal_native/compact_admission_values.hpp"
 #include "pal_native/compact_request.hpp"
 #include "pal_native/model_registry_status.hpp"
@@ -33,7 +34,7 @@ struct LeftUpdate {
 struct LeftSync {
   LeftAccess base;
   std::string preamble;
-  std::vector<ir::MessageBatch> batches;
+  ir::StableBatchList batches;
 };
 enum class PollRetire { closed, abandoned, unresolved };
 enum class PollCode { ok, wrong_owner, unavailable, missing, busy, stale, overflow, io, refused };
@@ -83,7 +84,7 @@ struct Input {
   LeftKey key;
   std::string boundary;
   std::string preamble;
-  std::vector<ir::MessageBatch> stable;
+  ir::StableBatchList stable;
   std::string right;
   std::string replay_policy{};
   ir::MessageBatch right_batch{};
@@ -302,7 +303,7 @@ struct HostBudgetCount {
 struct CountProjection {
   std::size_t skip{};
   std::string preamble;
-  std::vector<ir::MessageBatch> leading;
+  ir::StableBatchList leading;
   ir::MessageBatch active{};
   ir::FrozenInput detached{};
 };

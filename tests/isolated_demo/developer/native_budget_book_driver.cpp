@@ -93,6 +93,63 @@ int main() {
   auto different = batch({changed, expired});
   auto cold = book.measure(input(second, {different, promoted}));
   check(cold && !cold.matched && cold.prepared_stable == 2 && cold.baseline == 0);
+  {
+    // Native series aggregates retain per-batch facts, not duplicated
+    // fingerprints. Every possible tail agrees with the old segment view.
+    auto image = text(ir::Role::user, "image", "image");
+    image.parts.emplace_back(ir::Image{"https://example.invalid/image", {}});
+    auto once = text(ir::Role::developer, "once", "new once", ir::Scope::next_user_message);
+    std::vector<ir::MessageBatch> batches{stable, batch({}), promoted, batch({once, image}), batch({reply})};
+    std::vector<b::Segment> parts;
+    b::Sequence plain;
+    for(auto const& piece : batches) {
+      auto facts = ir_test::take(b::segment_facts(*piece));
+      check(!plain.append(facts));
+      parts.push_back(std::move(facts));
+    }
+    auto aggregate = ir_test::take(b::aggregate_stable(parts));
+    check(aggregate->facts.empty() && aggregate->count() == plain.count);
+    b::Sequence combined;
+    check(!combined.append(aggregate));
+    check(b::prefix_matches(plain, combined) && b::prefix_matches(combined, plain));
+    for(std::size_t offset = 0; offset <= plain.count; ++offset) {
+      auto a = ir_test::take(b::measure_tail(plain, offset));
+      auto c = ir_test::take(b::measure_tail(combined, offset));
+      check(a.chars == c.chars && a.native_tokens == c.native_tokens && a.image == c.image && a.native_window == c.native_window);
+    }
+    b::Book compact, old;
+    auto series = ir::BatchSeries::seal(batches);
+    check(bool(series));
+    auto packed = [&](ir::Request const& r) {
+      auto value = input(r, batches);
+      value.stable = ir::StableBatchList(std::vector<ir::MessageBatch>{}, *series);
+      return value;
+    };
+    auto base = compact.measure(packed(first)), oracle = old.measure(input(first, batches));
+    check(base && oracle && base.estimate == oracle.estimate && base.prepared_stable == oracle.prepared_stable);
+    auto warm = compact.measure(packed(first));
+    check(warm && warm.prepared_stable == 0 && warm.estimate == base.estimate);
+    check(bool(compact.remember({packed(first), encode(reply), 4567})));
+    check(bool(old.remember({input(first, batches), encode(reply), 4567})));
+    auto extended = request({user, reply, next}, {tool});
+    auto one = compact.measure(packed(extended)), two = old.measure(input(extended, batches));
+    check(one && two && one.matched && two.matched && one.baseline == two.baseline && one.growth == two.growth);
+    auto fresh = ir::BatchSeries::seal(batches);
+    check(fresh && *fresh != *series);
+    auto independent = packed(first);
+    independent.stable = ir::StableBatchList(std::vector<ir::MessageBatch>{}, *fresh);
+    check(compact.measure(std::move(independent)).prepared_stable == 0);
+    // Budget facts retain no original payload ownership after the series dies.
+    auto ephemeral = batch({user});
+    auto identity = ephemeral.identity();
+    auto held = ir::BatchSeries::seal({ephemeral});
+    auto claim = input(first);
+    claim.stable = ir::StableBatchList(std::vector<ir::MessageBatch>{}, *held);
+    check(bool(compact.measure(std::move(claim))));
+    ephemeral = {};
+    held.reset();
+    check(identity.expired());
+  }
   // IDs and irrelevant metadata are not Python boundary identity.
   auto equivalent = system;
   equivalent.message_id = "newid";
@@ -225,6 +282,18 @@ int main() {
   malformed_window.replay->payload.at("_pal_compaction").erase("version");
   check(guard(policy, batch({malformed_window})).code == b::Code::window_schema);
   check(guard(wrong, batch({malformed_window})).code == b::Code::window_schema);
+  // The first payload error in segment order must not change when
+  // aggregating (window errors only precede payload errors within a batch).
+  for(auto pair : {std::vector<ir::MessageBatch>{batch({malformed}), batch({malformed_window})},
+                   std::vector<ir::MessageBatch>{batch({malformed_window}), batch({malformed})}}) {
+    auto raw = input(request({next}), pair);
+    raw.replay_policy = wrong.dump();
+    auto packed = raw;
+    auto series = ir::BatchSeries::seal(pair);
+    check(bool(series));
+    packed.stable = ir::StableBatchList(std::vector<ir::MessageBatch>{}, *series);
+    check(book.measure(std::move(raw)).code == book.measure(std::move(packed)).code);
+  }
   auto call_window = window;
   call_window.parts.push_back(ir::ToolCall{"historical", "read", ir::Json::object()});
   check(guard(policy, batch({call_window})).code == b::Code::replay_payload);

@@ -832,8 +832,21 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSelecti
       PyTuple_SET_ITEM(row.get(), 5, named(record.context.facts.history_facts));
       PyTuple_SET_ITEM(rows.get(), i, row.release());
     }
-    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
-                                                    table_py_detail::number(value.token.value), PyBool_FromLong(value.unchanged), rows.release()));
+    py_backend::object_ref selected(Py_NewRef(Py_None), py_backend::ref_policy::owned);
+    if(value.outcome && !value.unchanged) {
+      using ::pal::native_v1::ir::BatchSeries;
+      auto const& summary = value.summary;
+      py_backend::object_ref facts(history_py_detail::checked(Py_BuildValue("(NNNNN)", PyBool_FromLong(summary.image), PyBool_FromLong(summary.native_window),
+                                                                            PyBool_FromLong(summary.unbound_reasoning), PyBool_FromLong(summary.effort_update),
+                                                                            table_py_detail::replay_bindings(ctx, summary))),
+                                   py_backend::ref_policy::owned);
+      selected = py_backend::object_ref(history_py_detail::checked(Py_BuildValue("(NNN)", converter<BatchSeries>::to(ctx, value.series), facts.release(),
+                                                                                 table_py_detail::number(value.message_count))),
+                                        py_backend::ref_policy::owned);
+    }
+    return history_py_detail::checked(Py_BuildValue("(iNNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    table_py_detail::number(value.token.value), PyBool_FromLong(value.unchanged), rows.release(),
+                                                    selected.release()));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableRoundSafety> {

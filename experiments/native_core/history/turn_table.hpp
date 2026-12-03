@@ -1,5 +1,6 @@
 #pragma once
 #include "visibility.hpp"
+#include "pal_native/batch_series.hpp"
 #include "effort.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/utf8_whitespace.hpp"
@@ -388,6 +389,9 @@ struct TableSelection {
   TableNumber token{};
   bool unchanged = false;
   std::vector<TableSelectedRecord> records{};
+  ir::BatchSeries series{};
+  ProjectionFacts summary{};
+  std::size_t message_count = 0;
 };
 struct TurnTxn final : jacquard::TurnPublication::Machine<TurnTxn> {
   struct Rules {
@@ -1678,6 +1682,8 @@ public:
     if(!next_selection_) return {{TableCode::exhausted, "selection identity exhausted"}};
     TableSelection result;
     result.records.reserve(current_.records.size());
+    std::vector<ir::MessageBatch> selected_batches;
+    selected_batches.reserve(current_.records.size());
     for(auto& record : current_.records) {
       auto include = select_record(record, input);
       if(auto* error = std::get_if<TableOutcome>(&include)) return {*error};
@@ -1691,8 +1697,20 @@ public:
                                std::make_shared<std::vector<std::size_t> const>(prompt_context::checklist_positions(facts.facts))};
         record.selected_token = record.token;
       }
+      if(batch.ids.size() > std::numeric_limits<std::size_t>::max() - result.message_count) return {{TableCode::limit, "selected series extent overflow"}};
+      result.message_count += batch.ids.size();
+      selected_batches.push_back(batch.messages);
+      auto const& f = batch.facts;
+      result.summary.image |= f.image;
+      result.summary.native_window |= f.native_window;
+      result.summary.unbound_reasoning |= f.unbound_reasoning;
+      result.summary.effort_update |= f.effort_update;
+      result.summary.replay_bindings.insert(f.replay_bindings.begin(), f.replay_bindings.end());
       result.records.push_back({record.turn.id, std::move(batch), std::move(facts), record.selected_raw});
     }
+    auto sealed = ir::BatchSeries::seal(std::move(selected_batches));
+    if(!sealed) return {{TableCode::schema, "missing selected series batch"}};
+    result.series = std::move(*sealed);
     selection_input_ = input;
     selection_epoch_ = settled_epoch_;
     selection_token_ = next_selection_++;

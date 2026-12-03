@@ -898,6 +898,30 @@ class NativeHistoryBatch:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class NativeHistorySeries:
+    """One immutable settled selection, sealed by the native table owner."""
+
+    batches: tuple[NativeHistoryBatch, ...]
+    handle: object = field(repr=False)
+    facts: NativeHistoryFacts
+    message_count: int
+
+    def __post_init__(self) -> None:
+        if (self.handle is None or type(self.message_count) is not int
+                or self.message_count != sum(len(batch.message_ids) for batch in self.batches)
+                or any(batch.facts is None or batch.raw_handle is not None for batch in self.batches)):
+            raise ValueError("invalid native settled series receipt")
+
+    def leading_count(self, batches: tuple[NativeHistoryBatch, ...]) -> int:
+        if batches is self.batches:
+            return 0
+        count = len(batches) - len(self.batches)
+        if count < 0 or any(a is not b for a, b in zip(batches[count:], self.batches)):
+            raise ValueError("native series does not own the selected suffix")
+        return count
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class NativeCompactBatch:
     """One frozen cut with coextensive logical and provider-facing inputs."""
     message_ids: tuple[str, ...]
@@ -1001,26 +1025,43 @@ class NativeProjectedMessages(Sequence[LLMMessageIR]):
     _read_left: Callable[[], tuple[LLMMessageIR, ...]]
     _left: tuple[LLMMessageIR, ...] | None
     _prefix_count: int
+    _settled_series: NativeHistorySeries | None
+    _series_offset: int
 
     def __init__(self, preamble: tuple[LLMMessageIR, ...], batches: tuple[NativeHistoryBatch, ...],
-                 right: tuple[LLMMessageIR, ...] | NativeRightMessages, read_left: Callable[[], tuple[LLMMessageIR, ...]]) -> None:
+                 right: tuple[LLMMessageIR, ...] | NativeRightMessages, read_left: Callable[[], tuple[LLMMessageIR, ...]],
+                 settled_series: NativeHistorySeries | None = None) -> None:
         object.__setattr__(self, "_preamble", preamble)
         object.__setattr__(self, "_batches", batches)
         object.__setattr__(self, "_right", right)
         object.__setattr__(self, "_read_left", read_left)
         object.__setattr__(self, "_left", None)
-        object.__setattr__(self, "_prefix_count", len(preamble) + sum(len(batch.message_ids) for batch in batches))
+        object.__setattr__(self, "_settled_series", settled_series)
+        leading = settled_series.leading_count(batches) if settled_series is not None else len(batches)
+        object.__setattr__(self, "_series_offset", leading)
+        count = sum(len(batch.message_ids) for batch in batches[:leading])
+        if settled_series is not None:
+            count += settled_series.message_count
+        object.__setattr__(self, "_prefix_count", len(preamble) + count)
 
     @property
     def preamble(self) -> tuple[LLMMessageIR, ...]:
         return self._preamble
 
     @property
+    def settled_series(self) -> NativeHistorySeries | None:
+        return self._settled_series
+
+    @property
+    def series_offset(self) -> int:
+        return self._series_offset
+
+    @property
     def batches(self) -> tuple[NativeHistoryBatch, ...]:
         return self._batches
 
     def with_right(self, right: tuple[LLMMessageIR, ...] | NativeRightMessages) -> NativeProjectedMessages:
-        view = NativeProjectedMessages(self._preamble, self._batches, right, self._read_left)
+        view = NativeProjectedMessages(self._preamble, self._batches, right, self._read_left, self._settled_series)
         object.__setattr__(view, "_left", self._left)
         return view
 
@@ -1100,6 +1141,8 @@ class NativeHistoryProjection:
     _prefix_count: int = field(init=False, compare=False, repr=False)
     prefix_has_image: bool = field(init=False, compare=False, repr=False)
     prefix_has_native_window: bool = field(init=False, compare=False, repr=False)
+    settled_series: NativeHistorySeries | None = field(init=False, compare=False, repr=False, default=None)
+    series_offset: int = field(init=False, compare=False, repr=False, default=0)
 
     def __post_init__(self) -> None:
         if self.frozen_preamble is not None and (
@@ -1112,7 +1155,7 @@ class NativeHistoryProjection:
         if isinstance(self.source_messages, NativeProjectedMessages):
             source = self.source_messages
             if (self.preamble_count != len(source.preamble) or len(self.batches) != len(source.batches)
-                    or any(a is not b for a, b in zip(self.batches, source.batches))):
+                    or (self.batches is not source.batches and any(a is not b for a, b in zip(self.batches, source.batches)))):
                 raise ValueError("native projection does not own the selected message view")
             inspect = () if self.frozen_preamble is not None and self.frozen_preamble.plain_instruction else source.preamble
             if any(m.prompt_region != PromptRegionIR.STABLE_SYSTEM for m in inspect):
@@ -1122,11 +1165,17 @@ class NativeHistoryProjection:
                 raise ValueError("native projection has uncovered stable prefix")
             if any(isinstance(part, ArtifactRefPartIR) for m in inspect for part in m.parts):
                 raise ValueError("unresolved artifact in native projection preamble")
+            series = source.settled_series
+            offset = source.series_offset
+            object.__setattr__(self, "settled_series", series)
+            object.__setattr__(self, "series_offset", offset)
             facts = []
-            for batch in self.batches:
+            for batch in self.batches[:offset]:
                 if batch.facts is None:
                     raise ValueError("native selected projection lacks admission facts")
                 facts.append(batch.facts)
+            if series is not None:
+                facts.append(series.facts)
             object.__setattr__(self, "_prefix_count", len(source) - len(source.right))
             object.__setattr__(self, "prefix_has_image", any(isinstance(part, ImagePartIR)
                 for m in inspect for part in m.parts) or any(fact.has_image for fact in facts))
@@ -1134,6 +1183,7 @@ class NativeHistoryProjection:
                 for m in inspect) or any(fact.has_native_window for fact in facts))
             return
         object.__setattr__(self, "source_messages", tuple(self.source_messages))
+        object.__setattr__(self, "series_offset", len(self.batches))
         count = self.preamble_count + sum(len(batch.message_ids) for batch in self.batches)
         if count > len(self.source_messages):
             raise ValueError("native projection exceeds source messages")

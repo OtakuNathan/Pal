@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/batch_series.hpp"
 // A typed immutable batch pin crossing the CPython ABI. The capsule is an
 // owning value, not a borrowed table address or a mutable Python object.
 namespace portal {
@@ -80,6 +81,33 @@ template <> struct py_backend::converter<::pal::native_v1::ir::MessageBatch> {
     if(!pin) return PyErr_NoMemory();
     auto* capsule = PyCapsule_New(pin.get(), capsule_name, destroy);
     if(capsule) (void)pin.release();
+    return capsule;
+  }
+};
+namespace batch_series_py_detail {
+using Series = ::pal::native_v1::ir::BatchSeries;
+inline constexpr char name[] = "pal.native.batch_series.v1";
+inline Series* read(PyObject* value) noexcept {
+  if(!PyCapsule_IsValid(value, name)) return nullptr;
+  auto* series = static_cast<Series*>(PyCapsule_GetPointer(value, name));
+  return series && *series ? series : nullptr;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::ir::BatchSeries> {
+  using Series = batch_series_py_detail::Series;
+  static optional<Series> from(context_t&, PyObject* value) {
+    if(auto* series = batch_series_py_detail::read(value)) return *series;
+    return {};
+  }
+  static PyObject* to(context_t&, Series value) {
+    if(!value) {
+      PyErr_SetString(PyExc_ValueError, "missing native batch series");
+      return nullptr;
+    }
+    auto owned = std::unique_ptr<Series>(new(std::nothrow) Series(std::move(value)));
+    if(!owned) return PyErr_NoMemory();
+    auto* capsule = PyCapsule_New(owned.get(), batch_series_py_detail::name, [](PyObject* item) { delete batch_series_py_detail::read(item); });
+    if(capsule) (void)owned.release();
     return capsule;
   }
 };

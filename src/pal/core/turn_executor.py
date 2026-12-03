@@ -1638,8 +1638,6 @@ class TurnExecutor:
                     context_view = memory_service.l1_context_view(continuation.turn_id, selected_turns)
         selected_history = (memory_pack.l1_turns if memory_pack is not None and native_source
                             and not turn_scoped and isinstance(memory_pack.l1_turns, NativeSettledHistory) else None)
-        if selected_history is not None:
-            native_batches.extend(selected_history.batches)
         for settled_turn in (() if selected_history is not None else (memory_pack.l1_turns if memory_pack is not None else ())):
             from pal.memory.context_view import projected_messages
             if context_view is not None:
@@ -1718,18 +1716,20 @@ class TurnExecutor:
             projected_right = (NativeRightMessages(selected_active.batch, right, selected_active.projected_right)
                                if selected_active is not None else right)
             read_left = selected_history.projected_left
+            selected_batches = selected_history.batches
             seed = (memory_service.standalone_request_seed(continuity_id, selected_history, stable_messages, projected_right)
                     if continuity_id and isinstance(memory_service, StandaloneRequestSeedOwner) else None)
             if seed is not None:
                 seed_batch, seed_message = seed
-                native_batches.insert(0, seed_batch)
+                selected_batches = (seed_batch, *selected_batches)
                 read_left = partial(selected_history.projected_left, seed_message)
             if continuity_id and seed is None:
                 native_source = False
                 source_messages = tuple(memory_service.project_continuity(
                     [*stable_messages, *read_left(), *projected_right]))
             else:
-                source_messages = NativeProjectedMessages(stable_messages, tuple(native_batches), projected_right, read_left)
+                source_messages = NativeProjectedMessages(stable_messages, selected_batches, projected_right,
+                    read_left, selected_history.series)
         else:
             source_messages = (*stable_messages, *settled_messages, *right)
             if memory_service is not None and continuity_id:
@@ -1756,7 +1756,8 @@ class TurnExecutor:
         recipe = None
         if native_source and ((frozen_native is not None and frozen_native.plain_instruction)
                 or all(message.prompt_region == PromptRegionIR.STABLE_SYSTEM for message in stable_messages)):
-            recipe = NativeHistoryProjection(len(stable_messages), tuple(native_batches), source_messages,
+            batches = source_messages.batches if isinstance(source_messages, NativeProjectedMessages) else tuple(native_batches)
+            recipe = NativeHistoryProjection(len(stable_messages), batches, source_messages,
                 frozen_preamble=frozen_native if selected_history is not None else None)
         surface = (self.context.execution_runtime.frozen_tool_surface
                    if tool_definitions and self._frozen_llm_tool_definitions is not None else None)

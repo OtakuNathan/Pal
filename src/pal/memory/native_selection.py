@@ -7,7 +7,7 @@ from typing import Any, TYPE_CHECKING, overload
 from types import MappingProxyType
 from weakref import ReferenceType
 
-from pal.llm.ir import LLMMessageIR, NativeHistoryBatch, InstructionScopeIR, PromptRegionIR, MessageRole
+from pal.llm.ir import LLMMessageIR, NativeHistoryBatch, NativeHistorySeries, InstructionScopeIR, PromptRegionIR, MessageRole
 from pal.memory.context_view import TurnView, projected_messages
 from pal.memory.visibility_values import ContextRecordFacts
 
@@ -214,12 +214,18 @@ class NativeSettledHistory(Sequence["L1TurnIR"]):
     """
 
     records: tuple[NativeSelectedTurn, ...]
+    series: NativeHistorySeries | None = field(default=None, compare=False, repr=False)
     batches: tuple[NativeHistoryBatch, ...] = field(init=False)
 
     def __post_init__(self) -> None:
         if len({record.turn_id for record in self.records}) != len(self.records):
             raise RuntimeError("duplicate native selected turn identity")
-        object.__setattr__(self, "batches", tuple(record.batch for record in self.records))
+        batches = tuple(record.batch for record in self.records)
+        if self.series is not None:
+            if self.series.leading_count(batches) != 0:
+                raise ValueError("native selected series extent changed")
+            batches = self.series.batches
+        object.__setattr__(self, "batches", batches)
 
     def __len__(self) -> int:
         return len(self.records)

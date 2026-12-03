@@ -742,8 +742,19 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             if getattr(native_module, "HISTORY_PREAMBLE_BATCH_ENABLED", False):
                 receipts = [(request.native_history_projection.frozen_preamble, value) for request, value in right_budgets
                             if request.native_history_projection is not None]
-                assert receipts and all(pin is not None and value[3] == "[]" and value[4][0] is pin.handle
-                                        for pin, value in receipts)
+                assert receipts
+                for request, value in right_budgets:
+                    recipe = request.native_history_projection
+                    if recipe is None:
+                        continue
+                    pin = recipe.frozen_preamble
+                    assert pin is not None and value[3] == "[]"
+                    if getattr(native_module, "MODEL_BATCH_SERIES_ENABLED", False):
+                        assert recipe.settled_series is not None
+                        leading, series = value[4]
+                        assert leading[0] is pin.handle and series is recipe.settled_series.handle
+                    else:
+                        assert value[4][0] is pin.handle
                 assert len({id(pin.handle) for pin, _ in receipts}) == 1
                 assert len(preamble_sends) == 2 and all(pin is receipts[0][0] for pin in preamble_sends)
             if getattr(native_module, "MODEL_GENERATE_INPUT_ENABLED", False):

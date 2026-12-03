@@ -46,16 +46,27 @@ struct Fact {
   bool scoped = false, user = false;
 };
 inline bool python_equal(ir::Json const& a, ir::Json const& b) noexcept;
-struct SegmentFacts {
-  std::vector<Fact> facts;
-  replay::Summary replay;
-  Size all, persistent, after_last_user;
-  std::optional<std::size_t> last_user;
-};
+struct SegmentFacts;
 // Genuine immutable shared lifetime: a boundary may retain these small
 // facts after the current recipe has been replaced. It never retains a
 // mutable reference or the original message payload.
 using Segment = std::shared_ptr<const SegmentFacts>;
+struct SegmentFacts {
+  std::vector<Fact> facts;
+  // A stable aggregate references exact immutable per-batch facts instead
+  // of duplicating their fingerprints. Only changed L needs to build this.
+  std::vector<Segment> pieces;
+  std::vector<std::size_t> ends;
+  replay::Summary replay;
+  Size all, persistent, after_last_user;
+  std::optional<std::size_t> last_user;
+  std::size_t count() const noexcept { return ends.empty() ? facts.size() : ends.back(); }
+  Fact const& local_fact(std::size_t index) const noexcept {
+    if(ends.empty()) return facts[index];
+    auto i = static_cast<std::size_t>(std::upper_bound(ends.begin(), ends.end(), index) - ends.begin());
+    return pieces[i]->local_fact(index - (i ? ends[i - 1] : 0));
+  }
+};
 inline ir::Result<Segment> segment_facts(ir::MessageRange messages) {
   SegmentFacts candidate;
   candidate.facts.reserve(messages.size());
@@ -80,14 +91,51 @@ inline ir::Result<Segment> segment_facts(ir::MessageRange messages) {
   }
   return Segment(std::make_shared<const SegmentFacts>(std::move(candidate)));
 }
+// Merge derived facts in message order. Replay route and payload error
+// precedence must remain identical to the original segment-by-segment guard.
+inline ir::Result<Segment> aggregate_stable(std::vector<Segment> parts) {
+  SegmentFacts candidate;
+  candidate.pieces.reserve(parts.size());
+  candidate.ends.reserve(parts.size());
+  std::size_t pos = 0;
+  bool payload_issue = false;
+  for(auto const& part : parts) {
+    if(!part) return schema("missing native budget facts");
+    if(!part->count()) continue;
+    if(part->count() > std::numeric_limits<std::size_t>::max() - pos) return limit();
+    if(auto error = sum(candidate.all, part->all)) return *error;
+    if(auto error = sum(candidate.persistent, part->persistent)) return *error;
+    if(part->last_user) candidate.last_user = pos + *part->last_user;
+    candidate.replay.efforts.insert(part->replay.efforts.begin(), part->replay.efforts.end());
+    for(auto const& route : part->replay.routes)
+      if(std::find(candidate.replay.routes.begin(), candidate.replay.routes.end(), route) == candidate.replay.routes.end())
+        candidate.replay.routes.push_back(route);
+    if(!payload_issue && (part->replay.invalid_payload_window || !part->replay.valid_payload)) {
+      candidate.replay.invalid_payload_window = part->replay.invalid_payload_window;
+      candidate.replay.valid_payload = part->replay.valid_payload;
+      payload_issue = true;
+    }
+    pos += part->count();
+    candidate.pieces.push_back(part);
+    candidate.ends.push_back(pos);
+  }
+  pos = 0;
+  for(auto const& part : candidate.pieces) {
+    auto end = pos + part->count();
+    auto size = (!candidate.last_user || *candidate.last_user < pos) ? part->all : *candidate.last_user >= end ? part->persistent : part->after_last_user;
+    if(auto error = sum(candidate.after_last_user, size)) return *error;
+    pos = end;
+  }
+  return Segment(std::make_shared<const SegmentFacts>(std::move(candidate)));
+}
 struct Sequence {
   std::vector<Segment> segments;
   std::size_t count = 0;
   ir::Status append(Segment segment) {
     if(!segment) return schema("missing native budget facts");
-    if(segment->facts.size() > std::numeric_limits<std::size_t>::max() - count) return limit();
-    count += segment->facts.size();
-    if(!segment->facts.empty()) segments.push_back(std::move(segment));
+    if(segment->count() > std::numeric_limits<std::size_t>::max() - count) return limit();
+    count += segment->count();
+    if(segment->count() != 0) segments.push_back(std::move(segment));
     return {};
   }
 };
@@ -97,19 +145,19 @@ inline bool prefix_matches(Sequence const& current, Sequence const& prefix) noex
   while(remaining) {
     auto const& x = current.segments[i];
     auto const& y = prefix.segments[j];
-    auto n = std::min(x->facts.size() - a, y->facts.size() - b);
+    auto n = std::min(x->count() - a, y->count() - b);
     if(x != y || a != b) {
       for(std::size_t k = 0; k < n; ++k)
-        if(x->facts[a + k].identity != y->facts[b + k].identity) return false;
+        if(x->local_fact(a + k).identity != y->local_fact(b + k).identity) return false;
     }
     remaining -= n;
     a += n;
     b += n;
-    if(a == x->facts.size()) {
+    if(a == x->count()) {
       ++i;
       a = 0;
     }
-    if(b == y->facts.size()) {
+    if(b == y->count()) {
       ++j;
       b = 0;
     }
@@ -122,12 +170,12 @@ inline ir::Result<Size> measure_tail(Sequence const& value, std::size_t start) n
   std::size_t pos = 0;
   for(auto const& part : value.segments) {
     if(part->last_user && pos + *part->last_user >= start) last_user = pos + *part->last_user;
-    pos += part->facts.size();
+    pos += part->count();
   }
   Size total;
   pos = 0;
   for(auto const& part : value.segments) {
-    auto end = pos + part->facts.size();
+    auto end = pos + part->count();
     if(end <= start) {
       pos = end;
       continue;
@@ -137,8 +185,8 @@ inline ir::Result<Size> measure_tail(Sequence const& value, std::size_t start) n
       auto batch = (!last_user || *last_user < pos) ? part->all : *last_user >= end ? part->persistent : part->after_last_user;
       if(auto error = sum(total, batch)) return *error;
     } else {
-      for(std::size_t i = first; i < part->facts.size(); ++i) {
-        auto const& fact = part->facts[i];
+      for(std::size_t i = first; i < part->count(); ++i) {
+        auto const& fact = part->local_fact(i);
         if(fact.scoped && last_user && pos + i < *last_user) continue;
         if(auto error = sum(total, fact.size)) return *error;
       }
@@ -230,10 +278,13 @@ class Book {
     ir::MessageBatch::Identity source;
     Segment facts;
   };
+  using StablePieces = std::vector<std::pair<ir::MessageSlice::Identity, Segment>>;
   struct Recipe {
     std::string preamble_bytes;
     Segment preamble;
-    std::vector<std::pair<ir::MessageSlice::Identity, Segment>> stable;
+    std::shared_ptr<const StablePieces> stable;
+    std::optional<ir::StableBatchList::Identity> stable_identity;
+    Segment stable_aggregate;
     std::optional<Stable> active;
     std::uint64_t ordinal = 0;
   };
@@ -303,33 +354,54 @@ class Book {
       value.stable_prepared = source->size();
     }
     if(auto error = value.sequence.append(recipe.preamble)) return *error;
-    recipe.stable.reserve(input.stable.size() + (input.frozen_input ? input.frozen_input->slices().size() : 0));
-    auto add_stable = [&](ir::MessageSlice::View slice) -> ir::Status {
-      auto i = recipe.stable.size();
-      Segment facts;
-      if(previous != recipes_.end() && i < previous->second.stable.size() && previous->second.stable[i].first.matches(slice))
-        facts = previous->second.stable[i].second;
-      else {
-        auto built = segment_facts(slice.messages());
-        if(auto* error = std::get_if<ir::Error>(&built)) return *error;
-        facts = std::get<0>(std::move(built));
-        if(slice.messages().size() > std::numeric_limits<std::size_t>::max() - value.stable_prepared) return limit();
-        value.stable_prepared += slice.messages().size();
+    if(input.frozen_input && (input.right_batch || !input.stable.empty())) return schema("conflicting detached budget prefix");
+    auto* prior = previous == recipes_.end() ? nullptr : &previous->second;
+    if(prior && prior->stable_identity && prior->stable_identity->matches(input.stable) && !input.frozen_input) {
+      recipe.stable_identity = prior->stable_identity;
+      recipe.stable = prior->stable;
+      recipe.stable_aggregate = prior->stable_aggregate;
+      if(auto error = value.sequence.append(recipe.stable_aggregate)) return *error;
+    } else {
+      StablePieces pieces;
+      pieces.reserve(input.stable.size() + (input.frozen_input ? input.frozen_input->slices().size() : 0));
+      const bool aggregate = input.stable.has_series() && !input.frozen_input;
+      auto add_stable = [&](ir::MessageSlice::View slice) -> ir::Status {
+        auto i = pieces.size();
+        Segment facts;
+        if(prior && prior->stable && i < prior->stable->size() && (*prior->stable)[i].first.matches(slice)) facts = (*prior->stable)[i].second;
+        else {
+          auto built = segment_facts(slice.messages());
+          if(auto* error = std::get_if<ir::Error>(&built)) return *error;
+          facts = std::get<0>(std::move(built));
+          if(slice.messages().size() > std::numeric_limits<std::size_t>::max() - value.stable_prepared) return limit();
+          value.stable_prepared += slice.messages().size();
+        }
+        if(!aggregate)
+          if(auto error = value.sequence.append(facts)) return error;
+        pieces.emplace_back(slice.identity(), std::move(facts));
+        return {};
+      };
+      for(std::size_t i = 0; i < input.stable.size(); ++i) {
+        auto const& source = input.stable[i];
+        if(!source) return schema("missing native budget stable pin");
+        auto range = ir::MessageSlice::select(source, 0, source->size());
+        if(auto* error = std::get_if<ir::Error>(&range)) return *error;
+        if(auto error = add_stable(std::get<ir::MessageSlice>(range).view())) return *error;
       }
-      if(auto error = value.sequence.append(facts)) return error;
-      recipe.stable.emplace_back(slice.identity(), std::move(facts));
-      return {};
-    };
-    for(auto const& source : input.stable) {
-      if(!source) return schema("missing native budget stable pin");
-      auto range = ir::MessageSlice::select(source, 0, source->size());
-      if(auto* error = std::get_if<ir::Error>(&range)) return *error;
-      if(auto error = add_stable(std::get<ir::MessageSlice>(range).view())) return *error;
-    }
-    if(input.frozen_input) {
-      if(input.right_batch || !input.stable.empty()) return schema("conflicting detached budget prefix");
-      for(auto const& slice : input.frozen_input->slices())
-        if(auto error = add_stable(slice)) return *error;
+      if(input.frozen_input)
+        for(auto const& slice : input.frozen_input->slices())
+          if(auto error = add_stable(slice)) return *error;
+      if(aggregate) {
+        std::vector<Segment> parts;
+        parts.reserve(pieces.size());
+        for(auto const& piece : pieces) parts.push_back(piece.second);
+        auto combined = aggregate_stable(std::move(parts));
+        if(auto* error = std::get_if<ir::Error>(&combined)) return *error;
+        recipe.stable_aggregate = std::move(std::get<0>(combined));
+        recipe.stable_identity = input.stable.identity();
+        if(auto error = value.sequence.append(recipe.stable_aggregate)) return *error;
+      }
+      recipe.stable = std::make_shared<const StablePieces>(std::move(pieces));
     }
     // The owner-issued active value is already a sealed native segment.
     // Keep its facts by exact pin identity; never merge it into the authored
