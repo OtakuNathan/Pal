@@ -4460,3 +4460,77 @@ Model-host .text grew from 731,688 to 770,472 bytes and resident extension
 .text from 3,371,576 to 3,379,512 bytes. As before, hardware I-cache
 counters were unavailable. Repeated endpoint configuration binding and
 the remaining hot model/turn effect boundaries are still migration work.
+
+## Retain exact endpoint configuration across admissions
+
+At `f68b8cb8`, the Portal host calls accept either the previous raw mount
+tuple or an immutable native configuration pin. Generate, retained Count,
+Describe, Compact and native successor opening all use the same typed
+mount request. The endpoint compiler resolves credentials at each
+admission, but creates a configuration only when its bound lineage,
+credential or exact replay-binding tuple changes. Cache hits avoid shape
+path resolution, options assembly/JSON, header tuple conversion and
+the repeated native copy of those values. The cache is bounded and
+cleared/pruned on refresh, retirement, retain and shutdown. It admits
+only exact built-in immutable string tuples as cache keys; it does not
+trust equality of arbitrary metadata objects. `52df5cec` seals the native
+pin by constructing the immutable allocation from an owning value, so
+the identity fast path cannot be defeated by a mutable shared alias.
+The FF owner still validates and publishes changed configuration before
+selecting its generation. Equal independent pins and legacy raw values
+retain exact equality semantics. A pin cannot authorize publication or
+submission. Old prepared streams continue to own their generation.
+The host SONAME is 9; the shape service ABI does not change.
+
+The real local HTTP tests verified unchanged credential re-resolution
+with one encoded configuration, credential rotation and explicit refresh,
+wrong endpoint refusal, invalid mount without replacement, concurrent
+different configurations and correct retained stream credentials.
+The updated ModelHostAdmissionSafety model explored 132 distinct states,
+including separate pins for equal configuration and a retired current
+generation. The new mutant that reuses any active configuration was
+rejected. In total the actual TLC checks passed 37 safe models and
+detected 111 expected mutants. The state topology is unchanged.
+The full local CI batches passed 9,425 native cases (99 skipped) and
+8,620 portable cases (904 skipped). These batches began at
+`f68b8cb8` during the final encapsulation-only rebuild; the final
+`52df5cec` build independently passed 95 focused cases (8 skipped),
+all 41 CTest cases, and 82 installed CPython 3.12 wheel cases (21
+skipped). The preceding ABI 8 image with the new Python facade passed
+81 cases (22 skipped). The 22 architecture checks, 102-file mypy
+check, compact formatter and formal inventory passed.
+
+Standalone Memcheck on the sealed pin exercised retained Count, Describe,
+Compact, invalid opening, successor Count and completion. All 12,624
+allocations were freed with zero errors. Seventeen integrated tests on the
+first implementation and two targeted tests on the sealed implementation
+passed without invalid reads or writes. The unsuppressed integrated
+definite losses were 2,600 and 240 bytes respectively, in previously
+isolated cryptography/pydantic_core initialization stacks; indirect loss
+was zero. Possible losses were 1,264 and 1,696 bytes respectively.
+
+Post-CI comparison against the preceding complete CPython 3.12 wheel
+used one pinned CPU, alternating three processes per version. Each
+process warmed its workload and measured five groups: 60 real loopback
+Compact calls or 30 budget-and-Generate admissions closed before
+provider submission. Generate uses the retained pin in the new image
+and the raw config in the previous image. The table reports median group
+latency and median per-process p95, in microseconds:
+
+| Workload | Previous median / p95 | Native config pin median / p95 |
+| --- | ---: | ---: |
+| Generate, 128 B | 139.51 / 147.35 | 95.18 / 100.22 |
+| Generate, 64 KiB | 636.45 / 646.71 | 578.10 / 591.82 |
+| Generate, 1 MiB | 8807.24 / 9024.47 | 8678.47 / 8790.84 |
+| Loopback Compact | 1872.25 / 2654.74 | 1489.00 / 1536.62 |
+
+The original run showed process-to-process timing variation; a second
+four-process-per-version comparison reversing the ordering every other
+pair again favored the pin (median per-process p95: 202.97 vs 101.81,
+902.25 vs 581.40, 12438.71 vs 8784.22, and 2286.42 vs 1544.49,
+respectively). The smaller admissions show the clearest reduction in
+fixed overhead. These are local measured workloads, not live-provider
+latency or a fixed whole-resident speedup. Model-host .text rose from
+770,472 to 773,288 bytes, resident extension .text from 3,379,512 to
+3,381,752 bytes. Hardware I-cache counters remain unavailable (perf
+not installed; perf_event_paranoid is 3).
