@@ -3951,3 +3951,34 @@ the inline envelope shrank from 1,049,841 to 1,209 bytes. Traced Python
 allocation peak during the first measurement went from 7,356,884 to 17,343
 bytes. The token estimates agreed at both sizes. The outer compact
 preparation and count/submission sequence still runs in Python.
+
+## Direct Responses compact admission
+
+At `8d0940bf`, each direct compact call has a native Jacquard machine
+for source, pending and successor budgets and the premium submission
+receipt. Python drives the effects and assembles the replay. The loopback
+parity cases forbid reading the Python pending-budget predicate on this
+path. The compatibility path still works with the previous resident image.
+
+The safety model explored 58 distinct states. Its three mutants produced
+the expected counterexamples for early completion, unsolicited exact
+counting and premature premium charges. The model registry and compact
+checks together passed 35 safety models and detected 97 mutants. Native
+CTest passed all 41 cases, the four architecture suites passed 22 cases,
+and mypy checked 102 source files. The new admission source compiled
+with exceptions disabled against both the project pin and the locally
+merged Jacquard at `6271410`.
+
+The new CPython 3.12 wheel passed 54 focused auxiliary and HTTP cases
+with 20 skips. The current facade against the previous wheel passed 53
+with 21 skips, including the test requiring the new entry point.
+Standalone Memcheck covered exact-count receipts, refusal, compact
+submission, successor acceptance and host shutdown over loopback. It
+reported 7,523 allocations and frees and zero errors. Seven integrated
+pytest cases passed under Memcheck. The integrated process reported
+2,600 bytes definitely lost in cryptography and pydantic_core stacks,
+zero indirectly lost and 1,264 bytes possibly lost.
+
+All four CI batches passed locally on Linux in both configurations.
+Native CPython 3.13 recorded 9,414 passes and 99 skips. Portable CPython
+3.12 recorded 8,619 passes and 894 skips.
