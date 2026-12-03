@@ -45,7 +45,7 @@ endif()
 
 # Revisions this project was verified against. Documented here instead of fetched, so
 # a mismatch is a visible input blocker rather than a silent substitution.
-set(PAL_NATIVE_FLUX_FOUNDRY_PIN "af454029d77a6d641652cd74674b91b0e5cfc326" CACHE STRING
+set(PAL_NATIVE_FLUX_FOUNDRY_PIN "eedb15cf081ad10570c7ae20da86d9d848deaf67" CACHE STRING
     "Flux Foundry revision providing the bounded FF loop and libuv bindings")
 set(PAL_NATIVE_JACQUARD_PIN "d5296bb0dff255f929968d741efe7b69e44f3f0c" CACHE STRING
     "Jacquard revision providing the generated production DSL")
@@ -311,6 +311,10 @@ if(PAL_NATIVE_BUILD_TESTS)
             if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
                 target_compile_options(${snapshot_target} PRIVATE -fno-exceptions)
                 target_compile_definitions(${snapshot_target} PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+            endif()
+            if(snapshot_target STREQUAL "native_snapshot_capture_driver" AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+                target_link_options(${snapshot_target} PRIVATE "LINKER:--wrap=posix_memalign")
+                target_compile_definitions(${snapshot_target} PRIVATE PAL_TEST_CONTROLLER_ALLOCATION=1)
             endif()
             add_test(NAME ${snapshot_target}_test COMMAND ${snapshot_target})
         endforeach()

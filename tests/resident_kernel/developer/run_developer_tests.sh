@@ -5,7 +5,7 @@
 # needs the pinned Flux Foundry include tree and libuv. Both are inputs, never
 # downloads: an unset or missing PAL_NATIVE_FF_INCLUDE_DIR is an input blocker.
 #
-#   PAL_NATIVE_FF_INCLUDE_DIR  pinned Flux Foundry tree (af454029...), either the
+#   PAL_NATIVE_FF_INCLUDE_DIR  pinned Flux Foundry tree (eedb15cf...), either the
 #                              source root or an installed include directory
 #   PAL_NATIVE_JACQUARD_INCLUDE_DIR  pinned Jacquard include tree (d5296bb...) that
 #                              provides jacquard/machine.hpp
@@ -21,7 +21,7 @@ if [ -z "$ff" ]; then
     printf '%s\n' \
         'input blocker: PAL_NATIVE_FF_INCLUDE_DIR is empty.' \
         'The resident kernel runs its reduction on the pinned Flux Foundry uv_executor' \
-        '(af454029d77a6d641652cd74674b91b0e5cfc326). Point this at that pinned tree;' \
+        '(eedb15cf081ad10570c7ae20da86d9d848deaf67). Point this at that pinned tree;' \
         'this corpus never substitutes another executor.' >&2
     exit 2
 fi

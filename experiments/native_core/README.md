@@ -25,7 +25,7 @@ then reads both evidence artifacts and compares them field for field.
 
 | Component | Revision | Role |
 | --- | --- | --- |
-| Flux Foundry | `af454029d77a6d641652cd74674b91b0e5cfc326` | bounded FF/libuv loop (not a second event loop) |
+| Flux Foundry | `eedb15cf081ad10570c7ae20da86d9d848deaf67` | bounded FF/libuv loop (not a second event loop) |
 | Jacquard | `d5296bb0dff255f929968d741efe7b69e44f3f0c` | generated production DSL (`smgen`) |
 | Portal | `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0` + local Python binding extension | typed in-process Python calls and callbacks |
 | Pal Python environment | `8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00` | retained effect implementations, encrypted storage, differential oracle |

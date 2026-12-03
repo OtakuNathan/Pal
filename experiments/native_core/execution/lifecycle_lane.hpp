@@ -203,8 +203,10 @@ class GateLane final {
     // FF receipt joins before that owner can be torn down. Borrow its view
     // without allocating or reference-counting a blueprint control block.
     static constexpr auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() | ff_static::await_inline<FileAwaitable>() | flux_foundry::end();
-    auto runner = flux_foundry::make_runner_view(blueprint, std::move(receiver));
-    runner(Job{&loop_, std::move(operation)});
+    auto runner = flux_foundry::make_runner_view(blueprint, receiver);
+    // This static blueprint is always present. FF declines to start only if
+    // controller allocation fails, before any file effect or receiver call.
+    if(!runner(Job{&loop_, std::move(operation)})) receiver.emplace(flux_foundry::error_t<FlowFailure>{FlowFailure{FlowFailure::Kind::allocation}});
   }
   [[nodiscard]] CaptureReply join_capture_work(CaptureWork work) noexcept {
     using namespace snapshots::files;

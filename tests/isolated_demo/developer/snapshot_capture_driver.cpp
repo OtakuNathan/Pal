@@ -1,5 +1,15 @@
 #include "lifecycle_lane.hpp"
 #include <array>
+#ifdef PAL_TEST_CONTROLLER_ALLOCATION
+#include <atomic>
+#include <cerrno>
+static std::atomic<bool> refuse_allocation{false};
+extern "C" int __real_posix_memalign(void**, std::size_t, std::size_t);
+extern "C" int __wrap_posix_memalign(void** out, std::size_t align, std::size_t size) {
+  if(refuse_allocation.exchange(false)) return ENOMEM;
+  return __real_posix_memalign(out, align, size);
+}
+#endif
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -50,6 +60,12 @@ int main() {
   check(lane.status() == GateCode::ok);
   auto ledger = lane.snapshot_create(root);
   check(ledger.code == Code::ok);
+#ifdef PAL_TEST_CONTROLLER_ALLOCATION
+  refuse_allocation.store(true);
+  auto denied = lane.snapshot_capture_begin(ledger.value, {{"refused", "allocation"}, "full"});
+  check(!refuse_allocation.load() && denied.code == CaptureCode::flow_failure && denied.flow_failure == FlowFailure::Kind::allocation);
+  check(!denied.active && denied.extent == WorkExtent::not_submitted);
+#endif
   auto begun = lane.snapshot_capture_begin(ledger.value, {{"lifetime", "call"}, "full"});
   check(begun.code == CaptureCode::ok && begun.active && begun.number.value);
   check(lane.close() == GateCode::busy);
