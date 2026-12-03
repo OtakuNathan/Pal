@@ -1,5 +1,6 @@
 #pragma once
-#include "turn_table.hpp"
+#include "frozen_compact_input.hpp"
+#include "../model/replay_guard.hpp"
 #include "../execution/owner_cell.hpp"
 namespace portal::pal_live {
 inline ::pal::native_v1::history::TableRead read_tool_references(::pal::native_v1::history::ToolReferencePin pin) {
@@ -42,6 +43,10 @@ inline ::pal::native_v1::history::TableRead read_submission(::pal::native_v1::hi
 bool stamp_printable(std::uint32_t scalar) noexcept;
 using ::pal::native_v1::history::complete_frozen_source;
 using ::pal::native_v1::history::read_frozen_ids;
+inline auto project_frozen_compact(::pal::native_v1::history::FrozenSpanPin pin, std::string stable, bool require_full_cut) {
+  return ::pal::native_v1::history::project_frozen_compact(std::move(pin), std::move(stable), require_full_cut, ::pal::native_v1::model::replay::window_schema);
+}
+using ::pal::native_v1::history::read_compact_input;
 using ::pal::native_v1::history::read_frozen_compact_refs;
 using ::pal::native_v1::history::compact_conversation_ids;
 using ::pal::native_v1::history::read_frozen_turn;

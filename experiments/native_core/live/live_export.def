@@ -203,6 +203,12 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_ids)
     DECL_CALLABLE(::pal::native_v1::history::TableIdRange, ::pal::native_v1::history::FrozenSpanPin)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(project_frozen_compact)
+    DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::FrozenSpanPin, std::string, bool)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_compact_input)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::ir::MessageBatch)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_compact_refs)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin, bool)
 END_CALLABLE_GROUP

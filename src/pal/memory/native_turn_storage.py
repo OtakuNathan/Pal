@@ -10,10 +10,10 @@ from types import MappingProxyType
 from uuid import uuid4
 from enum import IntEnum
 from functools import partial
-from typing import Any, Mapping, Callable, Protocol, TypeVar, cast
+from typing import Any, Mapping, Callable, NamedTuple, Protocol, TypeVar, cast
 from weakref import WeakValueDictionary, ref
 
-from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch, NativeHistoryFacts
+from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, left_message_digest
 from pal.memory.turn_storage import ConversationKeys, portable_conversation_membership, ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
@@ -77,6 +77,11 @@ CompactReferenceWire = tuple[int, str, tuple[str, ...], tuple[tuple[int, str], .
 BorrowedFrozenTurn = tuple[int, str, int, int]
 FrozenSourceWire = tuple[int, str, str, bool, object | None]
 CompleteFrozenSource = Callable[[object, tuple[str, ...]], FrozenSourceWire]
+
+
+CompactInputFacts = tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]
+ProjectCompactInput = Callable[[object, str, bool], tuple[int, str, tuple[str, ...], object | None, object | None, CompactInputFacts]]
+ReadCompactInput = Callable[[object], tuple[int, str, str]]
 
 
 class NativeTableBinding(Protocol):
@@ -171,6 +176,9 @@ class NativeTableModule(Protocol):
     compact_conversation_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
     HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: int
     HISTORY_MIXED_SOURCE_ENABLED: int
+    HISTORY_FROZEN_COMPACT_INPUT_ENABLED: int
+    project_frozen_compact: ProjectCompactInput
+    read_compact_input: ReadCompactInput
     HISTORY_FROZEN_COMPACT_REFS_ENABLED: int
     read_frozen_compact_refs: Callable[[object, bool], tuple[int, str, str]]
     complete_frozen_source: CompleteFrozenSource
@@ -321,9 +329,29 @@ def _read_legacy_prefix(table: NativeTableBinding, incarnation: str, generation:
     return LegacyPrefixReceipt(token, payload)
 
 
-FrozenSourceReaders = tuple[Callable[[object, int], tuple[int, str, str]],
-                            Callable[[object], tuple[int, str, int, tuple[str, ...]]],
-                            Callable[[object, bool], tuple[int, str, str]] | None]
+class FrozenSourceReaders(NamedTuple):
+    turn: Callable[[object, int], tuple[int, str, str]]
+    ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
+    refs: Callable[[object, bool], tuple[int, str, str]] | None
+    compact_input: tuple[ProjectCompactInput, ReadCompactInput] | None
+
+
+def _project_compact_input(readers: tuple[ProjectCompactInput, ReadCompactInput],
+                           conversation_ids: Callable[[object], tuple[str, ...]] | None, pin: object,
+                           stable: tuple[LLMMessageIR, ...], require_full_cut: bool) -> NativeRightMessages | None:
+    payload = json.dumps([message_to_payload(m) for m in stable], ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    code, detail, ids, wire, raw, facts = readers[0](pin, payload, require_full_cut)
+    if code == TableCode.UNSUPPORTED:
+        return None
+    _check("project frozen compact input", code, detail)
+    if wire is None or raw is None:
+        raise L1TurnProtocolError("missing frozen compact input")
+    def read_messages() -> tuple[LLMMessageIR, ...]:
+        status, detail, body = readers[1](raw)
+        _check("read frozen compact input", status, detail)
+        return tuple(message_from_payload(m) for m in json.loads(body))
+    batch = NativeCompactBatch(ids, wire, raw, NativeHistoryFacts(*facts, compact_scope_clean=True), conversation_ids)
+    return NativeRightMessages(batch, (), read_messages)
 
 
 def _read_frozen_compact_refs(read: Callable[[object, bool], tuple[int, str, str]], pin: object,
@@ -670,10 +698,12 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         if pin is None or type(summary) is not bool or not suffix or not stamp.endswith(suffix) or len(stamp) != 64 + len(suffix):
             raise L1TurnProtocolError("invalid frozen compact source receipt")
         proof = NativeFrozenSpan(whole, intra, stamp, pin)
-        read_refs = self._frozen_readers[2]
-        return NativeFrozenSource(proof, summary, partial(_read_frozen_turn, self._frozen_readers[0]),
-                                  partial(_read_compact_ids, self._frozen_readers[1], "read frozen message identities"), replay, MappingProxyType(aliases),
-                                  partial(_read_frozen_compact_refs, read_refs, pin) if read_refs is not None else None)
+        read_refs = self._frozen_readers.refs
+        compact_input = self._frozen_readers.compact_input
+        return NativeFrozenSource(proof, summary, partial(_read_frozen_turn, self._frozen_readers.turn),
+                                  partial(_read_compact_ids, self._frozen_readers.ids, "read frozen message identities"), replay, MappingProxyType(aliases),
+                                  partial(_read_frozen_compact_refs, read_refs, pin) if read_refs is not None else None,
+                                  partial(_project_compact_input, compact_input, self._compact_id_reader, pin) if compact_input else None)
 
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
         if not self._frozen_span:
@@ -1373,8 +1403,12 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         has_compact_refs = binding.HISTORY_FROZEN_COMPACT_REFS_ENABLED == 1
     except AttributeError:
         has_compact_refs = False
-    frozen_readers = (binding.read_frozen_turn, binding.read_frozen_ids,
-                      binding.read_frozen_compact_refs if has_compact_refs else None) if has_frozen_source else None
+    try:
+        compact_input = (binding.project_frozen_compact, binding.read_compact_input) if binding.HISTORY_FROZEN_COMPACT_INPUT_ENABLED == 1 else None
+    except AttributeError:
+        compact_input = None
+    frozen_readers = FrozenSourceReaders(binding.read_frozen_turn, binding.read_frozen_ids,
+                      binding.read_frozen_compact_refs if has_compact_refs else None, compact_input) if has_frozen_source else None
     try:
         frozen_span = binding.HISTORY_FROZEN_SPAN_ENABLED == 1
     except AttributeError:

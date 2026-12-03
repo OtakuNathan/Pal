@@ -15,7 +15,7 @@ import re
 from typing import Any, Mapping, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -455,6 +455,8 @@ class NativeModelHost:
             payload = json.dumps([message_to_payload(message) for message in preamble],
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         right_payload, right_pin, tools = NativeModelHost._encode_right(right)
+        if isinstance(right.messages, NativeRightMessages) and isinstance(right.messages.batch, NativeCompactBatch):
+            right_pin = right.messages.batch.raw_handle
         guard = "" if replay_policy is None else json.dumps(dict(replay_policy), ensure_ascii=False,
             allow_nan=False, separators=(",", ":"))
         if tools is not None:

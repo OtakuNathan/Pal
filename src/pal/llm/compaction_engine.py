@@ -708,7 +708,7 @@ class CompactionEngine:
             ),
             "preferred_model_id": snapshot.metadata.get("preferred_model_id"),
             "preferred_endpoint_source": (
-                "prompt_cache_replay"
+                ("frozen_history" if snapshot.replay_dialect == "frozen_history" else "prompt_cache_replay")
                 if snapshot.replay_request is not None
                 else None
             ),
@@ -729,7 +729,7 @@ class CompactionEngine:
             # LLM runtime must not inject those instructions/tools a second
             # time before sending the provider-identical A prefix.
             "model_hooks_already_applied": (
-                True if snapshot.replay_request is not None and snapshot.replay_dialect != "canonical_lineage" else None
+                True if snapshot.replay_request is not None and snapshot.replay_dialect not in {"canonical_lineage", "frozen_history"} else None
             ),
         }
         metadata = {

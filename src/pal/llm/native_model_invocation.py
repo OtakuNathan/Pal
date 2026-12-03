@@ -19,7 +19,7 @@ from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
     ContentPartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
-    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt,
+    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeCompactBatch, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
@@ -48,13 +48,14 @@ _LOCAL_REQUEST = frozenset({
     "runtime_reminder_text", "system_sections", "task_id", "think_levels",
     "turn_id", "user_context_blocks", "timeout_seconds", "stream_wall_timeout_seconds",
     "preferred_endpoint_id", "preferred_model_id", "purpose", "compaction_policy", "compact_includes_right_tail",
+    "compaction_strategy", "compaction_op_id", "retained_result_call_ids", "typed_l1_projection",
     "compaction_attempt", "compaction_clock_kind", "compaction_clock_value", "response_mode_hint",
     "model_hooks_already_applied", "single_compaction_attempt", "preferred_endpoint_source",
     "endpoint_fallback_policy", "projection_scope_id", "transient_history",
     "max_output_recovery_enabled", "max_output_recovery_stage", "max_output_recovery_attempt",
     "retry_cause",
 })
-_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_part_index", "interjection_sources"})
+_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_id", "continuity_part_index", "interjection_sources"})
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update"})
 _AUTH = {
     WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
@@ -148,6 +149,9 @@ class NativeProjectionBridge:
         return NativeProjectionSource.TABLE if entry.source is None else NativeProjectionSource.EFFECTIVE
 
     def prepare(self, endpoint: str, request: LLMRequestIR) -> tuple[LLMRequestIR, NativeLeftToken | None]:
+        if self.direct and isinstance(request.messages, NativeRightMessages) and isinstance(request.messages.batch, NativeCompactBatch):
+            # This detached cut has its own lifetime, independent of the generation cache.
+            return replace(request, messages=_sanitize_right(request.messages), native_history_projection=None), None
         # Only a leading stable, settled region can be an immutable L.
         # A later stable message cannot leap over a dynamic or active item.
         recipe = request.native_history_projection

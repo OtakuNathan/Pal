@@ -691,17 +691,27 @@ class NativeHistoryBatch:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class NativeRightMessages(Sequence[LLMMessageIR]):
-    """Exact native active batch followed by externally authored R suffix."""
+class NativeCompactBatch:
+    """One frozen cut with coextensive logical and provider-facing inputs."""
+    message_ids: tuple[str, ...]
+    handle: object = field(repr=False)
+    raw_handle: object = field(repr=False)
+    facts: NativeHistoryFacts
+    read_conversation_ids: Callable[[object], tuple[str, ...]] | None = field(repr=False)
 
-    batch: NativeHistoryBatch
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeRightMessages(Sequence[LLMMessageIR]):
+    """One native batch followed by an externally authored message suffix."""
+
+    batch: NativeHistoryBatch | NativeCompactBatch
     tail: tuple[LLMMessageIR, ...]
     _read_active: Callable[[], tuple[LLMMessageIR, ...]] = field(repr=False)
     _active: tuple[LLMMessageIR, ...] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.batch.facts is None:
-            raise ValueError("native active projection lacks admission facts")
+            raise ValueError("native message batch lacks admission facts")
         object.__setattr__(self, "tail", tuple(self.tail))
 
     @property
@@ -712,7 +722,7 @@ class NativeRightMessages(Sequence[LLMMessageIR]):
         if self._active is None:
             value = self._read_active()
             if tuple(m.message_id for m in value) != self.batch.message_ids:
-                raise RuntimeError("native active projection materialization changed")
+                raise RuntimeError("native message batch materialization changed")
             object.__setattr__(self, "_active", value)
             return value
         return self._active

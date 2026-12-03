@@ -810,6 +810,21 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableRoundSa
                                                     static_cast<int>(r.evidence.code), catalog_py_detail::strings_to(ctx, r.evidence.unpaired)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::FrozenCompactInput> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::FrozenCompactInput const& r) {
+    py_backend::object_ref ids(history_py_detail::checked(catalog_py_detail::strings_to(ctx, r.ids)), py_backend::ref_policy::owned);
+    auto pin = [&](auto const& value) {
+      return value ? history_py_detail::checked(py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value)) : Py_NewRef(Py_None);
+    };
+    py_backend::object_ref raw(pin(r.raw), py_backend::ref_policy::owned);
+    py_backend::object_ref wire(pin(r.wire), py_backend::ref_policy::owned);
+    auto const& f = r.facts;
+    return history_py_detail::checked(Py_BuildValue("(iNNNN(NNNNN))", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome),
+                                                    ids.release(), wire.release(), raw.release(), PyBool_FromLong(f.image), PyBool_FromLong(f.native_window),
+                                                    PyBool_FromLong(f.unbound_reasoning), PyBool_FromLong(f.effort_update),
+                                                    table_py_detail::replay_bindings(ctx, f)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TablePreambleBatch> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TablePreambleBatch const& r) {
     auto* batch = r.messages ? py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, r.messages) : Py_NewRef(Py_None);

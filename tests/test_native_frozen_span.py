@@ -74,13 +74,106 @@ def test_native_compact_input_follows_frozen_cut_even_when_right_reuses_an_id(na
     root.store.replace(replace(original, messages=(msg(MessageRole.USER, "live replacement", "shared"),),
                                revision=original.revision + 1))
     monkeypatch.setattr(root, "all_turns", lambda: pytest.fail("read live L to prepare frozen compact input"))
-    projection = HistoryProjection(None, [], lambda messages, **_: messages, lambda _: {})
+    direct = bool(native and getattr(native_module, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED", False))
+    if direct:
+        from pal.memory.native_submission import NativeFrozenSource
+        monkeypatch.setattr(NativeFrozenSource, "materialize", lambda *_: pytest.fail("reread frozen turns"))
+    projection = HistoryProjection(None, [], lambda messages, **_: messages,
+        lambda _: {"capabilities": {"_pal_native_direct_projection": direct}}, native_settled_projection=direct)
     source = projection.prepare_compaction_source(memory, SimpleNamespace(), cut,
         logical_scope_id="pal:resident", preferred_endpoint_id="endpoint", preferred_model_id="model",
         active_turn_id="active", strategy="openai_responses", build_request=lambda *_: request())
     assert [m.text for m in source.replay_request.messages] == ["captured", "also captured", "closed"]
     assert [m.text for m in source.next_request.messages] == ["pending R"]
     assert not root._snapshot_unchanged(cut)
+
+
+@pytest.mark.parametrize("window", [False, True])
+def test_frozen_compact_projects_continuity_like_portable_after_retirement(native_root, native_module, window):
+    from pal.llm.ir import ReplayEnvelope, WireShape
+    from pal.llm.serde import message_to_payload
+    from pal.memory.continuity import Continuity, SUMMARY_CONTEXT_KEY
+    if not getattr(native_module, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED", False):
+        pytest.skip("frozen compact projection required")
+    root = native_root()
+    seed = (LLMMessageIR(MessageRole.ASSISTANT, message_id="seed", semantic_kind="runtime_context_summary",
+        replay=ReplayEnvelope(WireShape.OPENAI_RESPONSE, "ep", "m", {"_pal_compaction": {"version": 1, "origin": "x"},
+            "output": [{"type": "compaction", "encrypted_content": "opaque"}]})) if window else
+        msg(MessageRole.USER, "\u3000进度\x1c", "seed", semantic_kind="runtime_context_summary"))
+    old = msg(MessageRole.DEVELOPER, "old", "old", metadata={"pal_authored": True}, semantic_kind="pal_prompt_context")
+    ref = msg(MessageRole.USER, "dup", "dup", metadata={"pal_authored": True, "context_key": SUMMARY_CONTEXT_KEY}, semantic_kind="pal_prompt_context")
+    user = msg(MessageRole.USER, "live", "u", metadata={"conversation_timestamp": "old"})
+    scoped = msg(MessageRole.SYSTEM, "one turn", "once", instruction_scope=InstructionScopeIR.NEXT_USER_MESSAGE)
+    stable = msg(MessageRole.SYSTEM, "frozen", "s")
+    root.store.append(L1TurnIR("A", (seed, old, ref, scoped, user), L1TurnState.SETTLED,
+        metadata={"prompt_context_state": {"stable": [message_to_payload(stable)]}}))
+    root.promote()
+    snapshot = root.begin_compact("cut", reason="test")
+    source = snapshot.native_source
+    assert source is not None
+    root.reset()
+    assert source.project_compact_input((), True) is None  # Cold semantic requires every source record.
+    view = source.project_compact_input((replace(stable, parts=(TextPartIR("new"),)),), False)
+    assert view is not None and not view.materialized and source._turns is None
+    assert view.batch.facts.has_native_window == window
+    assert view.message_ids() == ("s", "continuity:seed", "u")
+    assert tuple(view) == (stable, Continuity.from_message(seed, {}).standalone_message(), user)
+    assert source._turns is None
+
+
+def test_unanchored_semantic_compact_appends_instruction_to_full_frozen_cut(native_module, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from pal.llm.compaction_engine import CompactionClockKind, CompactionEngine
+    from pal.llm.history_projection import HistoryProjection
+    from pal.llm.ir import NativeRightMessages
+    from pal.llm.resident_compaction import PalCompactionPolicy
+    from pal.memory import service
+    from pal.memory.native_submission import NativeFrozenSource
+    from tests.test_model_compaction_strategies import request
+    from tests.test_runtime_compaction import _valid_pal_payload
+    from tests.test_two_segment_executor_flow import _ScriptedLLM, _Transport
+    if not getattr(native_module, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED", False):
+        pytest.skip("frozen compact projection required")
+    memory = service.MemoryService(l1_store=service.InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))),
+        history_owner_factory=native_history_owner_factory(native_module))
+    root = memory.history_root
+    u = msg(MessageRole.USER, "remember this", "u")
+    root.store.append(L1TurnIR("L", (u,), L1TurnState.SETTLED))
+    root.promote()
+    cut = root.begin_compact("cut", reason="test")
+    root.begin_right_turn("R", user_message=msg(MessageRole.USER, "future", "r"))
+    proj = HistoryProjection(None, [], lambda messages, **_: messages,
+        lambda _: {"capabilities": {"_pal_native_direct_projection": True}, "endpoint_id": "ep", "model_id": "m",
+                   "wire_shape": "openai_response"}, native_settled_projection=True)
+    shell = request(msg(MessageRole.SYSTEM, "instructions", "s"))
+    def source(**options):
+        return proj.prepare_compaction_source(memory, SimpleNamespace(), cut, logical_scope_id="pal:resident",
+            preferred_endpoint_id="ep", preferred_model_id="m", active_turn_id="R", strategy="semantic_checkpoint",
+            build_request=lambda *_: shell, **options)
+    def forbidden(*args):
+        pytest.fail("read full frozen compact body")
+    monkeypatch.setattr(NativeFrozenSource, "materialize", forbidden)
+    monkeypatch.setattr(service, "_transcript_from_turn", forbidden)
+    assert source(require_warm_anchor=True).replay_request is None
+    selected = source()
+    assert selected.dialect == "frozen_history"
+    assert isinstance(selected.replay_request.messages, NativeRightMessages)
+    snap = memory.capture_compaction(cut, target_input_budget=8192, reserved_output_tokens=512,
+        clock_kind=CompactionClockKind.USER_TURN, clock_value=1, replay_request=selected.replay_request,
+        replay_wire_shape=selected.wire_shape, replay_dialect=selected.dialect)
+    engine = CompactionEngine(PalCompactionPolicy(), max_attempts=1)
+    scripted = _ScriptedLLM(_valid_pal_payload("summary"))
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeRightMessages, "_materialize", forbidden)
+        result = asyncio.run(engine.run(snap, llm_runtime=_Transport(scripted)))
+        assert result.status == "candidate", result.failures
+        sent, = scripted.requests
+        assert sent.messages.batch is selected.replay_request.messages.batch
+        assert sent.message_ids()[:-1] == ("s", "u")
+        assert sent.messages.tail[0].semantic_kind == "memory_compaction_request"
+        assert sent.metadata.get("model_hooks_already_applied") is None
+    assert tuple(sent.messages)[:-1] == (*shell.messages, u)
 
 
 def test_native_boundary_r_growth_and_same_id_metadata_change(native_root, monkeypatch):

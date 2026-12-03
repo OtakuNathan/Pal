@@ -516,7 +516,8 @@ def test_responses_native_window_and_effort_wire_parity(native_module, split, pr
         thread.join(timeout=2)
 
 
-def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(native_module, monkeypatch, caplog):
+@pytest.mark.parametrize("frozen", [False, True])
+def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(native_module, monkeypatch, caplog, frozen):
     import asyncio
     import logging
     from pal.llm import cache_capabilities, effort_updates, model_adapter
@@ -558,7 +559,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
     thread.start()
     url = f"http://127.0.0.1:{server.server_port}/v1"
     ep = endpoint("endpoint", "gpt-6.2-sol", base_url=url, transport="http",
-                  capabilities_blob={}, thinking_levels_blob=["low", "high"], default_thinking_level="high")
+                  capabilities_blob={"prompt_cache": {"enabled": False}} if frozen else {}, thinking_levels_blob=["low", "high"], default_thinking_level="high")
     counting_shape = model_adapter.counting_shape
     supports_compact = model_adapter.supports_native_compaction
     supports_effort = cache_capabilities.supports_effort_updates
@@ -583,7 +584,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
     host = NativeModelHost(native_module)
     attempts = []
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
-        native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+        native_model_host=host, native_model_auto=frozen, native_projection_bridge=NativeProjectionBridge(host, direct=True))
     runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"), endpoint_invoker=invoker)
     invoker.configure_attempt_sink(attempts.append)
     try:
@@ -595,7 +596,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 "wire_shape": WireShape.OPENAI_RESPONSE.value, "route_origin": native_origin(ep), "effort": "low"}})
         answer = replace(base.messages[3], prompt_region=PromptRegionIR.SETTLED_HISTORY)
         src = replace(base, messages=(system, dated, user, answer), logical_scope_id="compact",
-                      policy=replace(base.policy, thinking_level=ThinkingLevel.HIGH), request_instructions="temporary")
+                      policy=replace(base.policy, thinking_level=ThinkingLevel.HIGH), request_instructions="" if frozen else "temporary")
         pending = replace(src, messages=(system, developer, replace(base.messages[4], prompt_region=PromptRegionIR.ACTIVE_INPUT)))
         expected = asyncio.run(legacy.acompact_native(src, next_request=pending))
         expected_wire = [(f"/v1/responses/{r.operation}", thaw_json(r.payload)) for r in legacy_transport.requests]
@@ -613,6 +614,39 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
         monkeypatch.setattr(invoker, "invoke_operation", forbidden)
         monkeypatch.setattr(runtime, "_count_native_input_legacy", forbidden)
         monkeypatch.setattr(asyncio, "to_thread", forbidden)
+        if frozen:
+            from pal.llm.history_projection import HistoryProjection
+            from pal.llm.ir import NativeRightMessages
+            from pal.llm.serde import message_to_payload
+            from pal.memory.history_owner import native_history_owner_factory
+            from pal.memory.native_submission import NativeFrozenSource
+            from pal.memory.native_turn_storage import native_turn_table_factory
+            from pal.memory.service import InMemoryL1Store, MemoryService
+            from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore
+            if not getattr(native_module, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED", False):
+                pytest.skip("frozen native compact input required")
+            memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))),
+                                   history_owner_factory=native_history_owner_factory(native_module))
+            hidden = replace(user, message_id="excluded")
+            memory.history_root.store.append(L1TurnIR("L", (user, hidden, answer), L1TurnState.SETTLED,
+                metadata={"prompt_context_state": {"stable": [message_to_payload(system), message_to_payload(dated)],
+                                                   "excluded": [hidden.message_id]}}))
+            memory.history_root.promote()
+            cut = memory.begin_left_compaction("frozen", reason="test")
+            memory.history_root.begin_right_turn("R", user_message=pending.messages[-1])
+            monkeypatch.setattr(NativeFrozenSource, "materialize", forbidden)
+            projection = HistoryProjection(None, [], lambda messages, **_: messages,
+                lambda ep: runtime.metadata(preferred_endpoint_id=ep).to_payload(), native_settled_projection=True)
+            source = projection.prepare_compaction_source(memory, runtime, cut, logical_scope_id="compact",
+                preferred_endpoint_id="endpoint", preferred_model_id=ep.model_id, active_turn_id="R",
+                strategy="openai_responses", build_request=lambda *_: pending)
+            assert isinstance(source.replay_request.messages, NativeRightMessages)
+            src = source.replay_request
+            pending = source.next_request
+            src = replace(src, metadata={"compaction_op_id": "frozen", "compaction_strategy": "openai_responses",
+                                         "retained_result_call_ids": []})
+            assert runtime._native_direct_for(ep, src)
+            monkeypatch.setattr(NativeRightMessages, "_materialize", forbidden)
         actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
         assert actual == expected
         assert seen == expected_wire

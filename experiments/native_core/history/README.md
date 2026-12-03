@@ -453,3 +453,16 @@ RecordClosureRollback formal model imports the generated publication
 relation and checks stale closure, stale/foreign rollback and pending-call
 settlement mutants. No separate mutable native lifecycle machine is
 introduced.
+
+A canonical Responses compact can project a detached cut into one immutable
+message batch. The source uses the last captured stable preamble. The next
+request uses the current preamble and the live suffix after the physical cut.
+The logical input retains local metadata for budgeting and explicit reads.
+The wire batch shares that storage when normalization leaves the messages
+intact. Repeated count, evidence and submit operations consume the same pin.
+
+Without an anchor, semantic compaction on an admitted direct endpoint can
+append its checkpoint instruction to a complete frozen batch. Hot-only
+requests still require their anchor. Projection requiring plugin artifact
+exposure, incompatible replay, or incomplete coverage uses the existing
+compatibility preparation before submission.

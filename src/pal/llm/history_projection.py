@@ -628,32 +628,35 @@ class HistoryProjection:
         logical_scope_id: str, preferred_endpoint_id: str | None,
         preferred_model_id: str | None, active_turn_id: str,
         strategy: str, build_request: Callable[[str | None, str | None], LLMRequestIR],
-        response_continuation: bool = False,
+        response_continuation: bool = False, require_warm_anchor: bool = False,
     ) -> CompactionSource:
         """Derive native and cached request material from Memory's frozen cut."""
-        from pal.llm.ir import MessageRole
+        from pal.llm.ir import MessageRole, NativeRightMessages
         from pal.llm.serde import message_from_payload
         from pal.memory.continuity import Continuity
 
-        source_ids = left_snapshot.message_ids()
         replay_facts = left_snapshot.replay_facts()
-        try:
-            replay, dialect, wire_shape = self.compaction_replay(
-                memory_service, llm_runtime=llm_runtime, logical_scope_id=logical_scope_id,
-                preferred_endpoint_id=preferred_endpoint_id, preferred_model_id=preferred_model_id,
-                include_active=bool(active_turn_id), active_turn_id=active_turn_id,
-                left_message_ids=source_ids,
-            )
-        except Exception:
-            replay, dialect, wire_shape = None, "", ""
+        native_window = strategy == "openai_responses" or replay_facts.native_window
+        replay, dialect, wire_shape = None, "", ""
+        # A fully bound native compact always sends its own frozen cut.
+        # Consult a generation anchor only when it can supply missing routing.
+        if not native_window or not (preferred_endpoint_id and preferred_model_id):
+            try:
+                replay, dialect, wire_shape = self.compaction_replay(
+                    memory_service, llm_runtime=llm_runtime, logical_scope_id=logical_scope_id,
+                    preferred_endpoint_id=preferred_endpoint_id, preferred_model_id=preferred_model_id,
+                    include_active=bool(active_turn_id), active_turn_id=active_turn_id,
+                    left_message_ids=left_snapshot.message_ids(),
+                )
+            except Exception:
+                replay, dialect, wire_shape = None, "", ""
         if replay is not None:
             preferred_endpoint_id = preferred_endpoint_id or str(replay.metadata.get("preferred_endpoint_id") or "").strip() or None
             preferred_model_id = preferred_model_id or str(replay.metadata.get("preferred_model_id") or replay.model_hint or "").strip() or None
-            self.diagnostics.append({"kind": "two_segment_warm_replay_engaged",
+            self.diagnostics.append({"kind": "compaction_route_from_anchor" if native_window else "two_segment_warm_replay_engaged",
                 "scope": logical_scope_id, "run_id": left_snapshot.run_id,
                 "dialect": dialect, "wire_shape": wire_shape})
         next_request = None
-        native_window = strategy == "openai_responses" or replay_facts.native_window
         reference_binding = None
         if response_continuation and replay is None and not native_window:
             if len(replay_facts.bindings) == 1:
@@ -662,6 +665,26 @@ class HistoryProjection:
                         and preferred_endpoint_id in {None, endpoint_id}
                         and preferred_model_id in {None, model_id}):
                     reference_binding = (shape, endpoint_id, model_id)
+        source = left_snapshot.native_source
+        if (strategy == "semantic_checkpoint" and replay is None and not native_window and not response_continuation
+                and not require_warm_anchor and self.native_settled_projection and source is not None and source.project_compact_input):
+            capabilities = self.capabilities(preferred_endpoint_id)
+            endpoint = capabilities.get("endpoint_id")
+            model = capabilities.get("model_id")
+            shape = capabilities.get("wire_shape")
+            if (endpoint and model and shape and preferred_endpoint_id in {None, endpoint} and preferred_model_id in {None, model}
+                    and not capabilities.get("supports_turn_scoped_instructions")
+                    and capabilities.get("capabilities", {}).get("_pal_native_direct_projection")
+                    and all(binding == (shape, endpoint, model) for binding in replay_facts.bindings)):
+                shell = build_request(endpoint, model)
+                stable = tuple(m for m in shell.messages if m.role in {MessageRole.SYSTEM, MessageRole.DEVELOPER})
+                whole = source.project_compact_input(stable, True)
+                if whole is not None and whole.batch.facts and not (whole.batch.facts.has_image or whole.batch.facts.unbound_reasoning):
+                    # The summary instruction is appended by the policy. An unanchored
+                    # request carries no generation tools and cannot claim a cache hit.
+                    request = replace(shell, messages=whole, tools=(), native_tools=None, native_history_projection=None,
+                                      logical_scope_id=logical_scope_id, request_instructions="")
+                    return CompactionSource(request, None, "frozen_history", shape, endpoint, model)
         if native_window or reference_binding:
             try:
                 capabilities = self.capabilities(preferred_endpoint_id)
@@ -685,33 +708,42 @@ class HistoryProjection:
                     return self.project_messages(visible, turn_id=turn.turn_id,
                         artifact_scope_key=logical_scope_id, capabilities=capabilities)
 
-                frozen_turns = left_snapshot.turns
-                messages = [m for turn in frozen_turns for m in project_turn(turn)]
-                if reference_binding and tuple(m.message_id for m in messages) != source_ids:
-                    return CompactionSource(endpoint_id=preferred_endpoint_id, model_id=preferred_model_id)
-                for i, message in enumerate(messages):
-                    if message.semantic_kind == "runtime_context_summary":
-                        messages[i] = Continuity.from_message(message, {}).standalone_message()
-                # An expanded compact cut can extend beyond the installed frontier.
-                # The successor takes only the live physical suffix of this exact cut.
-                tail = tuple(m for turn in memory_service.history_root.right_turns(after=left_snapshot.cut)
-                             for m in project_turn(turn)) if native_window else ()
                 shell = build_request(preferred_endpoint_id, preferred_model_id)
                 stable = tuple(message for message in shell.messages if message.role in {MessageRole.SYSTEM, MessageRole.DEVELOPER})
-                source_stable = stable
-                for turn in reversed(frozen_turns):
-                    frozen = turn.metadata.get("prompt_context_state", {}).get("stable", ())
-                    if frozen:
-                        source_stable = tuple(message_from_payload(message) for message in frozen)
-                        break
+                native_messages = None
+                if (native_window and self.native_settled_projection and source is not None and source.project_compact_input
+                        and not capabilities.get("supports_turn_scoped_instructions")
+                        and capabilities.get("capabilities", {}).get("_pal_native_direct_projection")):
+                    native_messages = source.project_compact_input(stable, False)
+                history: NativeRightMessages | tuple[LLMMessageIR, ...]
+                if native_messages is not None:
+                    history = native_messages
+                else:
+                    frozen_turns = left_snapshot.turns
+                    messages = [m for turn in frozen_turns for m in project_turn(turn)]
+                    if reference_binding and tuple(m.message_id for m in messages) != left_snapshot.message_ids():
+                        return CompactionSource(endpoint_id=preferred_endpoint_id, model_id=preferred_model_id)
+                    for i, message in enumerate(messages):
+                        if message.semantic_kind == "runtime_context_summary":
+                            messages[i] = Continuity.from_message(message, {}).standalone_message()
+                    source_stable = stable
+                    for turn in reversed(frozen_turns):
+                        frozen = turn.metadata.get("prompt_context_state", {}).get("stable", ())
+                        if frozen:
+                            source_stable = tuple(message_from_payload(message) for message in frozen)
+                            break
+                    history = (*source_stable, *messages)
+                # A suffix starts at the physical frozen cut even if identities recur.
+                tail = tuple(m for turn in memory_service.history_root.right_turns(after=left_snapshot.cut)
+                             for m in project_turn(turn)) if native_window else ()
                 if reference_binding:
-                    history = applicable_context((*source_stable, *messages), active_turn_id="")
-                    replay = replace(shell, messages=tuple(history), logical_scope_id=logical_scope_id, request_instructions="")
+                    history = tuple(applicable_context(history, active_turn_id=""))
+                    replay = replace(shell, messages=history, logical_scope_id=logical_scope_id, request_instructions="")
                     dialect, wire_shape = "canonical_lineage", reference_binding[0]
                 else:
                     # Always use the captured visible source for native compact;
                     # a warm generation anchor can still contain expired controls.
-                    replay = replace(shell, messages=(*source_stable, *messages), logical_scope_id=logical_scope_id, request_instructions="")
+                    replay = replace(shell, messages=history, logical_scope_id=logical_scope_id, request_instructions="")
                     next_request = replace(shell, messages=(*stable, *tail))
                     wire_shape, dialect = "openai_response", "canonical_history"
             except Exception as exc:

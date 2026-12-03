@@ -8,7 +8,7 @@ from typing import Any, NamedTuple, TYPE_CHECKING, overload
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
 
-from pal.llm.ir import LLMMessageIR
+from pal.llm.ir import LLMMessageIR, NativeRightMessages
 
 # Exact root incarnation, cut identity/revision and physical position.
 SubmissionFence = tuple[str, str, int, int, int]
@@ -87,6 +87,7 @@ class NativeFrozenSource:
     replay_facts: FrozenReplayFacts
     _borrowed: Mapping[int, L1TurnIR] = field(repr=False)
     read_compact_refs: Callable[[bool], list[dict[str, Any]] | None] | None = field(default=None, repr=False)
+    project_compact_input: Callable[[tuple[LLMMessageIR, ...], bool], NativeRightMessages | None] | None = field(default=None, repr=False)
     _turns: tuple[L1TurnIR, ...] | None = field(default=None, init=False, repr=False)
     _ids: tuple[str, ...] | None = field(default=None, init=False, repr=False)
 
