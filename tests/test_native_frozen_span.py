@@ -88,6 +88,39 @@ def test_native_compact_input_follows_frozen_cut_even_when_right_reuses_an_id(na
     assert not root._snapshot_unchanged(cut)
 
 
+@pytest.mark.parametrize("artifact_side", ["L", "R"])
+def test_compact_runs_artifact_facade_only_for_side_requiring_exposure(native_module, native_root, artifact_side):
+    from types import SimpleNamespace
+    from pal.llm.history_projection import HistoryProjection
+    from pal.llm.ir import ArtifactRefPartIR, NativeRightMessages
+    from tests.test_model_compaction_strategies import request
+
+    if not getattr(native_module, "HISTORY_COMPACT_SUCCESSOR_ENABLED", False):
+        pytest.skip("native compact successor required")
+    root = native_root()
+    artifact = LLMMessageIR(MessageRole.USER, (ArtifactRefPartIR("file"),), message_id="artifact")
+    ordinary = msg(MessageRole.USER, "ordinary", "plain")
+    exposed = replace(artifact, parts=(TextPartIR("plugin exposure"),))
+    root.store.append(L1TurnIR("L", (artifact if artifact_side == "L" else ordinary,), L1TurnState.SETTLED))
+    root.promote()
+    cut = root.begin_compact("run", reason="test")
+    root.begin_right_turn("R", user_message=artifact if artifact_side == "R" else ordinary)
+    calls = []
+    def project(messages, *, turn_id, artifact_scope_key, capabilities):
+        calls.append((turn_id, artifact_scope_key))
+        assert messages == [artifact]
+        return [exposed]
+    projection = HistoryProjection(None, [], project, lambda _: {"capabilities": {"_pal_native_direct_projection": True}},
+                                   native_settled_projection=True)
+    result = projection.prepare_compaction_source(SimpleNamespace(history_root=root), None, cut,
+        logical_scope_id="scope", preferred_endpoint_id="ep", preferred_model_id="m",
+        active_turn_id="R", strategy="openai_responses", build_request=lambda *_: request())
+    assert calls == [(artifact_side, "scope")]
+    for side, projected in (("L", result.replay_request), ("R", result.next_request)):
+        assert isinstance(projected.messages, NativeRightMessages) == (side != artifact_side)
+        assert tuple(projected.messages) == (exposed if side == artifact_side else ordinary,)
+
+
 @pytest.mark.parametrize("case", ["empty", "front", "middle", "end"])
 def test_compact_successor_pins_filtered_right_and_splices_checked_seed(case, native_module, native_root, monkeypatch):
     from pal.llm.ir import NativeRightMessages, ReplayEnvelope, WireShape
