@@ -169,6 +169,8 @@ class NativeTableModule(Protocol):
     HistoryTable: Callable[[int], NativeTableBinding]
     HISTORY_SUBMISSION_ENABLED: int
     HISTORY_MIXED_SOURCE_ENABLED: int
+    HISTORY_FROZEN_COMPACT_REFS_ENABLED: int
+    read_frozen_compact_refs: Callable[[object, bool], tuple[int, str, str]]
     complete_frozen_source: CompleteFrozenSource
     HISTORY_FROZEN_SOURCE_ENABLED: int
     read_frozen_turn: Callable[[object, int], tuple[int, str, str]]
@@ -318,7 +320,20 @@ def _read_legacy_prefix(table: NativeTableBinding, incarnation: str, generation:
 
 
 FrozenSourceReaders = tuple[Callable[[object, int], tuple[int, str, str]],
-                            Callable[[object], tuple[int, str, int, tuple[str, ...]]]]
+                            Callable[[object], tuple[int, str, int, tuple[str, ...]]],
+                            Callable[[object, bool], tuple[int, str, str]] | None]
+
+
+def _read_frozen_compact_refs(read: Callable[[object, bool], tuple[int, str, str]], pin: object,
+                              scope_safe: bool) -> list[dict[str, Any]] | None:
+    code, detail, payload = read(pin, scope_safe)
+    if code == TableCode.UNSUPPORTED:
+        return None  # Historical metadata can require Python's dict/iterable semantics.
+    _check("read frozen compact references", code, detail)
+    refs = json.loads(payload)
+    if not isinstance(refs, list):
+        raise L1TurnProtocolError("invalid frozen compact references")
+    return refs
 
 
 def _read_frozen_turn(read: Callable[[object, int], tuple[int, str, str]], pin: object, position: int) -> L1TurnIR:
@@ -652,8 +667,10 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         if pin is None or type(summary) is not bool or not suffix or not stamp.endswith(suffix) or len(stamp) != 64 + len(suffix):
             raise L1TurnProtocolError("invalid frozen compact source receipt")
         proof = NativeFrozenSpan(whole, intra, stamp, pin)
+        read_refs = self._frozen_readers[2]
         return NativeFrozenSource(proof, summary, partial(_read_frozen_turn, self._frozen_readers[0]),
-                                  partial(_read_frozen_ids, self._frozen_readers[1]), replay, MappingProxyType(aliases))
+                                  partial(_read_frozen_ids, self._frozen_readers[1]), replay, MappingProxyType(aliases),
+                                  partial(_read_frozen_compact_refs, read_refs, pin) if read_refs is not None else None)
 
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
         if not self._frozen_span:
@@ -1344,7 +1361,12 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         has_mixed_source = False
     complete_source = binding.complete_frozen_source if has_mixed_source else None
-    frozen_readers = (binding.read_frozen_turn, binding.read_frozen_ids) if has_frozen_source else None
+    try:
+        has_compact_refs = binding.HISTORY_FROZEN_COMPACT_REFS_ENABLED == 1
+    except AttributeError:
+        has_compact_refs = False
+    frozen_readers = (binding.read_frozen_turn, binding.read_frozen_ids,
+                      binding.read_frozen_compact_refs if has_compact_refs else None) if has_frozen_source else None
     try:
         frozen_span = binding.HISTORY_FROZEN_SPAN_ENABLED == 1
     except AttributeError:

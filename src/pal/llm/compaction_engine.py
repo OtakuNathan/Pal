@@ -68,8 +68,49 @@ class CompactionUnit:
     order: int
 
 
+TranscriptItems = tuple[tuple[L1TranscriptMessage, ...], ...]
+
+
+def _scope_safe_items(items: TranscriptItems) -> TranscriptItems:
+    from pal.memory.prompt_context import CONTEXT_KIND
+    return tuple(tuple(message for message in transcript if not (
+        message.role == "developer" and message.kind == CONTEXT_KIND
+        and message.payload.get("pal_authored")
+    )) for transcript in items)
+
+
 @dataclass(frozen=True)
-class CompactionSnapshot:
+class FrozenCompactTranscripts:
+    """Two reads of the same detached cut, including after the owner retires."""
+
+    read_items: Callable[[], TranscriptItems]
+    read_refs: Callable[[bool], list[dict[str, Any]] | None]
+    scope_safe: bool = False
+
+
+class _TranscriptItemsField:
+    def __get__(self, snapshot: CompactionSnapshot | None, owner: type | None = None) -> TranscriptItems:
+        if snapshot is None:
+            return ()
+        value = snapshot._transcripts
+        if isinstance(value, FrozenCompactTranscripts):
+            items = value.read_items()
+            if value.scope_safe:
+                items = _scope_safe_items(items)
+            object.__setattr__(snapshot, "_transcripts", items)
+            return items
+        return value
+
+    def __set__(self, snapshot: CompactionSnapshot, value: TranscriptItems | FrozenCompactTranscripts) -> None:
+        object.__setattr__(snapshot, "_transcripts", value)
+
+
+class _SnapshotStorage:
+    _transcripts: TranscriptItems | FrozenCompactTranscripts
+
+
+@dataclass(frozen=True)
+class CompactionSnapshot(_SnapshotStorage):
     """Frozen L1 captured before a compaction run starts.
 
     L1 is the sole compaction truth source. Provider protocol projections,
@@ -81,7 +122,7 @@ class CompactionSnapshot:
     reserved_output_tokens: int
     clock_kind: CompactionClockKind
     clock_value: int
-    memory_items: tuple[tuple[L1TranscriptMessage, ...], ...] = ()
+    memory_items: _TranscriptItemsField = _TranscriptItemsField()
     replay_request: LLMRequestIR | None = None
     next_request: LLMRequestIR | None = None
     replay_dialect: str = ""
@@ -94,6 +135,22 @@ class CompactionSnapshot:
     source_epoch: int = 0
     active_turn_ids: tuple[str, ...] = ()
 
+    def result_snapshot_refs(self) -> list[dict[str, Any]]:
+        records = self._transcripts
+        if isinstance(records, FrozenCompactTranscripts):
+            refs = records.read_refs(records.scope_safe)
+            if refs is not None:
+                return refs
+        references = []
+        for transcript in self.memory_items:
+            for message in transcript:
+                meta = message.payload
+                references.extend(meta.get("result_snapshots", ()))
+                references.extend(dict(meta.get("_pal_result_state") or {}).get("snapshot_refs", ()))
+        return references
+
+    def result_snapshot_inventory(self) -> dict[str, dict[str, Any]]:
+        return {ref["snapshot_id"]: ref for ref in self.result_snapshot_refs()}
 
     @property
     def previous_summary(self) -> L2Entry | None:
@@ -183,11 +240,9 @@ class CompactionRunResult:
 
 def _scope_safe_snapshot(snapshot: CompactionSnapshot) -> CompactionSnapshot:
     """Compaction is a new instruction scope, including when using a warm anchor."""
-    from pal.memory.prompt_context import CONTEXT_KIND, applicable_context
-    items = tuple(tuple(message for message in transcript if not (
-        message.role == "developer" and message.kind == CONTEXT_KIND
-        and message.payload.get("pal_authored")
-    )) for transcript in snapshot.memory_items)
+    from pal.memory.prompt_context import applicable_context
+    records = snapshot._transcripts
+    items = replace(records, scope_safe=True) if isinstance(records, FrozenCompactTranscripts) else _scope_safe_items(records)
     replay = snapshot.replay_request
     if replay is not None and len(applicable_context(replay.messages, active_turn_id="", preserve_turn_scoped=snapshot.replay_wire_shape == "anthropic_messages")) != len(replay.messages):
         replay = None  # Do not preserve a checkpoint at the cost of an expired instruction.
@@ -228,8 +283,7 @@ class CompactionEngine:
             is_native_window(m) for m in snapshot.replay_request.messages)
         if not native_source:
             snapshot = _scope_safe_snapshot(snapshot)
-        units = list(build_compaction_units(snapshot))
-        retained = list(units)
+        retained: list[CompactionUnit] | None = None
         source_sizes: list[int] = []
         failures: list[str] = []
         failure_details: list[str] = []
@@ -320,15 +374,15 @@ class CompactionEngine:
                     snapshot, status="hot_cache_unavailable", attempts=attempts,
                     source_sizes=source_sizes, failures=failures,
                 )
-            source = (
-                ""
-                if snapshot.replay_request is not None
-                else self.policy.build_source(
+            source = ""
+            if snapshot.replay_request is None:
+                if retained is None:
+                    retained = list(build_compaction_units(snapshot))
+                source = self.policy.build_source(
                     snapshot,
                     retained,
                     validation_error=validation_error,
                 ).strip()
-            )
             request = self._request(
                 snapshot,
                 source,
@@ -396,6 +450,7 @@ class CompactionEngine:
                     break
                 previous_size = len(source)
                 snapshot = _snapshot_for_budget_advice(snapshot, advice)
+                assert retained is not None
                 shrunk = self._shrink(
                     snapshot,
                     retained,
@@ -456,6 +511,7 @@ class CompactionEngine:
                         failures=failures,
                     )
                 snapshot = _snapshot_for_outcome(snapshot, outcome)
+                assert retained is not None
                 shrunk = self._shrink(
                     snapshot,
                     retained,
@@ -581,14 +637,8 @@ class CompactionEngine:
                 if snapshot.target_input_budget and tokens + headroom > snapshot.target_input_budget:
                     return self._result(snapshot, status="failed", attempts=attempt,
                         failures=(*failures, "native compact output does not fit the next input budget"))
-                refs = {}
                 call_ids = set(snapshot.metadata.get("retained_result_call_ids") or ())
-                for transcript in snapshot.memory_items:
-                    for message in transcript:
-                        meta = message.payload
-                        for ref in (*meta.get("result_snapshots", ()),
-                                    *dict(meta.get("_pal_result_state") or {}).get("snapshot_refs", ())):
-                            refs[ref["snapshot_id"]] = ref
+                refs = snapshot.result_snapshot_inventory()
                 candidate = CompactionCandidate(native_window=replay,
                     source_ids=tuple(snapshot.metadata.get("compact_source_ids") or ()),
                     retained_result_refs=tuple(sorted(call_ids)), result_snapshots=tuple(refs.values()), usage=usage)
@@ -617,12 +667,7 @@ class CompactionEngine:
         validation_error: str = "",
     ) -> LLMRequestIR:
         snapshot = _scope_safe_snapshot(snapshot)
-        inventory = {}
-        for transcript in snapshot.memory_items:
-            for message in transcript:
-                meta = dict(message.payload or {})
-                for ref in (*meta.get("result_snapshots", ()), *dict(meta.get("_pal_result_state") or {}).get("snapshot_refs", ())):
-                    inventory[ref["snapshot_id"]] = dict(ref)
+        inventory = snapshot.result_snapshot_inventory()
         inventory_text = "\nAvailable output snapshots (retain only needed IDs):\n" + json.dumps(list(inventory.values()), ensure_ascii=False)
         source += inventory_text
         visible_limit = compaction_visible_token_limit(snapshot)
@@ -1048,6 +1093,7 @@ def _snapshot_with_endpoint_budget(
         metadata["preferred_model_id"] = model_id
     return replace(
         snapshot,
+        memory_items=snapshot._transcripts,
         target_input_budget=target or snapshot.target_input_budget,
         reserved_output_tokens=reserved or snapshot.reserved_output_tokens,
         metadata=metadata,

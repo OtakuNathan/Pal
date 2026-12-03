@@ -42,6 +42,7 @@ inline ::pal::native_v1::history::TableRead read_submission(::pal::native_v1::hi
 bool stamp_printable(std::uint32_t scalar) noexcept;
 using ::pal::native_v1::history::complete_frozen_source;
 using ::pal::native_v1::history::read_frozen_ids;
+using ::pal::native_v1::history::read_frozen_compact_refs;
 using ::pal::native_v1::history::read_frozen_turn;
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;

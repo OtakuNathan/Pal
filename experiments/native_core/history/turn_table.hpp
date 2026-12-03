@@ -544,6 +544,35 @@ inline TableIdRange read_frozen_ids(FrozenSpanPin pin) {
   return {{"snapshot_id", ref.snapshot_id},       {"path", ref.path},        {"digest", ref.digest}, {"size_bytes", ref.size_bytes},
           {"origin_call_id", ref.origin_call_id}, {"coverage", ref.coverage}};
 }
+// Match the transcript projection: top-level refs first, then the first typed
+// tool result (which replaces any legacy result state on that message).
+inline TableRead read_frozen_compact_refs(FrozenSpanPin pin, bool scope_safe) {
+  if(!pin.value) return {{TableCode::invalid, "compact source missing"}, {}};
+  if(!pin.value->compact_reference_messages) return {{TableCode::unsupported, "compact reference index unavailable"}, {}};
+  auto refs = ir::Json::array();
+  auto append = [&](ir::Json const& metadata, char const* key) {
+    auto found = metadata.find(key);
+    if(found == metadata.end()) return true;
+    if(!found->is_array()) return false;
+    for(auto const& ref : *found) refs.push_back(ref);
+    return true;
+  };
+  for(auto position : *pin.value->compact_reference_messages) {
+    auto const& message = pin.value->turns[position.turn].messages.at(position.message);
+    if(scope_safe && message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context") {
+      auto authored = message.metadata.find("pal_authored");
+      if(authored != message.metadata.end() && visibility::truthy(*authored)) continue;
+    }
+    if(!append(message.metadata, "result_snapshots")) return {{TableCode::unsupported, "legacy compact result references"}, {}};
+    auto result = std::find_if(message.parts.begin(), message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::ToolResult>(part); });
+    if(result != message.parts.end()) {
+      for(auto const& ref : std::get<ir::ToolResult>(*result).snapshot_refs) refs.push_back(snapshot_payload(ref));
+    } else if(auto state = message.metadata.find("_pal_result_state"); state != message.metadata.end() && !state->is_null()) {
+      if(!state->is_object() || !append(*state, "snapshot_refs")) return {{TableCode::unsupported, "legacy compact result state"}, {}};
+    }
+  }
+  return {{}, refs.dump()};
+}
 template <class Messages> [[nodiscard]] inline std::variant<ir::Json, TableOutcome> legacy_tool_reference_facts(Messages const& messages) {
   auto refs = ir::Json::array();
   for(auto const& message : messages) {
@@ -1739,14 +1768,15 @@ public:
                                                       StampPrintable printable) const {
     auto captured = freeze_prefix(cut, suffix, &borrowed, printable != nullptr);
     if(auto* failure = std::get_if<TableOutcome>(&captured)) return {{*failure}};
-    auto body = std::make_shared<FrozenSpanProof const>(std::move(std::get<FrozenSpanProof>(captured)));
+    auto& proof = std::get<FrozenSpanProof>(captured);
+    auto& references = proof.compact_reference_messages.emplace();
     std::string lines, scratch;
     std::vector<std::size_t> offsets;
     std::vector<FrozenSpelling> spellings;
     ProjectionFacts facts;
     bool summary_only = true;
-    for(std::size_t position = 0; position < body->turns.size(); ++position) {
-      auto const& turn = body->turns[position];
+    for(std::size_t position = 0; position < proof.turns.size(); ++position) {
+      auto const& turn = proof.turns[position];
       auto token = turn.header->borrowed_token;
       if(token) spellings.emplace_back(BorrowedFrozenTurn{position, turn.turn_id, token, turn.messages.size()});
       if(!lines.empty()) lines += '\n';
@@ -1756,6 +1786,12 @@ public:
         auto const& message = turn.messages.at(i);
         if(message.semantic_kind != "runtime_context_summary") summary_only = false;
         facts.observe_replay(message);
+        if(message.metadata.contains("result_snapshots") || message.metadata.contains("_pal_result_state") ||
+           std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) {
+             auto* result = std::get_if<ir::ToolResult>(&part);
+             return result && !result->snapshot_refs.empty();
+           }))
+          references.push_back({position, i});
         if(!token) {
           auto outcome = append_text_stamp(lines, scratch, message, printable);
           if(outcome) continue;
@@ -1771,6 +1807,7 @@ public:
         lines.append(64, '0');
       }
     }
+    auto body = std::make_shared<FrozenSpanProof const>(std::move(proof));
     if(spellings.empty()) return {seal_frozen_stamp(std::move(body), owner_, summary_only, suffix, lines), {}, {}, std::move(facts)};
     FrozenStampDraft draft{std::move(body), owner_, summary_only, std::move(suffix), std::move(lines), std::move(offsets)};
     return {{}, {std::make_shared<FrozenStampDraft const>(std::move(draft))}, std::move(spellings), std::move(facts)};

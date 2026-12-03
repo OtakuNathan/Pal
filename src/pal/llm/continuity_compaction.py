@@ -130,12 +130,7 @@ class ContinuityCompactionPolicy:
         retained = payload.pop("retained_result_refs", [])
         if not isinstance(retained, list) or any(not isinstance(ref, str) for ref in retained):
             raise ValueError("retained_result_refs must be an array of snapshot IDs")
-        available = {}
-        for transcript in (snapshot.memory_items if snapshot is not None else ()):
-            for message in transcript:
-                meta = dict(message.payload or {})
-                for ref in (*meta.get("result_snapshots", ()), *dict(meta.get("_pal_result_state") or {}).get("snapshot_refs", ())):
-                    available[ref["snapshot_id"]] = dict(ref)
+        available = snapshot.result_snapshot_inventory() if snapshot is not None else {}
         if any(ref not in available for ref in retained):
             raise ValueError("retained_result_refs contains an unknown snapshot ID")
         _exact_fields(payload, {"schema", "kind", "summary", "continuity"}, "checkpoint")

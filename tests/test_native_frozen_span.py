@@ -98,6 +98,73 @@ def require_text_source(native_module):
         pytest.skip("native compact text source required")
 
 
+@pytest.mark.parametrize("strategy", ["openai_responses", "semantic_checkpoint"])
+def test_compact_candidate_uses_only_frozen_reference_index(native_module, monkeypatch, strategy):
+    import asyncio
+    import json
+    from pal.llm import compaction_engine
+    from pal.llm.compaction_engine import CompactionClockKind, CompactionEngine
+    from pal.llm.native_compact_policy import bind_native_compaction_policy
+    from pal.llm.resident_compaction import PalCompactionPolicy
+    from pal.memory import service
+    from pal.shared.result_snapshot import ResultSnapshotRef
+    from pal.shared.tool_protocol import ToolResultIR, new_tool_call
+    from tests.test_model_compaction_strategies import request, runtime
+    from tests.test_runtime_compaction import _valid_pal_payload
+    from tests.test_two_segment_executor_flow import _ScriptedLLM, _Transport
+
+    if not getattr(native_module, "HISTORY_FROZEN_COMPACT_REFS_ENABLED", False):
+        pytest.skip("native frozen compact reference reader required")
+    first = ResultSnapshotRef("ref", "/first", "digest", 2)
+    final = replace(first, path="/final")
+    expired = replace(first, snapshot_id="expired")
+    legacy = replace(first, snapshot_id="legacy")
+    right = replace(first, snapshot_id="right")
+    messages = (
+        msg(MessageRole.USER, "history", "u", metadata={"result_snapshots": [first.to_dict()]}),
+        msg(MessageRole.DEVELOPER, "one round", "d", semantic_kind="pal_prompt_context",
+            metadata={"pal_authored": True, "result_snapshots": [expired.to_dict()]}),
+        LLMMessageIR(MessageRole.ASSISTANT, (new_tool_call("c", "read", {}),), message_id="c"),
+        LLMMessageIR(MessageRole.TOOL, (ToolResultIR("c", "read", "complete", snapshot_refs=(final,)),), message_id="t",
+                     metadata={"_pal_result_state": {"snapshot_refs": [right.to_dict()]}}),
+        msg(MessageRole.ASSISTANT, "done", "a", metadata={"_pal_result_state": {"snapshot_refs": [legacy.to_dict()]}}),
+    )
+    replay = request(*(m for m in messages if m.message_id != "d"))
+
+    def run(native):
+        memory = service.MemoryService(l1_store=service.InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))),
+            history_owner_factory=native_history_owner_factory(native_module)) if native else service.MemoryService()
+        root = memory.history_root
+        root.store.append(L1TurnIR("A", messages))
+        root.promote(include_active=True)
+        root.store.replace(root.store.get("A").append(msg(MessageRole.USER, "later", "R",
+            metadata={"result_snapshots": [right.to_dict()]})))
+        left = memory.begin_left_compaction("run", reason="test")
+        assert left.cut.intra_messages == len(messages)
+        raw = json.loads(_valid_pal_payload("summary"))
+        raw["retained_result_refs"] = ["ref", "legacy"]
+        llm = _ScriptedLLM(json.dumps(raw))
+        rt = runtime()[0] if strategy == "openai_responses" else _Transport(llm)
+        with monkeypatch.context() as patch:
+            if native:
+                patch.setattr(service, "_transcript_from_turn", lambda *_: pytest.fail("read full frozen L transcript"))
+                patch.setattr(compaction_engine, "build_compaction_units", lambda *_: pytest.fail("rendered unused transcript"))
+            snap = memory.capture_compaction(left, target_input_budget=8192, reserved_output_tokens=512,
+                clock_kind=CompactionClockKind.USER_TURN, clock_value=1, replay_request=replay, replay_wire_shape="openai_response",
+                metadata={"compaction_strategy": strategy, "compact_source_ids": left.message_ids()})
+            policy = bind_native_compaction_policy(native_module) if native else PalCompactionPolicy()
+            result = asyncio.run(CompactionEngine(policy, max_attempts=1).run(snap, llm_runtime=rt))
+            assert result.status == "candidate", result.failures
+            refs = result.summary_entry.payload["result_snapshots"]
+            assert [ref["snapshot_id"] for ref in refs] == (["ref", "expired", "legacy"] if strategy == "openai_responses" else ["ref", "legacy"])
+            assert refs[0]["path"] == "/final"
+        root.reset()
+        assert isinstance(snap.memory_items, tuple)
+        return refs, snap.memory_items, llm.requests[0].messages[-1].text if llm.requests else ""
+
+    assert run(True) == run(False)
+
+
 def test_frozen_source_retains_cut_and_header_without_owner(native_module, native_root, monkeypatch):
     from pal.memory import native_turn_storage
     from pal.memory.turn_ir import left_span_stamp

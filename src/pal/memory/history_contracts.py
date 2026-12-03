@@ -131,6 +131,11 @@ class LeftSnapshot(_SnapshotFields):
     stamp: str
     native_span: NativeFrozenSpan | None = field(default=None, repr=False, compare=False)
 
+    @property
+    def native_source(self) -> NativeFrozenSource | None:
+        records = self._frozen_records
+        return records if isinstance(records, NativeFrozenSource) else None
+
     def replay_messages(self) -> tuple[LLMMessageIR, ...]:
         records = self._frozen_records
         if isinstance(records, NativeFrozenSource):

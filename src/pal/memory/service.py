@@ -597,14 +597,17 @@ class MemoryService(RegisteredOpeningOwner):
         fall back to the bounded frozen-L1 source inside the engine.
         """
 
-        from pal.llm.compaction_engine import CompactionSnapshot
+        from pal.llm.compaction_engine import CompactionSnapshot, FrozenCompactTranscripts
         from copy import deepcopy
-        captured = self.snapshot_transcripts(left_snapshot)
-        memory_items = tuple(
-            tuple(deepcopy(item) for item in transcript)
-            for transcript in captured
-        )
         merged = dict(metadata or {})
+        native = left_snapshot.native_source
+        if native is not None and native.read_compact_refs is not None:
+            def read_items():
+                return tuple(tuple(_transcript_from_turn(turn)) for turn in native.materialize())
+            memory_items = FrozenCompactTranscripts(read_items, native.read_compact_refs)
+        else:
+            memory_items = tuple(tuple(deepcopy(item) for item in transcript)
+                                 for transcript in self.snapshot_transcripts(left_snapshot))
         merged["two_segment_run_id"] = str(left_snapshot.run_id)
         return CompactionSnapshot(
             target_input_budget=max(0, int(target_input_budget or 0)),

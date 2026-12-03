@@ -54,9 +54,13 @@ struct FrozenTurnSpan {
   std::optional<FrozenTurnHeader> header;
 };
 struct FrozenSpanProof {
+  struct MessagePosition {
+    std::size_t turn, message;
+  };
   std::uint64_t table = 0;
   SubmissionPosition cut;
   std::vector<FrozenTurnSpan> turns;
+  std::optional<std::vector<MessagePosition>> compact_reference_messages{};
 };
 struct FrozenSpanPin {
   std::shared_ptr<FrozenSpanProof const> value;

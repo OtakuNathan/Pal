@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import NamedTuple, TYPE_CHECKING, overload
+from typing import Any, NamedTuple, TYPE_CHECKING, overload
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
@@ -86,6 +86,7 @@ class NativeFrozenSource:
     _read_ids: Callable[[object], tuple[str, ...]] = field(repr=False)
     replay_facts: FrozenReplayFacts
     _borrowed: Mapping[int, L1TurnIR] = field(repr=False)
+    read_compact_refs: Callable[[bool], list[dict[str, Any]] | None] | None = field(default=None, repr=False)
     _turns: tuple[L1TurnIR, ...] | None = field(default=None, init=False, repr=False)
     _ids: tuple[str, ...] | None = field(default=None, init=False, repr=False)
 
