@@ -3982,3 +3982,37 @@ zero indirectly lost and 1,264 bytes possibly lost.
 All four CI batches passed locally on Linux in both configurations.
 Native CPython 3.13 recorded 9,414 passes and 99 skips. Portable CPython
 3.12 recorded 8,619 passes and 894 skips.
+
+## Compact source tier on joined Count
+
+At `df6fa17c`, the retained request holds the standard price threshold
+from its measurement. Model host ABI 3 distinguishes a compact source
+tier from a generation budget decision. Joined and cached compact-source
+counts use the same native settlement and transmit only the tier to the
+Python caller. Local tests cover two outstanding counts with independent
+thresholds, changing the threshold on a warm exact-wire count, equality,
+disabled pricing, missing input and preservation of an HTTP 400 with its
+submission evidence. Both paths share the existing Count lifecycle model.
+
+On Linux the focused native suite passed 82 cases with eight skips. All
+41 CTest cases and 22 architecture checks passed. Mypy checked 102 source
+files. TLC passed 35 model registry and compact safety checks and detected
+97 expected mutant counterexamples. These models cover the existing
+protocols. Edge-value and interleaving tests cover the C++ pricing guard.
+Both the fresh CPython 3.12 wheel and the current facade with the previous
+ABI 2 wheel passed 55 auxiliary and HTTP tests with 20 skips.
+
+Standalone Memcheck covered invalid binding, streamed and cached price
+settlement, subsequent raw Count, Compact and host shutdown. All 7,684
+allocations were freed with zero errors. Six integrated cases passed
+under Memcheck without invalid reads or writes. It reported 2,520 bytes
+definitely lost (2,280 in cryptography stacks and 240 in pydantic_core
+stacks), zero indirectly lost and 1,344 bytes possibly lost.
+
+On a warm loopback price probe, 60 profiled calls reused one provider
+count across the initial cold call and all warm calls. The warm calls
+still invoked Python endpoint spec conversion 360 times.
+
+All four local CI batches passed in each configuration. Native CPython
+3.13 recorded 9,415 passes and 99 skips. Portable CPython 3.12 recorded
+8,619 passes and 895 skips.
