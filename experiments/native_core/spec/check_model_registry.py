@@ -472,6 +472,22 @@ def main() -> int:
             (path / "BudgetBookSafety.cfg").write_text(
                 f"SPECIFICATION Spec\nCONSTANT Max=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant)
+        usage = SPEC / "UsagePrefixSafety.tla"
+        check(usage, usage.stem)
+        source = usage.read_text()
+        for name, before, after in (
+            ("usage_latest_request", "<<r, response>>", "<<latest, response>>"),
+            ("usage_old_profile", "[published EXCEPT ![profile]", "[published EXCEPT ![issuedAt[r]]"),
+            ("usage_wrong_receipt", "published' = IF r = wanted", "published' = IF TRUE"),
+        ):
+            if source.count(before) != 1:
+                raise AssertionError(f"mutant {name} did not select one update")
+            path = work / name
+            path.mkdir()
+            module = path / usage.name
+            module.write_text(source.replace(before, after, 1))
+            (path / "UsagePrefixSafety.cfg").write_text(usage.with_suffix(".cfg").read_text())
+            check(module, name, invariant="ExactPublication")
         count_cache = SPEC / "CountCacheSafety.tla"
         check(count_cache, count_cache.stem)
         for name, before, after, invariant, marker in (
