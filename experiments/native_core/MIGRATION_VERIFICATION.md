@@ -3649,3 +3649,55 @@ process medians was 2.60 to 1.73 µs for the replay fixture and 23.70 to
 with an already sealed tool surface, excluding model and HTTP latency.
 Native CPython 3.13 passed 9,410 cases with 99 skips and portable CPython
 3.12 passed 8,619 with 890 skips on revision `9c93202f`.
+
+## Reusing the measured input for a provider Count
+
+Revision `4dfe7136` keeps the decoded inline R and the pricing terms alive
+in one native receipt when provider counting is requested. Python supplies
+history handles at Count admission. The budget-only path releases its
+request after measurement. The direct HTTP regression disables the Python
+suffix encoder after measurement and compares the observed Responses Count
+body with the portable codec. It covers cache hits, generation, scoped and
+unscoped prefixes, active history plus an authored tail, and rejection of
+a mismatched request or unknown message metadata before submission.
+
+A separate installed-wheel probe reset the history owner before Count and
+then consumed the detached prefix plus an inline tail. Responses, Anthropic
+Messages and Gemini Interactions all sent the Python codec's Count payload,
+with the compatibility history reader unopened. Current sources with the
+previous CPython 3.12 native image passed all 25 selected compatibility
+cases. The fresh CPython 3.12 wheel passed 56 cases with 8 shape-specific
+skips. The focused development build passed 154 cases with the same 8 skips.
+CTest passed all 41 cases, mypy checked 102 source files and the compact
+format check covered 253 C++ files.
+
+The public stop replays again matched on provider request count, tool order,
+arguments, returned values, outbox, delivery and interrupted closure on both
+sides of acceptance. The two optional strict sink verdicts still report
+differences in recorded causal links and evidence payloads. The demo still
+records unresolved submission when generation is abandoned before acceptance.
+The model-registry and turn-program TLC suites passed 33 positive cases
+and detected all 96 expected mutants. This change adds no lifecycle states.
+
+Standalone Memcheck observed one real Count submission followed by a cached
+Count, zero errors and all 6,731 allocations freed. The integrated preflight
+test passed with 240 bytes definitely lost in pydantic_core, zero indirectly
+lost and 1,616 possibly lost. The resident HTTP round, restore and shutdown
+test passed with 2,600 bytes definitely lost (240 in pydantic_core and 2,360
+in cryptography), zero indirectly lost and 1,264 possibly lost. Neither
+process reported an invalid read or write.
+
+All eight local CI batches passed. Native CPython 3.13 passed 9,410 tests
+with 99 skips. Portable CPython 3.12 passed 8,619 tests with 890 skips.
+
+After CI, the previous and current complete CPython 3.12 wheels alternated
+on the same CPU. Each of three fresh processes per image warmed the public
+preflight cache, verified exactly one HTTP submission, and timed five samples
+of 20 cached preflights. With a 64 KiB authored suffix the median of process
+medians fell from 1.092 ms to 0.946 ms. With 1 MiB it fell from 11.303 ms
+to 10.053 ms. Instrumenting the Python envelope encoder separately showed
+that the second encode (66,542 or 1,049,582 bytes) disappeared. The first
+encode, for measurement, remained. Median tracemalloc peaks fell by 5,576
+bytes in both workloads. These figures cover local cached preflight with
+a Python-authored suffix and exclude provider latency, native heap and RSS.
+Python still opens a requested Count and assembles the public advice.

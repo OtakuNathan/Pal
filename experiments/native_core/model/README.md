@@ -436,6 +436,18 @@ evidence. Tests drive actual Count→Generate, cached Count, pre-submission
 cancel and repeated post-submission cancel on a local provider, including
 an exception-disabled shape build.
 
+When budget policy requests a provider generation Count, the model host
+retains the decoded inline R and the immutable price terms together.
+`MODEL_COUNT_INPUT_ENABLED` advertises the additive host entry points.
+The facade passes the request identity, the published L access and any
+active or detached history handles. For an unscoped history recipe it
+supplies the settled handles in order and the authored preamble if needed.
+The owner strips history-local metadata, validates the wire suffix and
+reuses the sealed message batch when its contents already match. Joining
+separate batches or filtering fields can still allocate a native batch.
+Local-only decisions release R at the end of measurement. Standalone
+Count and older images use their existing request contract.
+
 The direct Responses compact program now uses these same FF receipts for
 exact compact-source Count, Compact and successor Count. A pure
 `describe_compact` prepare returns typed logical-preamble/effective-effort
