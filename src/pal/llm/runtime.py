@@ -66,12 +66,12 @@ from pal.llm.projection_contracts import (
     ProjectionSendReceipt,
 )
 from pal.llm.projection_session import EndpointProjectionSession
-from pal.llm.model_hooks import ModelHookRegistry
+from pal.llm.model_hooks import ModelHook, ModelHookRegistry
 from pal.llm.context_budget import (
     OUTPUT_LIMIT, UsageBoundary, message_fingerprint,
     physical_window, provider_input_maximum, standard_input_limit,
 )
-from pal.llm.model_adapter import BoundModelAdapter, bind_model_adapter
+from pal.llm.model_adapter import BoundModelAdapter, ModelAdapter, bind_model_adapter
 from pal.llm.invocation_contracts import ModelAdapterInvokerPort
 from pal.llm.ir import ReplayEnvelope
 from pal.llm.compaction import (NATIVE_WINDOW_KEY, is_native_window, native_origin, request_has_native_window,
@@ -2587,7 +2587,8 @@ class LLMRuntime:
             return None
         hook = adapter.hook
         if pending and not original.metadata.get("model_hooks_already_applied") and (
-            hook.adjust_messages is not None or hook.adjust_tools is not None or hook.developer_instructions
+            type(adapter) is not BoundModelAdapter or type(hook) not in (ModelHook, ModelAdapter)
+            or hook.adjust_messages is not None or hook.adjust_tools is not None or hook.developer_instructions
         ):
             return None
         snapshot = original.metadata.get("cache_policy_snapshot")

@@ -1195,8 +1195,8 @@ def test_responses_native_window_and_effort_wire_parity(native_module, split, pr
 
 @pytest.mark.parametrize(("frozen", "with_pending", "authored_hook", "dynamic_policy"),
                          [(False, True, False, False), (True, True, False, False), (False, False, False, False),
-                          (False, True, True, False), (False, True, False, True)],
-                         ids=["False", "True", "no-pending", "authored-hook", "dynamic-policy"])
+                          (False, True, True, False), (False, True, False, True), (False, True, "subclass", False)],
+                         ids=["False", "True", "no-pending", "authored-hook", "dynamic-policy", "subclass-hook"])
 def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(native_module, monkeypatch, caplog, frozen, with_pending, authored_hook, dynamic_policy):
     import asyncio
     import logging
@@ -1263,7 +1263,17 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
 
     if authored_hook:
         from pal.llm.model_hooks import ModelHook, ModelHookRegistry
-        hooks = ModelHookRegistry({ep.model_id: ModelHook(ep.model_id, developer_instructions=("Authored adapter instruction",))})
+        if authored_hook == "subclass":
+            class CustomHook(ModelHook):
+                def apply(self, request):
+                    at = next((i for i, message in enumerate(request.messages)
+                               if message.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER}), len(request.messages))
+                    extra = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR(f"Custom adapter {len(request.messages)}"),))
+                    return replace(request, messages=(*request.messages[:at], extra, *request.messages[at:]))
+            hook = CustomHook(ep.model_id)
+        else:
+            hook = ModelHook(ep.model_id, developer_instructions=("Authored adapter instruction",))
+        hooks = ModelHookRegistry({ep.model_id: hook})
         monkeypatch.setattr(ModelHookRegistry, "load", classmethod(lambda *_: hooks))
     legacy_transport = Legacy()
     legacy = LLMRuntime(EndpointResolver(endpoints=(ep,)), legacy_settings,
@@ -1633,7 +1643,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
         assert tokens == 41 and usage == compact_value["usage"]
         marker = replay.payload[NATIVE_WINDOW_KEY]
         assert marker["pal_effort_pin"]["effective"] == "low"
-        assert marker["covered_prefix"][1]["content"][0]["text"] == (developer.text if with_pending else dated.text)
+        assert marker["covered_prefix"][1]["content"][0]["text"] == (developer.text if with_pending and authored_hook != "subclass" else dated.text)
         assert thaw_json(replay.payload["output"]) == compact_output
         assert not LLMMessageIR(MessageRole.ASSISTANT, replay=replay).tool_calls
         assert len(attempts) == 1 and attempts[0].status == "success" and attempts[0].usage.input_tokens == 80
