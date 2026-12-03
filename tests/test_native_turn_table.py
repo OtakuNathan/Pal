@@ -213,13 +213,32 @@ def test_native_history_projection_batch_identity_and_left_recipe(native_module,
         assert other_batch is not None
         promoted = host.synchronize_left("endpoint", "scope", preamble, (again, other_batch), base=token)
         assert promoted.count == 4 and promoted.token != token.token
-        changed = replace(turn, revision=4, messages=(hidden, replace(user, parts=(TextPartIR("changed"),)), assistant, excluded))
+        updated_user = replace(user, metadata={"conversation_timestamp": "new timestamp"})
+        updated = replace(turn, revision=4, messages=(hidden, updated_user, assistant, excluded))
+        store.replace(updated)
+        assert store.native_projection_batch(turn) is None
+        assert store.get("turn").messages[1].metadata == updated_user.metadata
+        updated_batch = store.native_projection_batch(updated)
+        assert updated_batch is not None and updated_batch.record_token != batch.record_token
+        assert host.synchronize_left("endpoint", "scope", preamble, (updated_batch, other_batch), base=promoted) == promoted
+        changed = replace(updated, revision=5, messages=(hidden, replace(updated_user, parts=(TextPartIR("changed"),)), assistant, excluded))
         store.replace(changed)
         assert store.native_projection_batch(turn) is None
         replacement_batch = store.native_projection_batch(changed)
         assert replacement_batch is not None and replacement_batch.record_token != batch.record_token
         replacement = host.synchronize_left("endpoint", "scope", preamble, (replacement_batch, other_batch), base=promoted)
         assert replacement.count == promoted.count and replacement.token != promoted.token
+        policy_message = replace(changed.messages[1], metadata={"pal_effort_update": {"effort": "high"}})
+        policy = replace(changed, revision=6, messages=(hidden, policy_message, assistant, excluded))
+        store.replace(policy)
+        policy_batch = store.native_projection_batch(policy)
+        assert policy_batch is not None and policy_batch.facts.effort_update
+        policy_token = host.synchronize_left("endpoint", "scope", preamble, (policy_batch, other_batch), base=replacement)
+        assert policy_token.token != replacement.token
+        selection = replace(policy, revision=7, metadata={"prompt_context_state": {"excluded": ["assistant", "excluded"]}})
+        store.replace(selection)
+        selected = store.native_projection_batch(selection)
+        assert selected is not None and selected.message_ids == ("user",)
         assert host.shutdown()
     finally:
         host.close()

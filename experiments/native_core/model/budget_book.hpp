@@ -220,13 +220,13 @@ inline bool tools_equal(std::vector<ir::ToolDefinition> const& a, std::vector<ir
 
 class Book {
   struct Stable {
-    ir::MessageBatch source;
+    ir::MessageBatch::Identity source;
     Segment facts;
   };
   struct Recipe {
     std::string preamble_bytes;
     Segment preamble;
-    std::vector<std::pair<ir::MessageSlice, Segment>> stable;
+    std::vector<std::pair<ir::MessageSlice::Identity, Segment>> stable;
     std::optional<Stable> active;
     std::uint64_t ordinal = 0;
   };
@@ -293,10 +293,10 @@ class Book {
     }
     if(auto error = value.sequence.append(recipe.preamble)) return *error;
     recipe.stable.reserve(input.stable.size() + (input.frozen_input ? input.frozen_input->slices.size() : 0));
-    auto add_stable = [&](ir::MessageSlice slice) -> ir::Status {
+    auto add_stable = [&](ir::MessageSlice const& slice) -> ir::Status {
       auto i = recipe.stable.size();
       Segment facts;
-      if(previous != recipes_.end() && i < previous->second.stable.size() && previous->second.stable[i].first == slice)
+      if(previous != recipes_.end() && i < previous->second.stable.size() && previous->second.stable[i].first.matches(slice))
         facts = previous->second.stable[i].second;
       else {
         auto built = segment_facts(slice.messages());
@@ -306,14 +306,14 @@ class Book {
         value.stable_prepared += slice.messages().size();
       }
       if(auto error = value.sequence.append(facts)) return error;
-      recipe.stable.emplace_back(std::move(slice), std::move(facts));
+      recipe.stable.emplace_back(slice.identity(), std::move(facts));
       return {};
     };
     for(auto const& source : input.stable) {
       if(!source) return schema("missing native budget stable pin");
       auto range = ir::MessageSlice::select(source, 0, source->size());
       if(auto* error = std::get_if<ir::Error>(&range)) return *error;
-      if(auto error = add_stable(std::get<ir::MessageSlice>(std::move(range)))) return *error;
+      if(auto error = add_stable(std::get<ir::MessageSlice>(range))) return *error;
     }
     if(input.frozen_input) {
       if(input.right_batch || !input.stable.empty()) return schema("conflicting detached budget prefix");
@@ -326,7 +326,7 @@ class Book {
     if(input.right_batch) {
       auto source = std::move(input.right_batch);
       Segment facts;
-      if(previous != recipes_.end() && previous->second.active && previous->second.active->source == source) facts = previous->second.active->facts;
+      if(previous != recipes_.end() && previous->second.active && previous->second.active->source.matches(source)) facts = previous->second.active->facts;
       else {
         for(auto const& message : *source)
           for(auto const& part : message.parts)
@@ -336,7 +336,7 @@ class Book {
         facts = std::move(std::get<0>(built));
       }
       if(auto error = value.sequence.append(facts)) return *error;
-      recipe.active.emplace(Stable{std::move(source), std::move(facts)});
+      recipe.active.emplace(Stable{source.identity(), std::move(facts)});
     }
     auto facts = segment_facts(*value.request->messages);
     if(auto* error = std::get_if<ir::Error>(&facts)) return *error;

@@ -169,15 +169,16 @@ template <class Equal> inline bool part_equal_with(ir::Part const& a, ir::Part c
       a);
 }
 inline bool part_equal(ir::Part const& a, ir::Part const& b) noexcept { return part_equal_with(a, b, json_equal); }
-template <class Equal> inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal equal) noexcept {
+template <class Equal, class MetadataEqual>
+inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal equal, MetadataEqual metadata_equal) noexcept {
   if(&a == &b) return true;
   return a.role == b.role && a.message_id == b.message_id && a.state == b.state && a.semantic_kind == b.semantic_kind && a.prompt_region == b.prompt_region &&
-         a.instruction_scope == b.instruction_scope && equal(a.metadata, b.metadata) &&
+         a.instruction_scope == b.instruction_scope && metadata_equal(a.metadata, b.metadata) &&
          optional_equal(a.replay, b.replay, [&](auto const& x, auto const& y) { return replay_equal_with(x, y, equal); }) && a.parts.size() == b.parts.size() &&
          std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [&](auto const& x, auto const& y) { return part_equal_with(x, y, equal); });
 }
-inline bool message_equal(ir::Message const& a, ir::Message const& b) noexcept { return message_equal_with(a, b, json_equal); }
-inline bool frozen_message_equal(ir::Message const& a, ir::Message const& b) noexcept { return message_equal_with(a, b, frozen_json_equal); }
+inline bool message_equal(ir::Message const& a, ir::Message const& b) noexcept { return message_equal_with(a, b, json_equal, json_equal); }
+inline bool frozen_message_equal(ir::Message const& a, ir::Message const& b) noexcept { return message_equal_with(a, b, frozen_json_equal, frozen_json_equal); }
 inline bool admitted(ir::Message const& message, SubmissionIds const& ids) noexcept {
   return message.state == ir::State::complete && (ids.values.contains(message.message_id) || message.semantic_kind == "pal_prompt_context");
 }

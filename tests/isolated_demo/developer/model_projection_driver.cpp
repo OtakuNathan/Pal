@@ -164,6 +164,8 @@ int main(int argc, char** argv) {
       http->reset();
     }
     ir::FrozenLeftRef left;
+    ir::MessageBatch backing;
+    std::optional<ir::FrozenInput::Identity> previous_input;
     struct Pending {
       m::StreamId id;
       std::shared_ptr<std::optional<m::Observation>> first;
@@ -172,6 +174,7 @@ int main(int argc, char** argv) {
     for(auto& step : steps) {
       http->reset();
       auto action = step.at("action").get<std::string>();
+      if(previous_input) check(previous_input->expired());
       auto source = left;
       if(action == "seal" || action == "extend" || action == "invalid_extend" || action == "invalid_seal" || action == "bad_projection" ||
          action == "storage_refused") {
@@ -188,7 +191,7 @@ int main(int argc, char** argv) {
         source = std::get<0>(std::move(sealed));
         if(action == "storage_refused") storage->refuse_after = 1;
         else if(action != "bad_projection") left = source;
-      } else if(action == "full") source = {};
+      } else if(action == "full" || action == "detached") source = {};
       else if(action == "reload") {
         check(pending.empty());
         check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
@@ -203,6 +206,18 @@ int main(int argc, char** argv) {
       auto ref = ir_test::take(ir::decode_request(std::move(step.at("request"))));
       auto request = *ref;
       request.left = source;
+      if(action == "detached") {
+        if(step.contains("segment")) {
+          auto previous = backing.identity();
+          backing = ir_test::take(ir::decode_messages(std::move(step.at("segment"))));
+          check(previous.expired());
+        }
+        std::vector<ir::MessageSlice> slices;
+        for(auto const& range : step.at("ranges"))
+          slices.push_back(ir_test::take(ir::MessageSlice::select(backing, range.at(0).get<std::size_t>(), range.at(1).get<std::size_t>())));
+        request.frozen_input = ir_test::take(ir::NativeValues::seal_input(std::move(slices)));
+        previous_input = request.frozen_input.identity();
+      }
       auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
       std::uint64_t prepare_wall_ns = 0, prepare_cpu_ns = 0;
       if(action == "count_refused") {

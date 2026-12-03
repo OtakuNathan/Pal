@@ -119,6 +119,18 @@ class MessageSlice {
   MessageSlice(MessageBatch batch, std::size_t first, std::size_t count) noexcept : batch_(std::move(batch)), first_(first), count_(count) {}
 
 public:
+  class Identity {
+    MessageBatch::Identity batch_;
+    std::size_t first_, count_;
+    explicit Identity(MessageSlice const& slice) noexcept : batch_(slice.batch_.identity()), first_(slice.first_), count_(slice.count_) {}
+    friend class MessageSlice;
+
+  public:
+    [[nodiscard]] bool matches(MessageSlice const& slice) const noexcept {
+      return first_ == slice.first_ && count_ == slice.count_ && batch_.matches(slice.batch_);
+    }
+  };
+  [[nodiscard]] Identity identity() const noexcept { return Identity(*this); }
   [[nodiscard]] static Result<MessageSlice> select(MessageBatch const& batch, std::size_t first, std::size_t count) {
     if(!batch || first > batch->size() || count > batch->size() - first) return Error{ErrorKind::schema, "invalid frozen input range"};
     return MessageSlice(batch, first, count);

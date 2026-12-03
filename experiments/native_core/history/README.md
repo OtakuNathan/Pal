@@ -467,3 +467,11 @@ append its checkpoint instruction to a complete frozen batch. Hot-only
 requests still require their anchor. Projection requiring plugin artifact
 exposure, incompatible replay, or incomplete coverage uses the existing
 compatibility preparation before submission.
+
+Replacing a settled turn gives its complete history a fresh record token. If
+the old record had a sealed model projection, the owner may carry that batch
+forward after checking the message sequence, model-visible metadata and
+visibility inputs. A change solely to local metadata such as a conversation
+timestamp reaches full history readers while preserving the batch identity
+used by the endpoint. This comparison happens on replacement. The normal
+request path consumes the published batch.

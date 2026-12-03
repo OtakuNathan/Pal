@@ -1381,6 +1381,10 @@ public:
     if(r.draft) return VisibleMessages{r.turn.messages, r.draft->prefix_count, r.draft->message, r.draft->revision};
     return VisibleMessages{r.turn.messages, r.turn.messages->size(), {}, r.turn.revision};
   }
+  static bool local_message_field(std::string_view key) noexcept {
+    return key == "conversation_origin" || key == "conversation_timestamp" || key == "result_snapshots" || key == "continuity_part_index" ||
+           key == "continuity_id" || key == "interjection_sources";
+  }
   static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const& message, ProjectionFacts& facts) {
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
     // HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: a published batch contains no
@@ -1397,9 +1401,7 @@ public:
     bool normalize = false;
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
       if(it.key() == "committed_items" || it.key() == "pal_effort_update") continue;
-      if(it.key() != "conversation_origin" && it.key() != "conversation_timestamp" && it.key() != "result_snapshots" && it.key() != "continuity_part_index" &&
-         it.key() != "continuity_id" && it.key() != "interjection_sources")
-        return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
+      if(!local_message_field(it.key())) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       normalize = true;
     }
     return normalize;
@@ -2082,6 +2084,38 @@ public:
   }
 
 private:
+  static bool same_model_fields(ir::Json const& a, ir::Json const& b) {
+    auto left = a.begin(), right = b.begin();
+    for(;;) {
+      while(left != a.end() && local_message_field(left.key())) ++left;
+      while(right != b.end() && local_message_field(right.key())) ++right;
+      if(left == a.end() || right == b.end()) return left == a.end() && right == b.end();
+      if(left.key() != right.key() || !submission_detail::frozen_json_equal(left.value(), right.value())) return false;
+      ++left;
+      ++right;
+    }
+  }
+  // A record replacement always gets a new history token. Only a proven
+  // identical settled projection can keep its independently sealed batch.
+  static void inherit_settled_projection(Record const& prior, Record& next) {
+    if(!prior.projection || prior.projection_token != prior.token || prior.draft || prior.turn.state == TurnState::active ||
+       prior.turn.state != next.turn.state)
+      return;
+    auto const& before = prior.turn;
+    auto const& after = next.turn;
+    auto old_context = before.metadata.find("prompt_context_state"), new_context = after.metadata.find("prompt_context_state");
+    if((old_context == before.metadata.end()) != (new_context == after.metadata.end()) ||
+       (old_context != before.metadata.end() && !submission_detail::frozen_json_equal(*old_context, *new_context)))
+      return;
+    if(before.messages != after.messages && !std::ranges::equal(*before.messages, *after.messages, [](auto const& a, auto const& b) {
+         return submission_detail::message_equal_with(a, b, submission_detail::frozen_json_equal, same_model_fields);
+       }))
+      return;
+    next.projection = prior.projection;
+    next.projection_token = next.token;
+    next.projection_ids = prior.projection_ids;
+    next.projection_facts = prior.projection_facts;
+  }
   template <class Decode> [[nodiscard]] TablePrepared prepare_values(TableChange kind, std::size_t count, Decode decode) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}, {}};
     if(kind != TableChange::append && kind != TableChange::replace && kind != TableChange::replace_all)
@@ -2100,7 +2134,8 @@ private:
       auto turn = std::move(value.value);
       if(data.index.contains(turn.id) || (kind == TableChange::append && current_.index.contains(turn.id)))
         return {{TableCode::duplicate, "duplicate turn identity"}, {}, {}};
-      if(kind == TableChange::replace && !current_.index.contains(turn.id)) return {{TableCode::missing, "unknown replacement turn"}, {}, {}};
+      auto previous = kind == TableChange::replace ? current_.index.find(turn.id) : current_.index.end();
+      if(kind == TableChange::replace && previous == current_.index.end()) return {{TableCode::missing, "unknown replacement turn"}, {}, {}};
       auto token = next_token_ + tokens.size();
       data.records.push_back({token, std::move(turn), {}, {}});
       auto node = std::prev(data.records.end());
@@ -2108,6 +2143,7 @@ private:
       if(!preamble) return {preamble, {}, {}};
       node->protocol = std::move(value.protocol);
       index_record(*node);
+      if(previous != current_.index.end()) inherit_settled_projection(*previous->second, *node);
       for(auto const& alias : node->successful_tools) ++data.successes[alias];
       data.index.emplace(node->turn.id, node);
       tokens.push_back(token);

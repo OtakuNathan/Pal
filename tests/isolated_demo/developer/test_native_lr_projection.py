@@ -266,3 +266,32 @@ def test_storage_refusal_preserves_previous_projection(build, shape):
     assert len(seen) == 2 and seen[0] == seen[1]
     assert metrics[1]["sealed"] > 0 and metrics[1]["admissions"] == 0
     assert metrics[2]["reused"] > 500_000 and metrics[2]["sealed"] < 10_000
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_detached_prefix_cache_matches_ordered_native_ranges(build, shape):
+    original = tuple(text(MessageRole.USER, word * 100_000, str(i))
+                     for i, word in enumerate(("A", "B", "C")))
+    replacement = (replace(original[0], parts=(TextPartIR("D" * 100_000),)), *original[1:])
+    right = (text(MessageRole.USER, "summarize", "instruction"),)
+    request = replace(tool_request(), messages=right)
+    cases = [
+        (original, [(0, 1), (2, 1)]),
+        (None, [(0, 1), (2, 1)]),
+        (None, [(1, 1), (2, 1)]),
+        (None, [(2, 1), (1, 1)]),
+        (None, [(0, 1), (2, 1)]),
+        (replacement, [(0, 1), (2, 1)]),
+    ]
+    steps = [dict(entry("detached", request, segment=segment), ranges=ranges)
+             for segment, ranges in cases]
+    metrics, bodies = exchange(build, shape, steps)
+    backing = original
+    for (segment, ranges), body in zip(cases, bodies, strict=True):
+        if segment is not None:
+            backing = segment
+        selected = tuple(backing[first] for first, _ in ranges)
+        assert json.loads(body) == expected(shape, replace(request, messages=selected + right))
+    assert bodies[0] == bodies[1]
+    assert metrics[1]["reused"] >= 200_000 and metrics[1]["sealed"] < 10_000
+    assert all(metrics[i]["reused"] == 0 for i in (0, 2, 3, 4, 5))

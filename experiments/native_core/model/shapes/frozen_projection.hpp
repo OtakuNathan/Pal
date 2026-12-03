@@ -317,9 +317,21 @@ template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConf
 }
 template <class Converter> class ProjectionCache {
   using State = typename Converter::ProjectionState;
+  struct DetachedKey {
+    ir::FrozenInput::Identity receipt;
+    std::vector<ir::MessageSlice::Identity> ranges;
+    explicit DetachedKey(ir::FrozenInput const& input) : receipt(input.identity()) {
+      ranges.reserve(input->slices.size());
+      for(auto const& slice : input->slices) ranges.push_back(slice.identity());
+    }
+    bool matches(ir::FrozenInput const& input) const noexcept {
+      return input &&
+             (receipt.matches(input) || std::ranges::equal(ranges, input->slices, [](auto const& range, auto const& slice) { return range.matches(slice); }));
+    }
+  };
   struct Entry {
-    ir::FrozenLeftRef source;
-    ir::FrozenInput input;
+    ir::FrozenLeftRef::Identity source;
+    std::optional<DetachedKey> input;
     State state;
     decltype(projection_key<Converter>(std::declval<ir::Request const&>())) policy;
     bool omit_updates;
@@ -334,11 +346,12 @@ public:
     if(!request.has_prefix()) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     auto key = projection_key<Converter>(request);
-    bool reusable = cached_ && cached_->policy == key && cached_->omit_updates == omit_updates && cached_->input == request.frozen_input;
-    if(!reusable || cached_->source != request.left) {
+    bool reusable = cached_ && cached_->policy == key && cached_->omit_updates == omit_updates &&
+                    (cached_->input ? cached_->input->matches(request.frozen_input) : !request.frozen_input);
+    if(!reusable || !cached_->source.matches(request.left)) {
       std::vector<ir::FrozenLeftRef> additions;
       auto cursor = request.left;
-      while(cursor && (!reusable || cursor != cached_->source)) {
+      while(cursor && (!reusable || !cached_->source.matches(cursor))) {
         additions.push_back(cursor);
         cursor = cursor->read([](ir::FrozenLeftData const& data) { return data.parent; });
       }
@@ -358,14 +371,19 @@ public:
         }
         if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
       }
-      replacement.emplace(Entry{request.left, request.frozen_input, std::move(candidate), key, omit_updates});
+      std::optional<DetachedKey> detached;
+      if(request.frozen_input) detached.emplace(request.frozen_input);
+      replacement.emplace(Entry{request.left.identity(), std::move(detached), std::move(candidate), key, omit_updates});
     }
     State current = replacement ? replacement->state : cached_->state;
     if(auto error = Converter::append_projection(config, current, *request.messages)) return std::move(*error);
     auto payload = Converter::projection_payload(config, request, current);
     if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
     auto result = finish(current, std::get<0>(payload));
-    if(std::holds_alternative<Output>(result) && replacement) cached_.emplace(std::move(*replacement));
+    if(std::holds_alternative<Output>(result)) {
+      if(replacement) cached_.emplace(std::move(*replacement));
+      else if(cached_->input && !cached_->input->receipt.matches(request.frozen_input)) cached_->input->receipt = request.frozen_input.identity();
+    }
     return result;
   }
   template <class Validate, class Prepare>

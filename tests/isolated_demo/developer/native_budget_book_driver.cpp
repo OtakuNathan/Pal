@@ -46,6 +46,18 @@ int main() {
     if(pins.empty()) pins = {stable};
     return b::Input{{"endpoint", "scope"}, "key", preamble, std::move(pins), encode(r)};
   };
+  {
+    b::Book lookup;
+    auto source = batch({user, reply});
+    auto identity = source.identity();
+    check(bool(lookup.measure(input(first, {source}))));
+    auto active = input(first, {source});
+    active.right_batch = source;
+    check(bool(lookup.measure(std::move(active))));
+    source = {};
+    check(identity.expired());
+    check(lookup.measure(input(first, {batch({user, reply})})).prepared_stable == 2);
+  }
   auto full = first;
   full.messages = batch({system, expired, user});
   auto a = book.measure(input(first));
