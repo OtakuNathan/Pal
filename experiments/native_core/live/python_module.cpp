@@ -530,6 +530,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_settle_budget_count(*state->context, module, ::pal::native_v1::model::settle_budget_count);
     portal::export_read_compact_prefix(*state->context, module, portal::pal_live::read_compact_prefix);
     portal::export_select_compact_prefix(*state->context, module, portal::pal_live::select_compact_prefix);
+    portal::export_seal_compact_marker(*state->context, module, portal::pal_live::seal_compact_marker);
+    portal::export_bound_compact_marker(*state->context, module, portal::pal_live::bound_compact_marker);
+    portal::export_read_compact_marker_fields(*state->context, module, portal::pal_live::read_compact_marker_fields);
+    portal::export_read_compact_marker_prefix(*state->context, module, portal::pal_live::read_compact_marker_prefix);
     portal::export_read_compact_output(*state->context, module, portal::pal_live::read_compact_output);
     portal::exports::CompactAdmission::register_all(*state->context, module);
     portal::exports::ModelHost::register_all(*state->context, module);
@@ -577,6 +581,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SLOTS_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_COMPACT_MARKER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_PREPARE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SUBMIT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_OWNER_ENABLED", model_enabled) != 0 ||

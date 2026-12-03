@@ -1282,7 +1282,19 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 if getattr(native_module, "HISTORY_COMPACT_PREFIX_ENABLED", False):
                     from pal.llm.ir import NativeCompactPrefix
                     during_count.setattr(NativeCompactPrefix, "materialize", forbidden)
+            sealed_inputs = []
             with monkeypatch.context() as compact_owner:
+                if host.seals_compact_marker:
+                    from pal.llm.ir import NativeSealedCompactMarker
+                    from pal.llm.native_model_service import NativeCompactionEvidence
+                    compact_owner.setattr(NativeCompactionEvidence, "select_prefix", forbidden)
+                    compact_owner.setattr(NativeSealedCompactMarker, "_read_fields", forbidden)
+                    seal = host.seal_compact_marker
+                    def observe_seal(*args, **kwargs):
+                        before = seal(*args, **kwargs)
+                        sealed_inputs.append(before)
+                        return before
+                    compact_owner.setattr(host, "seal_compact_marker", observe_seal)
                 if host.owns_compact:
                     compact_owner.setattr(host, "compact_admission", forbidden)
                     compact_owner.setattr(runtime, "_count_native_program", forbidden)
@@ -1297,6 +1309,19 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                         compact_owner.setattr(host, "control_compact", binding_only)
                         compact_owner.setattr(host, "finish_compact", forbidden)
                 actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
+            if host.seals_compact_marker:
+                marker = actual[0].payload.marker
+                assert isinstance(marker, NativeSealedCompactMarker)
+                assert marker._fields is None and marker._prefix is None
+                assert len(sealed_inputs) == 1 and sealed_inputs[0]._fields is None
+                assert "input_token_upper_bound" not in sealed_inputs[0]
+                assert marker["input_token_upper_bound"] == 41
+                from pal.llm.native_model_service import NativeModelError
+                with pytest.raises(NativeModelError):
+                    host.bound_compact_marker(marker, 42)
+                from pal.llm.compaction import validate_native_window
+                with pytest.raises(ValueError, match="invalid native compaction window"):
+                    validate_native_window(replace(actual[0], endpoint_id="wrong-route"))
             if host.compile_policy is not None:
                 assert decisions.count(RequestPolicyCode.OK) >= (3 if with_pending else 2)
             if host.retains_policy:
@@ -1312,7 +1337,11 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 assert [(i, key) for i, key, _ in slots] == [(0, first.message_id), (2, second.message_id)]
                 assert "encrypted_content" not in body
                 rows = json.loads(body)["messages"]
-                assert rows[0]["replay"]["payload"][NATIVE_WINDOW_KEY]["covered_prefix"] == []
+                shell = rows[0]["replay"]["payload"][NATIVE_WINDOW_KEY]
+                if host.seals_compact_marker:
+                    assert shell == {}
+                else:
+                    assert shell["covered_prefix"] == []
                 def measure(value):
                     return host._binding.measure_budget((*budget[:5], value, *budget[6:]))
                 for invalid in ((slots[0], slots[0]), slots[::-1], ((3, first.message_id, slots[0][2]),),
@@ -1321,6 +1350,13 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 with pytest.raises(TypeError):
                     measure((body, ((0, first.message_id, object()),)))
                 assert measure((body, slots))[0] == BudgetCode.OK
+                if host.seals_compact_marker:
+                    changed = json.loads(body)
+                    changed["messages"][0]["replay"]["endpoint_id"] = "wrong-route"
+                    assert measure((json.dumps(changed), slots))[0] == BudgetCode.SCHEMA
+                    changed = json.loads(body)
+                    changed["messages"][0]["replay"]["payload"][NATIVE_WINDOW_KEY]["version"] = 1
+                    assert measure((json.dumps(changed), slots))[0] == BudgetCode.SCHEMA
                 bare_request = ("endpoint", (body, slots[::-1]), 3000)
                 for code, failure in (host._binding.count(bare_request),
                                       host._binding.compact((bare_request, 2000)),
@@ -1353,16 +1389,25 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 assert rejected[0] == TableCode.SCHEMA
                 if getattr(native_module, "HISTORY_COMPACT_PREFIX_ENABLED", False):
                     fields, pins = replay.payload.seed_fields(prefix_pins=True)
-                    assert fields["covered_prefix"] == ()
+                    if host.seals_compact_marker:
+                        assert fields == {}
+                    else:
+                        assert fields["covered_prefix"] == ()
+                    slot_error = "marker slot" if host.seals_compact_marker else "prefix slot"
                     def shell_with_prefix(value):
                         bad_marker = {**fields, "covered_prefix": value}
                         bad_replay = replace(replay, payload={NATIVE_WINDOW_KEY: bad_marker})
                         return message_to_payload(replace(message, replay=bad_replay))
                     bad_slot = shell_with_prefix([{"role": "system"}])
                     rejected = native_module.insert_pinned_compact_seed(successor, json.dumps(bad_slot), pins)
-                    assert rejected[0] == TableCode.SCHEMA and "prefix slot" in rejected[1]
+                    assert rejected[0] == TableCode.SCHEMA and slot_error in rejected[1]
                     with pytest.raises(TypeError):
                         native_module.insert_pinned_compact_seed(successor, json.dumps(bad_slot), pins[::-1])
+                    if host.seals_compact_marker:
+                        wrong = message_to_payload(replace(message, replay=replace(replay, endpoint_id="wrong",
+                            payload={NATIVE_WINDOW_KEY: {}})))
+                        rejected = native_module.insert_pinned_compact_seed(successor, json.dumps(wrong), pins)
+                        assert rejected[0] == TableCode.SCHEMA and "route" in rejected[1]
                 if hasattr(table, "prepare_pinned_compact_install"):
                     from pal.llm.compaction_engine import CompactionClockKind, CompactionEngine
                     from pal.llm.resident_compaction import PalCompactionPolicy
@@ -1388,13 +1433,16 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     if getattr(native_module, "HISTORY_COMPACT_PREFIX_ENABLED", False):
                         refused = table.prepare_pinned_compact_install(proof._pin, proof.whole, proof.intra, proof.stamp,
                             json.dumps({**malformed, "messages": [bad_slot]}), False, pins)
-                        assert refused[0] == TableCode.SCHEMA and not refused[2] and "prefix slot" in refused[1]
+                        assert refused[0] == TableCode.SCHEMA and not refused[2] and slot_error in refused[1]
                     during_count.setattr(CompactionCandidate, "as_entry", forbidden)
                     decision = asyncio.run(CompactionEngine(PalCompactionPolicy()).run(snapshot, llm_runtime=CompletedModel(),
                                                                                       commit_hooks=archive))
                     assert decision.status == "candidate" and decision.summary_entry is None
                     during_count.setattr(asyncio, "to_thread", archive_worker)  # The archive stage owns its worker.
-                    installed = asyncio.run(memory.install_compaction(snapshot, summary_entry=decision.candidate, commit_hooks=archive))
+                    with monkeypatch.context() as installing:
+                        if host.seals_compact_marker:
+                            installing.setattr(NativeSealedCompactMarker, "_read_fields", forbidden)
+                        installed = asyncio.run(memory.install_compaction(snapshot, summary_entry=decision.candidate, commit_hooks=archive))
                     assert installed.metadata["status"] == "committed" and installed.projected_entries == []
                     assert staged[0]["operation_id"] == "frozen"
                     code, _, token = table.lookup("compact-summary")

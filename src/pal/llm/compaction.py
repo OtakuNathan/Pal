@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Mapping
 
-from pal.llm.ir import LLMMessageIR, LLMRequestIR, NativeRightMessages, NativeCompactPayload, ReplayEnvelope, WireShape
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, NativeRightMessages, NativeCompactPayload, NativeSealedCompactMarker, ReplayEnvelope, WireShape
 from pal.shared.json_values import thaw_json
 
 NATIVE_WINDOW_KEY = "_pal_compaction"
@@ -66,6 +66,11 @@ def native_origin(endpoint: Any) -> str:
 
 
 def validate_native_window(replay: ReplayEnvelope) -> None:
+    if type(replay.payload) is NativeCompactPayload and type(replay.payload.marker) is NativeSealedCompactMarker:
+        marker = replay.payload.marker
+        if (replay.wire_shape != WireShape.OPENAI_RESPONSE or marker.endpoint != replay.endpoint_id or marker.model != replay.model_id):
+            raise ValueError("invalid native compaction window")
+        return  # The sealed marker and output were validated at native construction.
     marker = replay.payload.get(NATIVE_WINDOW_KEY)
     if (replay.wire_shape != WireShape.OPENAI_RESPONSE or not isinstance(marker, Mapping)
             or marker.get("version") != 1 or not marker.get("origin")):

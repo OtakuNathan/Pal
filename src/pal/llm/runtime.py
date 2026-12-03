@@ -50,6 +50,7 @@ from pal.llm.ir import (
     NativeCompactBatch,
     NativeCompactOutput,
     NativeCompactMarker,
+    NativeSealedCompactMarker,
     NativeCompactPrefix,
     NativeCompactPayload,
     TextPartIR,
@@ -500,6 +501,7 @@ class LLMRuntime:
                         raise LLMRequestPreparationError("Native compact tail exceeds the standard input tier")
 
             base = prepared.request.policy.thinking_level
+            sealed_marker: NativeSealedCompactMarker | None = None
             if direct:
                 # Two read-only projection receipts come from the same shape
                 # converter as Count/Compact, never a Python wire re-encode.
@@ -551,7 +553,14 @@ class LLMRuntime:
                 if not isinstance(proposal, NativeCompactionProposal):
                     raise LLMRequestPreparationError("Native compact proposal receipt is invalid")
                 output, usage = proposal.body, thaw_json(proposal.usage)
-                prefix = evidence.select_prefix(pending_evidence)
+                if host is not None and host.seals_compact_marker:
+                    if not isinstance(output, NativeCompactOutput):
+                        raise LLMRequestPreparationError("Native compact proposal omitted its output pin")
+                    sealed_marker = host.seal_compact_marker(evidence, pending_evidence, endpoint=endpoint.endpoint_id,
+                        model=endpoint.model_id, origin=native_origin(endpoint), adapter=adapter.identity,
+                        base=base.value if base is not None else None)
+                else:
+                    prefix = evidence.select_prefix(pending_evidence)
             else:
                 # Explicit compatibility route. Never a fallback from a
                 # refused or submitted native effect.
@@ -584,19 +593,24 @@ class LLMRuntime:
 
                 from pal.llm.compaction import compact_covered_preamble
                 prefix = compact_covered_preamble(source_prefix, next_prefix)
-            from pal.llm.effort_updates import EFFORT_PIN
-            window = {"version": 1, "origin": native_origin(endpoint), "covered_prefix": [] if isinstance(prefix, NativeCompactPrefix) else prefix,
-                      "adapter": adapter.identity}
-            if effective_effort is not None and base is not None:
-                window[EFFORT_PIN] = {"endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
-                                     "route_origin": native_origin(endpoint),
-                    "wire_shape": endpoint.wire_shape, "base": base.value, "effective": effective_effort}
-            def make_payload() -> Mapping[str, Any]:
-                marker = NativeCompactMarker(window, prefix) if isinstance(prefix, NativeCompactPrefix) else window
-                return NativeCompactPayload(output, marker) if isinstance(output, NativeCompactOutput) else {"output": output, NATIVE_WINDOW_KEY: marker}
+            if sealed_marker is not None:
+                assert isinstance(output, NativeCompactOutput)
+                replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id,
+                                        NativeCompactPayload(output, sealed_marker))
+            else:
+                from pal.llm.effort_updates import EFFORT_PIN
+                window = {"version": 1, "origin": native_origin(endpoint), "covered_prefix": [] if isinstance(prefix, NativeCompactPrefix) else prefix,
+                          "adapter": adapter.identity}
+                if effective_effort is not None and base is not None:
+                    window[EFFORT_PIN] = {"endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
+                                         "route_origin": native_origin(endpoint),
+                        "wire_shape": endpoint.wire_shape, "base": base.value, "effective": effective_effort}
+                def make_payload() -> Mapping[str, Any]:
+                    marker = NativeCompactMarker(window, prefix) if isinstance(prefix, NativeCompactPrefix) else window
+                    return NativeCompactPayload(output, marker) if isinstance(output, NativeCompactOutput) else {"output": output, NATIVE_WINDOW_KEY: marker}
 
-            replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id, make_payload())
-            validate_native_window(replay)
+                replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id, make_payload())
+                validate_native_window(replay)
             seed = LLMMessageIR(role=MessageRole.ASSISTANT, replay=replay,
                                 semantic_kind="conversation_continuity")
             if next_request is None:
@@ -632,8 +646,12 @@ class LLMRuntime:
                         raise LLMRequestPreparationError("Native compact output exceeds the next request budget")
                     if self.model_adapters.get(endpoint.endpoint_id) is not adapter:
                         raise LLMRequestPreparationError("Endpoint adapter changed during compaction; retry with the current binding")
-            window["input_token_upper_bound"] = tokens
-            replay = replace(replay, payload=make_payload())
+            if sealed_marker is not None:
+                assert host is not None and isinstance(output, NativeCompactOutput)
+                replay = replace(replay, payload=NativeCompactPayload(output, host.bound_compact_marker(sealed_marker, tokens)))
+            else:
+                window["input_token_upper_bound"] = tokens
+                replay = replace(replay, payload=make_payload())
             if owns_submission:
                 assert owner is not None and attempt is not None
                 _compact_step(owner.control_compact(attempt, CompactControl.COMPLETE_BINDING,

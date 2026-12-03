@@ -515,6 +515,46 @@ class NativeCompactMarker(Mapping[str, Any]):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class NativeSealedCompactMarker(Mapping[str, Any]):
+    """Opaque native marker; portable readers materialize fields on demand."""
+    handle: object = field(repr=False)
+    endpoint: str
+    model: str
+    read_fields: Callable[[object], str] = field(repr=False)
+    read_prefix: Callable[[object], str] = field(repr=False)
+    _fields: Mapping[str, Any] | None = field(default=None, init=False, repr=False)
+    _prefix: tuple[Mapping[str, Any], ...] | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.handle is None or not self.endpoint or not self.model:
+            raise ValueError("invalid sealed compact marker")
+
+    def _read_fields(self) -> Mapping[str, Any]:
+        if self._fields is None:
+            object.__setattr__(self, "_fields", freeze_json_mapping(json.loads(self.read_fields(self.handle))))
+        assert self._fields is not None
+        return self._fields
+
+    def __getitem__(self, key: str) -> Any:
+        if key != "covered_prefix":
+            return self._read_fields()[key]
+        if self._prefix is None:
+            items = json.loads(self.read_prefix(self.handle))
+            object.__setattr__(self, "_prefix", tuple(freeze_json_mapping(item) for item in items))
+        assert self._prefix is not None
+        return self._prefix
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._read_fields())
+
+    def __len__(self) -> int:
+        return len(self._read_fields())
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._read_fields()
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class NativeCompactPayload(Mapping[str, Any]):
     body: NativeCompactOutput
     marker: Mapping[str, Any]
@@ -522,10 +562,12 @@ class NativeCompactPayload(Mapping[str, Any]):
     def __post_init__(self) -> None:
         if type(self.body) is not NativeCompactOutput:
             raise ValueError("missing compact output")
-        if type(self.marker) is not NativeCompactMarker:
+        if type(self.marker) not in (NativeCompactMarker, NativeSealedCompactMarker):
             object.__setattr__(self, "marker", freeze_json_mapping(self.marker))
 
     def seed_fields(self, *, prefix_pins: bool) -> tuple[Mapping[str, Any], object]:
+        if prefix_pins and isinstance(self.marker, NativeSealedCompactMarker):
+            return {}, (self.body.pin.handle, self.marker.handle)
         if prefix_pins and isinstance(self.marker, NativeCompactMarker):
             return self.marker.fields, (self.body.pin.handle, self.marker.prefix.handle)
         return self.marker, self.body.pin.handle

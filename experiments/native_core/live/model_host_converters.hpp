@@ -164,13 +164,44 @@ template <> struct py_backend::converter<::pal::native_v1::model::MountInput> {
   }
 };
 namespace model_host_py_detail {
-inline constexpr char compact_prefix_name[] = "pal.native.compact_prefix.v1";
+inline constexpr char compact_prefix_name[] = "pal.native.compact_prefix.v2";
 }
 template <> struct py_backend::converter<pal_live::CompactPrefixView> {
   static optional<pal_live::CompactPrefixView> from(context_t&, PyObject* value) {
     using namespace model_host_py_detail;
     if(!PyCapsule_IsValid(value, compact_prefix_name)) return {};
-    return pal_live::CompactPrefixView{std::cref(*static_cast<const ir::Json*>(PyCapsule_GetPointer(value, compact_prefix_name)))};
+    auto* owned = static_cast<std::shared_ptr<const ir::Json>*>(PyCapsule_GetPointer(value, compact_prefix_name));
+    if(!owned || !*owned) return {};
+    return pal_live::CompactPrefixView{*owned};
+  }
+};
+template <> struct py_backend::converter<pal_live::CompactMarkerFacts> {
+  static optional<pal_live::CompactMarkerFacts> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 6)) return {};
+    std::array<std::string, 4> fields;
+    for(std::size_t i = 0; i < fields.size(); ++i) {
+      auto text = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, i));
+      if(!text) return {};
+      fields[i] = std::move(*text);
+    }
+    std::optional<std::string> efforts[2];
+    for(std::size_t i = 0; i < 2; ++i) {
+      auto* item = PyTuple_GET_ITEM(value, i + 4);
+      if(item == Py_None) continue;
+      auto text = converter<std::string>::from(ctx, item);
+      if(!text) return {};
+      efforts[i] = std::move(*text);
+    }
+    return pal_live::CompactMarkerFacts{std::move(fields[0]), std::move(fields[1]),  std::move(fields[2]),
+                                        std::move(fields[3]), std::move(efforts[0]), std::move(efforts[1])};
+  }
+};
+template <> struct py_backend::converter<pal_live::CompactMarkerResult> {
+  static PyObject* to(context_t& ctx, pal_live::CompactMarkerResult value) {
+    using namespace model_host_py_detail;
+    if(auto* error = std::get_if<m::Failure>(&value)) return tagged(1, failure(ctx, *error));
+    return tagged(0, converter<pal_live::CompactMarkerPin>::to(ctx, std::move(std::get<pal_live::CompactMarkerPin>(value))));
   }
 };
 namespace model_host_py_detail {
@@ -205,15 +236,20 @@ inline optional<InlineEnvelope> inline_envelope(py_backend::context_t& ctx, PyOb
     if(!position || *position > std::numeric_limits<std::size_t>::max() || !id || id->empty()) return {};
     auto* pins = PyTuple_GET_ITEM(row, 2);
     std::optional<ir::Json> prefix;
+    m::replay::CompactMarkerPin marker;
     if(tuple(pins, 2)) {
-      auto view = py_backend::converter<pal_live::CompactPrefixView>::from(ctx, PyTuple_GET_ITEM(pins, 1));
-      if(!view) return {};
-      prefix.emplace(view->value.get());
+      auto* secondary = PyTuple_GET_ITEM(pins, 1);
+      if(auto sealed = py_backend::converter<m::replay::CompactMarkerPin>::from(ctx, secondary)) marker = std::move(*sealed);
+      else {
+        auto view = py_backend::converter<pal_live::CompactPrefixView>::from(ctx, secondary);
+        if(!view) return {};
+        prefix.emplace(*view->value);
+      }
       pins = PyTuple_GET_ITEM(pins, 0);
     }
     auto output = py_backend::converter<m::replay::CompactOutputPin>::from(ctx, pins);
     if(!output) return {};
-    result.slots.push_back({static_cast<std::size_t>(*position), std::move(*id), std::move(*output), std::move(prefix)});
+    result.slots.push_back({static_cast<std::size_t>(*position), std::move(*id), std::move(*output), std::move(prefix), std::move(marker)});
   }
   return result;
 }
@@ -798,10 +834,11 @@ template <> struct py_backend::converter<pal_live::CompactEvidenceOpening> {
     using namespace model_host_py_detail;
     auto* evidence = std::get_if<m::CompactionEvidence>(&value.result);
     if(!evidence) return converter<m::HostAuxResult>::to(ctx, value.result);
-    auto owned = std::unique_ptr<ir::Json>(new(std::nothrow) ir::Json(std::move(evidence->covered_prefix)));
+    using PrefixPin = std::shared_ptr<const ir::Json>;
+    auto owned = std::unique_ptr<PrefixPin>(new(std::nothrow) PrefixPin(std::make_shared<const ir::Json>(std::move(evidence->covered_prefix))));
     if(!owned) return PyErr_NoMemory();
     auto* capsule =
-        PyCapsule_New(owned.get(), compact_prefix_name, [](PyObject* pin) { delete static_cast<ir::Json*>(PyCapsule_GetPointer(pin, compact_prefix_name)); });
+        PyCapsule_New(owned.get(), compact_prefix_name, [](PyObject* pin) { delete static_cast<PrefixPin*>(PyCapsule_GetPointer(pin, compact_prefix_name)); });
     if(!capsule) return nullptr;
     (void)owned.release();
     py_backend::object_ref pin(capsule, py_backend::ref_policy::owned);

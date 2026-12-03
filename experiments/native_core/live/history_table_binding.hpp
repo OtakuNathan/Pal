@@ -49,15 +49,20 @@ inline auto project_frozen_compact(::pal::native_v1::history::FrozenSpanPin pin,
 inline auto insert_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin, std::string payload) {
   return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(payload), ::pal::native_v1::model::replay::window_schema);
 }
-// Prefix borrows the argument capsule for the synchronous owner call.
+// Both the legacy prefix and the sealed marker retain their immutable owner pins.
 struct CompactSeedPins {
   ::pal::native_v1::model::replay::CompactOutputPin output;
-  ::pal::native_v1::history::CompactPrefixRef prefix;
+  std::shared_ptr<const ::pal::native_v1::ir::Json> prefix;
+  ::pal::native_v1::model::replay::CompactMarkerPin marker{};
+  ::pal::native_v1::history::CompactPrefixRef prefix_view() const noexcept {
+    if(prefix) return std::cref(*prefix);
+    return {};
+  }
 };
 inline auto insert_pinned_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin, std::string envelope, CompactSeedPins pins) {
   if(!pins.output.value) return ::pal::native_v1::history::FrozenCompactInput{{::pal::native_v1::history::TableCode::invalid, "missing compact output pin"}};
   return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(envelope), ::pal::native_v1::model::replay::window_schema,
-                                                        std::cref(*pins.output.value), pins.prefix);
+                                                        std::cref(*pins.output.value), pins.prefix_view(), std::move(pins.marker));
 }
 using ::pal::native_v1::history::read_compact_input;
 using ::pal::native_v1::history::read_frozen_compact_refs;
@@ -236,14 +241,15 @@ public:
   }
   auto prepare_pinned_compact_install(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole, TableNumber intra, std::string stamp, std::string seed,
                                       bool references, CompactSeedPins pins) {
-    return write_owner([pin = std::move(pin), whole, intra, stamp = std::move(stamp), seed = std::move(seed), references,
-                        pins = std::move(pins)](Table& table) mutable {
-      auto decode = [pins = std::move(pins)](std::string_view shell) -> ::pal::native_v1::history::TurnResult {
-        if(!pins.output.value) return ::pal::native_v1::history::TableOutcome{::pal::native_v1::history::TableCode::invalid, "missing compact output pin"};
-        return ::pal::native_v1::history::decode_pinned_compact_turn(shell, *pins.output.value, ::pal::native_v1::model::replay::window_schema, pins.prefix);
-      };
-      return table.prepare_compact_install(std::move(pin), {whole.value, intra.value}, std::move(stamp), std::move(seed), references, std::move(decode));
-    });
+    return write_owner(
+        [pin = std::move(pin), whole, intra, stamp = std::move(stamp), seed = std::move(seed), references, pins = std::move(pins)](Table& table) mutable {
+          auto decode = [pins = std::move(pins)](std::string_view shell) -> ::pal::native_v1::history::TurnResult {
+            if(!pins.output.value) return ::pal::native_v1::history::TableOutcome{::pal::native_v1::history::TableCode::invalid, "missing compact output pin"};
+            return ::pal::native_v1::history::decode_pinned_compact_turn(shell, *pins.output.value, ::pal::native_v1::model::replay::window_schema,
+                                                                         pins.prefix_view(), pins.marker);
+          };
+          return table.prepare_compact_install(std::move(pin), {whole.value, intra.value}, std::move(stamp), std::move(seed), references, std::move(decode));
+        });
   }
   auto select_history(std::string const& input, TableNumber known) {
     using Result = ::pal::native_v1::history::TableSelection;

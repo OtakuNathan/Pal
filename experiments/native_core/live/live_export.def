@@ -802,6 +802,18 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_compact_prefix)
     DECL_CALLABLE(std::string, ::portal::pal_live::CompactPrefixView)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(seal_compact_marker)
+    DECL_CALLABLE(::portal::pal_live::CompactMarkerResult, ::portal::pal_live::CompactPrefixView, ::portal::pal_live::CompactPrefixView, ::portal::pal_live::CompactMarkerFacts)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(bound_compact_marker)
+    DECL_CALLABLE(::portal::pal_live::CompactMarkerResult, ::portal::pal_live::CompactMarkerPin, ::pal::native_v1::model::compact::TokenCount)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_compact_marker_fields)
+    DECL_CALLABLE(std::string, ::portal::pal_live::CompactMarkerPin)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_compact_marker_prefix)
+    DECL_CALLABLE(std::string, ::portal::pal_live::CompactMarkerPin)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_compact_output)
     DECL_CALLABLE(std::string, ::pal::native_v1::model::replay::CompactOutputPin)
 END_CALLABLE_GROUP

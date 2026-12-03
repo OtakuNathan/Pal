@@ -16,7 +16,7 @@ import weakref
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
@@ -500,6 +500,11 @@ class NativeModelModule(Protocol):
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
     def select_compact_prefix(self, source: object, successor: object) -> bool: ...
     def read_compact_prefix(self, pin: object) -> str: ...
+    def seal_compact_marker(self, source: object, successor: object, facts: tuple[str, str, str, str, str | None, str | None]) -> Tagged: ...
+    def bound_compact_marker(self, pin: object, count: int) -> Tagged: ...
+    def read_compact_marker_fields(self, pin: object) -> str: ...
+    def read_compact_marker_prefix(self, pin: object) -> str: ...
+    MODEL_COMPACT_MARKER_ENABLED: int
     MODEL_COMPACT_PREPARE_ENABLED: int
     MODEL_COMPACT_SUBMIT_ENABLED: int
     MODEL_COMPACT_OWNER_ENABLED: int
@@ -605,6 +610,15 @@ class NativeModelHost:
             self._select_compact_prefix = binding_module.select_compact_prefix
         except AttributeError:
             self._select_compact_prefix = None
+        try:
+            self.seals_compact_marker = binding_module.MODEL_COMPACT_MARKER_ENABLED == 1
+        except AttributeError:
+            self.seals_compact_marker = False
+        if self.seals_compact_marker:
+            self._seal_compact_marker = binding_module.seal_compact_marker
+            self._bound_compact_marker = binding_module.bound_compact_marker
+            self._read_compact_marker_fields = binding_module.read_compact_marker_fields
+            self._read_compact_marker_prefix = binding_module.read_compact_marker_prefix
         self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
         code, system = self._binding.status()
         if code != 0:
@@ -910,6 +924,26 @@ class NativeModelHost:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native count mount refusal")
         return self._stream_receipt(_tagged(tagged), poll)
+
+    def seal_compact_marker(self, source: NativeCompactionEvidence, successor: NativeCompactionEvidence | None,
+                            *, endpoint: str, model: str, origin: str, adapter: str, base: str | None) -> NativeSealedCompactMarker:
+        before = source._prefix
+        after = successor._prefix if successor is not None else before
+        if not self.seals_compact_marker or not isinstance(before, NativeCompactPrefix) or not isinstance(after, NativeCompactPrefix):
+            raise LLMTransportError("invalid native compact marker evidence")
+        handle = _tagged(self._seal_compact_marker(before.handle, after.handle,
+            (endpoint, model, origin, adapter, base, source.effective_effort)))
+        if handle is None:
+            raise LLMTransportError("native compact marker omitted its pin")
+        return NativeSealedCompactMarker(handle, endpoint, model, self._read_compact_marker_fields, self._read_compact_marker_prefix)
+
+    def bound_compact_marker(self, marker: NativeSealedCompactMarker, count: int) -> NativeSealedCompactMarker:
+        if not self.seals_compact_marker or type(count) is not int or not 0 <= count < 2**64:
+            raise LLMTransportError("invalid native compact marker count")
+        handle = _tagged(self._bound_compact_marker(marker.handle, count))
+        if handle is None:
+            raise LLMTransportError("native compact marker omitted its bound pin")
+        return NativeSealedCompactMarker(handle, marker.endpoint, marker.model, self._read_compact_marker_fields, self._read_compact_marker_prefix)
 
     def begin_compact(self, seed: NativeGenerationInput, *, pending: bool, tail: bool) -> int:
         value = _tagged(self._require().begin_compact((seed.handle, pending, tail)))

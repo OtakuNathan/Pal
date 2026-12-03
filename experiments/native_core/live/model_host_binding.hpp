@@ -12,17 +12,45 @@ public:
 struct CompactEvidenceOpening {
   ::pal::native_v1::model::HostAuxResult result;
 };
-// The Portal call frame pins both capsule arguments through this synchronous read.
+// The same immutable prefix is retained by evidence and a sealed marker.
 struct CompactPrefixView {
-  std::reference_wrapper<const ::pal::native_v1::ir::Json> value;
+  std::shared_ptr<const ::pal::native_v1::ir::Json> value;
 };
-inline std::string read_compact_prefix(CompactPrefixView prefix) { return prefix.value.get().dump(); }
+inline std::string read_compact_prefix(CompactPrefixView prefix) { return prefix.value->dump(); }
 inline bool select_compact_prefix(CompactPrefixView source, CompactPrefixView successor) {
-  auto const& before = source.value.get();
-  auto const& after = successor.value.get();
   auto decimal = [](std::uint32_t cp) { return Py_UNICODE_ISDECIMAL(cp); };
-  return ::pal::native_v1::history::compact_preamble::covers_successor(before, after, decimal);
+  return ::pal::native_v1::history::compact_preamble::covers_successor(*source.value, *successor.value, decimal);
 }
+struct CompactMarkerFacts {
+  std::string endpoint, model, origin, adapter;
+  std::optional<std::string> base, effective;
+};
+using CompactMarkerPin = ::pal::native_v1::model::replay::CompactMarkerPin;
+using CompactMarkerResult = std::variant<CompactMarkerPin, ::pal::native_v1::model::Failure>;
+inline CompactMarkerResult seal_compact_marker(CompactPrefixView source, CompactPrefixView successor, CompactMarkerFacts facts) {
+  namespace m = ::pal::native_v1::model;
+  using Json = ::pal::native_v1::ir::Json;
+  if(!source.value || !successor.value || !source.value->is_array() || !successor.value->is_array() || facts.endpoint.empty() || facts.model.empty() ||
+     facts.origin.empty() || facts.adapter.empty())
+    return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "invalid compact marker facts");
+  if(source.value != successor.value && select_compact_prefix(source, successor)) source = std::move(successor);
+  Json fields{{"version", 1}, {"origin", facts.origin}, {"covered_prefix", Json::array()}, {"adapter", std::move(facts.adapter)}};
+  if(facts.base && facts.effective)
+    fields["pal_effort_pin"] = Json{{"endpoint_id", facts.endpoint},   {"model_id", facts.model},        {"route_origin", std::move(facts.origin)},
+                                    {"wire_shape", "openai_response"}, {"base", std::move(*facts.base)}, {"effective", std::move(*facts.effective)}};
+  return CompactMarkerPin{std::make_shared<const m::replay::CompactMarkerData>(
+      m::replay::CompactMarkerData{std::move(facts.endpoint), std::move(facts.model), std::move(fields), std::move(source.value)})};
+}
+inline CompactMarkerResult bound_compact_marker(CompactMarkerPin marker, ::pal::native_v1::model::compact::TokenCount count) {
+  namespace m = ::pal::native_v1::model;
+  if(!marker.value || marker.value->fields.contains("input_token_upper_bound"))
+    return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "compact marker already bound or missing");
+  auto data = *marker.value;
+  data.fields["input_token_upper_bound"] = count.value;
+  return CompactMarkerPin{std::make_shared<const m::replay::CompactMarkerData>(std::move(data))};
+}
+inline std::string read_compact_marker_fields(CompactMarkerPin marker) { return marker.value->fields.dump(); }
+inline std::string read_compact_marker_prefix(CompactMarkerPin marker) { return marker.value->prefix->dump(); }
 class ModelHost {
   using Lane = ::pal::native_v1::model::ModelHostPort;
   struct Unlock {
