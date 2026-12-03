@@ -1060,6 +1060,16 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         return receipt
     monkeypatch.setattr(MemoryService, "publish_native_l1_tool_result", publish)
     monkeypatch.setattr(MemoryService, "append_l1_tool_result", forbidden)
+    digest_observed = []
+    if getattr(native_module, "TURN_STAGNATION_AUTHORED_ENABLED", False):
+        from pal.core.tool_stagnation import NativeToolStagnationGuard
+        authored = NativeToolStagnationGuard.observe_authored
+        def observe(guard, turn, signature, payload):
+            digest_observed.append(turn)
+            return authored(guard, turn, signature, payload)
+        monkeypatch.setattr(NativeToolStagnationGuard, "observe_authored", observe)
+        monkeypatch.setattr("pal.core.turn_executor.canonical_tool_signature_hash", forbidden)
+        monkeypatch.setattr("pal.core.turn_executor.canonical_result_fingerprint", forbidden)
     wire = []
     test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True,
@@ -1078,6 +1088,8 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     assert result.call_id == "native-call" and result.ok and result.snapshot_refs
     assert wire[1]["model"] == "local" and "preferred_model_id" not in wire[1]
     results = [message for message in wire[1]["messages"] if message.get("role") == "tool"]
+    if getattr(native_module, "TURN_STAGNATION_AUTHORED_ENABLED", False):
+        assert len(digest_observed) == 1
     assert len(results) == 1 and results[0]["tool_call_id"] == "native-call"
     assert any("native tool body" in part.get("text", "") for part in results[0]["content"])
 

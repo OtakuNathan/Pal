@@ -1,9 +1,13 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <variant>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+struct evp_md_ctx_st;
 
 namespace pal::native_v1::turn_guard {
 enum class Kind : std::uint8_t { ok, repeat, oscillation, invalid_configuration };
@@ -24,6 +28,30 @@ struct Verdict {
   bool last_repeated = false;
   std::vector<std::string> matched;
 };
+// Canonical open JSON bytes are authored by the facade. They retain the
+// original Python number spelling, key ordering and extension semantics;
+// fixed strings are escaped directly into the SHA-256 stream here.
+struct CanonicalJson {
+  std::string bytes;
+};
+struct ResultFields {
+  bool ok;
+  CanonicalJson structured;
+  std::string text;
+};
+struct AuthoredObservation {
+  std::string turn, tool_name, provider_id;
+  CanonicalJson args;
+  std::variant<CanonicalJson, ResultFields> result;
+};
+enum class DigestCode : std::uint8_t { ok, invalid_text, invalid_canonical, unavailable };
+struct AuthoredVerdict {
+  DigestCode code = DigestCode::ok;
+  Verdict verdict;
+};
+struct DigestContextDeleter {
+  void operator()(evp_md_ctx_st*) const noexcept;
+};
 // A rolling data structure, not a parallel turn-lifecycle machine. The
 // external turn owner admits observations and retires each turn's window.
 class Guard final {
@@ -42,6 +70,7 @@ class Guard final {
   const Policy policy_;
   const std::size_t capacity_;
   std::unordered_map<std::string, Window> turns_;
+  std::unique_ptr<evp_md_ctx_st, DigestContextDeleter> digest_;
 
 public:
   explicit Guard(Policy policy) noexcept;
@@ -49,6 +78,7 @@ public:
   Guard& operator=(Guard const&) = delete;
   [[nodiscard]] bool valid() const noexcept;
   Verdict observe(Observation observation) noexcept;
+  [[nodiscard]] AuthoredVerdict observe_authored(AuthoredObservation observation) noexcept;
   [[nodiscard]] bool repeated(std::string turn) const noexcept;
   void clear(std::string turn) noexcept;
 };

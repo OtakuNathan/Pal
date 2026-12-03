@@ -24,7 +24,7 @@ from pal.core.compaction_coordinator import compaction_gate_active
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.tool_stagnation import (
-    ToolExecutionRecord,
+    ToolExecutionRecord, AuthoredStagnationGuard, authored_tool_signature, decode_native_stagnation_verdict,
     canonical_result_fingerprint,
     canonical_tool_signature_hash,
 )
@@ -860,19 +860,30 @@ class TurnExecutor:
                 structured=tool_result.structured,
             )
         )
-        record = ToolExecutionRecord(
-            turn_id=continuation.turn_id,
-            sequence=continuation.tool_batch_count,
-            tool_signature_hash=canonical_tool_signature_hash(execution_call.name, execution_call.args),
-            result_fingerprint=canonical_result_fingerprint(
-                self.context.execution_runtime.stagnation_payload(execution_call, tool_result)
-            ),
-        )
-        continuation.tool_batch_count += 1
-        verdict = self.turn_manager.guard.observe_batch(continuation.turn_id, [record])
+        sequence = continuation.tool_batch_count
+        guard = self.turn_manager.guard
+        if isinstance(guard, AuthoredStagnationGuard) and guard.authored_enabled:
+            signature = authored_tool_signature(execution_call.name, execution_call.args)
+            observed = guard.observe_authored(continuation.turn_id, signature,
+                self.context.execution_runtime.stagnation_payload(execution_call, tool_result))
+            # Hash refusal leaves the sequence untouched. A guard verdict
+            # refusal after an observed stamp preserves the portable ordering.
+            continuation.tool_batch_count += 1
+            verdict = decode_native_stagnation_verdict(observed)
+        else:
+            record = ToolExecutionRecord(
+                turn_id=continuation.turn_id,
+                sequence=sequence,
+                tool_signature_hash=canonical_tool_signature_hash(execution_call.name, execution_call.args),
+                result_fingerprint=canonical_result_fingerprint(
+                    self.context.execution_runtime.stagnation_payload(execution_call, tool_result)
+                ),
+            )
+            continuation.tool_batch_count += 1
+            verdict = guard.observe_batch(continuation.turn_id, [record])
         if verdict.recommended_action == GuardAction.TERMINATE_TOOL_LOOP:
             LOGGER.info("tool loop finalization turn=%s tool=%s status=%s sequence=%d",
-                        continuation.turn_id, execution_call.name, verdict.status, record.sequence)
+                        continuation.turn_id, execution_call.name, verdict.status, sequence)
             continuation.finalization_only = True
         if (execution_call.name == "search_tools"
                 and verdict.last_repeated):

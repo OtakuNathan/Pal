@@ -673,11 +673,17 @@ provider-error evidence; it is not a fallback for failed typed parsing.
 ## Follow-up: bounded native TurnExecutor stagnation ownership
 
 The native resident and its transient native side-turn each construct
-an independent native stagnation owner before admission. Authored tool
-results still cross the Facade with their existing canonical signature
-and result fingerprint. A typed Portal observation carries those facts
-once and returns the verdict, matched signature window and immediate
-consecutive-repeat fact together. The resident no longer owns a Python
+an independent native stagnation owner before admission. The current
+authored Portal observation transfers canonical open argument/structured
+bytes and fixed tool name/provider, success and output text as typed values.
+The native guard streams CPython-compatible ASCII JSON escapes directly
+into a reused SHA-256 context; ordinary large output does not allocate a
+whole serialized result or compute a Python digest. Arbitrary extension
+payloads retain their exact authored canonical bytes, including the legacy
+noise-filter and numeric spelling rules. Earlier images accept the explicit
+prehashed observation contract. Digest failure refuses before window
+mutation; the same observation returns the verdict, matched signature
+window and immediate consecutive-repeat fact together. The resident no longer owns a Python
 list of historical tool execution records, or queries the guard a second
 time just to decide the discovery hint.
 

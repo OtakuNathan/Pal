@@ -527,6 +527,9 @@ BEGIN_CLASS(pal_live, TurnStagnation)
     BEGIN_MEMBER_CALLABLE_GROUP(observe)
         DECL_MEMBER_FUNCTION(::pal::native_v1::turn_guard::Verdict, ::pal::native_v1::turn_guard::Observation)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe_authored)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::turn_guard::AuthoredVerdict, ::pal::native_v1::turn_guard::AuthoredObservation)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(repeated)
         DECL_MEMBER_FUNCTION(bool, std::string)
     END_MEMBER_CALLABLE_GROUP

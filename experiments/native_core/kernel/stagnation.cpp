@@ -1,11 +1,210 @@
 #include "stagnation.hpp"
 #include <algorithm>
 #include <utility>
+#include <array>
+#include <bit>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+#include <cstring>
+#include <string_view>
+#include <openssl/evp.h>
 #if defined(PAL_NATIVE_REQUIRE_STAGNATION_NOEXCEPT) && defined(__cpp_exceptions)
 #error "Turn stagnation business code must build without exceptions"
 #endif
 
 namespace pal::native_v1::turn_guard {
+void DigestContextDeleter::operator()(evp_md_ctx_st* value) const noexcept { EVP_MD_CTX_free(value); }
+namespace {
+constexpr char hex[] = "0123456789abcdef";
+constexpr bool must_escape(unsigned char c) noexcept { return c < 0x20 || c >= 0x7f || c == '"' || c == '\\'; }
+std::size_t ascii_stop(std::string_view text, std::size_t cursor) noexcept {
+  // Do not enter the vector path for short runs between Unicode scalars.
+  const auto end = cursor + std::min<std::size_t>(8, text.size() - cursor);
+  while(cursor < end && !must_escape(static_cast<unsigned char>(text[cursor]))) ++cursor;
+  if(cursor != end) return cursor;
+#if defined(__SSE2__)
+  // Signed comparison includes high-bit bytes. Every load stays inside the
+  // string extent; no ISA-dependent read beyond the admitted text.
+  while(text.size() - cursor >= 16) {
+    auto v = _mm_loadu_si128(reinterpret_cast<__m128i const*>(text.data() + cursor));
+    auto reserved = _mm_or_si128(
+        _mm_cmpgt_epi8(_mm_set1_epi8(0x20), v),
+        _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8(0x7f)), _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')), _mm_cmpeq_epi8(v, _mm_set1_epi8('\\')))));
+    auto mask = static_cast<unsigned>(_mm_movemask_epi8(reserved));
+    if(mask) return cursor + std::countr_zero(mask);
+    cursor += 16;
+  }
+#endif
+  while(cursor < text.size() && !must_escape(static_cast<unsigned char>(text[cursor]))) ++cursor;
+  return cursor;
+}
+
+// One reusable EVP context per guard, a bounded stack staging buffer per
+// observation. Long unchanged ASCII runs feed the digest directly.
+class DigestWriter {
+  EVP_MD_CTX* context_;
+  std::array<char, 4096> buffer_;
+  std::size_t used_ = 0;
+  DigestCode code_ = DigestCode::ok;
+
+  void flush() noexcept {
+    if(code_ == DigestCode::ok && used_ && EVP_DigestUpdate(context_, buffer_.data(), used_) != 1) code_ = DigestCode::unavailable;
+    used_ = 0;
+  }
+  void write(std::string_view bytes) noexcept {
+    if(code_ != DigestCode::ok || bytes.empty()) return;
+    if(bytes.size() >= buffer_.size()) {
+      flush();
+      if(code_ == DigestCode::ok && EVP_DigestUpdate(context_, bytes.data(), bytes.size()) != 1) code_ = DigestCode::unavailable;
+      return;
+    }
+    if(bytes.size() > buffer_.size() - used_) flush();
+    if(code_ != DigestCode::ok) return;
+    std::memcpy(buffer_.data() + used_, bytes.data(), bytes.size());
+    used_ += bytes.size();
+  }
+  void unicode_escape(std::uint32_t value) noexcept {
+    if(buffer_.size() - used_ < 6) flush();
+    if(code_ != DigestCode::ok) return;
+    const char encoded[] = {'\\', 'u', hex[(value >> 12) & 15], hex[(value >> 8) & 15], hex[(value >> 4) & 15], hex[value & 15]};
+    std::memcpy(buffer_.data() + used_, encoded, sizeof(encoded));
+    used_ += sizeof(encoded);
+  }
+  // CPython's ensure_ascii=True also preserves lone surrogate code units.
+  // Portal supplies ordinary UTF-8 or its explicit surrogatepass spelling.
+  bool scalar(std::string_view text, std::size_t& cursor, std::uint32_t& value) noexcept {
+    auto first = static_cast<unsigned char>(text[cursor++]);
+    unsigned count;
+    std::uint32_t minimum;
+    if(first >= 0xc2 && first <= 0xdf) {
+      count = 1;
+      value = first & 0x1f;
+      minimum = 0x80;
+    } else if(first >= 0xe0 && first <= 0xef) {
+      count = 2;
+      value = first & 0x0f;
+      minimum = 0x800;
+    } else if(first >= 0xf0 && first <= 0xf4) {
+      count = 3;
+      value = first & 7;
+      minimum = 0x10000;
+    } else return false;
+    if(count > text.size() - cursor) return false;
+    while(count--) {
+      auto next = static_cast<unsigned char>(text[cursor++]);
+      if((next & 0xc0) != 0x80) return false;
+      value = (value << 6) | (next & 0x3f);
+    }
+    return value >= minimum && value <= 0x10ffff;
+  }
+
+public:
+  explicit DigestWriter(EVP_MD_CTX* context) noexcept : context_(context) {}
+  void begin() noexcept {
+    used_ = 0;
+    code_ = context_ && EVP_DigestInit_ex(context_, EVP_sha256(), nullptr) == 1 ? DigestCode::ok : DigestCode::unavailable;
+  }
+  void literal(std::string_view text) noexcept { write(text); }
+  void canonical(CanonicalJson const& value) noexcept {
+    if(code_ != DigestCode::ok) return;
+    // This is an opaque authored canonical fragment, not a native JSON DOM.
+    // Refuse an empty/non-ASCII/control-bearing fragment before observing.
+    if(value.bytes.empty() || !std::all_of(value.bytes.begin(), value.bytes.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; })) {
+      code_ = DigestCode::invalid_canonical;
+      return;
+    }
+    write(value.bytes);
+  }
+  void quoted(std::string_view text) noexcept {
+    write("\"");
+    for(std::size_t cursor = 0; cursor < text.size() && code_ == DigestCode::ok;) {
+      auto start = cursor;
+      cursor = ascii_stop(text, cursor);
+      write(text.substr(start, cursor - start));
+      if(cursor == text.size()) break;
+      auto c = static_cast<unsigned char>(text[cursor]);
+      if(c < 0x80) {
+        ++cursor;
+        switch(c) {
+        case '"':
+          write("\\\"");
+          break;
+        case '\\':
+          write("\\\\");
+          break;
+        case '\b':
+          write("\\b");
+          break;
+        case '\f':
+          write("\\f");
+          break;
+        case '\n':
+          write("\\n");
+          break;
+        case '\r':
+          write("\\r");
+          break;
+        case '\t':
+          write("\\t");
+          break;
+        default:
+          unicode_escape(c);
+          break;
+        }
+      } else {
+        std::uint32_t value;
+        if(!scalar(text, cursor, value)) {
+          code_ = DigestCode::invalid_text;
+          return;
+        }
+        if(value <= 0xffff) unicode_escape(value);
+        else {
+          value -= 0x10000;
+          unicode_escape(0xd800 | (value >> 10));
+          unicode_escape(0xdc00 | (value & 0x3ff));
+        }
+      }
+    }
+    write("\"");
+  }
+  DigestCode finish(std::string& value) noexcept {
+    flush();
+    if(code_ != DigestCode::ok) return code_;
+    std::array<unsigned char, EVP_MAX_MD_SIZE> bytes;
+    unsigned size = 0;
+    if(EVP_DigestFinal_ex(context_, bytes.data(), &size) != 1 || size != 32) return DigestCode::unavailable;
+    value.resize(size * 2);
+    for(unsigned i = 0; i < size; ++i) {
+      value[2 * i] = hex[bytes[i] >> 4];
+      value[2 * i + 1] = hex[bytes[i] & 15];
+    }
+    return DigestCode::ok;
+  }
+};
+DigestCode make_stamp(EVP_MD_CTX* context, AuthoredObservation const& input, Stamp& stamp) noexcept {
+  DigestWriter writer(context);
+  writer.begin();
+  writer.literal("{\"args\":");
+  writer.canonical(input.args);
+  writer.literal(",\"provider_id\":");
+  writer.quoted(input.provider_id);
+  writer.literal(",\"tool_name\":");
+  writer.quoted(input.tool_name);
+  writer.literal("}");
+  if(auto code = writer.finish(stamp.signature); code != DigestCode::ok) return code;
+  writer.begin();
+  if(auto* fields = std::get_if<ResultFields>(&input.result)) {
+    writer.literal(fields->ok ? "{\"ok\":true,\"structured\":" : "{\"ok\":false,\"structured\":");
+    writer.canonical(fields->structured);
+    writer.literal(",\"text\":");
+    writer.quoted(fields->text);
+    writer.literal("}");
+  } else writer.canonical(std::get<CanonicalJson>(input.result));
+  return writer.finish(stamp.fingerprint);
+}
+} // namespace
+
 Stamp const& Guard::Window::from_back(std::size_t offset) const noexcept {
   // Synchronous implementation borrow; never retained across a write.
   const auto index = next_ >= offset ? next_ - offset : data_.size() - (offset - next_);
@@ -81,6 +280,16 @@ Verdict Guard::observe(Observation observation) noexcept {
   auto& window = turns_.try_emplace(std::move(observation.turn), capacity_).first->second;
   for(auto& stamp : observation.stamps) window.append(std::move(stamp));
   return window.evaluate(policy_);
+}
+AuthoredVerdict Guard::observe_authored(AuthoredObservation observation) noexcept {
+  if(!digest_) digest_.reset(EVP_MD_CTX_new());
+  Stamp stamp;
+  auto code = make_stamp(digest_.get(), observation, stamp);
+  if(code != DigestCode::ok) return {code, {}}; // no window update on digest failure
+  if(!valid()) return {DigestCode::ok, {Kind::invalid_configuration, false, {}}};
+  auto& window = turns_.try_emplace(std::move(observation.turn), capacity_).first->second;
+  window.append(std::move(stamp));
+  return {DigestCode::ok, window.evaluate(policy_)};
 }
 bool Guard::repeated(std::string turn) const noexcept {
   auto it = turns_.find(turn);

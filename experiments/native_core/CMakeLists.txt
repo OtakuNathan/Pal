@@ -170,9 +170,11 @@ endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
     enable_testing()
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     add_executable(native_turn_guard_driver kernel/stagnation.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/turn_guard_driver.cpp)
     target_include_directories(native_turn_guard_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
+    target_link_libraries(native_turn_guard_driver PRIVATE OpenSSL::Crypto)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(native_turn_guard_driver PRIVATE -fno-exceptions)
         target_compile_definitions(native_turn_guard_driver PRIVATE PAL_NATIVE_REQUIRE_STAGNATION_NOEXCEPT=1)
