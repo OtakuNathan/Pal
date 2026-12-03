@@ -3107,3 +3107,54 @@ All 41 CTests, the contract and architecture checks, and formal inventory
 passed. In a single unsuppressed Memcheck run the real HTTP restore, tool
 round and cancelled registry binding tests all passed. The process reported
 the same 2,664 bytes of definite loss and zero indirect loss described above.
+
+## Frozen wire bytes and independent history ownership
+
+On Linux x86-64, four real shape images uploaded two 100,000-byte messages
+and a short suffix to a loopback server. The second request supplied a new
+detached input wrapper over the same ordered ranges. The receiver observed
+identical request bodies. The driver measured reuse by the identities of
+immutable chunks submitted to libcurl.
+
+| Shape | Request bytes | Reused bytes | Newly sealed bytes on second request |
+| --- | ---: | ---: | ---: |
+| OpenAI Responses | 200,758 | 200,142 | 616 |
+| OpenAI Completions | 200,644 | 200,087 | 557 |
+| Anthropic Messages | 200,611 | 200,078 | 533 |
+| Gemini Interactions | 200,677 | 200,121 | 556 |
+
+Separate regression cases changed the range offset, reordered ranges and
+replaced a backing batch while preserving IDs and lengths. Every posted
+payload matched the independent Python encoder. The old wrapper and backing
+batch could expire while the shape still held its cache. Unsuppressed
+Memcheck found zero errors and zero bytes in use at exit in all four
+loopback driver processes and the standalone budget driver.
+
+A settled record with changed conversation metadata received a fresh history
+token while retaining its model batch and registered L token. A cold read
+after collection of the Python view recovered the new timestamp. Changes to
+the body, declared effort or visibility invalidated the old projection. The
+owner may compare message contents on replacement. The shape's warm check
+uses the input identity or its ordered range keys. A detached compact cut
+that filters local metadata still allocates normalized messages on its cold
+path. The 16 MiB cold-path result above remains a separate optimization.
+
+The registry formal suite verified 29 safety models and detected all 87
+expected mutants. Inheriting changed wire data violated `CacheExact`.
+
+All 41 CTests, the 102-file contract check, 21 architecture tests and formal
+inventory passed locally. The installed Python 3.12 wheel passed all 124
+history/frozen span tests. All 28 loopback cases passed using the native
+driver build, and the current host also passed four ordinary loopbacks with
+the preceding ABI 14 shape images. In the installed wheel the GNU size text
+column for the Responses image increased by 4,804 bytes and the resident
+extension by 5,077 bytes. The IR library text size was unchanged.
+
+Three integrated Python HTTP restore, tool and cancellation tests passed
+under unsuppressed Memcheck. That process reported the existing 2,664 bytes
+of definite loss in pydantic_core, cryptography and the dynamic loader,
+and zero indirect loss.
+
+All eight isolated local regression batches passed for production revision
+`fcfdbf3c`. The Python 3.13 native matrix passed 9,378 tests and skipped
+99. The Python 3.12 portable matrix passed 8,616 and skipped 861.
