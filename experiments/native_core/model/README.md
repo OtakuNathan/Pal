@@ -682,3 +682,14 @@ as source counting and submission. The converter retains the latest declared
 effort and any invalid effort observed before compact fields are filtered.
 Evidence reads the leading system/developer messages for its covered prefix.
 The full portable envelope remains available for standalone IR requests.
+
+With a Responses Compact proposal, the resident validates the opaque output
+and moves it into a detached immutable native value. Both synchronous and
+polled callers receive this handle with separate usage and diagnostics.
+A frozen successor receives a small seed envelope and the output handle.
+History checks the seed and inserts it after the leading system/developer
+messages. It copies the output once into the seed's native replay JSON.
+The final token count updates the marker while retaining the same output.
+Reading the public output produces a cached immutable Python view and works
+after the endpoint has retired and the model host has closed. Authored
+requests and the public L2 entry can still request ordinary Python data.

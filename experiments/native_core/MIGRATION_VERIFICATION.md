@@ -3292,3 +3292,61 @@ the provider's compact output in `NativeModelHost._compact_proposal` and
 one serialization of the opaque output when inserting the new seed.
 `CompactionCandidate.as_entry` also requests the full replay mapping when
 preparing an L2 entry. These are independent of R materialization.
+
+## Keeping the Compact response native through successor counting
+
+Development revision `ff560ab6` carries the validated Responses output
+from model receipt to final successor Count in a detached native handle.
+The Python envelope carries the covered-prefix, effort and token evidence.
+Both the synchronous Portal result and the polled result expose the same
+output contract. New Python also accepts the previous image's serialized
+result. The shape ABI is still 15.
+
+A loopback with independent portable request assembly compared all HTTP
+payloads, final input count, usage, transformation diagnostics and replay
+contents. The native frozen route ran with Python body and history reads
+set to fail. This caught an eager mapping expansion when adding the final
+token bound. Updating just the marker removed that read. A separate trace
+of this fixture recorded one Python parse of the synthetic opaque value on
+explicit L2 export, and none in proposal receipt or successor insertion.
+The compatibility half still serialized its own requests. An explicit L2
+entry has independent mutable lists and dictionaries. Another case retired
+the endpoint and closed the model host before reading the output twice.
+The additional assertions in `15de11f6` check rejection of a malformed
+marker and an envelope supplying a second output beside the certified pin.
+
+A separate process served a 1 MiB synthetic encrypted string to the old
+and new CPython 3.12 wheels. After warming a small real Compact call,
+tracemalloc measured the calling process from invocation to return with
+only usage inspected. The old wheel retained 1,052,389 Python bytes and
+peaked at 2,101,895. The new wheel retained 3,442 and peaked at 9,928.
+After explicit Python access to the output the new peak was 2,102,214.
+These measurements cover Python allocations. Native allocations, total
+process RSS and remote inference time were outside the measurement. The
+native history splice still copies the output into its ordered replay JSON.
+
+The model-enabled exception-disabled build passed all 41 CTests. The
+checkout, installed 3.12 wheel and previous 3.12 image with current Python
+each passed 108 focused tests with eight shape-specific skips. The final
+negative assertions also passed against the installed wheel. The contract
+type check covered 102 files, 21 boundary tests passed and the formal
+inventory passed. History-cut, compact-run and model-registry TLC runs
+verified 34 positive models and detected 93 expected mutants. On production
+revision `ff560ab6` all eight local regression batches passed. Native
+CPython 3.13 passed 9,388 with 99 skips and portable CPython 3.12 passed
+8,616 with 871 skips.
+
+Standalone Responses Count/Compact under Memcheck freed all allocations
+and reported zero errors. Three Python-integrated compact, retirement and
+cancellation cases passed with 240 bytes of definite loss in pydantic_core.
+Three resident tool, restore and cancellation cases passed with 2,600
+bytes of definite loss in pydantic_core and cryptography. Both integrated
+processes reported zero indirect loss. The resident extension's ELF
+`.text` grew by 9,600 bytes in this wheel. The IR and Responses image
+`.text` sizes were unchanged. Hardware I-cache counters were not sampled.
+
+The next body crossing is `CompactionCandidate.as_entry()` in the native
+compaction engine. The two-segment installer and external archive hooks
+currently consume its mutable L2 payload. The native turn table also
+canonicalizes a Python seed on install. Frozen successor counting no
+longer requires those operations.
