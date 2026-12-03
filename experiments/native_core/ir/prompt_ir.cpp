@@ -670,6 +670,18 @@ Result<Json> encode_messages(MessageBatch const& batch) {
   }
   return out;
 }
+Result<FrozenInput> NativeValues::seal_input(std::vector<MessageSlice> slices) {
+  std::size_t count = 0;
+  for(auto const& slice : slices) {
+    IR_REQUIRE(bool(slice), "missing frozen input range");
+    auto messages = slice.messages();
+    if(messages.size() > std::numeric_limits<std::size_t>::max() - count) return Error{ErrorKind::limit, "frozen input size overflow"};
+    for(auto const& message : messages)
+      for(auto const& part : message.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(part), "unresolved artifact at request boundary");
+    count += messages.size();
+  }
+  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(slices), count}));
+}
 Result<FrozenLeftRef> NativeValues::seal_left(LeftStamp stamp, MessageBatch segment, FrozenLeftRef parent) {
   IR_STATUS(identifier(stamp.incarnation));
   IR_STATUS(identifier(stamp.cut_id));
@@ -722,6 +734,7 @@ Result<FrozenLeftRef> NativeValues::seal_left(LeftStamp stamp, MessageBatch segm
 namespace {
 Status validate_request(Request const& request) {
   IR_REQUIRE(bool(request.messages), "missing message batch");
+  IR_REQUIRE(!(request.left && request.frozen_input), "conflicting frozen prefixes");
   IR_STATUS(object(request.metadata));
   for(auto const& m : *request.messages)
     for(auto const& p : m.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(p), "unresolved artifact at request boundary");
@@ -764,8 +777,13 @@ Result<RequestRef> decode_request_with_prefix(Json v, MessageBatch prefix, std::
   return decode_request_with_tools(std::move(v), std::move(prefix), {}, hint);
 }
 Result<RequestRef> decode_request_with_tools(Json v, MessageBatch prefix, ToolBatch frozen, std::size_t hint) {
+  return decode_request_with_input(std::move(v), std::move(prefix), std::move(frozen), {}, hint);
+}
+Result<RequestRef> decode_request_with_input(Json v, MessageBatch prefix, ToolBatch frozen, FrozenInput input, std::size_t hint) {
+  IR_REQUIRE(!input || !prefix, "conflicting native input pins");
   IR_STATUS(fields(v, {"messages", "tools", "policy", "model_hint", "logical_scope_id", "metadata", "request_instructions"}));
   Request request;
+  request.frozen_input = std::move(input);
   auto& suffix = field(v, "messages");
   IR_STATUS(array(suffix));
   if(prefix && suffix.empty()) request.messages = std::move(prefix);
@@ -811,7 +829,17 @@ Result<Json> encode_request(Request const& request) {
     if(left_count > std::numeric_limits<std::size_t>::max() - count) return Error{ErrorKind::limit, "request message count overflow"};
     count += left_count;
   }
+  if(request.frozen_input) {
+    if(request.frozen_input->count > std::numeric_limits<std::size_t>::max() - count) return Error{ErrorKind::limit, "request message count overflow"};
+    count += request.frozen_input->count;
+  }
   messages.get_ref<Json::array_t&>().reserve(count);
+  if(request.frozen_input)
+    for(auto const& slice : request.frozen_input->slices)
+      for(auto const& m : slice.messages()) {
+        IR_TRY(value, encode_message(m));
+        messages.push_back(std::move(value));
+      }
   if(request.left) {
     std::vector<FrozenLeftRef> chain;
     for(auto left = request.left; left; left = left->read([](FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);

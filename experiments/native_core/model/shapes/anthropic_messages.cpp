@@ -9,7 +9,7 @@ struct AnthropicConverter {
   struct ProjectionState {
     WireArray messages, system;
   };
-  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
+  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::span<ir::Message const> batch) {
     auto& messages = state.messages.tail;
     auto& system = state.system.tail;
     for(auto const& m : batch) {

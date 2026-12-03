@@ -10,7 +10,7 @@ struct GeminiConverter {
     WireArray steps;
     WireString system;
   };
-  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::vector<ir::Message> const& batch) {
+  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::span<ir::Message const> batch) {
     auto& steps = state.steps.tail;
     for(auto const& message : batch) {
       bool head = message.role == ir::Role::system || (message.role == ir::Role::developer && message.prompt_region != ir::Region::active_dynamic);

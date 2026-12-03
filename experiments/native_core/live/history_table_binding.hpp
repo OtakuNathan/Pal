@@ -48,7 +48,7 @@ inline auto project_frozen_compact(::pal::native_v1::history::FrozenSpanPin pin,
 }
 using ::pal::native_v1::history::read_compact_input;
 using ::pal::native_v1::history::read_frozen_compact_refs;
-using ::pal::native_v1::history::compact_conversation_ids;
+using ::pal::native_v1::history::compact_input_conversation_ids;
 using ::pal::native_v1::history::read_frozen_turn;
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;

@@ -79,12 +79,15 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRequest> {
       tools = std::move(*pin);
     }
     ir::MessageBatch right;
+    ir::FrozenInput frozen;
     if(tuple(value, 4) || (tools && PyTuple_GET_ITEM(value, 3) != Py_None)) {
-      auto pin = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(value, 3));
-      if(!pin) return {};
-      right = std::move(*pin);
+      auto* item = PyTuple_GET_ITEM(value, 3);
+      if(auto prefix = converter<ir::FrozenInput>::from(ctx, item)) frozen = std::move(*prefix);
+      else if(auto batch = converter<ir::MessageBatch>::from(ctx, item)) right = std::move(*batch);
+      else return {};
     }
-    return m::HostRequest{std::move(*endpoint), std::move(*request), static_cast<std::uint32_t>(*timeout), std::move(right), std::move(tools)};
+    return m::HostRequest{std::move(*endpoint), std::move(*request), static_cast<std::uint32_t>(*timeout),
+                          std::move(right),     std::move(tools),    std::move(frozen)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::LeftAccess> {
@@ -160,10 +163,12 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
       tools = std::move(*pin);
     }
     ir::MessageBatch right_batch;
+    ir::FrozenInput frozen;
     if(tuple(value, 8) || (tools && PyTuple_GET_ITEM(value, 7) != Py_None)) {
-      auto pin = converter<ir::MessageBatch>::from(ctx, PyTuple_GET_ITEM(value, 7));
-      if(!pin) return {};
-      right_batch = std::move(*pin);
+      auto* item = PyTuple_GET_ITEM(value, 7);
+      if(auto prefix = converter<ir::FrozenInput>::from(ctx, item)) frozen = std::move(*prefix);
+      else if(auto batch = converter<ir::MessageBatch>::from(ctx, item)) right_batch = std::move(*batch);
+      else return {};
     }
     return m::budget::Input{{std::move(*endpoint), std::move(*scope)},
                             std::move(*boundary),
@@ -172,7 +177,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
                             std::move(*right),
                             std::move(*policy),
                             std::move(right_batch),
-                            std::move(tools)};
+                            std::move(tools),
+                            std::move(frozen)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Remember> {

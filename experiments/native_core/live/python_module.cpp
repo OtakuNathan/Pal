@@ -538,7 +538,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_project_frozen_compact(*state->context, module, portal::pal_live::project_frozen_compact);
     portal::export_read_compact_input(*state->context, module, portal::pal_live::read_compact_input);
     portal::export_read_frozen_compact_refs(*state->context, module, portal::pal_live::read_frozen_compact_refs);
-    portal::export_compact_conversation_ids(*state->context, module, portal::pal_live::compact_conversation_ids);
+    portal::export_compact_conversation_ids(*state->context, module, portal::pal_live::compact_input_conversation_ids);
     portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
     portal::export_read_selected_metadata(*state->context, module, portal::pal_live::read_selected_metadata);
     portal::export_read_selected_message(*state->context, module, portal::pal_live::read_selected_message);

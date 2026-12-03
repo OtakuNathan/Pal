@@ -81,6 +81,7 @@ struct Input {
   std::string replay_policy{};
   ir::MessageBatch right_batch{};
   ir::ToolBatch frozen_tools{};
+  ir::FrozenInput frozen_input{};
 };
 struct Remember {
   Input input;
@@ -120,6 +121,7 @@ struct HostRequest {
   std::uint32_t timeout_ms = 0;
   ir::MessageBatch right_batch{};
   ir::ToolBatch frozen_tools{};
+  ir::FrozenInput frozen_input{};
 };
 struct HostGenerate {
   HostRequest input;

@@ -661,3 +661,9 @@ channel presentation can explicitly read the same immutable call.
 No replay or complete semantic parts read is needed in ordinary
 native tool and answer rounds. The full durable encoder remains
 the portable/reference path, not a fallback after a typed refusal.
+
+Model image ABI 14 adds a detached, range-checked history input to the request
+IR. All four shapes feed its slices through a single projection state before
+appending the authored suffix. A shape can reuse its frozen wire projection
+for the same pin and policy. The generation anchor and a detached compact
+prefix are mutually exclusive. Rebuild the host and its shape images together.

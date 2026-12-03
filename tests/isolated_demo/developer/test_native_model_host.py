@@ -68,6 +68,7 @@ def test_model_host_replacement_and_abandoned_stream_join():
         thread.join(2)
 
 
+from tests.test_native_frozen_span import native_root  # noqa: E402,F401
 from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 
 
@@ -417,19 +418,11 @@ def test_native_poll_http_refusal_retries_without_false_submission(native_module
         thread.join(2)
 
 
-@pytest.mark.parametrize("shape", ["openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"])
-def test_live_model_host_owns_exact_frozen_left_tokens(native_module, shape):
-    from dataclasses import replace
-    from pal.llm.ir import PromptRegionIR, TextPartIR, WireShape
-    from pal.llm.native_model_service import (
-        FailureKind, LeftCode, NativeComplete, NativeEndpointConfig, NativeLeftError,
-        NativeModelError, NativeModelHost,
-    )
-    from tests.isolated_demo.developer.test_native_lr_projection import expected, response
+@pytest.fixture
+def shape_exchange(shape):
+    from pal.llm.ir import WireShape
+    from tests.isolated_demo.developer.test_native_lr_projection import response
 
-    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
-        pytest.skip("model-enabled native extension required")
-    shape = WireShape(shape)
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -438,7 +431,7 @@ def test_live_model_host_owns_exact_frozen_left_tokens(native_module, shape):
 
         def do_POST(self):
             seen.append(self.rfile.read(int(self.headers["Content-Length"])))
-            payload = json.dumps(response(shape)).encode()
+            payload = json.dumps(response(WireShape(shape))).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -448,6 +441,28 @@ def test_live_model_host_owns_exact_frozen_left_tokens(native_module, shape):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    try:
+        yield server, seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize("shape", ["openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"])
+def test_live_model_host_owns_exact_frozen_left_tokens(native_module, shape, shape_exchange):
+    from dataclasses import replace
+    from pal.llm.ir import PromptRegionIR, TextPartIR, WireShape
+    from pal.llm.native_model_service import (
+        FailureKind, LeftCode, NativeComplete, NativeEndpointConfig, NativeLeftError,
+        NativeModelError, NativeModelHost,
+    )
+    from tests.isolated_demo.developer.test_native_lr_projection import expected
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    shape = WireShape(shape)
+    server, seen = shape_exchange
     host = NativeModelHost(native_module)
     try:
         config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
@@ -506,9 +521,49 @@ def test_live_model_host_owns_exact_frozen_left_tokens(native_module, shape):
         assert host.shutdown()
     finally:
         host.close()
-        server.shutdown()
-        server.server_close()
-        thread.join(2)
+
+
+@pytest.mark.parametrize("shape", ["openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"])
+def test_detached_compact_ranges_match_python_wire(native_module, native_root, shape, shape_exchange):
+    from dataclasses import replace
+    from pal.llm.ir import WireShape
+    from pal.llm.native_model_service import NativeActivity, NativeComplete, NativeEndpointConfig, NativeModelHost
+    from tests.isolated_demo.developer.test_native_lr_projection import expected
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False) or not getattr(native_module, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED", False):
+        pytest.skip("native frozen compact input and model service required")
+    shape = WireShape(shape)
+    server, seen = shape_exchange
+    host = NativeModelHost(native_module)
+    try:
+        # The detached compact input owns the preamble and two distinct history
+        # batches. Exercise a suffix after owner reset through every shape.
+        from pal.memory.turn_ir import L1TurnIR, L1TurnState
+        host.mount(NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                       shape.value, "cut", direct=True))
+        whole = request()
+        messages = whole.messages
+        history = native_root()
+        for message in messages[2:4]:
+            history.store.append(L1TurnIR(message.message_id, (message,), L1TurnState.SETTLED))
+        history.promote()
+        captured = history.begin_compact("cut", reason="test").native_source
+        pinned = captured.project_compact_input(messages[:2], True)
+        detached = replace(whole, messages=pinned).with_message_suffix(messages[4:])
+        history.reset()
+        for _ in range(2):
+            staged = host.generate("endpoint", detached, f"compact-{len(seen)}", stream=False, timeout_ms=3000)
+            try:
+                item = host.next(staged.stream_id)
+                while isinstance(item, NativeActivity):
+                    item = host.next(staged.stream_id)
+                assert isinstance(item, NativeComplete) and item.response.text == "ok"
+            finally:
+                host.close_stream(staged.stream_id)
+            assert json.loads(seen[-1]) == expected(shape, whole)
+        assert not detached.messages.materialized
+    finally:
+        host.close()
 
 
 def test_compat_projection_bridge_reuses_only_exact_left_and_sends_delta(native_module, monkeypatch):

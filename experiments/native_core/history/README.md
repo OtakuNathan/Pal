@@ -454,12 +454,13 @@ relation and checks stale closure, stale/foreign rollback and pending-call
 settlement mutants. No separate mutable native lifecycle machine is
 introduced.
 
-A canonical Responses compact can project a detached cut into one immutable
-message batch. The source uses the last captured stable preamble. The next
+A canonical Responses compact projects a detached cut into pinned ranges of
+immutable history batches. Each range exposes only the selected messages. The source uses the last captured stable preamble. The next
 request uses the current preamble and the live suffix after the physical cut.
 The logical input retains local metadata for budgeting and explicit reads.
-The wire batch shares that storage when normalization leaves the messages
-intact. Repeated count, evidence and submit operations consume the same pin.
+The wire input borrows intact ranges, and owns individual replacement messages
+where metadata filtering or continuity conversion changes the value. Count,
+evidence and submit reuse the same projection without flattening the cut.
 
 Without an anchor, semantic compaction on an admitted direct endpoint can
 append its checkpoint instruction to a complete frozen batch. Hot-only

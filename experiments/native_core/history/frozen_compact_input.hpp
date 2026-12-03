@@ -2,13 +2,13 @@
 #include "turn_table.hpp"
 
 namespace pal::native_v1::history {
-// A canonical compact operation owns one contiguous wire input. Preserve a separate
+// A canonical compact operation retains the visible ranges of its sealed source. Preserve a separate
 // budget/compatibility view only when filtering local metadata changed the IR.
 struct FrozenCompactInput {
   TableOutcome outcome{};
   std::vector<std::string> ids{};
   ProjectionFacts facts{};
-  ir::MessageBatch wire{}, raw{};
+  ir::FrozenInput wire{}, raw{};
 };
 template <class CheckWindow> inline std::variant<ir::Message, TableOutcome> compact_continuity(ir::Message const& seed, CheckWindow check_window) {
   ir::Message value;
@@ -62,30 +62,37 @@ inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string 
   }
   auto decoded = ir::decode_messages(*stable);
   if(std::holds_alternative<ir::Error>(decoded)) return {{TableCode::unsupported, "compact preamble requires compatibility decoding"}};
-  auto const& preamble = *std::get<ir::MessageBatch>(decoded);
-  count += preamble.size();
+  auto preamble = std::get<ir::MessageBatch>(std::move(decoded));
+  count += preamble->size();
   FrozenCompactInput out;
-  std::vector<ir::Message> wire;
-  std::optional<std::vector<ir::Message>> raw;
-  wire.reserve(count);
+  std::vector<ir::MessageSlice> wire, raw;
   out.ids.reserve(count);
-  auto append = [&](ir::Message const& message) -> TableOutcome {
+  auto retain = [](auto& slices, ir::MessageBatch const& owner, std::size_t index) -> TableOutcome {
+    if(!slices.empty() && slices.back().extend(owner, index)) return {};
+    auto range = ir::MessageSlice::select(owner, index, 1);
+    if(auto* error = std::get_if<ir::Error>(&range)) return table_error(*error);
+    slices.push_back(std::get<ir::MessageSlice>(std::move(range)));
+    return {};
+  };
+  auto append = [&](ir::MessageBatch const& owner, std::size_t index) -> TableOutcome {
+    if(!owner || index >= owner->size()) return {TableCode::invalid, "invalid compact source range"};
+    auto const& message = (*owner)[index];
     if(message.instruction_scope != ir::Scope::persistent) return {TableCode::unsupported, "scoped compact preamble"};
-    auto projected = TurnTable::wire_projection(message, message.prompt_region, out.facts);
-    if(auto* error = std::get_if<TableOutcome>(&projected)) return *error;
-    auto value = std::get<ir::Message>(std::move(projected));
-    if(!raw && value.metadata.size() != message.metadata.size()) {
-      raw.emplace();
-      raw->reserve(count);
-      raw->insert(raw->end(), wire.begin(), wire.end());
-    }
-    if(raw) raw->push_back(message);
-    wire.push_back(std::move(value));
+    auto normalized = TurnTable::wire_needs_normalization(message, out.facts);
+    if(auto* error = std::get_if<TableOutcome>(&normalized)) return *error;
+    if(auto status = retain(raw, owner, index); !status) return status;
+    if(std::get<bool>(normalized)) {
+      std::vector<ir::Message> single;
+      single.emplace_back(TurnTable::normalized_message(message));
+      auto sealed = ir::NativeValues::seal_messages(std::move(single));
+      if(auto* error = std::get_if<ir::Error>(&sealed)) return table_error(*error);
+      if(auto status = retain(wire, std::get<ir::MessageBatch>(sealed), 0); !status) return status;
+    } else if(auto status = retain(wire, owner, index); !status) return status;
     out.ids.push_back(message.message_id);
     return {};
   };
-  for(auto const& message : preamble)
-    if(auto status = append(message); !status) return {status};
+  for(std::size_t i = 0; i < preamble->size(); ++i)
+    if(auto status = append(preamble, i); !status) return {status};
   for(auto const& turn : pin.value->turns) {
     auto const& meta = turn.header->metadata;
     std::set<std::string, std::less<>> excluded;
@@ -110,29 +117,62 @@ inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string 
         auto scope = metadata.find("scope_turn_id");
         if(message.role == ir::Role::developer && (scope == metadata.end() || *scope != "")) continue;
       }
-      if(message.semantic_kind == "runtime_context_summary") {
-        auto continuity = compact_continuity(message, check_window);
-        if(auto* error = std::get_if<TableOutcome>(&continuity)) return {*error};
-        if(auto status = append(std::get<ir::Message>(continuity)); !status) return {status};
-      } else if(auto status = append(message); !status) return {status};
+      if(message.semantic_kind == "runtime_context_summary" || i >= turn.messages.end - turn.messages.begin) {
+        std::variant<ir::Message, TableOutcome> projected =
+            message.semantic_kind == "runtime_context_summary" ? compact_continuity(message, check_window) : std::variant<ir::Message, TableOutcome>(message);
+        if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
+        std::vector<ir::Message> single;
+        single.emplace_back(std::get<ir::Message>(std::move(projected)));
+        auto sealed = ir::NativeValues::seal_messages(std::move(single));
+        if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+        if(auto status = append(std::get<ir::MessageBatch>(sealed), 0); !status) return {status};
+      } else if(auto status = append(turn.messages.base, turn.messages.begin + i); !status) return {status};
     }
   }
-  if(require_full_cut && wire.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
-  auto sealed = ir::NativeValues::seal_messages(std::move(wire));
-  if(auto* e = std::get_if<ir::Error>(&sealed)) return {table_error(*e)};
-  out.wire = std::get<ir::MessageBatch>(std::move(sealed));
-  out.raw = out.wire;
-  if(raw) {
-    auto logical = ir::NativeValues::seal_messages(std::move(*raw));
-    if(auto* e = std::get_if<ir::Error>(&logical)) return {table_error(*e)};
-    out.raw = std::get<ir::MessageBatch>(std::move(logical));
+  if(require_full_cut && out.ids.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
+  bool same = wire == raw;
+  auto projected = ir::NativeValues::seal_input(std::move(wire));
+  if(auto* error = std::get_if<ir::Error>(&projected)) return {table_error(*error)};
+  out.wire = std::get<ir::FrozenInput>(std::move(projected));
+  if(same) out.raw = out.wire;
+  else {
+    auto logical = ir::NativeValues::seal_input(std::move(raw));
+    if(auto* error = std::get_if<ir::Error>(&logical)) return {table_error(*error)};
+    out.raw = std::get<ir::FrozenInput>(std::move(logical));
   }
   return out;
 }
-inline TableRead read_compact_input(ir::MessageBatch batch) {
-  if(!batch) return {{TableCode::invalid, "missing compact input"}, {}};
-  auto encoded = ir::encode_messages(batch);
-  if(auto* e = std::get_if<ir::Error>(&encoded)) return {table_error(*e), {}};
-  return {{}, std::get<ir::Json>(encoded).dump()};
+using CompactInputView = std::variant<ir::MessageBatch, ir::FrozenInput>;
+template <class Visit> inline TableOutcome visit_compact_input(CompactInputView const& view, Visit visit) {
+  if(auto* batch = std::get_if<ir::MessageBatch>(&view); batch && *batch) return visit(std::span<ir::Message const>(**batch));
+  if(auto* input = std::get_if<ir::FrozenInput>(&view); input && *input) {
+    for(auto const& slice : (*input)->slices)
+      if(auto status = visit(slice.messages()); !status) return status;
+    return {};
+  }
+  return {TableCode::invalid, "missing compact input"};
+}
+inline TableRead read_compact_input(CompactInputView view) {
+  ir::Json encoded = ir::Json::array();
+  auto status = visit_compact_input(view, [&](auto messages) -> TableOutcome {
+    for(auto const& message : messages) {
+      auto value = ir::encode_message(message);
+      if(auto* e = std::get_if<ir::Error>(&value)) return table_error(*e);
+      encoded.push_back(std::get<ir::Json>(std::move(value)));
+    }
+    return {};
+  });
+  if(!status) return {status, {}};
+  return {{}, encoded.dump()};
+}
+inline TableIdRange compact_input_conversation_ids(CompactInputView view) {
+  TableIdRange result;
+  result.outcome = visit_compact_input(view, [&](auto messages) -> TableOutcome {
+    for(auto const& m : messages)
+      if(m.role != ir::Role::developer && m.role != ir::Role::system) result.ids.push_back(m.message_id);
+    return {};
+  });
+  result.total = result.ids.size();
+  return result;
 }
 } // namespace pal::native_v1::history

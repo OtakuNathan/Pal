@@ -179,7 +179,7 @@ struct ResponsesConverter {
     if(has_content && marker.at("effort") != "off") update(state, marker.at("effort"));
     return {};
   }
-  static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, std::vector<ir::Message> const& batch) {
+  static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, std::span<ir::Message const> batch) {
     auto& input = state.input.tail;
     for(auto const& message : batch) {
       auto text = message_text(message);
@@ -389,8 +389,8 @@ struct ResponsesConverter {
     if(auto* error = std::get_if<Failure>(&projected)) return std::move(*error);
     CompactionEvidence evidence;
     bool has_preamble = false, leading = true;
-    auto visit = [&](ir::MessageBatch const& segment) {
-      for(auto const& message : *segment) {
+    auto visit = [&](std::span<ir::Message const> segment) {
+      for(auto const& message : segment) {
         if(message.role != ir::Role::system && message.role != ir::Role::developer) {
           leading = false;
           break;
@@ -406,9 +406,14 @@ struct ResponsesConverter {
     for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
     for(auto it = chain.rbegin(); leading && it != chain.rend(); ++it) {
       auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
-      visit(batch);
+      visit(*batch);
     }
-    if(leading) visit(request.messages);
+    if(request.frozen_input)
+      for(auto const& slice : request.frozen_input->slices) {
+        if(!leading) break;
+        visit(slice.messages());
+      }
+    if(leading) visit(*request.messages);
     if(has_preamble && evidence.covered_prefix.empty()) evidence.covered_prefix.push_back({{"role", "user"}, {"content", "Continue."}});
     if(auto error = validate_wire_json(evidence.covered_prefix)) return request_ir_failure(*error);
     if(request.policy.thinking_level)

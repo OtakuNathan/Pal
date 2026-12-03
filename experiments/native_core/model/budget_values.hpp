@@ -188,7 +188,7 @@ inline ir::Result<Size> measure_messages(ir::MessageBatch const& messages) noexc
 inline ir::Result<std::uint64_t> estimate(ir::Request const& request) noexcept {
   // Split requests are admitted through the separate exact recipe ledger,
   // never measured as R alone.
-  if(request.left) return schema("split budget requires exact recipe");
+  if(request.has_prefix()) return schema("split budget requires exact recipe");
   auto messages = measure_messages(request.messages);
   if(auto* error = std::get_if<ir::Error>(&messages)) return *error;
   auto tools = measure_tools(request.tools, request.request_instructions);

@@ -810,11 +810,18 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableRoundSa
                                                     static_cast<int>(r.evidence.code), catalog_py_detail::strings_to(ctx, r.evidence.unpaired)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::CompactInputView> {
+  static optional<::pal::native_v1::history::CompactInputView> from(context_t& ctx, PyObject* value) {
+    if(auto input = converter<::pal::native_v1::ir::FrozenInput>::from(ctx, value)) return ::pal::native_v1::history::CompactInputView(std::move(*input));
+    if(auto batch = converter<::pal::native_v1::ir::MessageBatch>::from(ctx, value)) return ::pal::native_v1::history::CompactInputView(std::move(*batch));
+    return {};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::FrozenCompactInput> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::FrozenCompactInput const& r) {
     py_backend::object_ref ids(history_py_detail::checked(catalog_py_detail::strings_to(ctx, r.ids)), py_backend::ref_policy::owned);
     auto pin = [&](auto const& value) {
-      return value ? history_py_detail::checked(py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value)) : Py_NewRef(Py_None);
+      return value ? history_py_detail::checked(py_backend::converter<::pal::native_v1::ir::FrozenInput>::to(ctx, value)) : Py_NewRef(Py_None);
     };
     py_backend::object_ref raw(pin(r.raw), py_backend::ref_policy::owned);
     py_backend::object_ref wire(pin(r.wire), py_backend::ref_policy::owned);

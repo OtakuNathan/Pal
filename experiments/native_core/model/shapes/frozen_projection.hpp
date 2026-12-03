@@ -304,9 +304,14 @@ template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConf
   for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
   for(auto it = chain.rbegin(); it != chain.rend(); ++it) {
     auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
-    if(auto error = validate_messages(config, batch, Converter::features)) return std::move(*error);
+    if(auto error = validate_messages(config, *batch, Converter::features)) return std::move(*error);
     if(auto error = Converter::append_projection(config, state, *batch)) return std::move(*error);
   }
+  if(request.frozen_input)
+    for(auto const& slice : request.frozen_input->slices) {
+      if(auto error = validate_messages(config, slice.messages(), Converter::features)) return std::move(*error);
+      if(auto error = Converter::append_projection(config, state, slice.messages())) return std::move(*error);
+    }
   if(auto error = Converter::append_projection(config, state, *request.messages)) return std::move(*error);
   return Converter::projection_payload(config, request, state);
 }
@@ -314,6 +319,7 @@ template <class Converter> class ProjectionCache {
   using State = typename Converter::ProjectionState;
   struct Entry {
     ir::FrozenLeftRef source;
+    ir::FrozenInput input;
     State state;
     decltype(projection_key<Converter>(std::declval<ir::Request const&>())) policy;
     bool omit_updates;
@@ -325,10 +331,10 @@ public:
   template <class Validate, class Prepare>
   ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, Prepare&& prepare,
                                          bool omit_updates = false) {
-    if(!request.left) return invalid_shape_request("missing frozen projection source");
+    if(!request.has_prefix()) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     auto key = projection_key<Converter>(request);
-    bool reusable = cached_ && cached_->policy == key && cached_->omit_updates == omit_updates;
+    bool reusable = cached_ && cached_->policy == key && cached_->omit_updates == omit_updates && cached_->input == request.frozen_input;
     if(!reusable || cached_->source != request.left) {
       std::vector<ir::FrozenLeftRef> additions;
       auto cursor = request.left;
@@ -341,11 +347,18 @@ public:
         // Take only the immutable owning batch pin under the read lease.
         // Parsing and storage sealing do not extend that borrow.
         auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
-        if(auto error = validate(batch)) return std::move(*error);
+        if(auto error = validate(*batch)) return std::move(*error);
         if(auto error = Converter::append_projection(config, candidate, *batch)) return std::move(*error);
         if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
       }
-      replacement.emplace(Entry{request.left, std::move(candidate), key, omit_updates});
+      if(request.frozen_input) {
+        for(auto const& slice : request.frozen_input->slices) {
+          if(auto error = validate(slice.messages())) return std::move(*error);
+          if(auto error = Converter::append_projection(config, candidate, slice.messages())) return std::move(*error);
+        }
+        if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
+      }
+      replacement.emplace(Entry{request.left, request.frozen_input, std::move(candidate), key, omit_updates});
     }
     State current = replacement ? replacement->state : cached_->state;
     if(auto error = Converter::append_projection(config, current, *request.messages)) return std::move(*error);

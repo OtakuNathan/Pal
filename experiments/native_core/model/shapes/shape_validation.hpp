@@ -63,9 +63,8 @@ inline Failure invalid_shape_response(std::string diagnostic) {
 struct SemanticFeatures {
   bool tools = false, reasoning = false, effort_updates = false, instructions = false, reasoning_context = false;
 };
-inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir::MessageBatch const& messages, SemanticFeatures features) {
-  if(!messages) return invalid_shape_request("missing message batch");
-  for(auto const& m : *messages) {
+inline std::optional<Failure> validate_messages(EndpointConfig const& config, std::span<ir::Message const> messages, SemanticFeatures features) {
+  for(auto const& m : messages) {
     switch(m.role) {
     case ir::Role::system:
     case ir::Role::developer:
@@ -122,7 +121,7 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::R
   std::set<std::string_view> names;
   for(auto const& tool : r.tools)
     if(blank(tool.name) || !tool.input_schema.is_object() || !names.insert(tool.name).second) return invalid_shape_request("invalid tool definition");
-  return validate_messages(config, r.messages, features);
+  return validate_messages(config, *r.messages, features);
 }
 inline ir::Result<std::int64_t> counter_value(ir::Json const& value) {
   if(value.is_number_unsigned()) {

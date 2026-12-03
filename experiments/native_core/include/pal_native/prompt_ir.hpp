@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <span>
 #include <variant>
 #include <vector>
 
@@ -112,6 +113,32 @@ struct Policy {
 // Pin a sealed native batch. A reserve hint is a message-count hint, never
 // authority to exceed actual context/byte limits or to mutate shared history.
 using MessageBatch = Ref<std::vector<Message>>;
+class MessageSlice {
+  MessageBatch batch_;
+  std::size_t first_, count_;
+  MessageSlice(MessageBatch batch, std::size_t first, std::size_t count) noexcept : batch_(std::move(batch)), first_(first), count_(count) {}
+
+public:
+  [[nodiscard]] static Result<MessageSlice> select(MessageBatch const& batch, std::size_t first, std::size_t count) {
+    if(!batch || first > batch->size() || count > batch->size() - first) return Error{ErrorKind::schema, "invalid frozen input range"};
+    return MessageSlice(batch, first, count);
+  }
+  [[nodiscard]] bool extend(MessageBatch const& owner, std::size_t index) noexcept {
+    if(!batch_ || owner != batch_ || index != first_ + count_ || index >= batch_->size()) return false;
+    ++count_;
+    return true;
+  }
+  [[nodiscard]] explicit operator bool() const noexcept { return bool(batch_); }
+  [[nodiscard]] std::span<Message const> messages() const noexcept {
+    return batch_ ? std::span<Message const>(*batch_).subspan(first_, count_) : std::span<Message const>();
+  }
+  bool operator==(MessageSlice const&) const = default;
+};
+struct MessageSlices {
+  std::vector<MessageSlice> slices;
+  std::size_t count;
+};
+using FrozenInput = Ref<MessageSlices>;
 // Provider-neutral semantic assistant fragments. These are immutable
 // detached values, not transport state or execution authority.
 enum class AssistantItemKind { message, reasoning, tool_call, unknown };
@@ -185,6 +212,8 @@ struct Request {
   // If present, messages is the mutable/current R projection only.
   // The sealed L chain is not rescanned at the request boundary.
   FrozenLeftRef left = {};
+  FrozenInput frozen_input{}; // Detached operation prefix, independent of generation promotion.
+  bool has_prefix() const noexcept { return bool(left) || bool(frozen_input); }
 };
 using RequestRef = Ref<Request>;
 enum class Finish { stop, tool_calls, length, content_filter, error, stub, fallback, compact_required };
@@ -221,6 +250,7 @@ class NativeValues final {
 public:
   [[nodiscard]] static Result<ToolBatch> seal_provider_tools(std::vector<std::string>);
   [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
+  [[nodiscard]] static Result<FrozenInput> seal_input(std::vector<MessageSlice>);
   [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
   [[nodiscard]] static Result<RequestRef> seal_request(Request);
   [[nodiscard]] static Result<ResponseRef> seal_response(Response);
@@ -243,6 +273,7 @@ public:
 // A sealed owner batch is consumed directly, never serialized through it.
 [[nodiscard]] Result<RequestRef> decode_request_with_prefix(Json, MessageBatch, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<RequestRef> decode_request_with_tools(Json, MessageBatch, ToolBatch, std::size_t reserve_hint = 0);
+[[nodiscard]] Result<RequestRef> decode_request_with_input(Json, MessageBatch, ToolBatch, FrozenInput, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<Json> encode_request(Request const&);
 [[nodiscard]] Result<ResponseRef> decode_response(Json);
 [[nodiscard]] Result<Json> encode_response(Response const&);

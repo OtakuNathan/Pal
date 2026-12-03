@@ -505,14 +505,6 @@ inline TableIdRange read_frozen_ids(FrozenSpanPin pin) {
   result.total = result.ids.size();
   return result;
 }
-inline TableIdRange compact_conversation_ids(ir::MessageBatch batch) {
-  if(!batch) return {{TableCode::invalid, "compact projection batch missing"}};
-  TableIdRange result{};
-  for(auto const& message : *batch)
-    if(message.role != ir::Role::system && message.role != ir::Role::developer) result.ids.push_back(message.message_id);
-  result.total = result.ids.size();
-  return result;
-}
 [[nodiscard]] inline ir::Json encode_turn_fields(Turn const& turn, std::uint64_t revision, ir::Json messages) {
   return encode_turn_fields(turn.id, turn.state, turn.metadata, revision, std::move(messages));
 }
@@ -1389,7 +1381,7 @@ public:
     if(r.draft) return VisibleMessages{r.turn.messages, r.draft->prefix_count, r.draft->message, r.draft->revision};
     return VisibleMessages{r.turn.messages, r.turn.messages->size(), {}, r.turn.revision};
   }
-  static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts) {
+  static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const& message, ProjectionFacts& facts) {
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
     // HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: a published batch contains no
     // authored developer context for a future compact scope to expire.
@@ -1402,16 +1394,28 @@ public:
     }
     facts.effort_update |= message.metadata.contains("pal_effort_update");
     facts.observe_replay(message);
-    ir::Json metadata = ir::Json::object();
+    bool normalize = false;
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-      if(it.key() == "committed_items" || it.key() == "pal_effort_update") metadata[it.key()] = it.value();
-      else if(it.key() != "conversation_origin" && it.key() != "conversation_timestamp" && it.key() != "result_snapshots" &&
-              it.key() != "continuity_part_index" && it.key() != "continuity_id" && it.key() != "interjection_sources")
+      if(it.key() == "committed_items" || it.key() == "pal_effort_update") continue;
+      if(it.key() != "conversation_origin" && it.key() != "conversation_timestamp" && it.key() != "result_snapshots" && it.key() != "continuity_part_index" &&
+         it.key() != "continuity_id" && it.key() != "interjection_sources")
         return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
+      normalize = true;
     }
-    auto value = message;
+    return normalize;
+  }
+  static ir::Message normalized_message(ir::Message const& source) {
+    ir::Message value{source.role,   source.parts,       source.message_id,       source.state, source.semantic_kind, source.prompt_region,
+                      source.replay, ir::Json::object(), source.instruction_scope};
+    for(auto item = source.metadata.begin(); item != source.metadata.end(); ++item)
+      if(item.key() == "committed_items" || item.key() == "pal_effort_update") value.metadata[item.key()] = item.value();
+    return value;
+  }
+  static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts) {
+    auto normalization = wire_needs_normalization(message, facts);
+    if(auto* error = std::get_if<TableOutcome>(&normalization)) return *error;
+    auto value = std::get<bool>(normalization) ? normalized_message(message) : message;
     value.prompt_region = region;
-    value.metadata = std::move(metadata);
     return value;
   }
   // The basic native projection uses exactly the settled visibility

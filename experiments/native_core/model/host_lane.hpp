@@ -31,12 +31,13 @@ inline Failure request_failure(ir::Error error) {
   result.ir_error = error.kind;
   return result;
 }
-inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value, ir::MessageBatch right = {}, ir::ToolBatch tools = {}) {
+inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value, ir::MessageBatch right = {}, ir::ToolBatch tools = {},
+                                                                 ir::FrozenInput input = {}) {
   auto parsed = ir::parse_json(value);
   if(auto* error = std::get_if<ir::Error>(&parsed)) return request_failure(*error);
-  auto decoded = ir::decode_request_with_tools(std::move(std::get<ir::Json>(parsed)), std::move(right), std::move(tools));
+  auto decoded = ir::decode_request_with_input(std::move(std::get<ir::Json>(parsed)), std::move(right), std::move(tools), std::move(input));
   if(auto* error = std::get_if<ir::Error>(&decoded)) return request_failure(*error);
-  return std::move(std::get<ir::RequestRef>(decoded));
+  return std::get<ir::RequestRef>(std::move(decoded));
 }
 [[noreturn]] inline void host_invariant(char const* message) noexcept {
   std::fputs(message, stderr);
@@ -402,8 +403,9 @@ public:
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.forget(std::move(input)); });
   }
   std::variant<ir::RequestRef, Failure> decode_projection(std::string encoded, std::optional<LeftAccess> left_access, ir::MessageBatch right,
-                                                          ir::ToolBatch tools) {
-    auto decoded = decode_host_request(std::move(encoded), std::move(right), std::move(tools));
+                                                          ir::ToolBatch tools, ir::FrozenInput input) {
+    if(input && left_access) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "conflicting frozen prefixes");
+    auto decoded = decode_host_request(std::move(encoded), std::move(right), std::move(tools), std::move(input));
     if(auto* error = std::get_if<Failure>(&decoded)) return std::move(*error);
     auto request = std::move(std::get<ir::RequestRef>(decoded));
     if(left_access) {
@@ -447,8 +449,8 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::closed)));
       return;
     }
-    auto decoded =
-        decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch), std::move(input.input.frozen_tools));
+    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
+                                     std::move(input.input.frozen_tools), std::move(input.input.frozen_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostGenerateResult(std::move(*error)));
       return;
@@ -509,9 +511,9 @@ public:
       done(HostAuxResult(host_failure(FailureKind::closed)));
       return;
     }
-    bool split = bool(input.left);
-    auto decoded =
-        decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch), std::move(input.input.frozen_tools));
+    bool split = bool(input.left) || bool(input.input.frozen_input);
+    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
+                                     std::move(input.input.frozen_tools), std::move(input.input.frozen_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostAuxResult(std::move(*error)));
       return;
@@ -588,12 +590,14 @@ public:
       done(CountResult(host_failure(FailureKind::closed)));
       return;
     }
-    auto decoded = decode_host_request(std::move(input.request), std::move(input.right_batch), std::move(input.frozen_tools));
+    auto decoded = decode_host_request(std::move(input.request), std::move(input.right_batch), std::move(input.frozen_tools), std::move(input.frozen_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(CountResult(std::move(*error)));
       return;
     }
-    invoke(service.count({std::move(std::get<ir::RequestRef>(decoded)), input.timeout_ms}), Extent::not_submitted, std::move(done));
+    bool split = std::get<ir::RequestRef>(decoded)->has_prefix();
+    invoke(service.count({std::move(std::get<ir::RequestRef>(decoded)), input.timeout_ms, CountMode::generation, split}), Extent::not_submitted,
+           std::move(done));
   }
   template <class Done> void compact(HostCompact input, Done done) {
     auto service = registry_.bind(std::move(input.input.endpoint));
@@ -601,12 +605,15 @@ public:
       done(CompactResult(host_failure(FailureKind::closed)));
       return;
     }
-    auto decoded = decode_host_request(std::move(input.input.request), std::move(input.input.right_batch), std::move(input.input.frozen_tools));
+    auto decoded = decode_host_request(std::move(input.input.request), std::move(input.input.right_batch), std::move(input.input.frozen_tools),
+                                       std::move(input.input.frozen_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(CompactResult(std::move(*error)));
       return;
     }
-    invoke(service.compact({std::move(std::get<ir::RequestRef>(decoded)), input.target, input.input.timeout_ms}), Extent::not_submitted, std::move(done));
+    bool split = std::get<ir::RequestRef>(decoded)->has_prefix();
+    invoke(service.compact({std::move(std::get<ir::RequestRef>(decoded)), input.target, input.input.timeout_ms, split}), Extent::not_submitted,
+           std::move(done));
   }
   template <class Done> void drain(Done done) {
     (void)registry_.shutdown();

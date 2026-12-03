@@ -264,7 +264,14 @@ void frozen_span_contract() {
   check(!direct.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
   auto compact = project_frozen_compact(captured.pin, "[]", true, pal::native_v1::model::replay::window_schema);
   check(bool(compact.outcome) && compact.ids == std::vector<std::string>{"m", "L-a"});
-  check(compact.wire && compact.wire == compact.raw && std::get<ir::Text>(compact.wire->front().parts.front()).text == "left");
+  check(compact.wire && compact.wire == compact.raw && std::get<ir::Text>(compact.wire->slices.front().messages().front().parts.front()).text == "left");
+  auto const& base = captured.pin.value->turns.front().messages.base;
+  check(compact.wire->count == 2 && compact.wire->slices.size() == 1 && compact.wire->slices.front().messages().data() == base->data());
+  check(std::holds_alternative<ir::Error>(ir::MessageSlice::select(base, base->size(), 1)));
+  check(std::holds_alternative<ir::Error>(ir::MessageSlice::select(base, 1, std::numeric_limits<std::size_t>::max())));
+  check(std::holds_alternative<ir::Error>(ir::MessageSlice::select({}, 0, 0)));
+  auto end = std::get<ir::MessageSlice>(ir::MessageSlice::select(base, base->size(), 0));
+  check(end.messages().empty() && !end.extend(base, base->size()));
   check(project_frozen_compact({}, "[]", true, pal::native_v1::model::replay::window_schema).outcome.code == TableCode::invalid);
 }
 

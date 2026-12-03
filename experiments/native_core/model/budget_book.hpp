@@ -226,7 +226,7 @@ class Book {
   struct Recipe {
     std::string preamble_bytes;
     Segment preamble;
-    std::vector<Stable> stable;
+    std::vector<std::pair<ir::MessageSlice, Segment>> stable;
     std::optional<Stable> active;
     std::uint64_t ordinal = 0;
   };
@@ -292,22 +292,33 @@ class Book {
       value.stable_prepared = source->size();
     }
     if(auto error = value.sequence.append(recipe.preamble)) return *error;
-    recipe.stable.reserve(input.stable.size());
-    for(std::size_t i = 0; i < input.stable.size(); ++i) {
-      auto source = std::move(input.stable[i]);
-      if(!source) return schema("missing native budget stable pin");
+    recipe.stable.reserve(input.stable.size() + (input.frozen_input ? input.frozen_input->slices.size() : 0));
+    auto add_stable = [&](ir::MessageSlice slice) -> ir::Status {
+      auto i = recipe.stable.size();
       Segment facts;
-      if(previous != recipes_.end() && i < previous->second.stable.size() && previous->second.stable[i].source == source)
-        facts = previous->second.stable[i].facts;
+      if(previous != recipes_.end() && i < previous->second.stable.size() && previous->second.stable[i].first == slice)
+        facts = previous->second.stable[i].second;
       else {
-        auto built = segment_facts(*source);
+        auto built = segment_facts(slice.messages());
         if(auto* error = std::get_if<ir::Error>(&built)) return *error;
-        facts = std::move(std::get<0>(built));
-        if(source->size() > std::numeric_limits<std::size_t>::max() - value.stable_prepared) return limit();
-        value.stable_prepared += source->size();
+        facts = std::get<0>(std::move(built));
+        if(slice.messages().size() > std::numeric_limits<std::size_t>::max() - value.stable_prepared) return limit();
+        value.stable_prepared += slice.messages().size();
       }
-      if(auto error = value.sequence.append(facts)) return *error;
-      recipe.stable.push_back({std::move(source), std::move(facts)});
+      if(auto error = value.sequence.append(facts)) return error;
+      recipe.stable.emplace_back(std::move(slice), std::move(facts));
+      return {};
+    };
+    for(auto const& source : input.stable) {
+      if(!source) return schema("missing native budget stable pin");
+      auto range = ir::MessageSlice::select(source, 0, source->size());
+      if(auto* error = std::get_if<ir::Error>(&range)) return *error;
+      if(auto error = add_stable(std::get<ir::MessageSlice>(std::move(range)))) return *error;
+    }
+    if(input.frozen_input) {
+      if(input.right_batch || !input.stable.empty()) return schema("conflicting detached budget prefix");
+      for(auto const& slice : input.frozen_input->slices)
+        if(auto error = add_stable(slice)) return *error;
     }
     // The owner-issued active value is already a sealed native segment.
     // Keep its facts by exact pin identity; never merge it into the authored
