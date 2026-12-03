@@ -27,6 +27,8 @@ from pal.execution.tool_facade import (
     compile_tool_description,
     model_validation_schema,
 )
+from pal.shared.result_rendering import render_structured_for_llm
+from pal.shared.tool_protocol import ToolSuccessHint
 from pal.shared.capability_forest import BindingAdmissionPort, BoundCapabilityAction, MountedSubtreeHandle, SINGLETON_TARGET
 
 
@@ -63,6 +65,15 @@ class CompiledToolRecord:
     result_rules: ResultRulesPort = field(default=PYTHON_RESULT_RULES, compare=False, repr=False)
     next_tool_signatures: tuple[ToolHintSignature, ...] = ()
     surface_description: str = ""
+    success_hint: ToolSuccessHint | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.next_tool_signatures:
+            body = render_structured_for_llm([
+                {"name": hint.name, "signature": hint.signature, "use_when": hint.use_when}
+                for hint in self.next_tool_signatures
+            ])
+            object.__setattr__(self, "success_hint", ToolSuccessHint(self.alias, body))
 
     @property
     def native_function(self) -> bool:
@@ -183,6 +194,16 @@ class ToolRegistryGeneration:
     def record_for_alias(self, alias: str) -> CompiledToolRecord | None:
         normalized = str(alias or "").strip()
         return self.dispatch.select(normalized, None)[1]
+
+    def success_hint_for_alias(self, alias: str) -> ToolSuccessHint | None:
+        # Read-only catalog guidance, not another dispatch or permission
+        # check. Both immutable alias maps are part of this generation.
+        normalized = alias.strip()
+        record = self.direct_aliases.get(normalized) or self.indirect_aliases.get(normalized)
+        hint = record.success_hint if record is not None else None
+        if hint is not None and hint.alias != alias:
+            return ToolSuccessHint(alias, hint.body)
+        return hint
 
     def project_llm_text(self, value: object) -> str:
         translations = _unambiguous_alias_translations(self.capability_index.aliases)

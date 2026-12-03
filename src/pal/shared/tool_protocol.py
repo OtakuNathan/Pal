@@ -94,6 +94,20 @@ def new_tool_call(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ToolSuccessHint:
+    """Cold catalog guidance, bound to the actual result's paired call."""
+
+    alias: str
+    body: str
+
+    def __post_init__(self) -> None:
+        if type(self.alias) is not str or not self.alias or self.alias != self.alias.strip(" \t\r\n\v\f"):
+            raise ValueError("invalid tool success hint alias")
+        if type(self.body) is not str or not self.body:
+            raise ValueError("invalid tool success hint body")
+
+
 @dataclass(frozen=True)
 class ToolResultIR:
     """Conversation/IPC projection of one completed tool call."""
@@ -309,6 +323,7 @@ __all__ = [
     "ToolExecutionResult",
     "ToolInvocationResult",
     "ToolResultIR",
+    "ToolSuccessHint",
     "default_tool_result_text",
     "new_tool_call",
 ]

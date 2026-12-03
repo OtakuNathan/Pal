@@ -337,6 +337,18 @@ template <> struct py_backend::converter<::pal::native_v1::history::Interjection
     return out;
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::ToolSuccessHint> {
+  static optional<::pal::native_v1::history::ToolSuccessHint> from(context_t& ctx, PyObject* value) {
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 2) return {};
+    auto* alias = PyTuple_GET_ITEM(value, 0);
+    auto* body = PyTuple_GET_ITEM(value, 1);
+    if(!PyUnicode_CheckExact(alias) || !PyUnicode_CheckExact(body)) return {};
+    auto name = converter<std::string>::from(ctx, alias);
+    auto text = converter<std::string>::from(ctx, body);
+    if(!name || !text) return {};
+    return ::pal::native_v1::history::ToolSuccessHint{std::move(*name), std::move(*text)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::ToolContexts> {
   static optional<::pal::native_v1::history::ToolContexts> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1;

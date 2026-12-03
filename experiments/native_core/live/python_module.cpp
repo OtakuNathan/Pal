@@ -646,6 +646,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_RESPONSE_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_DELTA_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TOOL_MUTATION_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_TOOL_HINT_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_OPENING_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_REGISTERED_OPENING_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "REGISTERED_INTERJECTION_BODY_ENABLED", payload_enabled) != 0 ||

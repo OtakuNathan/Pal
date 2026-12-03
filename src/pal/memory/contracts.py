@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR
+from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR, ToolSuccessHint
 from pal.shared import IntrospectionCall, IntrospectionResult
 from pal.shared.ports import PortKey
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, OpeningEffortPolicy
@@ -548,13 +548,13 @@ class MemoryServicePort(Protocol):
         ...
 
     def publish_native_l1_tool_result(self, turn_id: str, result: "ToolResultIR",
-                                      *, rollback: bool) -> "NativeToolPublication | None":
+                                      *, rollback: bool, hint: ToolSuccessHint | None = None) -> "NativeToolPublication | None":
         ...
 
     def rollback_native_l1_tool_result(self, publication: "NativeToolPublication") -> None:
         ...
 
-    def append_l1_tool_result(self, turn_id: str, result: "ToolResultIR") -> "L1TurnIR":
+    def append_l1_tool_result(self, turn_id: str, result: "ToolResultIR", *, hint: ToolSuccessHint | None = None) -> "L1TurnIR":
         ...
 
     def rollback_l1_tool_result(

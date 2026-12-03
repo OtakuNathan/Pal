@@ -192,7 +192,11 @@ void tool_result_publication() {
   unknown["call_id"] = "unknown";
   check(table.prepare_tool_result("t", "unknown", unknown.dump(), "time", true, true).outcome.code == TableCode::schema);
   check(table.prepare_tool_result("t", "accepted", part.dump(), "time", false, false).outcome.code == TableCode::schema);
-  auto prepared = table.prepare_tool_result("t", "result", part.dump(), "time", true, true);
+  ToolSuccessHint hint{"inspect", R"json([{"name":"next","signature":"next()","use_when":"继续"}])json"};
+  auto separator = std::string("\n\nNext tool hints: ");
+  check(table.prepare_tool_result("t", "result", part.dump(), "time", true, true, ToolSuccessHint{"other", hint.body}).outcome.code == TableCode::schema);
+  check(table.prepare_tool_result("t", "result", part.dump(), "time", true, true, ToolSuccessHint{"inspect", ""}).outcome.code == TableCode::schema);
+  auto prepared = table.prepare_tool_result("t", "result", part.dump(), "time", true, true, hint);
   check(bool(prepared.outcome) && prepared.rollback.value && !table.has_successful_tool("inspect").seen);
   check(table.lookup("t").token.value == draft.token.value);
   check(ir::Json::parse(read_tool_reference_facts(prepared.references).payload, nullptr, false) == part["snapshot_refs"]);
@@ -200,7 +204,9 @@ void tool_result_publication() {
   check(table.has_successful_tool("inspect").seen && !table.open_round("t").token.value);
   auto visible = ir::Json::parse(original, nullptr, false);
   visible["revision"] = 2;
-  visible["messages"].push_back(tool_json);
+  auto hinted_json = tool_json;
+  hinted_json["parts"][0]["content"] = result.content + separator + hint.body;
+  visible["messages"].push_back(hinted_json);
   check(ir::Json::parse(table.read("t", prepared.token).payload, nullptr, false) == visible);
   check(original_pin->size() == 2);
   check(table.prepare_tool_result("t", "duplicate", part.dump(), "time", false, false).outcome.code == TableCode::schema);
@@ -212,11 +218,13 @@ void tool_result_publication() {
   check(bool(table.publish(undo.ticket)) && !table.has_successful_tool("inspect").seen);
   check(table.read("t", undo.token).payload == original && undo.token.value != draft.token.value);
   check(table.prepare_tool_rollback("t", "c", prepared.rollback, false).outcome.code == TableCode::stale);
-  auto again = table.prepare_tool_result("t", "result", part.dump(), "time", true, false);
-  auto wait = table.prepare_tool_result("t", "result", part.dump(), "time", false, false);
+  auto again = table.prepare_tool_result("t", "result", part.dump(), "time", true, false, hint);
+  auto wait = table.prepare_tool_result("t", "result", part.dump(), "time", false, false, hint);
   check(bool(again.outcome) && bool(wait.outcome) && !wait.rollback.value && !wait.references.value);
   check(bool(table.publish(again.ticket)) && table.publish(wait.ticket).code == TableCode::stale);
   check(bool(table.abort(wait.ticket)));
+  auto active = std::get<ir::MessageBatch>(table.read_messages("t", again.token));
+  check(std::get<ir::ToolResult>(active->back().parts.front()).content == result.content + separator + hint.body);
   auto d = part;
   d["call_id"] = "d";
   d["name"] = "other";
@@ -224,6 +232,27 @@ void tool_result_publication() {
   check(bool(later.outcome) && bool(table.publish(later.ticket)));
   check(table.prepare_tool_rollback("t", "c", again.rollback, false).outcome.code == TableCode::stale);
   check(table.has_successful_tool("other").seen);
+  ir::Message another;
+  another.role = ir::Role::assistant;
+  another.message_id = "new-call";
+  another.parts.emplace_back(ir::ToolCall{"e",
+                                          "\xc2\xa0"
+                                          "call_tool"
+                                          "\xc2\xa0",
+                                          {{"name", " inspect "}}});
+  auto inserted = table.stream_assistant("t", std::get<ir::Json>(ir::encode_message(another)).dump());
+  check(bool(inserted.outcome));
+  auto repeated_part = part;
+  repeated_part["call_id"] = "e";
+  repeated_part["name"] = "\xc2\xa0"
+                          "call_tool"
+                          "\xc2\xa0";
+  repeated_part["snapshot_refs"] = ir::Json::array();
+  auto repeated = table.prepare_tool_result("t", "repeated", repeated_part.dump(), "time", false, false, hint);
+  check(bool(repeated.outcome) && bool(table.publish(repeated.ticket)));
+  auto after = std::get<ir::MessageBatch>(table.read_messages("t", repeated.token));
+  check(std::get<ir::ToolResult>(after->back().parts.front()).content == result.content);
+  check(table.has_successful_tool("inspect").seen);
   std::thread foreign([&] { check(table.prepare_tool_result("t", "late", part.dump(), "now", false, false).outcome.code == TableCode::wrong_owner); });
   foreign.join();
 }

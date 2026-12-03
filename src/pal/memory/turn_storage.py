@@ -15,7 +15,7 @@ from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
-from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR, ToolResultIR, invoked_tool_alias
+from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR, ToolResultIR, ToolSuccessHint, invoked_tool_alias
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 
 if TYPE_CHECKING:
@@ -229,7 +229,7 @@ class TurnTable(Protocol):
     def prepare_record_action(self, turn_id: str, action: RecordAction, *, references: bool) -> NativeRecordReceipt | None: ...
     def prepare_record_rollback(self, publication: NativeRecordPublication, *, references: bool) -> NativeToolMutation: ...
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
-                            *, rollback: bool, references: bool) -> NativeToolMutation | None: ...
+                            *, rollback: bool, references: bool, hint: ToolSuccessHint | None = None) -> NativeToolMutation | None: ...
     def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation: ...
     def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool: ...
     def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool: ...
@@ -290,6 +290,18 @@ def successful_tools(turn: L1TurnIR) -> frozenset[str]:
                     calls[part.call_id] = alias
     return frozenset(calls[part.call_id] for message in turn.messages for part in message.parts
                      if isinstance(part, ToolResultIR) and part.ok and part.call_id in calls)
+
+
+def apply_tool_success_hint(turn: L1TurnIR, result: ToolResultIR, hint: ToolSuccessHint,
+                            seen: Callable[[str], bool]) -> ToolResultIR:
+    """Explicit portable/old-image publication projection, not a second ledger."""
+    actual = next((invoked_tool_alias(part) for message in turn.messages for part in message.parts
+                   if isinstance(part, ToolCallIR) and part.call_id == result.call_id), "")
+    if actual != hint.alias:
+        raise L1TurnProtocolError("invalid success hint or paired invocation alias")
+    if result.ok and not seen(actual):
+        return replace(result, content=result.content + "\n\nNext tool hints: " + hint.body)
+    return result
 
 
 class _ActiveRound:
@@ -499,7 +511,7 @@ class PythonTurnTable:
         raise L1TurnProtocolError("native record rollback unavailable")
 
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
-                            *, rollback: bool, references: bool) -> NativeToolMutation | None:
+                            *, rollback: bool, references: bool, hint: ToolSuccessHint | None = None) -> NativeToolMutation | None:
         return None
 
     def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation:

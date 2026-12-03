@@ -3,6 +3,7 @@
 #include "pal_native/batch_series.hpp"
 #include "effort.hpp"
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/json_values.hpp"
 #include "pal_native/utf8_whitespace.hpp"
 #include "round_phase.hpp"
 #include "submission.hpp"
@@ -164,6 +165,11 @@ struct ContextAppend {
   TurnInputs inputs;
   std::optional<std::uint64_t> expected_revision;
   std::string coverage_namespace, metadata_payload, timestamp;
+};
+// Cold catalog-authored guidance, bound to the actual paired call at
+// publication. It is not tool output and does not grant tool authority.
+struct ToolSuccessHint {
+  std::string alias, body;
 };
 // Authored tool context bodies have no role, message identity, or source-call
 // override. The accepted response and canonical L1 determine those facts.
@@ -899,6 +905,21 @@ class TurnTable final {
     if(begin == value.npos) return {};
     return value.substr(begin, value.find_last_not_of(" \t\r\n\v\f") - begin + 1);
   }
+  // Python recognizes call_tool after Unicode whitespace stripping, then
+  // strips ASCII whitespace from the actual invocation alias.
+  static std::string_view invoked_alias(ir::ToolCall const& call) noexcept {
+    auto alias = trim_alias(call.name);
+    if(alias != "call_tool") {
+      if(alias.empty()) return alias;
+      auto may_be_unicode_space = [](unsigned char ch) noexcept { return ch >= 0x80 || (ch >= 0x1c && ch <= 0x1f); };
+      if(!may_be_unicode_space(alias.front()) && !may_be_unicode_space(alias.back())) return alias;
+      auto [start, count] = utf8::trim_extent(alias);
+      if(alias.substr(start, count) != "call_tool") return alias;
+    }
+    auto found = call.arguments.find("name");
+    if(found == call.arguments.end() || !found->is_string()) return {};
+    return trim_alias(found->get_ref<std::string const&>());
+  }
   static void index_record(Record& record) {
     auto const& turn = record.turn;
     std::map<std::string_view, std::string_view, std::less<>> calls;
@@ -916,12 +937,7 @@ class TurnTable final {
         if(turn.state != TurnState::active && (std::holds_alternative<ir::ToolResult>(part) || std::holds_alternative<ir::ArtifactRef>(part)))
           record.settled_references.push_back({m, p});
         if(auto* call = std::get_if<ir::ToolCall>(&part)) {
-          std::string_view alias = trim_alias(call->name);
-          if(alias == "call_tool") {
-            auto found = call->arguments.find("name");
-            if(found == call->arguments.end() || !found->is_string()) continue;
-            alias = trim_alias(found->get_ref<std::string const&>());
-          }
+          auto alias = invoked_alias(*call);
           if(!alias.empty()) calls.emplace(call->call_id, alias);
         }
       }
@@ -2929,7 +2945,7 @@ public:
     return prepare_record_value(pin.value->previous, {}, include_refs);
   }
   [[nodiscard]] TableToolPrepared prepare_tool_result(std::string const& id, std::string message_id, std::string_view payload, std::string timestamp,
-                                                      bool capture_rollback, bool include_refs) {
+                                                      bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint = {}) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     auto const& record = *current_.index.find(id)->second;
@@ -2944,14 +2960,29 @@ public:
     if(auto* error = std::get_if<ir::Error>(&decoded)) return {table_error(*error)};
     auto result = std::get<ir::ToolResult>(std::move(decoded));
     bool call = false, consumed = false, duplicate_message = false;
+    std::string_view alias;
     visit_visible(record, [&](ir::Message const& message, std::size_t) {
       duplicate_message |= message.message_id == message_id;
       for(auto const& part : message.parts) {
-        if(auto* request = std::get_if<ir::ToolCall>(&part)) call |= request->call_id == result.call_id;
-        else if(auto* prior = std::get_if<ir::ToolResult>(&part)) consumed |= prior->call_id == result.call_id;
+        if(auto* request = std::get_if<ir::ToolCall>(&part); request && request->call_id == result.call_id) {
+          call = true;
+          if(hint) alias = invoked_alias(*request);
+        } else if(auto* prior = std::get_if<ir::ToolResult>(&part)) consumed |= prior->call_id == result.call_id;
       }
     });
     if(!call || consumed || duplicate_message) return {{TableCode::schema, "late, duplicate, or unknown tool result"}};
+    if(hint) {
+      if(alias.empty() || alias != hint->alias || hint->body.empty() || !ir::valid_utf8(hint->body))
+        return {{TableCode::schema, "invalid success hint or paired invocation alias"}};
+      if(result.ok && !current_.successes.contains(alias)) {
+        constexpr std::string_view separator = "\n\nNext tool hints: ";
+        const auto remaining = result.content.max_size() - result.content.size();
+        if(separator.size() > remaining || hint->body.size() > remaining - separator.size()) return {{TableCode::limit, "tool result hint extent overflow"}};
+        result.content.reserve(result.content.size() + separator.size() + hint->body.size());
+        result.content.append(separator);
+        result.content.append(hint->body);
+      }
+    }
     // Only the native active record is copied, not an external snapshot. If
     // rollback is required the old immutable batch pins its exact visible cut.
     ToolRollbackPin rollback;

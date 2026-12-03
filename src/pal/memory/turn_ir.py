@@ -5,7 +5,7 @@ from pal.memory.contracts import OpeningInput, OpeningPublishedError
 import asyncio
 from types import MappingProxyType
 
-from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResultIR
+from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResultIR, ToolSuccessHint
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.history_contracts import CutPosition, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
@@ -690,12 +690,12 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         self._publish_native_mutation(publication.turn_id, prepared, hooks)
 
     def publish_native_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
-                                   *, rollback: bool) -> NativeToolPublication | None:
+                                   *, rollback: bool, hint: ToolSuccessHint | None = None) -> NativeToolPublication | None:
         key = str(turn_id or "").strip()
         hooks = self._native_mutation_hooks()
         if hooks is None:
             return None
-        prepared = self._records.prepare_tool_result(key, result, timestamp, rollback=rollback, references=bool(hooks))
+        prepared = self._records.prepare_tool_result(key, result, timestamp, rollback=rollback, references=bool(hooks), hint=hint)
         if prepared is None:
             return None
         self._publish_native_mutation(key, prepared, hooks)

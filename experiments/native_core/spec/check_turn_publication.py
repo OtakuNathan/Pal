@@ -73,6 +73,23 @@ def main() -> int:
             (mutant / closure.with_suffix(".cfg").name).write_text(closure.with_suffix(".cfg").read_text())
             check(mutant / closure.name, name, phase, invariant)
 
+        hint = SPEC / "ToolHintPublicationSafety.tla"
+        check(hint, "tool_hint", phase)
+        original_hint = hint.read_text()
+        for name, old, new, invariant in (
+            ("hint_failed_success", "candidateHint'=(resultOk' /\\ retained={})", "candidateHint'=(retained={})", "HintExact"),
+            ("hint_repeated_success", "candidateHint'=(resultOk' /\\ retained={})", "candidateHint'=resultOk'", "HintExact"),
+            ("hint_stale_candidate", "  /\\ epoch=baseEpoch\n", "", "NoStalePublication"),
+            ("hint_discard_consumes", "/\\ UNCHANGED <<epoch,baseEpoch,retained,resultOk,candidateHint,delivered,publishedEpoch>>",
+             "/\\ retained'=retained \\cup {1} /\\ UNCHANGED <<epoch,baseEpoch,resultOk,candidateHint,delivered,publishedEpoch>>", "NoEarlyConsumption"),
+        ):
+            mutant = work / name
+            mutant.mkdir()
+            assert original_hint.count(old) == 1, (name, old)
+            (mutant / hint.name).write_text(original_hint.replace(old, new, 1))
+            (mutant / hint.with_suffix(".cfg").name).write_text(hint.with_suffix(".cfg").read_text())
+            check(mutant / hint.name, name, phase, invariant)
+
         # Dropping the CAS guard permits an older prepared value to overwrite
         # a winner, even though each individual state machine is legal.
         mutant = work / "missing_cas"

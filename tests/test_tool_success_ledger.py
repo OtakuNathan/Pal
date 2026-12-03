@@ -72,7 +72,7 @@ def test_prepared_publication_and_streaming_preserve_exact_successes(make_store)
     assert not table.has_successful_tool("a") and table.has_successful_tool("b")
 
 
-def test_first_committed_success_delivers_unbound_hint_only_once(make_store):
+def test_first_committed_success_delivers_unbound_hint_only_once(make_store, monkeypatch):
     import asyncio
     import json
     from types import SimpleNamespace
@@ -104,6 +104,13 @@ def test_first_committed_success_delivers_unbound_hint_only_once(make_store):
             handler=lambda _: {}, guidance=ToolGuidance(purpose="Start", use_when="start", do_not_use_when="done",
                 next_tool_hints=(NextToolHint(name="continue_work", use_when="Continue after start"),)))
         assert "continue_work" not in runtime.registry_generation.provider_specs["start_work"]["function"]["description"]
+        record = runtime.registry_generation.record_for_alias("start_work")
+        hint = record.success_hint
+        assert hint is not None and hint.alias == "start_work"
+        assert runtime.registry_generation.success_hint_for_alias("start_work") is hint
+        assert runtime.registry_generation.success_hint_for_alias("missing") is None
+        monkeypatch.setattr("pal.execution.tool_registry.render_structured_for_llm",
+                            lambda *_a, **_k: pytest.fail("hint rendered after registry compilation"))
         turn_id = "hint-turn"
         runtime.begin_tool_result_turn(turn_id=turn_id, scope_key="hint-scope", input_id="input")
         memory.begin_l1_turn(turn_id, user_text="start")
@@ -111,11 +118,17 @@ def test_first_committed_success_delivers_unbound_hint_only_once(make_store):
             call = ToolCallIR(f"call-{i}", "start_work", {})
             memory.upsert_l1_assistant(turn_id, LLMMessageIR(MessageRole.ASSISTANT, (call,), message_id=f"assistant-{i}"))
             result = ToolExecutionResult("start_work", succeeded, "body", text="body", call_id=call.call_id)
-            asyncio.run(core.turn_executor._append_l1_tool_result_async(SimpleNamespace(turn_id=turn_id), call, result))
+            with monkeypatch.context() as patch:
+                if getattr(memory.l1_store.turns._records, "_tool_hint", False):
+                    def forbidden(*_a, **_k):
+                        pytest.fail("native publication queried the success index through Python")
+                    patch.setattr(memory, "has_successful_tool", forbidden)
+                    patch.setattr(memory.l1_store.turns._records, "has_successful_tool", forbidden)
+                asyncio.run(core.turn_executor._append_l1_tool_result_async(SimpleNamespace(turn_id=turn_id), call, result))
             content = memory.active_l1_turn(turn_id).messages[-1].parts[0].content
             if i == 1:
                 body, hints = content.split("\n\nNext tool hints: ")
-                assert body == "body"
+                assert body == "body" and hints == hint.body
                 assert json.loads(hints) == [{"name": "continue_work", "signature": 'call_tool(name="continue_work", args={path: string, limit?: integer})',
                                               "use_when": "Continue after start"}]
             else:
@@ -123,3 +136,73 @@ def test_first_committed_success_delivers_unbound_hint_only_once(make_store):
             assert memory.has_successful_tool("start_work") is succeeded
     finally:
         core.close()
+
+
+def test_native_hinted_publication_joins_alias_ledger_and_rollback(native_module, monkeypatch):
+    from pal.memory.native_turn_storage import NativeTurnTableError, TableCode
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_storage import NativeToolPublication
+    from pal.shared.tool_protocol import ToolSuccessHint
+
+    if not getattr(native_module, "HISTORY_TOOL_HINT_ENABLED", False):
+        pytest.skip("native success hint publication required")
+    store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    table = store._records
+    hint = ToolSuccessHint("starter", '[{"name":"next","signature":"next()","use_when":"继续"}]')
+    suffix = "\n\nNext tool hints: " + hint.body
+
+    def pending(identity, call_id):
+        return L1TurnIR(identity, (
+            LLMMessageIR(MessageRole.USER, (TextPartIR("request"),), message_id=identity + ":user"),
+            LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR(call_id, "\u00a0call_tool\u00a0",
+                {"name": " starter "}),), message_id=identity + ":assistant"),
+        ))
+
+    store.append(pending("t", "c"))
+    result = ToolResultIR("c", "\u00a0call_tool\u00a0", "result")
+    def no_query(*_a, **_k):
+        pytest.fail("hint publication performed Python history or success read")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(table, "get", no_query)
+        patch.setattr(table, "has_successful_tool", no_query)
+        with pytest.raises(NativeTurnTableError) as mismatch:
+            memory.publish_native_l1_tool_result("t", result, rollback=False, hint=ToolSuccessHint("wrong", hint.body))
+        assert mismatch.value.code is TableCode.SCHEMA
+        # Two candidates can prepare independently from the same ledger;
+        # publication CAS permits exactly one to consume the success.
+        first = table.prepare_tool_result("t", result, "time", rollback=True, references=False, hint=hint)
+        stale = table.prepare_tool_result("t", result, "time", rollback=False, references=False, hint=hint)
+    assert not table.has_successful_tool("starter")
+    with first.reservation:
+        first.reservation.publish()
+    with pytest.raises(NativeTurnTableError) as rejected:
+        with stale.reservation:
+            stale.reservation.publish()
+    assert rejected.value.code is TableCode.STALE
+    assert store.get("t").messages[-1].parts[0].content == "result" + suffix
+    assert table.has_successful_tool("starter") and not table.has_successful_tool("call_tool")
+
+    memory.rollback_native_l1_tool_result(NativeToolPublication("t", "c", first.rollback))
+    assert not table.has_successful_tool("starter")
+    failed = memory.publish_native_l1_tool_result("t", ToolResultIR("c", result.name, "failed", ok=False), rollback=False, hint=hint)
+    assert failed is not None and not table.has_successful_tool("starter")
+    assert store.get("t").messages[-1].parts[0].content == "failed"
+
+    def append_call(call_id):
+        memory.upsert_l1_assistant("t", LLMMessageIR(MessageRole.ASSISTANT,
+            (ToolCallIR(call_id, "starter", {}),), message_id=call_id + ":assistant"))
+        return ToolResultIR(call_id, "starter", "result")
+    for call_id, expected in (("d", "result" + suffix), ("e", "result")):
+        call = append_call(call_id)
+        with monkeypatch.context() as patch:
+            patch.setattr(table, "get", no_query)
+            patch.setattr(table, "has_successful_tool", no_query)
+            assert memory.publish_native_l1_tool_result("t", call, rollback=False, hint=hint) is not None
+        assert store.get("t").messages[-1].parts[0].content == expected
+    # Removing the retained successes resets eligibility, not a second flag.
+    store.replace_all((pending("fresh", "f"),))
+    assert not table.has_successful_tool("starter")
+    assert memory.publish_native_l1_tool_result("fresh", ToolResultIR("f", result.name, "result"), rollback=False, hint=hint) is not None
+    assert store.get("fresh").messages[-1].parts[0].content == "result" + suffix

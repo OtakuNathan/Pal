@@ -11,6 +11,7 @@ from pal.shared.tool_protocol import (
     ToolCallIR,
     ToolContextMessageIR,
     ToolResultIR,
+    ToolSuccessHint,
 )
 
 from pal.shared.tool_protocol import new_tool_call
@@ -70,7 +71,7 @@ from pal.memory.visibility_values import LegacyStableInstructions, PreamblePin, 
 from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase, OpeningEffortPolicy
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
-from pal.memory.turn_storage import ContextAppend, InterjectionAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
+from pal.memory.turn_storage import apply_tool_success_hint, ContextAppend, InterjectionAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
 from pal.memory.native_selection import NativeActiveTurn, NativeSettledHistory
 from pal.memory.turn_ir import (
     L1TurnIR,
@@ -1036,18 +1037,20 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner):
         return updated
 
     def publish_native_l1_tool_result(self, turn_id: str, result: ToolResultIR,
-                                      *, rollback: bool) -> NativeToolPublication | None:
-        return self.l1_store.turns.publish_native_tool_result(turn_id, result, utc_now(), rollback=rollback)
+                                      *, rollback: bool, hint: ToolSuccessHint | None = None) -> NativeToolPublication | None:
+        return self.l1_store.turns.publish_native_tool_result(turn_id, result, utc_now(), rollback=rollback, hint=hint)
 
     def rollback_native_l1_tool_result(self, publication: NativeToolPublication) -> None:
         self.l1_store.turns.rollback_native_tool_result(publication)
 
-    def append_l1_tool_result(self, turn_id: str, result: ToolResultIR) -> L1TurnIR:
-        publication = self.publish_native_l1_tool_result(turn_id, result, rollback=False)
+    def append_l1_tool_result(self, turn_id: str, result: ToolResultIR, *, hint: ToolSuccessHint | None = None) -> L1TurnIR:
+        publication = self.publish_native_l1_tool_result(turn_id, result, rollback=False, hint=hint)
         if publication is not None:
             # Explicit legacy reader of the newly published native record.
             return self.l1_store.active(turn_id)
         current = self.l1_store.active(turn_id)
+        if hint is not None:
+            result = apply_tool_success_hint(current, result, hint, self.has_successful_tool)
         updated = current.append_tool_result(result)
         if current.metadata.get("conversation_tracking"):
             message = updated.messages[-1]

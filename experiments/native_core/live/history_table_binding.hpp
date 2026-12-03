@@ -316,6 +316,13 @@ public:
       return table.prepare_tool_result(id, std::move(message_id), payload, std::move(timestamp), rollback, references);
     });
   }
+  auto prepare_hinted_tool_result(std::string id, std::string message_id, std::string payload, std::string timestamp,
+                                  ::pal::native_v1::history::ToolSuccessHint hint, bool rollback, bool references) {
+    return write_owner([id = std::move(id), message_id = std::move(message_id), payload = std::move(payload), timestamp = std::move(timestamp),
+                        hint = std::move(hint), rollback, references](Table& table) mutable {
+      return table.prepare_tool_result(id, std::move(message_id), payload, std::move(timestamp), rollback, references, std::move(hint));
+    });
+  }
   auto prepare_tool_rollback(std::string const& id, std::string const& call_id, ::pal::native_v1::history::ToolRollbackPin pin, bool references) {
     return write_owner([&id, &call_id, pin = std::move(pin), references](Table& table) mutable {
       return table.prepare_tool_rollback(id, call_id, std::move(pin), references);

@@ -7,7 +7,6 @@ from pal.memory.contracts import MEMORY
 
 from pal.shared.tool_protocol import CompleteResult, ToolCallIR, ToolResultIR, ToolDefinitionIR, invoked_tool_alias
 from pal.shared.json_values import thaw_json
-from pal.shared.result_rendering import render_structured_for_llm
 from pal.shared.diagnostics import exception_summary, exception_reason
 
 import asyncio
@@ -2063,18 +2062,12 @@ class TurnExecutor:
         execution = self.context.execution_runtime
         execution.bind_result_history(memory_service)
         content = self._render_tool_result_content(call, result)
-        # Declared next-tool guidance is model-facing metadata, independent of
-        # the operation's body budget and any result-specific affordances.
-        # Publication of the actual successful L1 result is the only ledger
-        # update; no hint is marked seen merely because it was prepared.
+        # The cold catalog supplies authored guidance. The history owner
+        # decides whether this exact paired invocation is its first success.
+        hint = None
         alias = invoked_tool_alias(call)
-        if result.ok and alias and not memory_service.has_successful_tool(alias):
-            record = execution.registry_generation.record_for_alias(alias)
-            if record is not None and record.next_tool_signatures:
-                content += "\n\nNext tool hints: " + render_structured_for_llm([
-                    {"name": hint.name, "signature": hint.signature, "use_when": hint.use_when}
-                    for hint in record.next_tool_signatures
-                ])
+        if result.ok and alias:
+            hint = execution.registry_generation.success_hint_for_alias(alias)
         turn_id = str(continuation.turn_id)
         delivery = result.context_delivery
         previous = None
@@ -2095,11 +2088,11 @@ class TurnExecutor:
                 effect=result.invocation_result.effect if result.invocation_result is not None else None,
         )
         try:
-            publication = memory_service.publish_native_l1_tool_result(turn_id, tool_result, rollback=delivery is not None)
+            publication = memory_service.publish_native_l1_tool_result(turn_id, tool_result, rollback=delivery is not None, hint=hint)
             if publication is None:
                 if delivery is not None:
                     previous = memory_service.active_l1_turn(turn_id)
-                memory_service.append_l1_tool_result(turn_id, tool_result)
+                memory_service.append_l1_tool_result(turn_id, tool_result, hint=hint)
         except Exception:
             self._discard_uncommitted_tool_delivery(
                 turn_id,
