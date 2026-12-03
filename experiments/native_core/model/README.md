@@ -268,6 +268,17 @@ reconstruct the policy from JSON on the typed path. The original projection
 and the post-hook projection still receive their independent guard modes.
 The legacy JSON guard remains an explicit compatibility input; the native
 shape and IR ABIs are unchanged.
+Host ABI 13 adds the typed budget request surface for requests with a
+retained effective-policy pin, frozen (or empty) tools, and only admitted
+facade-local metadata. It passes the exact native L/R and tool owners
+without manufacturing a replacement Python request or serializing its
+local accounting/prompt metadata. With an owner-pinned preamble, the only
+content JSON input is a newly authored suffix array, with the existing
+exact Compact slot contract. The budget
+owner seals the full typed request, reuses an immutable empty suffix, and
+skips empty fact-segment construction. Retained Count/Generate use the same
+measured request. Inline tools, unported extension metadata, unpinned
+policy and older images keep the explicit legacy envelope.
 The actual two-turn JSON/SSE runtime tests prohibit serialization of settled
 history through Python and still match the independent Python codec.
 Core's recipe is tied to the exact effective message tuple and revoked if

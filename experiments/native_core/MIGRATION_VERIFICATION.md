@@ -4875,3 +4875,100 @@ actual provider latency; the one-batch p95 varies noticeably between
 runs. The model-host .text decreased from 793,832 to 787,560 bytes;
 the resident extension .text grew from 3,404,664 to 3,409,656 bytes;
 the IR remains 251,765. Hardware I-cache counters remain unavailable.
+
+## Native typed budget request surface
+
+At `12652163`, host ABI 13 adds a typed budget surface for a request
+using an already resolved native policy, frozen or empty tools, and
+only admitted facade-local metadata. The native budget lane consumes
+the model hint, scope, request instructions, temperature and tool-choice
+value directly. It combines them with the native policy, raw L/R facts
+and tool pin, without serializing the facade's prompt/accounting metadata
+or manufacturing a temporary Python request to select its suffix. An
+authored suffix still enters as canonical IR message JSON, and an
+unsealed authored preamble still follows the existing preamble contract.
+An empty suffix requires neither a JSON parser nor a new message batch
+or empty fact segment.
+
+The owner constructs and validates the same sealed native Request
+used by budget, retained Count, Describe and Generate. Facade-local
+metadata is excluded from this explicitly projected surface; the
+previous retained wire projection already stripped it before model
+admission. Unpinned policies, inline tool definitions, unknown extension
+metadata and older images retain the full compatibility envelope. The
+common Compact slot attachment validates ascending positions, exact
+message IDs, route/shape and sealed marker ownership on both paths.
+No model shape/IR ABI or generated lifecycle topology changes.
+
+The exception-disabled driver compares complete native request encoding
+and observed budget receipts on authored inputs, verifies the same
+empty suffix owner pin on repeat, and checks malformed JSON, conflicting
+surface authority and invalid policy refusal. Portal tests explicitly
+prohibit the old request-envelope encoder for retained surfaces, compare
+receipts against the legacy representation including a 50 KB local
+record, and verify invalid input and pre-admission legacy selection.
+Direct native runtime tests assert the typed wire receipt at actual
+retained HTTP/SSE admission with native L/R and tool pins. Real Compact
+parity covers inline sealed output slots, malformed slot order and
+legacy and typed receipts without reading opaque payloads in Python.
+
+The initial focused suite passed 247 cases (8 skipped); final focused
+tests of the last changes passed nine cases. The installed CPython 3.12
+wheel passed 232 cases (23 skipped); the preceding host ABI 12 image with
+the new facade passed eight cases (one new-feature skip). The
+exception-disabled build, 41 CTest cases, 22 architecture checks,
+102-file mypy check, compact formatting and formal inventory passed.
+Actual Jacquard/TLC registry and Compact checks passed 38 safe models
+and detected all 114 expected mutants.
+
+Standalone Memcheck freed all 61,603 allocations with zero errors.
+Five integrated private resident/HTTP/restore/tool/Compact and typed
+surface tests passed without invalid memory access. The unsuppressed
+process again reported 2,664 definite, zero indirect and 1,264 possible
+loss bytes (2,600 in the previously isolated dependency initialization
+stacks and 64 in glibc loader `resize_scopes`). These are reported
+without a whole-process leak-free claim.
+
+All four local CI batches passed on the exact business commit:
+9,434 native passes (99 skipped), and 8,620 portable passes (913 skipped).
+
+Post-CI packaged CPython 3.12 measurements created a real native L1
+settled selection and native active user message, then prepared fresh
+request facades on each sample. The stable preamble has one authored
+message; tools are empty and the effective policy is pinned. The fixture
+varies the number of settled two-message batches, the length of one
+facade-local metadata string, and the presence of one authored developer
+suffix. Eight warmups precede five groups of 30. Each sample includes
+route admission, guard pin selection, budget and retained Generate
+preparation, then native L synchronization and stream opening without
+provider submission. Four processes per variant were bound to separate
+physical cores, reversing variant order on alternate cores. The legacy
+and typed columns use the same new library; the prior column uses the
+ABI 12 library. All variants use the new facade and the same replay pin
+contract. Units are microseconds; p95 is the median of process p95s.
+
+| Settled batches / local bytes / authored suffix count | Guarded budget surface | Budget median / p95 | Complete local opening median / p95 |
+| --- | --- | ---: | ---: |
+| 1 / 0 / 0 | Previous ABI 12 | 60.55 / 66.69 | 102.88 / 113.09 |
+| 1 / 0 / 0 | ABI 13 JSON | 61.14 / 66.49 | 102.49 / 109.81 |
+| 1 / 0 / 0 | ABI 13 typed | 46.27 / 50.88 | 85.94 / 93.68 |
+| 1024 / 0 / 0 | Previous ABI 12 | 64.80 / 70.55 | 119.60 / 130.75 |
+| 1024 / 0 / 0 | ABI 13 JSON | 65.18 / 72.84 | 119.80 / 130.41 |
+| 1024 / 0 / 0 | ABI 13 typed | 51.14 / 58.45 | 105.32 / 116.03 |
+| 1024 / 8192 / 0 | Previous ABI 12 | 78.93 / 86.80 | 136.28 / 148.04 |
+| 1024 / 8192 / 0 | ABI 13 JSON | 81.09 / 89.01 | 138.01 / 149.21 |
+| 1024 / 8192 / 0 | ABI 13 typed | 49.23 / 54.50 | 101.35 / 108.67 |
+| 1024 / 8192 / 1 | Previous ABI 12 | 102.83 / 109.77 | 169.81 / 179.14 |
+| 1024 / 8192 / 1 | ABI 13 JSON | 102.42 / 112.41 | 168.44 / 183.34 |
+| 1024 / 8192 / 1 | ABI 13 typed | 76.53 / 84.42 | 141.10 / 155.29 |
+
+For 1,024 settled batches and an empty authored suffix, budget p95
+decreased about 20% without the local metadata body and 39% with an
+8 KiB body, compared with the same library's legacy route. Complete
+opening p95 decreased about 11% and 27% respectively. With an authored
+suffix the same local-metadata workload improves budget p95 about 25%.
+These local benchmarks do not measure provider latency, cold policy
+compilation or channel delivery. The model-host .text increased from
+787,560 to 788,584 bytes and the resident from 3,409,656 to 3,414,392;
+IR .text is unchanged at 251,765. Hardware I-cache counters remain
+unavailable.
