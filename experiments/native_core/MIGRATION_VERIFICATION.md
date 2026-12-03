@@ -4016,3 +4016,46 @@ still invoked Python endpoint spec conversion 360 times.
 All four local CI batches passed in each configuration. Native CPython
 3.13 recorded 9,415 passes and 99 skips. Portable CPython 3.12 recorded
 8,619 passes and 895 skips.
+
+## Native effective request policy and immutable endpoint facts
+
+At `dbe21520`, the native compiler resolves the declared thinking mask,
+explicit or frozen selection, lowest supported level, model output
+ceiling, reasoning context and manual thinking budget. The existing
+settings service supplies a configured value only when required. The
+stateless C++ decision has explicit refusal codes and builds with
+exceptions disabled. The existing portable compiler remains a parity
+oracle. Validated endpoint specs retain deeply frozen JSON capabilities
+and cache their fingerprint. Replacements and raw configuration still
+require validation.
+
+The local parity matrix compared 2,560 policy combinations, including
+invalid level and budget values, settings persistence and very large
+integers. Real compact loopback tests observed the native compiler for
+source, pending and successor preparation through the runtime facade.
+Both complete local CI configurations passed: 9,417 passes and 99 skips
+in native CPython 3.13, and 8,620 passes and 896 skips in portable
+CPython 3.12. All 41 CTest cases, 22 architecture checks and the 102-file
+mypy check passed. The unchanged model-registry and compact verifiers
+passed 35 TLC safety checks with all 97 expected mutant counterexamples.
+The fresh 3.12 wheel passed 56 auxiliary and HTTP cases with 20 skips.
+The new facade with the preceding image passed 55 with 21 skips.
+
+Standalone Memcheck ran the policy refusal and admission paths followed
+by real loopback Count, tier settlement and Compact. It recorded
+7,684 allocations and frees and zero errors. Eight integrated cases
+passed under Memcheck without invalid reads or writes. The integrated
+process reported 2,600 bytes definitely lost (2,360 in cryptography
+stacks and 240 in pydantic_core), zero indirectly lost and 1,264 bytes
+possibly lost.
+
+The warm source tier profile showed full endpoint validation calls
+fall from 360 to 60 over 60 queries. After CI, an unprofiled comparison
+of the complete previous and new CPython 3.12 wheels used the same CPU
+affinity, three fresh processes per version, and seven groups of 200
+warm loopback cache hits per process. The median of process medians
+fell from 381.59 to 323.05 microseconds (15.3 percent less elapsed time).
+The initial Count was the only HTTP request in each process. The
+comparison measures local query preparation and cached Count settlement,
+including the Python facade. It does not measure provider latency or the
+whole resident.
