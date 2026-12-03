@@ -152,7 +152,7 @@ class CompactionSnapshot(_SnapshotStorage):
         return references
 
     def result_snapshot_inventory(self) -> dict[str, dict[str, Any]]:
-        return {ref["snapshot_id"]: ref for ref in self.result_snapshot_refs()}
+        return {ref["snapshot_id"]: dict(ref) for ref in self.result_snapshot_refs()}
 
     @property
     def previous_summary(self) -> L2Entry | None:

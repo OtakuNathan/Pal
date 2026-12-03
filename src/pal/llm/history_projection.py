@@ -671,14 +671,10 @@ class HistoryProjection:
                             or capabilities.get("model_id", model_id) != model_id):
                         return CompactionSource(endpoint_id=preferred_endpoint_id, model_id=preferred_model_id)
                     preferred_endpoint_id, preferred_model_id = endpoint_id, model_id
-                source_id_set = set(source_ids)
-                messages, tail, projected_ids = [], [], []
-                turns = memory_service.history_root.all_turns() if native_window else left_snapshot.turns
-                for turn in turns:
-                    # Only native compaction needs the exact currently visible
-                    # prefix. Canonical lineage checks its original source IDs.
-                    from pal.memory.continuity import is_summary_projection
-                    from pal.memory.prompt_context import applicable_context
+                from pal.memory.continuity import is_summary_projection
+                from pal.memory.prompt_context import applicable_context
+
+                def project_turn(turn):
                     if native_window:
                         excluded = set(turn.metadata.get("prompt_context_state", {}).get("excluded", ()))
                         visible = applicable_context([m for m in turn.messages
@@ -686,27 +682,29 @@ class HistoryProjection:
                                 or m.semantic_kind == "runtime_context_summary")], active_turn_id="")
                     else:
                         visible = list(turn.messages)
-                    projected = self.project_messages(visible, turn_id=turn.turn_id,
+                    return self.project_messages(visible, turn_id=turn.turn_id,
                         artifact_scope_key=logical_scope_id, capabilities=capabilities)
-                    for message in projected:
-                        if message.message_id in source_id_set:
-                            projected_ids.append(message.message_id)
-                            messages.append(Continuity.from_message(message, {}).standalone_message()
-                                if message.semantic_kind == "runtime_context_summary" else message)
-                        else:
-                            tail.append(message)
-                if reference_binding and tuple(projected_ids) != source_ids:
+
+                frozen_turns = left_snapshot.turns
+                messages = [m for turn in frozen_turns for m in project_turn(turn)]
+                if reference_binding and tuple(m.message_id for m in messages) != source_ids:
                     return CompactionSource(endpoint_id=preferred_endpoint_id, model_id=preferred_model_id)
+                for i, message in enumerate(messages):
+                    if message.semantic_kind == "runtime_context_summary":
+                        messages[i] = Continuity.from_message(message, {}).standalone_message()
+                # An expanded compact cut can extend beyond the installed frontier.
+                # The successor takes only the live physical suffix of this exact cut.
+                tail = tuple(m for turn in memory_service.history_root.right_turns(after=left_snapshot.cut)
+                             for m in project_turn(turn)) if native_window else ()
                 shell = build_request(preferred_endpoint_id, preferred_model_id)
                 stable = tuple(message for message in shell.messages if message.role in {MessageRole.SYSTEM, MessageRole.DEVELOPER})
                 source_stable = stable
-                for turn in reversed(left_snapshot.turns):
+                for turn in reversed(frozen_turns):
                     frozen = turn.metadata.get("prompt_context_state", {}).get("stable", ())
                     if frozen:
                         source_stable = tuple(message_from_payload(message) for message in frozen)
                         break
                 if reference_binding:
-                    from pal.memory.prompt_context import applicable_context
                     history = applicable_context((*source_stable, *messages), active_turn_id="")
                     replay = replace(shell, messages=tuple(history), logical_scope_id=logical_scope_id, request_instructions="")
                     dialect, wire_shape = "canonical_lineage", reference_binding[0]

@@ -54,6 +54,35 @@ def test_native_capture_reads_only_left_and_reuses_exact_pin(native_root, native
     assert root.right_messages()[0].text == "x" * 100_000
 
 
+@pytest.mark.parametrize("native", [False, True])
+def test_native_compact_input_follows_frozen_cut_even_when_right_reuses_an_id(native, native_module, monkeypatch):
+    from types import SimpleNamespace
+    from pal.llm.history_projection import HistoryProjection
+    from pal.memory.service import MemoryService, InMemoryL1Store
+    from tests.test_model_compaction_strategies import request
+
+    memory = (MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))),
+                            history_owner_factory=native_history_owner_factory(native_module)) if native else MemoryService())
+    root = memory.history_root
+    root.store.append(L1TurnIR("first", (msg(MessageRole.USER, "captured", "shared"),), L1TurnState.SETTLED))
+    root.promote()
+    root.store.append(L1TurnIR("active", (msg(MessageRole.USER, "also captured", "u2"),
+        msg(MessageRole.ASSISTANT, "closed", "a2"), msg(MessageRole.USER, "pending R", "shared"))))
+    cut = memory.begin_left_compaction("run", reason="test", include_completed_tail=True)
+    assert cut.cut.intra_messages == 2 and root.cut.intra_messages == 0
+    original = root.store.get("first")
+    root.store.replace(replace(original, messages=(msg(MessageRole.USER, "live replacement", "shared"),),
+                               revision=original.revision + 1))
+    monkeypatch.setattr(root, "all_turns", lambda: pytest.fail("read live L to prepare frozen compact input"))
+    projection = HistoryProjection(None, [], lambda messages, **_: messages, lambda _: {})
+    source = projection.prepare_compaction_source(memory, SimpleNamespace(), cut,
+        logical_scope_id="pal:resident", preferred_endpoint_id="endpoint", preferred_model_id="model",
+        active_turn_id="active", strategy="openai_responses", build_request=lambda *_: request())
+    assert [m.text for m in source.replay_request.messages] == ["captured", "also captured", "closed"]
+    assert [m.text for m in source.next_request.messages] == ["pending R"]
+    assert not root._snapshot_unchanged(cut)
+
+
 def test_native_boundary_r_growth_and_same_id_metadata_change(native_root, monkeypatch):
     root = native_root()
     user = msg(MessageRole.USER, "input", "u")

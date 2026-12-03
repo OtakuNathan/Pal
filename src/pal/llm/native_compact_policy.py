@@ -24,7 +24,7 @@ class NativePalCompactionPolicy(PalCompactionPolicy):
     validator: NativeCheckpointPort
 
     def validate_checkpoint(self, raw_text: str, snapshot: CompactionSnapshot) -> L2Entry:
-        references = snapshot.result_snapshot_refs() if snapshot is not None else []
+        references = [dict(ref) for ref in snapshot.result_snapshot_refs()] if snapshot is not None else []
         code, diagnostic, summary, core, raw_candidates, retained, rendered = self.validator.validate(
             str(raw_text or ""), self.policy_id, self.kind, self.accepts_memory_candidates,
             json.dumps(references, separators=(",", ":"), allow_nan=False))

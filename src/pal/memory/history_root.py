@@ -229,8 +229,8 @@ class HistoryRoot:
         prefix = self.store.read_boundary(cut.turn_count, cut.intra_messages, prefix=True)
         return (*whole, prefix) if prefix is not None else whole
 
-    def right_turns(self) -> tuple[L1TurnIR, ...]:
-        cut = self._cut
+    def right_turns(self, *, after: CutPosition | None = None) -> tuple[L1TurnIR, ...]:
+        cut = self._cut if after is None else after
         _, tail = self.store.read_range(cut.turn_count + bool(cut.intra_messages))
         if not cut.intra_messages:
             return tail

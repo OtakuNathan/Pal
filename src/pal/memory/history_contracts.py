@@ -367,7 +367,7 @@ class HistoryRootPort(Protocol):
     def left_turns(self) -> tuple[L1TurnIR, ...]:
         ...
 
-    def right_turns(self) -> tuple[L1TurnIR, ...]:
+    def right_turns(self, *, after: CutPosition | None = None) -> tuple[L1TurnIR, ...]:
         ...
 
     def left_messages(self) -> tuple[LLMMessageIR, ...]:
