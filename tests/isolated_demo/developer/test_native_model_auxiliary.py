@@ -722,8 +722,9 @@ def test_responses_native_window_and_effort_wire_parity(native_module, split, pr
         thread.join(timeout=2)
 
 
-@pytest.mark.parametrize("frozen", [False, True])
-def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(native_module, monkeypatch, caplog, frozen):
+@pytest.mark.parametrize(("frozen", "with_pending"), [(False, True), (True, True), (False, False)],
+                         ids=["False", "True", "no-pending"])
+def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(native_module, monkeypatch, caplog, frozen, with_pending):
     import asyncio
     import logging
     from pal.llm import cache_capabilities, effort_updates, model_adapter
@@ -804,6 +805,8 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
         src = replace(base, messages=(system, dated, user, answer), logical_scope_id="compact",
                       policy=replace(base.policy, thinking_level=ThinkingLevel.HIGH), request_instructions="" if frozen else "temporary")
         pending = replace(src, messages=(system, developer, replace(base.messages[4], prompt_region=PromptRegionIR.ACTIVE_INPUT)))
+        if not with_pending:
+            pending = None
         expected = asyncio.run(legacy.acompact_native(src, next_request=pending))
         expected_wire = [(f"/v1/responses/{r.operation}", thaw_json(r.payload)) for r in legacy_transport.requests]
         caplog.clear()
@@ -891,7 +894,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     during_count.setattr(NativeCompactPrefix, "materialize", forbidden)
             actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
             if not frozen and getattr(native_module, "MODEL_COMPACT_SLOTS_ENABLED", False):
-                from pal.llm.native_model_service import BudgetCode
+                from pal.llm.native_model_service import BudgetCode, FailureKind, SubmissionExtent
                 replay = actual[0]
                 first = LLMMessageIR(MessageRole.ASSISTANT, replay=replay, semantic_kind="conversation_continuity")
                 second = replace(first, message_id="another-seed")
@@ -910,6 +913,12 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 with pytest.raises(TypeError):
                     measure((body, ((0, first.message_id, object()),)))
                 assert measure((body, slots))[0] == BudgetCode.OK
+                bare_request = ("endpoint", (body, slots[::-1]), 3000)
+                for code, failure in (host._binding.count(bare_request),
+                                      host._binding.compact((bare_request, 2000)),
+                                      host._binding.prepare_aux((bare_request, 0, 0, 0, None, False, None)),
+                                      host._binding.generate((bare_request, "answer", False, "", None, False, None))):
+                    assert code == 1 and failure[:2] == (FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED)
             if host.retains_aux_input:
                 source, kind, mode = openings[0]
                 assert (kind, mode) == (NativeAuxKind.COUNT, NativeCountMode.COMPACT_SOURCE)
@@ -1001,7 +1010,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
         assert tokens == 41 and usage == compact_value["usage"]
         marker = replay.payload[NATIVE_WINDOW_KEY]
         assert marker["pal_effort_pin"]["effective"] == "low"
-        assert marker["covered_prefix"][1]["content"][0]["text"] == developer.text
+        assert marker["covered_prefix"][1]["content"][0]["text"] == (developer.text if with_pending else dated.text)
         assert thaw_json(replay.payload["output"]) == compact_output
         assert not LLMMessageIR(MessageRole.ASSISTANT, replay=replay).tool_calls
         assert len(attempts) == 1 and attempts[0].status == "success" and attempts[0].usage.input_tokens == 80
