@@ -1213,5 +1213,22 @@ bindings during capture. Strategy selection reads these facts and the
 ordered ID tuple. A caller that explicitly reads the full turn tuple or
 the replay message bodies can still materialize the compatibility view.
 
-The semantic checkpoint builder and conversation journal still request
-the full source transcript when they need its content.
+Compact capture records the positions of messages carrying result references
+during the existing frozen-stamp traversal. The reference reader visits these
+positions inside the immutable cut. It preserves metadata order, the first
+typed tool result and the semantic checkpoint's authored-instruction filter.
+Old iterable metadata can select the transcript reader. Cold semantic source
+construction and the public transcript view can still read all of L.
+
+An eligible anchor retains its native settled batches and any complete active
+batch inside its boundary. Coverage uses role-filtered IDs from the native
+pins. The selected settled history supplies only the messages following the
+anchor. Adding a summary instruction or repair preserves the batch handles.
+An anchor ending inside an active batch materializes the selected part of
+that batch and keeps the settled pins. Endpoint admission continues to check
+model hooks, provider-specific wire policy and replay bindings.
+
+Canonical Responses compact projects the frozen cut with its captured
+instructions and constructs the successor from the live physical suffix.
+This also applies when the selected cut extends into an active turn. The
+canonical projection still materializes frozen turns in the Python facade.

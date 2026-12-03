@@ -2882,3 +2882,64 @@ architecture tests, formal inventory and both CI TLC groups passed. The
 separately built 3.12 native wheel passed 41 focused tests, the exhaustive
 Unicode digest comparison and the compact service differential. The macOS
 matrix was not run locally.
+
+## Frozen compact references and pinned anchor requests
+
+The local Debian comparison used native history from `0a421045`, the
+portable history store, and the native compact path at `0fffc99e`. Both
+benchmarks used 256 settled turns with a 4 KiB user message per turn.
+Timings are median process CPU milliseconds over 15 samples following
+three warmups. The freeze itself and provider latency are outside the
+timed regions.
+
+| Timed operation | Previous native | Portable Python | Current native |
+| --- | ---: | ---: | ---: |
+| Snapshot capture and native-window candidate using an immediate local provider result | 12.288 | 3.453 | 0.055 |
+| Retain an anchor, prove coverage, capture the snapshot, append the summary instruction and construct a repair request | 23.509 | 2.800 | 0.869 |
+
+The candidate had one retained snapshot reference. Previous native and
+portable capture each built 256 Python turn transcripts per candidate.
+Current native capture built zero. The median first-candidate process
+PSS increase over five fresh processes was 1,640 KiB for previous native,
+328 KiB for portable and 196 KiB for current native. The anchor workload
+had one new settled message after the anchor and one excluded R message.
+The previous native path decoded the anchor prefix in every sample.
+The current path decoded it in zero samples.
+
+Callgrind's fourth anchor sample reported 265,987,801 instructions and
+2,257,605 simulated L1 instruction misses on the previous native path,
+versus 6,469,798 and 33,778 on the current path. The Python 3.13 native
+extension's ELF text grew from 3,127,416 to 3,135,800 bytes.
+
+The replay regression runs cache anchor retention, native settled
+selection, scope checks, ordinary compact and repair request assembly,
+native route admission and the Responses shape with a forbidden Python
+anchor reader. The two staged requests use the same native left token.
+A loopback HTTP run compared both received POST bodies with the portable
+codec and consumed both terminal responses. Separate regressions cover
+cuts inside an active batch, scope expiration, duplicate result references,
+public transcripts after retirement, and a right-side message reusing an
+ID inside the frozen cut. The canonical compact test changes live left
+content after capture and verifies the frozen source, exact successor and
+stale install fence on both storage backends.
+
+Under unsuppressed Memcheck both standalone drivers freed every heap
+block. The nine compact-focused tests passed with 240 bytes definitely
+lost in three blocks. All three allocation stacks passed through
+pydantic_core initialization. Importing pydantic_core alone reproduced
+the same total. The real HTTP/restore and frozen history
+integration passed all 23 tests and reported 2,664 bytes definitely lost
+in 23 blocks, with zero indirectly lost, matching the prior integrated
+total. Both Python test processes returned Memcheck exit code 99.
+
+Both Linux test matrices ran on an isolated checkout of `0fffc99e`. The
+Python 3.12 CI commands passed 8,616 tests with 849 skips. Python 3.13
+with the native drivers and model images passed 9,366 with 99 skips.
+Both collected 9,465 cases. The separately installed Python 3.12 wheel
+passed all 147 frozen span, turn table and checkpoint policy tests. The
+102-file mypy check, 21 architecture checks, formal inventory and 41
+native CTests passed. Core and memory TLC checked 13 positive models,
+28 expected mutant counterexamples and six witnesses. The native history
+cut, publication, compact-run and turn-program suites checked 12 positive
+models and 21 expected mutant counterexamples. The macOS matrix was not
+run locally.
