@@ -548,6 +548,18 @@ template <> struct py_backend::converter<::pal::native_v1::model::RetainedCount>
     return read_opening<m::RetainedCount>(ctx, value, read_count_seed);
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::RetainedAux> {
+  static optional<::pal::native_v1::model::RetainedAux> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 4)) return {};
+    auto opening = read_opening<m::GenerateOpening>(ctx, PyTuple_GET_ITEM(value, 0), generation_seed);
+    auto kind = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    auto mode = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    auto target = history_py_detail::integer(PyTuple_GET_ITEM(value, 3));
+    if(!opening || !kind || *kind > 2 || !mode || *mode > 1 || !target) return {};
+    return m::RetainedAux{std::move(*opening), static_cast<m::AuxKind>(*kind), static_cast<m::CountMode>(*mode), *target};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::RetainedGenerate> {
   static optional<::pal::native_v1::model::RetainedGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;

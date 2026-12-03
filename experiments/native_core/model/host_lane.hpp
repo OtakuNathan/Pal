@@ -906,28 +906,42 @@ public:
     return open_stream<HostGenerateResult>(std::move(value),
                                            [](ModelHostState& state, HostGenerate input, auto done) { state.generate(std::move(input), std::move(done)); });
   }
-  HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
-    auto& opening = value.opening;
-    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint_id || !opening.timeout_ms || value.response_id.empty())
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained generation binding mismatch");
+
+private:
+  template <class Result, class Input, class Start> Result open_measured(GenerateOpening opening, Input input, Start start) noexcept {
+    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint_id || !opening.timeout_ms)
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained request binding mismatch");
     if(!valid_measured_prefix(opening.projection, opening.left))
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained generation prefix");
-    HostGenerate args{{std::move(opening.seed.endpoint), {}, opening.timeout_ms},
-                      std::move(value.response_id),
-                      value.stream,
-                      {},
-                      std::move(opening.mount),
-                      opening.poll,
-                      std::move(opening.left)};
-    return open_stream<HostGenerateResult>(std::move(args), [right = std::move(opening.seed.right), projection = std::move(opening.projection)](
-                                                                ModelHostState& state, HostGenerate input, auto done) mutable {
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained request prefix");
+    input.input = {std::move(opening.seed.endpoint), {}, opening.timeout_ms};
+    input.mount.emplace(std::move(opening.mount));
+    input.poll = opening.poll;
+    input.left = std::move(opening.left);
+    return open_stream<Result>(std::move(input), [right = std::move(opening.seed.right), projection = std::move(opening.projection),
+                                                  start](ModelHostState& state, Input args, auto done) mutable {
       auto wire = project_measured_input(std::move(right), std::move(projection));
       if(auto* error = std::get_if<Failure>(&wire)) {
-        done(HostGenerateResult(std::move(*error)));
+        done(Result(std::move(*error)));
         return;
       }
-      state.generate(std::move(input), std::move(done), std::move(std::get<ir::RequestRef>(wire)));
+      start(state, std::move(args), std::move(done), std::move(std::get<ir::RequestRef>(wire)));
     });
+  }
+
+public:
+  HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
+    if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
+    return open_measured<HostGenerateResult>(std::move(value.opening), HostGenerate{{}, std::move(value.response_id), value.stream},
+                                             [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
+                                               state.generate(std::move(input), std::move(done), std::move(right));
+                                             });
+  }
+  HostAuxResult prepare_retained_aux(RetainedAux value) noexcept {
+    if(value.kind == AuxKind::describe_compact) value.opening.poll = false;
+    return open_measured<HostAuxResult>(std::move(value.opening), HostAux{{}, value.kind, value.mode, value.target, {}, false, {}},
+                                        [](ModelHostState& state, HostAux input, auto done, ir::RequestRef right) {
+                                          state.prepare_aux(std::move(input), std::move(done), {}, std::move(right));
+                                        });
   }
   HostAuxResult prepare_aux(HostAux value) noexcept {
     if(value.kind == AuxKind::describe_compact) value.poll = false;

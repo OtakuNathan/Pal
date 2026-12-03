@@ -35,7 +35,7 @@ class NativeUsagePrefix:
 
 @dataclass(frozen=True, slots=True)
 class NativeGenerationInput:
-    """Decoded input retained for attempts on this exact effective request."""
+    """Decoded input shared by model operations on this exact effective request."""
     source: ReferenceType[LLMRequestIR] = field(repr=False)
     endpoint: str
     handle: object = field(repr=False)

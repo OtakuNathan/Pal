@@ -805,11 +805,34 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                                          "retained_result_call_ids": []})
             assert runtime._native_direct_for(ep, src)
             monkeypatch.setattr(NativeRightMessages, "_materialize", forbidden)
+        openings = []
         with monkeypatch.context() as during_count:
+            if host.retains_aux_input:
+                from pal.llm.native_model_service import NativeAuxKind, NativeCountMode, NativeModelError, SubmissionExtent
+                prepare = host.prepare_auxiliary
+                def observe_opening(endpoint, request, **kwargs):
+                    seed = kwargs["measured_input"]
+                    assert seed.source() is request and seed.endpoint == endpoint
+                    openings.append((seed, kwargs["kind"], kwargs["mode"]))
+                    if len(openings) == 1:
+                        for wrong_endpoint, other in ((endpoint, replace(request)), ("other", request)):
+                            with pytest.raises(NativeModelError) as rejected:
+                                prepare(wrong_endpoint, other, **kwargs)
+                            assert rejected.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+                        assert not seen
+                    return prepare(endpoint, request, **kwargs)
+                during_count.setattr(host, "_request", forbidden)
+                during_count.setattr(host, "prepare_auxiliary", observe_opening)
             if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
                 from pal.llm.ir import NativeCompactOutput, NativeCompactPayload
                 during_count.setattr(NativeCompactOutput, "materialize", forbidden)
             actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
+            if host.retains_aux_input:
+                source, kind, mode = openings[0]
+                assert (kind, mode) == (NativeAuxKind.COUNT, NativeCountMode.COMPACT_SOURCE)
+                assert [kind for seed, kind, _ in openings if seed is source] == [
+                    NativeAuxKind.COUNT, NativeAuxKind.DESCRIBE_COMPACT, NativeAuxKind.COMPACT]
+                assert openings[-1][0] is not source and openings[-1][1:] == (NativeAuxKind.COUNT, NativeCountMode.GENERATION)
             if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
                 assert type(actual[0].payload) is NativeCompactPayload
                 assert actual[0].payload.body._items is None

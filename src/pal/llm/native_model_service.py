@@ -350,6 +350,7 @@ class NativeModelBinding(Protocol):
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
+    def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
     def generate_retained(self, value: tuple[OpeningValue, str, bool]) -> Tagged: ...
     def open_retained_count(self, value: OpeningValue) -> Tagged: ...
     def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
@@ -374,6 +375,7 @@ class NativeModelBinding(Protocol):
 
 
 class NativeModelModule(Protocol):
+    MODEL_AUX_INPUT_ENABLED: int
     MODEL_GENERATE_INPUT_ENABLED: int
     MODEL_USAGE_PREFIX_ENABLED: int
     MODEL_COUNT_INPUT_ENABLED: int
@@ -430,6 +432,10 @@ class NativeModelHost:
             self.retains_generate_input = binding_module.MODEL_GENERATE_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_generate_input = False
+        try:
+            self.retains_aux_input = binding_module.MODEL_AUX_INPUT_ENABLED == 1
+        except AttributeError:
+            self.retains_aux_input = False
         self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
         code, system = self._binding.status()
         if code != 0:
@@ -650,22 +656,30 @@ class NativeModelHost:
         if code != LeftCode.OK:
             raise NativeLeftError(LeftCode(code), diagnostic)
 
+    def _measured_opening(self, endpoint: str, request: LLMRequestIR, seed: NativeGenerationInput,
+                          config: NativeEndpointConfig | None, timeout_ms: int, poll: bool,
+                          left: NativeLeftToken | None, layout: NativeInputLayout) -> OpeningValue:
+        if seed.source() is not request or seed.endpoint != endpoint or config is None or config.endpoint_id != endpoint:
+            raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
+                                                 "retained generation request binding changed"))
+        if not 0 < timeout_ms <= 0xFFFFFFFF:
+            raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
+        return (seed.handle, self._mount_value(config), timeout_ms, poll, left.access if left else None,
+                layout.skip, layout.preamble, layout.leading, layout.active)
+
     def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int,
                  expected_wire: Mapping[str, Any] | None = None, config: NativeEndpointConfig | None = None,
                  poll: bool = False, left: NativeLeftToken | None = None,
                  generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout()) -> NativeStreamReceipt:
-        mount = None if config is None else self._mount_value(config)
-        access = left.access if left is not None else None
         if generation_input is not None:
-            if (generation_input.source() is not request or generation_input.endpoint != endpoint
-                    or config is None or config.endpoint_id != endpoint or mount is None or expected_wire is not None):
+            if expected_wire is not None:
                 raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
-                                                     "retained generation request binding changed"))
-            if not 0 < timeout_ms <= 0xFFFFFFFF:
-                raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
-            tagged = self._require().generate_retained(((generation_input.handle, mount, timeout_ms, poll, access,
-                                                        layout.skip, layout.preamble, layout.leading, layout.active), response_id, stream))
+                                                     "retained generation cannot take a wire override"))
+            opening = self._measured_opening(endpoint, request, generation_input, config, timeout_ms, poll, left, layout)
+            tagged = self._require().generate_retained((opening, response_id, stream))
         else:
+            mount = None if config is None else self._mount_value(config)
+            access = left.access if left is not None else None
             proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             tagged = self._require().generate((self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll, access))
         if tagged[0] == 2:
@@ -701,16 +715,23 @@ class NativeModelHost:
                           mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
                           timeout_ms: int, config: NativeEndpointConfig | None = None, poll: bool = False,
                           left: NativeLeftToken | None = None, budget_plan: NativeBudgetPlan | None = None,
+                          measured_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
                           ) -> NativeStreamReceipt | NativeCounted | NativeCompactionEvidence:
-        mount = None if config is None else self._mount_value(config)
-        value = (self._request(endpoint, request, timeout_ms), int(kind), int(mode), target, mount, poll,
-                 left.access if left is not None else None)
-        if budget_plan is None:
-            tagged = self._require().prepare_aux(value)
+        if measured_input is not None:
+            if budget_plan is not None:
+                raise NativeBudgetError(BudgetCode.INVALID, "conflicting count plans")
+            opening = self._measured_opening(endpoint, request, measured_input, config, timeout_ms, poll, left, layout)
+            tagged = self._require().prepare_retained_aux((opening, int(kind), int(mode), target))
         else:
-            if not self.joins_budget_count or budget_plan.terms is None or kind is not NativeAuxKind.COUNT:
-                raise NativeBudgetError(BudgetCode.INVALID, "invalid planned native count")
-            tagged = self._require().prepare_budget_count((value, budget_plan.terms))
+            mount = None if config is None else self._mount_value(config)
+            value = (self._request(endpoint, request, timeout_ms), int(kind), int(mode), target, mount, poll,
+                     left.access if left is not None else None)
+            if budget_plan is None:
+                tagged = self._require().prepare_aux(value)
+            else:
+                if not self.joins_budget_count or budget_plan.terms is None or kind is not NativeAuxKind.COUNT:
+                    raise NativeBudgetError(BudgetCode.INVALID, "invalid planned native count")
+                tagged = self._require().prepare_budget_count((value, budget_plan.terms))
         if tagged[0] == 5:
             if budget_plan is None:
                 raise LLMTransportError("unexpected settled budget receipt")

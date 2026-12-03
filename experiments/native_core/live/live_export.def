@@ -831,6 +831,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_generation)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::PreparedGeneration, ::pal::native_v1::model::budget::PrepareGeneration)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_retained_aux)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostAuxResult, ::pal::native_v1::model::RetainedAux)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(generate_retained)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostGenerateResult, ::pal::native_v1::model::RetainedGenerate)
     END_MEMBER_CALLABLE_GROUP

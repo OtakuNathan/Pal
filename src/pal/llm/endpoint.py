@@ -458,7 +458,7 @@ class ShapeEndpointInvoker:
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, kind: NativeAuxKind,
         mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
         timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None,
-        poll_native: bool, budget_plan: NativeBudgetPlan | None = None,
+        poll_native: bool, budget_plan: NativeBudgetPlan | None = None, measured_input: NativeGenerationInput | None = None,
     ) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal | NativeCompactionEvidence]:
         if self.native_model_host is None or not self.native_direct_for(endpoint, request):
             raise RuntimeError("native auxiliary program requires the admitted direct model host")
@@ -466,7 +466,7 @@ class ShapeEndpointInvoker:
         program = iterate_native_auxiliary(
             self.native_model_host, binding, request, kind=kind, mode=mode, target=target,
             timeout_seconds=timeout_seconds, control=stream_control, admission=self._native_admission,
-            poll=poll_native, projection_bridge=self.native_projection_bridge, budget_plan=budget_plan,
+            poll=poll_native, projection_bridge=self.native_projection_bridge, budget_plan=budget_plan, measured_input=measured_input,
         )
         if kind is not NativeAuxKind.COMPACT:
             return (yield from program)

@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, TypeVar, overload
+from typing import Any, Literal, TypeVar, overload
 
 from pal.llm.contracts import (
     LLMGenerationResult,
@@ -34,7 +34,7 @@ from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgr
 from pal.llm.native_model_service import BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
-from pal.llm.request_contracts import NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
+from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
 from pal.llm.ir import (
     GenerationPolicyIR,
     ImagePartIR,
@@ -278,19 +278,19 @@ class LLMRuntime:
 
     @overload
     def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
-                              poll_native: bool, budget_plan: None = None) -> Generator[NativePull, None, int]: ...
+                              poll_native: bool, budget_plan: None = None, measured_input: NativeGenerationInput | None = None) -> Generator[NativePull, None, int]: ...
     @overload
     def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
                               poll_native: bool, budget_plan: NativeBudgetPlan) -> Generator[NativePull, None, NativeBudgetCounted]: ...
 
     def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
-                              poll_native: bool, budget_plan: NativeBudgetPlan | None = None) -> Generator[NativePull, None, int | NativeBudgetCounted]:
+                              poll_native: bool, budget_plan: NativeBudgetPlan | None = None, measured_input: NativeGenerationInput | None = None) -> Generator[NativePull, None, int | NativeBudgetCounted]:
         invoker = self.endpoint_invoker
         if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_for(endpoint, request):
             count_control = control.for_auxiliary_request() if control is not None else None
             result = yield from invoker.native_auxiliary_program(endpoint, request, kind=NativeAuxKind.COUNT,
                 mode=NativeCountMode.COMPACT_SOURCE if compact_source else NativeCountMode.GENERATION,
-                stream_control=count_control, poll_native=poll_native, budget_plan=budget_plan)
+                stream_control=count_control, poll_native=poll_native, budget_plan=budget_plan, measured_input=measured_input)
             if budget_plan is not None:
                 if not isinstance(result, NativeBudgetCounted):
                     raise LLMRequestPreparationError("Native Count omitted its budget decision")
@@ -298,7 +298,7 @@ class LLMRuntime:
             if not isinstance(result, NativeCounted):
                 raise LLMRequestPreparationError("Native Count returned an invalid receipt")
             return result.input_tokens
-        if budget_plan is not None or (poll_native and isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_auto):
+        if measured_input is not None or budget_plan is not None or (poll_native and isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_auto):
             raise LLMEndpointSpecStaleError("native count route no longer admitted")
         return self._count_native_input_legacy(endpoint, request, control=control, compact_source=compact_source)
 
@@ -343,9 +343,9 @@ class LLMRuntime:
 
         if self._native_budget_host(endpoint, request) is not None:
             def program():
-                prepared = yield from self._compile_request_program(endpoint, request, count_native=False, poll_native=True)
+                prepared = yield from self._compile_request_program(endpoint, request, count_native=False, poll_native=True, retain_for="auxiliary")
                 count = yield from self._count_native_program(endpoint, prepared.request, compact_source=True,
-                                                              control=control, poll_native=True)
+                                                              control=control, poll_native=True, measured_input=prepared.generation_input)
                 return count > limit
             return await _run_native_async(program())
 
@@ -376,19 +376,19 @@ class LLMRuntime:
 
         def program(*, poll_native: bool):
             nonlocal premium_submitted
-            prepared = yield from self._compile_request_program(endpoint, request, count_native=False,
+            prepared = yield from self._compile_request_program(endpoint, request, count_native=False, retain_for="auxiliary" if direct else None,
                                                                 stream_control=control, poll_native=poll_native)
             source_tokens = yield from self._count_native_program(endpoint, prepared.request, control=control,
-                                                                  compact_source=True, poll_native=poll_native)
+                                                                  compact_source=True, poll_native=poll_native, measured_input=prepared.generation_input)
             if (source_tokens > (provider_input_maximum(endpoint) or physical_window(endpoint))
                     or source_tokens >= physical_window(endpoint)):
                 raise LLMRequestPreparationError("Native compact source exceeds the model context window")
             pending = None
             if next_request is not None:
-                pending = yield from self._compile_request_program(endpoint, next_request, count_native=False,
+                pending = yield from self._compile_request_program(endpoint, next_request, count_native=False, retain_for="auxiliary" if direct else None,
                                                                     stream_control=control, poll_native=poll_native)
                 if pending.compact_required:
-                    pending_count = yield from self._count_native_program(endpoint, pending.request, control=control,
+                    pending_count = yield from self._count_native_program(endpoint, pending.request, control=control, measured_input=pending.generation_input,
                                                                          poll_native=poll_native)
                     if pending_count >= pending.target_input_budget:
                         raise LLMRequestPreparationError("Pending input already fills the next request budget")
@@ -403,7 +403,7 @@ class LLMRuntime:
                 # converter as Count/Compact, never a Python wire re-encode.
                 assert isinstance(invoker, ShapeEndpointInvoker)
                 evidence = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
-                    kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native)
+                    kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=prepared.generation_input)
                 if not isinstance(evidence, NativeCompactionEvidence):
                     raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
                 source_prefix = thaw_json(evidence.covered_prefix)
@@ -411,7 +411,7 @@ class LLMRuntime:
                 next_prefix = source_prefix
                 if pending is not None:
                     pending_evidence = yield from invoker.native_auxiliary_program(endpoint, pending.request,
-                        kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native)
+                        kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input)
                     if not isinstance(pending_evidence, NativeCompactionEvidence):
                         raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
                     next_prefix = thaw_json(pending_evidence.covered_prefix)
@@ -423,7 +423,7 @@ class LLMRuntime:
                 # policy flag, grants that expenditure its extent.
                 try:
                     proposal = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
-                        kind=NativeAuxKind.COMPACT, target=target, timeout_seconds=timeout_seconds,
+                        kind=NativeAuxKind.COMPACT, target=target, timeout_seconds=timeout_seconds, measured_input=prepared.generation_input,
                         stream_control=control, poll_native=poll_native)
                 except Exception as exc:
                     native = exc if isinstance(exc, NativeModelError) else exc.__cause__
@@ -490,9 +490,9 @@ class LLMRuntime:
                     if m.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER}), len(messages))
                 messages.insert(insertion, seed)
                 successor = replace(next_request, messages=tuple(messages), native_history_projection=None)
-            next_prepared = yield from self._compile_request_program(endpoint, successor, count_native=False,
+            next_prepared = yield from self._compile_request_program(endpoint, successor, count_native=False, retain_for="auxiliary" if direct else None,
                                                                      stream_control=control, poll_native=poll_native)
-            tokens = yield from self._count_native_program(endpoint, next_prepared.request, control=control,
+            tokens = yield from self._count_native_program(endpoint, next_prepared.request, control=control, measured_input=next_prepared.generation_input,
                                                            poll_native=poll_native)
             if next_prepared.target_input_budget and tokens > next_prepared.target_input_budget:
                 raise LLMRequestPreparationError("Native compact output exceeds the next request budget")
@@ -1222,7 +1222,7 @@ class LLMRuntime:
                 prepared = generation_plan.prepared
             else:
                 try:
-                    prepared = self._compile_request(endpoint, request, for_generation=True)
+                    prepared = self._compile_request(endpoint, request, retain_for="generate")
                 except CacheProfileError as exc:
                     self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)
                     return _failure_result(_public_failure_text(exc), exc=exc)
@@ -1455,7 +1455,7 @@ class LLMRuntime:
             else:
                 try:
                     prepared = yield from self._compile_request_program(endpoint, request, stream_control=stream_control,
-                                                                        poll_native=poll_native, for_generation=True)
+                                                                        poll_native=poll_native, retain_for="generate")
                 except CacheProfileError as exc:
                     self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)
                     yield LLMResponseUpdate(_failure_result(_public_failure_text(exc), exc=exc).response, delta_kind=LLMResponseDeltaKind.STATE)
@@ -2089,16 +2089,16 @@ class LLMRuntime:
         *,
         check_replay: bool = True,
         count_native: bool = True,
-        for_generation: bool = False,
+        retain_for: Literal["generate", "auxiliary"] | None = None,
         stream_control: LLMStreamControl | None = None,
     ) -> PreparedLLMRequest:
         return _run_native_sync(self._compile_request_program(
             endpoint, request, check_replay=check_replay, count_native=count_native,
-            stream_control=stream_control, poll_native=False, for_generation=for_generation))
+            stream_control=stream_control, poll_native=False, retain_for=retain_for))
 
     def _compile_request_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, check_replay: bool = True,
-        count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool, for_generation: bool = False,
+        count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool, retain_for: Literal["generate", "auxiliary"] | None = None,
     ) -> Generator[NativePull, None, PreparedLLMRequest]:
         endpoint = LLMEndpointSpec.from_value(endpoint)
         endpoint_request = replace(request, model_hint=endpoint.model_id)
@@ -2207,7 +2207,7 @@ class LLMRuntime:
                 self._measure_native_budget(endpoint, request, replay_policy={**replay_policy, "check_payload": False})
             return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
                                                    control=stream_control, poll_native=poll_native,
-                                                   replay_policy=replay_policy, for_generation=for_generation))
+                                                   replay_policy=replay_policy, retain_for=retain_for))
 
         from pal.llm.replay_acceptance import has_opaque_continuation, validate_native_for_send
 
@@ -2345,7 +2345,7 @@ class LLMRuntime:
         return _run_native_sync(self._budget_program(endpoint, request, verify=verify, control=control, poll_native=False))
 
     def _budget_program(self, endpoint, request, *, verify, control=None,
-                        poll_native: bool, replay_policy=None, for_generation: bool = False) -> Generator[NativePull, None, PreparedLLMRequest]:
+                        poll_native: bool, replay_policy=None, retain_for: Literal["generate", "auxiliary"] | None = None) -> Generator[NativePull, None, PreparedLLMRequest]:
         price = standard_input_limit(endpoint)
         counter = self.model_adapters[endpoint.endpoint_id].input_counter
         host = self._native_budget_host(endpoint, request)
@@ -2360,7 +2360,8 @@ class LLMRuntime:
                     compact=request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy")),
                 )
             measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits,
-                                                   retain_generate=for_generation, retain_usage=for_generation and not request.metadata.get("compaction_policy"))
+                                                   retain_generate=retain_for == "generate" or (retain_for == "auxiliary" and host.retains_aux_input),
+                                                   retain_usage=retain_for == "generate" and not request.metadata.get("compaction_policy"))
             plan = measured.plan
             if limits is not None and plan is None:
                 raise NativeBudgetError(BudgetCode.INVALID, "native measurement omitted its requested policy")

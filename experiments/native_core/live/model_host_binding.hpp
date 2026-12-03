@@ -85,6 +85,10 @@ public:
     Unlock unlock;
     return lane_->generate(std::move(value));
   }
+  auto prepare_retained_aux(::pal::native_v1::model::RetainedAux value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_retained_aux(std::move(value));
+  }
   auto prepare_aux(::pal::native_v1::model::HostAux value) noexcept {
     Unlock unlock;
     return lane_->prepare_aux(std::move(value));

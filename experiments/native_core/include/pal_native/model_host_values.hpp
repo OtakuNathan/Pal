@@ -269,6 +269,12 @@ struct RetainedGenerate {
   std::string response_id;
   bool stream;
 };
+struct RetainedAux {
+  GenerateOpening opening;
+  AuxKind kind;
+  CountMode mode;
+  std::uint64_t target;
+};
 using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply>;
 struct Observed : std::variant<HostObservation, budget::ProviderCount> {
   using variant::variant;

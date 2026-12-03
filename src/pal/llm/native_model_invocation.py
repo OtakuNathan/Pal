@@ -625,6 +625,7 @@ def iterate_native_auxiliary(
     target: int = 0, timeout_seconds: float = 180.0, control: LLMStreamControl | None,
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool,
     projection_bridge: NativeProjectionBridge | None, budget_plan: NativeBudgetPlan | None = None,
+    measured_input: NativeGenerationInput | None = None,
 ) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal | NativeCompactionEvidence]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
@@ -647,7 +648,16 @@ def iterate_native_auxiliary(
     if control is not None:
         control.raise_if_cancelled()
     with admission(binding):
-        if budget_plan is not None and budget_plan.source is not None:
+        if measured_input is not None:
+            if (budget_plan is not None or measured_input.source() is not request or measured_input.endpoint != spec.endpoint_id
+                    or projection_bridge is None or not projection_bridge.direct):
+                raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
+                                                     "retained auxiliary request binding changed"))
+            left, layout = _measured_layout(spec.endpoint_id, request, projection_bridge)
+            receipt = host.prepare_auxiliary(spec.endpoint_id, request, kind=kind, mode=mode, target=target,
+                timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left,
+                measured_input=measured_input, layout=layout)
+        elif budget_plan is not None and budget_plan.source is not None:
             if (kind is not NativeAuxKind.COUNT or mode is not NativeCountMode.GENERATION or target
                     or budget_plan.source() is not request):
                 raise NativeBudgetError(BudgetCode.INVALID, "invalid retained generation count")
