@@ -2819,3 +2819,66 @@ models and produced eleven expected mutant counterexamples.
 On the final development build, the four full pytest batches completed
 with 9,358 passes and 109 skips. The contract type check covered 102
 source files and the compact format check covered 250 native files.
+
+## Mixed compact capture with sparse legacy digests
+
+The source in `22cd6518` was packaged in a clean checkout and installed
+into a private directory. The portable/native comparison matched the
+public stamp, IDs, replay binding, semantic transcript, committed seed
+and retained right tail. A second probe exercised all 1,112,064 Unicode
+scalar values in 272 turns with nested metadata. It matched the portable
+stamp while full-turn and individual Python IR decoding were forbidden.
+Regressions cover a cut inside an active turn, live Python object identity,
+post-reset reads, malformed digest refusal, foreign completion and retry.
+
+The following medians include opening the run and reading its ordered
+message IDs. Each independent process built 256 settled turns with 4 KiB
+of user text per turn and measured 21 opens after five warmups. The mixed
+case replaced one user text with Chinese and added integer metadata to its
+assistant reply. The replay case attached one Responses envelope. The
+borrow case held one original Python record. All three implementations
+produced the same stamp and ordered IDs on each workload.
+
+| Workload | Previous native (ms) | Python (ms) | Current native (ms) | Current full turn decodes | Current individual message decodes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain text | 1.774 | 2.273 | 1.381 | 0 | 0 |
+| Chinese and metadata | 11.480 | 2.282 | 1.379 | 0 | 0 |
+| One replay envelope | 11.498 | 2.292 | 1.451 | 0 | 1 |
+| One held turn | 10.545 | 2.286 | 1.410 | 0 | 0 |
+
+On the mixed workload first-open process PSS increased by 1,814 KiB
+with the previous native image, 90 KiB with Python and 374 KiB with this
+image. On plain text the previous and current native increments were
+276 and 340 KiB. These are single-process differences on the test host.
+The installed extension's ELF text section grew from 3,105,848 to
+3,127,416 bytes. In the mixed workload's open-and-read region, Callgrind
+reported the following counts.
+
+| Implementation | Executed instructions | Simulated L1 instruction misses |
+| --- | ---: | ---: |
+| Previous native | 225,915,073 | 1,544,322 |
+| Python | 65,567,188 | 473,063 |
+| Current native | 48,245,452 | 36,187 |
+
+The Debian Python 3.13 native build passed 9,362 pytest cases across all
+four batches with 109 skips, 41 CTests and 190 tests against the installed
+wheel. The old facade with the new image passed all 24 shared compact
+tests. The new facade with the old image passed 24 and skipped four cases
+requiring the new contract. Both private restart sequences recovered
+three turns. The native cut, publication, turn program and compact TLC
+suites verified 12 positive models and 21 expected mutant counterexamples.
+The CI core and memory TLC groups passed 13 positive and 28 negative cases.
+
+Both standalone drivers freed every heap block under unsuppressed
+Valgrind. The integrated process passed the 19 HTTP/restore and frozen
+source tests and exited 99 under Memcheck, reporting 2,664 bytes definitely
+lost in 23 blocks and zero bytes indirectly lost. This matches the prior
+integrated total.
+
+A second local Debian run used CPython 3.12.16 and the regular CI batch
+commands in an isolated checkout. The portable runtime passed 8,610 tests
+with 844 skips across the four batches. The contract mypy check, 21
+architecture tests, formal inventory and both CI TLC groups passed. The
+separately built 3.12 native wheel passed 41 focused tests, the exhaustive
+Unicode digest comparison and the compact service differential. The macOS
+matrix was not run locally.

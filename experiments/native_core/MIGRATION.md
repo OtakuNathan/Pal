@@ -1183,7 +1183,7 @@ attached to native history consumes explicit reference values and subscribes
 to the same replacement notifications. Older extensions keep their existing
 history view.
 
-## Opening a compact run over a native text prefix
+## Opening a compact run over a frozen native prefix
 
 The history table captures the selected L prefix in one owner read. Each
 selected record pins its sealed messages and captures the header as it stood
@@ -1192,14 +1192,26 @@ supply ordered message IDs or the original public tuple of turns after the
 session exits. The first tuple read decodes just those records. Table
 validation and installation still run on the history owner.
 
-The text receipt covers complete single-part ASCII text with default region
-and scope, empty message metadata and no replay envelope. It reproduces
-the portable SHA-256 stamp including Python's quote selection, control
-escapes, message order, cut revision and cut ID. Source selection reads
-the receipt's message IDs and replay facts without decoding the text.
-A borrowed Python view inside the cut preserves the existing facade and
-its spelling. Rich records and earlier native images also use the existing
-portable capture. Operational failures propagate through the table outcome.
+The mixed-source contract computes the legacy SHA-256 stamp inside the
+table for complete single-part text with default scope and region.
+The CPython adapter supplies its Unicode printability table. C++ quotes
+strings, retains mapping order and renders nested metadata with the
+portable tuple and mapping spellings. Floats, replay envelopes, other
+part types and nondefault message shapes request the portable digest
+of only the selected message.
+
+A live Python turn contributes its existing view and physical token.
+The facade retains just that alias, including a captured active prefix.
+The table gives each missing digest a fixed position in an immutable
+draft. Completing the draft checks the owner, digest count and spelling
+and issues a fence over the original native body. Failure leaves the
+compact lane available for retry. Older images keep their existing
+text-only receipt and portable capture contracts.
+
+The owner also records the native-window flag and distinct replay
+bindings during capture. Strategy selection reads these facts and the
+ordered ID tuple. A caller that explicitly reads the full turn tuple or
+the replay message bodies can still materialize the compatibility view.
 
 The semantic checkpoint builder and conversation journal still request
 the full source transcript when they need its content.
