@@ -12,6 +12,7 @@ from enum import IntEnum
 import json
 from pathlib import Path
 import re
+import weakref
 from typing import Any, Mapping, NamedTuple, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
@@ -105,6 +106,7 @@ class NativeBudgetPlan:
     action: BudgetCountAction
     premium: bool
     terms: object | None = field(repr=False)
+    source: weakref.ReferenceType[LLMRequestIR] | None = field(default=None, repr=False, compare=False)
 
 
 class NativeBudgetDecision(NamedTuple):
@@ -333,11 +335,13 @@ class NativeModelBinding(Protocol):
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
+    def open_retained_count(self, value: tuple[object, MountValue, int, bool, tuple[str, str, int] | None, int, str, tuple[object, ...], object | None]) -> Tagged: ...
     def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
     def plan_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetReceiptValue, int, int, int, bool, object | None]: ...
+    def plan_count_request(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetReceiptValue, int, int, int, bool, object | None]: ...
     def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
@@ -352,6 +356,7 @@ class NativeModelBinding(Protocol):
 
 
 class NativeModelModule(Protocol):
+    MODEL_COUNT_INPUT_ENABLED: int
     MODEL_BUDGET_COUNT_ENABLED: int
     MODEL_BUDGET_POLICY_ENABLED: int
     MODEL_SERVICE_ENABLED: int
@@ -393,6 +398,10 @@ class NativeModelHost:
             self.joins_budget_count = binding_module.MODEL_BUDGET_COUNT_ENABLED == 1
         except AttributeError:  # Earlier images settle counts separately.
             self.joins_budget_count = False
+        try:
+            self.retains_count_input = binding_module.MODEL_COUNT_INPUT_ENABLED == 1
+        except AttributeError:
+            self.retains_count_input = False
         self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
         code, system = self._binding.status()
         if code != 0:
@@ -552,11 +561,13 @@ class NativeModelHost:
         value = self._budget_value(endpoint, scope, boundary, request, replay_policy)
         if limits is None:
             return self._budget_receipt(binding.measure_budget(value))
-        measured, physical, target, count, premium, terms = binding.plan_budget((value, limits))
+        plan = binding.plan_count_request if self.retains_count_input else binding.plan_budget
+        measured, physical, target, count, premium, terms = plan((value, limits))
         action = BudgetCountAction(count)
         if (action is BudgetCountAction.LOCAL) != (terms is None):
             raise NativeBudgetError(BudgetCode.INVALID, "inconsistent native budget count plan")
-        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms))
+        source = weakref.ref(request) if self.retains_count_input and terms is not None else None
+        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source))
 
     def settle_budget(self, plan: NativeBudgetPlan, count: int | None) -> NativeBudgetDecision:
         if plan.terms is None or self._settle_count is None:
@@ -599,6 +610,22 @@ class NativeModelHost:
                 or type(fd) is not int or (poll and fd < 0) or (not poll and fd != -1)):
             raise LLMTransportError("invalid native model stream receipt")
         return NativeStreamReceipt(number, wire_bytes, fd if poll else None)
+
+    def open_retained_count(self, request: LLMRequestIR, plan: NativeBudgetPlan, config: NativeEndpointConfig, *,
+                            timeout_ms: int, poll: bool, left: NativeLeftToken | None, skip: int, preamble: str,
+                            leading: tuple[object, ...], active: object | None) -> NativeStreamReceipt | NativeBudgetCounted:
+        if plan.terms is None or plan.source is None or plan.source() is not request:
+            raise NativeBudgetError(BudgetCode.INVALID, "retained count request identity changed")
+        if not 0 < timeout_ms <= 0xFFFFFFFF:
+            raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
+        tagged = self._require().open_retained_count((plan.terms, self._mount_value(config), timeout_ms, poll,
+            left.access if left is not None else None, skip, preamble, leading, active))
+        if tagged[0] == 5:
+            return NativeBudgetCounted(*tagged[1])
+        if tagged[0] == 2:
+            self._mount_receipt(tagged[1])
+            raise LLMTransportError("invalid native count mount refusal")
+        return self._stream_receipt(_tagged(tagged), poll)
 
     def prepare_auxiliary(self, endpoint: str, request: LLMRequestIR, *, kind: NativeAuxKind,
                           mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,

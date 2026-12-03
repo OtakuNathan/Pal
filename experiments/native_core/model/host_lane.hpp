@@ -18,6 +18,7 @@
 #include "left_table.hpp"
 #include "budget_book.hpp"
 #include "budget_policy.hpp"
+#include "count_projection.hpp"
 #define SM_DEF "host_stream_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -400,10 +401,11 @@ public:
     if(!admission && admission.code != RegistryCode::missing) return {LeftCode::stale, "native model registry not accepting left"};
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.synchronize(std::move(input)); });
   }
-  budget::Reply measure_budget(budget::Input input) {
+  budget::Reply measure_budget(budget::Input input) { return measure_request(std::move(input)).reply; }
+  budget::MeasuredRequest measure_request(budget::Input input) {
     auto admission = registry_.bind(input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
-    return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.measure(std::move(input)); });
+    return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.measure_request(std::move(input)); });
   }
   budget::Reply remember_budget(budget::Remember input) {
     auto admission = registry_.bind(input.input.key.endpoint).status();
@@ -417,8 +419,12 @@ public:
                                                           ir::ToolBatch tools, ir::FrozenInput input) {
     if(input && left_access) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "conflicting frozen prefixes");
     auto decoded = decode_host_request(std::move(encoded), std::move(right), std::move(tools), std::move(input));
+    return bind_left(std::move(decoded), std::move(left_access));
+  }
+  std::variant<ir::RequestRef, Failure> bind_left(std::variant<ir::RequestRef, Failure> decoded, std::optional<LeftAccess> left_access) {
     if(auto* error = std::get_if<Failure>(&decoded)) return std::move(*error);
     auto request = std::move(std::get<ir::RequestRef>(decoded));
+    if(left_access && request->frozen_input) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "conflicting frozen prefixes");
     if(left_access) {
       if(request->logical_scope_id != left_access->key.scope)
         return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left scope mismatch");
@@ -501,7 +507,7 @@ public:
       }
     });
   }
-  template <class Done> void prepare_aux(HostAux input, Done done, std::optional<budget::CountTerms> terms = {}) {
+  template <class Done> void prepare_aux(HostAux input, Done done, std::optional<budget::CountTerms> terms = {}, ir::RequestRef retained = {}) {
     if(input.mount) {
       if(input.mount->endpoint_id != input.input.endpoint) {
         done(HostAuxResult(host_failure(FailureKind::invalid_request)));
@@ -522,9 +528,10 @@ public:
       done(HostAuxResult(host_failure(FailureKind::closed)));
       return;
     }
-    bool split = bool(input.left) || bool(input.input.frozen_input);
-    auto decoded = decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
-                                     std::move(input.input.frozen_tools), std::move(input.input.frozen_input));
+    bool split = bool(input.left) || bool(input.input.frozen_input) || (retained && retained->has_prefix());
+    auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
+                            : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
+                                                std::move(input.input.frozen_tools), std::move(input.input.frozen_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostAuxResult(std::move(*error)));
       return;
@@ -792,6 +799,19 @@ public:
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.measure_budget(std::move(value))); },
                                {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }
+  budget::CountPlan plan_count_request(budget::PlanningInput input) noexcept {
+    return wait<budget::CountPlan>(
+        [input = std::move(input)](ModelHostState& state, auto done) mutable {
+          auto measured = state.measure_request(std::move(input.request));
+          // The constexpr policy runs to completion in this stack frame.
+          budget::plan_budget(measured.reply, input.limits, [&measured, &done](budget::Planned plan) noexcept {
+            std::optional<budget::CountSeed> seed;
+            if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms});
+            done(budget::CountPlan{std::move(plan), std::move(seed)});
+          });
+        },
+        {{{budget::Code::closed, "native model host closed"}, {}}, {}}, {{{budget::Code::capacity, "native model host queue full"}, {}}, {}});
+  }
   budget::Planned plan_budget(budget::PlanningInput input) noexcept {
     return wait<budget::Planned>(
         [input = std::move(input)](ModelHostState& state, auto done) mutable {
@@ -871,7 +891,36 @@ public:
     auto& request = input.request;
     if(request.kind != AuxKind::count || request.mode != CountMode::generation || request.target)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "budget count requires generation input");
-    return open_stream<HostBudgetOpening>(std::move(request), [terms = input.terms](ModelHostState& state, HostAux args, auto done) mutable {
+    return open_count(std::move(request), input.terms);
+  }
+  HostBudgetOpening open_retained_count(RetainedCount input) noexcept {
+    if(!input.seed.right || input.seed.endpoint != input.mount.endpoint_id || !input.timeout_ms)
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained count binding mismatch");
+    if((input.projection.skip && !input.left) ||
+       (input.left && (input.projection.detached || !input.projection.leading.empty() || !input.projection.preamble.empty())))
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained count prefix binding");
+    HostAux args{{std::move(input.seed.endpoint), {}, input.timeout_ms},
+                 AuxKind::count,
+                 CountMode::generation,
+                 0,
+                 std::move(input.mount),
+                 input.poll,
+                 std::move(input.left)};
+    return open_count(std::move(args), input.seed.terms, std::move(input.seed.right), std::move(input.projection));
+  }
+
+private:
+  HostBudgetOpening open_count(HostAux request, budget::CountTerms terms, ir::RequestRef retained = {}, CountProjection projection = {}) noexcept {
+    return open_stream<HostBudgetOpening>(std::move(request), [terms, retained = std::move(retained),
+                                                               projection = std::move(projection)](ModelHostState& state, HostAux args, auto done) mutable {
+      if(retained) {
+        auto wire = project_count_input(std::move(retained), std::move(projection));
+        if(auto* failure = std::get_if<Failure>(&wire)) {
+          done(HostBudgetOpening(std::move(*failure)));
+          return;
+        }
+        retained = std::move(std::get<ir::RequestRef>(wire));
+      }
       state.prepare_aux(
           std::move(args),
           [terms, done = std::move(done)](HostAuxResult value) mutable noexcept {
@@ -881,9 +930,11 @@ public:
             else if(auto* mount = std::get_if<MountReply>(&value)) done(HostBudgetOpening(std::move(*mount)));
             else host_invariant("budget count returned unexpected evidence");
           },
-          terms);
+          terms, std::move(retained));
     });
   }
+
+public:
   HostObservation next(HostNumber number) noexcept { return next_observed(number).raw(); }
   HOST_OPERATION(next_observed, HostNumber, Observed, unknown)
   HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)

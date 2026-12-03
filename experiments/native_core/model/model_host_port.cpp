@@ -21,6 +21,7 @@ template <class T> T no_lane() noexcept {
   if constexpr(std::is_same_v<T, MountReply>) return {{RegistryCode::closed}};
   else if constexpr(std::is_same_v<T, RegistryStatus>) return {RegistryCode::closed};
   else if constexpr(std::is_same_v<T, LeftReceipt>) return {LeftCode::stale, "native model host unavailable"};
+  else if constexpr(std::is_same_v<T, budget::CountPlan>) return {{{budget::Code::closed, "native model host unavailable"}, {}}, {}};
   else if constexpr(std::is_same_v<T, budget::Planned>) return {{budget::Code::closed, "native model host unavailable"}, {}};
   else if constexpr(std::is_same_v<T, budget::Reply>) return {budget::Code::closed, "native model host unavailable"};
   else if constexpr(std::is_same_v<T, PollStatus>) return {PollCode::unavailable};

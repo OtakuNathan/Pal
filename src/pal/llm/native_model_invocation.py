@@ -19,11 +19,11 @@ from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
     ContentPartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
-    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeCompactBatch, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt,
+    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeCompactBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
-    FailureKind, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
+    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
     NativeFailure, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview,
 )
@@ -148,47 +148,54 @@ class NativeProjectionBridge:
             raise RuntimeError("native projection evidence lost its exact token")
         return NativeProjectionSource.TABLE if entry.source is None else NativeProjectionSource.EFFECTIVE
 
+    def _left_layout(self, request: LLMRequestIR) -> tuple[int, NativeHistoryProjection | None]:
+        recipe = request.native_history_projection
+        if not request.logical_scope_id:
+            return 0, None
+        if self.direct and recipe is not None and recipe.source_messages is request.messages:
+            return recipe.prefix_count, recipe
+        end = 0
+        for message in request.messages:
+            if message.prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}:
+                break
+            end += 1
+        return end, None
+
     def prepare(self, endpoint: str, request: LLMRequestIR) -> tuple[LLMRequestIR, NativeLeftToken | None]:
         if self.direct and isinstance(request.messages, NativeRightMessages) and isinstance(request.messages.batch, NativeCompactBatch):
-            # This detached cut has its own lifetime, independent of the generation cache.
             return replace(request, messages=_sanitize_right(request.messages), native_history_projection=None), None
-        # Only a leading stable, settled region can be an immutable L.
-        # A later stable message cannot leap over a dynamic or active item.
-        recipe = request.native_history_projection
-        exact_recipe = self.direct and recipe is not None and recipe.source_messages is request.messages
-        if exact_recipe:
-            assert recipe is not None
-            end = recipe.prefix_count
-        else:
-            end = 0
-            for message in request.messages:
-                if message.prompt_region not in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}:
-                    break
-                end += 1
+        end, recipe = self._left_layout(request)
+        right = recipe.right_messages() if recipe is not None else tuple(request.messages[end:])
+        wire = replace(request, messages=_sanitize_right(right), native_history_projection=None)
+        left = self._publish_left(endpoint, request, end, recipe) if request.logical_scope_id else None
+        return wire, left
+
+    def count_left(self, endpoint: str, request: LLMRequestIR) -> tuple[NativeLeftToken | None, int]:
+        if not request.logical_scope_id or isinstance(request.messages, NativeRightMessages):
+            return None, 0
+        end, recipe = self._left_layout(request)
+        return self._publish_left(endpoint, request, end, recipe), 0 if recipe is not None else end
+
+    def _publish_left(self, endpoint: str, request: LLMRequestIR, end: int,
+                      recipe: NativeHistoryProjection | None) -> NativeLeftToken | None:
         scope = request.logical_scope_id
-        if not scope:
-            return replace(request, messages=tuple(_sanitize_message(m) for m in request.messages)), None
         key = endpoint, scope
         previous = self._entries.get(key)
         if not end:
             if previous is not None:
                 self.host.forget_left(previous.token)
                 del self._entries[key]
-            right = recipe.right_messages() if exact_recipe and recipe is not None else tuple(request.messages)
-            return replace(request, messages=_sanitize_right(right), native_history_projection=None), None
-        if exact_recipe:
-            assert recipe is not None
+            return None
+        if recipe is not None:
             preamble = (recipe.frozen_preamble if recipe.frozen_preamble is not None and recipe.frozen_preamble.wire_handle is not None
                         else tuple(_sanitize_message(m) for m in request.messages[:recipe.preamble_count]))
-            right = _sanitize_right(recipe.right_messages())
             token = self.host.synchronize_left(endpoint, scope, preamble, recipe.batches,
                 base=previous.token if previous is not None else None)
             if token.count != end:
                 raise _unsupported("native history recipe extent changed")
             self._entries[key] = _LeftPublication(token, None)
-            return replace(request, messages=right, native_history_projection=None), token
+            return token
         left = request.messages[:end]
-        right = tuple(_sanitize_message(m) for m in request.messages[end:])
         old = previous.source if previous is not None and previous.source is not None else ()
         fingerprints = tuple(
             old[i] if i < len(old) and old[i].source() is message else _LeftFingerprint.of(message)
@@ -207,7 +214,7 @@ class NativeProjectionBridge:
                 base=previous.token if previous is not None else None, append=append,
             )
         self._entries[key] = _LeftPublication(token, fingerprints)
-        return replace(request, messages=right, native_history_projection=None), token
+        return token
 
 
 _LOCAL_POLICY_FIELDS = frozenset({
@@ -583,6 +590,27 @@ def _native_config(bound: LLMEndpoint, request: LLMRequestIR) -> NativeEndpointC
                                 scope, ((header, prefix + key),), options=options)
 
 
+def _open_retained_count(host: NativeModelHost, binding: LLMEndpoint, request: LLMRequestIR,
+                         plan: NativeBudgetPlan, bridge: NativeProjectionBridge | None, timeout_ms: int, poll: bool):
+    left, skip = bridge.count_left(binding.spec.endpoint_id, request) if bridge is not None and bridge.direct else (None, 0)
+    recipe = request.native_history_projection
+    right = request.messages.right if isinstance(request.messages, NativeProjectedMessages) else request.messages
+    active = right.batch.handle if isinstance(right, NativeRightMessages) else None
+    preamble = ""
+    leading: tuple[object, ...] = ()
+    if recipe is not None and left is None:
+        # Unscoped requests have no model-lane L publication. Keep the same
+        # logical order using the existing wire pins and the authored preamble.
+        leading = tuple(batch.handle for batch in recipe.batches)
+        if recipe.frozen_preamble is not None and recipe.frozen_preamble.wire_handle is not None:
+            leading = (recipe.frozen_preamble.wire_handle, *leading)
+        elif recipe.preamble_count:
+            preamble = json.dumps([message_to_payload(_sanitize_message(m)) for m in request.messages[:recipe.preamble_count]],
+                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return host.open_retained_count(request, plan, _native_config(binding, request), timeout_ms=timeout_ms, poll=poll,
+                                    left=left, skip=skip, preamble=preamble, leading=leading, active=active)
+
+
 def iterate_native_auxiliary(
     host: NativeModelHost, binding: EndpointCodec, request: LLMRequestIR, *,
     kind: NativeAuxKind, mode: NativeCountMode = NativeCountMode.GENERATION,
@@ -611,16 +639,23 @@ def iterate_native_auxiliary(
     if control is not None:
         control.raise_if_cancelled()
     with admission(binding):
-        native_request = replace(request, metadata={})
-        left = None
-        if projection_bridge is not None:
-            native_request, left = projection_bridge.prepare(spec.endpoint_id, native_request)
+        if budget_plan is not None and budget_plan.source is not None:
+            if (kind is not NativeAuxKind.COUNT or mode is not NativeCountMode.GENERATION or target
+                    or budget_plan.source() is not request):
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid retained generation count")
+            receipt = _open_retained_count(host, binding, request, budget_plan, projection_bridge,
+                                           int(timeout_seconds * 1000), poll)
         else:
-            native_request = replace(native_request, messages=_sanitize_right(native_request.messages)
-                if isinstance(native_request.messages, NativeRightMessages) else tuple(_sanitize_message(m) for m in native_request.messages),
-                                     native_history_projection=None)
-        receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
-            timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left, budget_plan=budget_plan)
+            native_request = replace(request, metadata={})
+            left = None
+            if projection_bridge is not None:
+                native_request, left = projection_bridge.prepare(spec.endpoint_id, native_request)
+            else:
+                native_request = replace(native_request, messages=_sanitize_right(native_request.messages)
+                    if isinstance(native_request.messages, NativeRightMessages) else tuple(_sanitize_message(m) for m in native_request.messages),
+                                         native_history_projection=None)
+            receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
+                timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left, budget_plan=budget_plan)
     if isinstance(receipt, (NativeCounted, NativeCompactionEvidence)):
         if control is not None:
             control.raise_if_cancelled()

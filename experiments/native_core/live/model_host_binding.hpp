@@ -49,6 +49,14 @@ public:
     Unlock unlock;
     return lane_->plan_budget(std::move(value));
   }
+  auto plan_count_request(::pal::native_v1::model::budget::PlanningInput value) noexcept {
+    Unlock unlock;
+    return lane_->plan_count_request(std::move(value));
+  }
+  auto open_retained_count(::pal::native_v1::model::RetainedCount value) noexcept {
+    Unlock unlock;
+    return lane_->open_retained_count(std::move(value));
+  }
   auto remember_budget(::pal::native_v1::model::budget::Remember value) noexcept {
     Unlock unlock;
     return lane_->remember_budget(std::move(value));

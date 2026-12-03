@@ -363,6 +363,17 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
         monkeypatch.setattr(runtime, "_physical_input_budget", forbidden)
     if host.joins_budget_count:
         monkeypatch.setattr(host, "settle_budget", forbidden)
+    if host.retains_count_input:
+        original_count = runtime._count_native_program
+
+        def count_without_python_encoding(endpoint, source, **kwargs):
+            assert kwargs["budget_plan"].source() is source
+            with monkeypatch.context() as guard:
+                guard.setattr(NativeModelHost, "_encode_right", staticmethod(forbidden))
+                guard.setattr(host, "prepare_auxiliary", forbidden)
+                return (yield from original_count(endpoint, source, **kwargs))
+
+        monkeypatch.setattr(runtime, "_count_native_program", count_without_python_encoding)
     monkeypatch.setattr(asyncio, "to_thread", forbidden)
     budget_receipts = []
     original_budget = runtime._budget_program
@@ -394,6 +405,63 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
         assert updates[-1].response.text == "ok", (seen, [(v.estimated_input_tokens, v.target_input_budget, v.budget_details) for v in budget_receipts])
         assert [path for path, _ in seen] == ["/v1/responses/input_tokens", "/v1/responses/input_tokens", "/v1/responses"]
         assert len(submissions) == 1
+
+        if host.retains_count_input:
+            await check_pinned_counts()
+
+    async def check_pinned_counts():
+        from pal.llm.ir import NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, TextPartIR
+        from pal.llm.native_model_service import (FailureKind, NativeAuxKind, NativeBudgetCounted, NativeBudgetError,
+                                                  NativeBudgetLimits, NativeModelError, SubmissionExtent)
+        from pal.memory.native_turn_storage import native_turn_table_factory
+        from pal.memory.turn_ir import L1TurnIR, L1TurnStore
+
+        store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+        turn = L1TurnIR("active", (req.messages[2],))
+        store.append(turn)
+        selected = store.native_active_projection(turn)
+        assert selected is not None
+        preamble = (req.messages[0],)
+        limits = NativeBudgetLimits(1000, 0, 100, 0, 20, 1, True, True, True)
+
+        def plan(source):
+            return host.measure_budget("endpoint", source.logical_scope_id, "", source, limits=limits).plan
+
+        async def count(source, budget):
+            return await _run_native_async(invoker.native_auxiliary_program(ep, source, kind=NativeAuxKind.COUNT,
+                poll_native=True, budget_plan=budget))
+
+        for scope, with_left in (("scope", False), ("scope", True), ("", True)):
+            tail = replace(req.messages[-1], parts=(TextPartIR(f"tail-{scope}-{with_left}"),),
+                           metadata={"conversation_origin": "local"})
+            right = NativeRightMessages(selected.batch, (tail,), forbidden)
+            full = (*selected.projected_right(), tail)
+            source = replace(req, logical_scope_id=scope, messages=right)
+            if with_left:
+                view = NativeProjectedMessages(preamble, (), right, forbidden)
+                source = replace(source, messages=view, native_history_projection=NativeHistoryProjection(1, (), view))
+                full = (*preamble, *full)
+            budget = plan(source)
+            assert budget is not None and budget.source() is source
+            before = len(seen)
+            with pytest.raises(NativeBudgetError):
+                await count(replace(source), budget)
+            assert len(seen) == before
+            with monkeypatch.context() as guard:
+                guard.setattr(NativeModelHost, "_encode_right", staticmethod(forbidden))
+                assert isinstance(await count(source, budget), NativeBudgetCounted)
+            expected = count_payload(WireShape.OPENAI_RESPONSE, codec_for_shape(WireShape.OPENAI_RESPONSE).encode(
+                replace(req, messages=full), ShapeContext(WireShape.OPENAI_RESPONSE, "endpoint", "offline")).payload)
+            assert seen[before:] == [("/v1/responses/input_tokens", expected)]
+            assert not right.materialized
+
+        bad = replace(req, messages=(replace(req.messages[-1], metadata={"unknown_policy": True}),))
+        before = len(seen)
+        with pytest.raises(NativeModelError) as rejected:
+            await count(bad, plan(bad))
+        assert rejected.value.failure.kind is FailureKind.UNSUPPORTED
+        assert rejected.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        assert len(seen) == before
 
     try:
         asyncio.run(run())

@@ -112,6 +112,25 @@ struct ProviderCount {
   Tokens input_tokens, target;
   bool premium;
 };
+struct MeasuredRequest {
+  Reply reply;
+  ir::RequestRef right{};
+  std::string endpoint;
+  MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}) noexcept
+      : reply(result), right(std::move(request)), endpoint(std::move(binding)) {}
+  MeasuredRequest(Code code, std::string_view diagnostic) noexcept : reply{code, diagnostic} {}
+};
+// Only a pending Count retains the measured suffix. Endpoint binding stays
+// part of the ticket, including for requests without a published left.
+struct CountSeed {
+  std::string endpoint;
+  ir::RequestRef right;
+  CountTerms terms;
+};
+struct CountPlan {
+  Planned plan;
+  std::optional<CountSeed> seed;
+};
 struct CountResult {
   CountTerms terms;
   std::optional<Tokens> provider;
@@ -190,6 +209,21 @@ using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, Com
 struct HostBudgetCount {
   HostAux request;
   budget::CountTerms terms;
+};
+struct CountProjection {
+  std::size_t skip{};
+  std::string preamble;
+  std::vector<ir::MessageBatch> leading;
+  ir::MessageBatch active{};
+  ir::FrozenInput detached{};
+};
+struct RetainedCount {
+  budget::CountSeed seed;
+  CountProjection projection;
+  MountInput mount;
+  std::optional<LeftAccess> left;
+  std::uint32_t timeout_ms;
+  bool poll;
 };
 using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply>;
 struct Observed : std::variant<HostObservation, budget::ProviderCount> {

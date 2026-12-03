@@ -369,7 +369,8 @@ class Book {
 
 public:
   explicit Book(std::size_t capacity = 256) : capacity_(std::max<std::size_t>(1, capacity)) {}
-  Reply measure(Input input) {
+  Reply measure(Input input) { return measure_request(std::move(input)).reply; }
+  MeasuredRequest measure_request(Input input) {
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.key;
     BoundaryKey bk{key, input.boundary};
@@ -409,7 +410,7 @@ public:
     if(!add(estimate, baseline)) return reply_error(limit());
     auto result = Reply{Code::ok, {}, estimate, growth, baseline, matched, size.image, native_window(value.sequence), value.stable_prepared};
     commit_recipe(std::move(key), std::move(value.recipe));
-    return result;
+    return {result, std::move(value.request), std::move(bk.key.endpoint)};
   }
   Reply remember(Remember input) {
     if(input.input.boundary.empty() || input.input.key.scope.empty()) return {Code::invalid, "missing native budget boundary"};
