@@ -49,7 +49,30 @@ ReceiptSocket request(GateLane& lane, GateMode mode, MountNumber mount = {}) {
   result.ticket = offered.ticket;
   return result;
 }
+void terminal_refusal_order() {
+  struct Probe final : GrantNotice {
+    bool& published;
+    explicit Probe(bool& flag) : published(flag) {}
+    bool deliver(GateCode code) noexcept override {
+      check(code == GateCode::wrong_mount && !published);
+      published = true;
+      return true;
+    }
+  };
+  RegistryAuthority registry;
+  GateAuthority gate(registry);
+  bool published = false;
+  check(gate.request({1}, GateMode::shared, std::make_unique<Probe>(published), {999}) == GateCode::ok);
+  check(!published && gate.size() == 0);
+  gate.publish_refusals();
+  check(published && gate.snapshot().readers == 0);
+  GateLane lane(2);
+  auto stale = request(lane, GateMode::shared, {999});
+  check(stale.receive() == GateCode::wrong_mount);
+  check(lane.close() == GateCode::ok);
+}
 int main() {
+  terminal_refusal_order();
   GateLane bad(0);
   check(bad.status() == GateCode::invalid);
   GateLane lane(8);

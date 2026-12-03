@@ -3069,7 +3069,9 @@ model registry. The suites checked 34 positive models and produced all
 92 expected mutant counterexamples. This change adds no lifecycle transitions.
 
 The eight isolated local batches exercised production commit `0964e5a1`.
-Python 3.13 with native drivers passed 9,374 cases and skipped 99.
+Python 3.13 with native drivers passed 9,374 test bodies and skipped 99.
+One registry teardown returned busy after the receiver observed a terminal
+refusal. The FF lane signalled before returning its admission credit.
 Portable Python 3.12 passed 8,616 and skipped 857. All 41 CTests, 21
 architecture checks, the 102-file mypy contract check and formal inventory
 passed. The installed Python 3.12 native wheel passed 116 focused tests

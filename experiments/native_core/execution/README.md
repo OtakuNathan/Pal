@@ -116,7 +116,9 @@ round trip on this path. A queued withdrawn mount gets a typed refusal
 and never acquires occupancy. A grant before withdrawal retains its
 lease until its actual worker exits. Same-task nested or owner-managed
 calls check their exact mount on the same lane without requesting a
-second lease. A terminal refusal retires the ticket, including when
+second lease. The lane returns the retired ticket’s admission credit before publishing a
+terminal refusal, so its receiver can immediately close a quiescent gate.
+A terminal refusal retires the ticket, including when
 cancellation and withdrawal coincide. Foreign owners, stale revisions,
 invalid manifests and withdrawn mounts remain distinct failures.
 

@@ -106,6 +106,7 @@ class GateLane final {
     ready_.release();
     (void)uv_run(&loop_, UV_RUN_DEFAULT);
     exit_ = authority_.shutdown();
+    authority_.publish_refusals();
     if(exit_ != GateCode::ok) std::fprintf(stderr, "native execution gate stopped with unbalanced leases (status %d)\n", static_cast<int>(exit_));
     if(workers_.size()) {
       exit_ = GateCode::busy;
@@ -461,6 +462,7 @@ class GateLane final {
           auto code = abandon ? owner.abandon(ticket) : owner.release(ticket);
           auto after = owner.size();
           return_credit(requests_shift, before - after);
+          owner.publish_refusals();
           return code;
         },
         GateCode::closed, GateCode::full, completions_shift);
@@ -627,6 +629,7 @@ public:
         if(shutdown != GateCode::ok) std::fprintf(stderr, "native execution gate still holds leases (status %d)\n", static_cast<int>(shutdown));
       }
       return_credit(requests_shift, before + 1 - authority_.size());
+      authority_.publish_refusals();
     }};
     if(executor_->try_dispatch_batch(&task, 1) != 1) {
       return_credit(requests_shift);

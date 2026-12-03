@@ -4,6 +4,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <vector>
 #include <algorithm>
 #define SM_DEF "lifecycle_gate_phase.inc"
 #include "jacquard/machine.hpp"
@@ -48,6 +49,11 @@ class GateAuthority final {
   GateMachine phase_;
   std::map<std::uint64_t, Entry> tickets_;
   std::deque<std::uint64_t> readers_waiting_, writers_waiting_;
+  struct Refusal {
+    std::unique_ptr<GrantNotice> notice;
+    GateCode code;
+  };
+  std::vector<Refusal> refusals_;
   std::size_t readers_ = 0;
   std::uint64_t writer_ = 0, lost_ = 0;
   [[nodiscard]] GateCode release_one(std::uint64_t id) noexcept {
@@ -78,7 +84,7 @@ class GateAuthority final {
       auto code = registry_.admit(entry.mount);
       if(code != GateCode::ok) {
         if(!entry.phase.dispatch<TicketMachine::Event::Refuse>()) return GateCode::wrong_phase;
-        if(!entry.notice->deliver(code)) ++lost_;
+        refusals_.push_back({std::move(entry.notice), code});
         tickets_.erase(it);
         return GateCode::ok;
       }
@@ -121,13 +127,20 @@ public:
   GateAuthority(GateAuthority const&) = delete;
   GateAuthority& operator=(GateAuthority const&) = delete;
   [[nodiscard]] std::size_t size() const noexcept { return tickets_.size(); }
+  // A terminal refusal permits the receiver to close the lane immediately.
+  // Publish it only after the owner has returned the retired tickets' credits.
+  void publish_refusals() noexcept {
+    for(auto& refusal : refusals_)
+      if(!refusal.notice->deliver(refusal.code)) ++lost_;
+    refusals_.clear();
+  }
   [[nodiscard]] GateSnapshot snapshot() const noexcept {
     return {GateCode::ok, readers_, bool(writer_), readers_waiting_.size(), writers_waiting_.size(), lost_};
   }
   [[nodiscard]] GateCode request(GateTicketNumber ticket, GateMode mode, std::unique_ptr<GrantNotice> notice, MountNumber mount = {}) {
     if(!notice) return GateCode::invalid;
     if(!ticket.value || (mode != GateMode::shared && mode != GateMode::exclusive) || tickets_.contains(ticket.value)) {
-      if(!notice->deliver(GateCode::invalid)) ++lost_;
+      refusals_.push_back({std::move(notice), GateCode::invalid});
       return GateCode::invalid;
     }
     tickets_.try_emplace(ticket.value, Entry{mode, mount, {}, std::move(notice)});
@@ -174,7 +187,7 @@ public:
     for(auto it = tickets_.begin(); it != tickets_.end();) {
       if(it->second.phase.state() == TicketMachine::State::Queued) {
         if(!it->second.phase.dispatch<TicketMachine::Event::Refuse>()) return GateCode::wrong_phase;
-        if(!it->second.notice->deliver(GateCode::closed)) ++lost_;
+        refusals_.push_back({std::move(it->second.notice), GateCode::closed});
         it = tickets_.erase(it);
       } else ++it;
     }
