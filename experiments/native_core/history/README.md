@@ -374,7 +374,19 @@ Deferred preview remains non-publishing until the accepted terminal arrives.
 
 ### Native tool-result publication and rollback
 
-`prepare_tool_result` accepts a single canonical authored tool result
+With `HISTORY_TYPED_TOOL_RESULT_ENABLED`, `prepare_typed_tool_result`
+transfers the authored result's fixed strings, boolean, effect enum,
+snapshot-reference values and optional catalog hint through Portal. The
+only JSON payloads are the optional open structured and context-delivery
+objects. The facade does not build or deserialize a complete result
+envelope. Native IR validates UTF-8, identities, explicit effect, the
+original aggregate node/depth/encoded byte bounds, and the open objects
+before handing the result to the same publication path. The ordinary
+scalar path does not compute escaped JSON size when a conservative
+bound already admits it. Old installed images use `prepare_tool_result`
+or `prepare_hinted_tool_result` explicitly; refusal is never retried.
+
+The shared publication path accepts the authored result
 and new message identity. It validates exact pending call membership on
 the native visible record, derives the tool message/timestamp, and uses
 the existing detached candidate, generated TurnPublication phase and

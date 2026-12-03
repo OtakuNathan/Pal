@@ -171,6 +171,10 @@ struct ContextAppend {
 struct ToolSuccessHint {
   std::string alias, body;
 };
+struct ToolResultPublicationInput {
+  ir::AuthoredToolResult result;
+  std::optional<ToolSuccessHint> hint;
+};
 // Authored tool context bodies have no role, message identity, or source-call
 // override. The accepted response and canonical L1 determine those facts.
 struct ToolContextBody {
@@ -2944,8 +2948,12 @@ public:
       return {{TableCode::stale, "L1 changed during closure rollback"}};
     return prepare_record_value(pin.value->previous, {}, include_refs);
   }
-  [[nodiscard]] TableToolPrepared prepare_tool_result(std::string const& id, std::string message_id, std::string_view payload, std::string timestamp,
-                                                      bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint = {}) {
+
+private:
+  // The legacy string view is synchronous only; typed inputs own every field.
+  using AuthoredResultInput = std::variant<std::string_view, ir::AuthoredToolResult>;
+  [[nodiscard]] TableToolPrepared prepare_tool_value(std::string const& id, std::string message_id, AuthoredResultInput payload, std::string timestamp,
+                                                     bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     auto const& record = *current_.index.find(id)->second;
@@ -2954,9 +2962,12 @@ public:
     if(revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}};
     if(message_id.find_first_not_of(" \t\n\r\v\f") == message_id.npos || message_id.find('\0') != message_id.npos)
       return {{TableCode::schema, "invalid tool result message identity"}};
-    auto parsed = ir::parse_json(payload);
-    if(auto* error = std::get_if<ir::Error>(&parsed)) return {table_error(*error)};
-    auto decoded = ir::decode_tool_result(std::get<ir::Json>(std::move(parsed)));
+    auto decoded = [&]() -> ir::Result<ir::ToolResult> {
+      if(auto* input = std::get_if<ir::AuthoredToolResult>(&payload)) return ir::decode_authored_tool_result(std::move(*input));
+      auto parsed = ir::parse_json(std::get<std::string_view>(payload));
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
+      return ir::decode_tool_result(std::get<ir::Json>(std::move(parsed)));
+    }();
     if(auto* error = std::get_if<ir::Error>(&decoded)) return {table_error(*error)};
     auto result = std::get<ir::ToolResult>(std::move(decoded));
     bool call = false, consumed = false, duplicate_message = false;
@@ -3008,6 +3019,16 @@ public:
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
     return prepare_owned_value({id, TurnState::active, revision + 1, record.turn.metadata, std::get<ir::MessageBatch>(std::move(sealed))}, std::move(rollback),
                                include_refs);
+  }
+
+public:
+  [[nodiscard]] TableToolPrepared prepare_tool_result(std::string const& id, std::string message_id, std::string_view payload, std::string timestamp,
+                                                      bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint = {}) {
+    return prepare_tool_value(id, std::move(message_id), payload, std::move(timestamp), capture_rollback, include_refs, std::move(hint));
+  }
+  [[nodiscard]] TableToolPrepared prepare_typed_tool_result(std::string const& id, std::string message_id, ir::AuthoredToolResult input, std::string timestamp,
+                                                            bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint = {}) {
+    return prepare_tool_value(id, std::move(message_id), std::move(input), std::move(timestamp), capture_rollback, include_refs, std::move(hint));
   }
   [[nodiscard]] TableToolPrepared prepare_tool_rollback(std::string const& id, std::string const& call_id, ToolRollbackPin pin, bool include_refs) {
     auto key = lookup(id);

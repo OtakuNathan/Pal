@@ -349,6 +349,58 @@ template <> struct py_backend::converter<::pal::native_v1::history::ToolSuccessH
     return ::pal::native_v1::history::ToolSuccessHint{std::move(*name), std::move(*text)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::ToolResultPublicationInput> {
+  static optional<::pal::native_v1::history::ToolResultPublicationInput> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 11) return {};
+    history::ToolResultPublicationInput input;
+    auto& result = input.result.value;
+    auto text = [&](PyObject* item, std::string& destination) {
+      auto field = converter<std::string>::from(ctx, item);
+      if(!field) return false;
+      destination = std::move(*field);
+      return true;
+    };
+    auto open = [&](PyObject* item, std::optional<std::string>& destination) {
+      if(item == Py_None) return true;
+      auto field = converter<std::string>::from(ctx, item);
+      if(!field) return false;
+      destination = std::move(*field);
+      return true;
+    };
+    auto item = [&](Py_ssize_t i) { return PyTuple_GET_ITEM(value, i); };
+    if(!text(item(0), result.call_id) || !text(item(1), result.name) || !text(item(2), result.content) || !PyBool_Check(item(3)) ||
+       !text(item(4), result.status) || !open(item(5), input.result.structured_json) || !open(item(6), input.result.context_delivery_json) ||
+       !text(item(7), result.replay_result_ref))
+      return {};
+    result.ok = item(3) == Py_True;
+    auto* refs = item(8);
+    if(!PyTuple_CheckExact(refs)) return {};
+    result.snapshot_refs.reserve(PyTuple_GET_SIZE(refs));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(refs); ++i) {
+      auto* row = PyTuple_GET_ITEM(refs, i);
+      if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 6) return {};
+      ir::SnapshotRef ref;
+      auto size = history_py_detail::integer(PyTuple_GET_ITEM(row, 3));
+      if(!size || !text(PyTuple_GET_ITEM(row, 0), ref.snapshot_id) || !text(PyTuple_GET_ITEM(row, 1), ref.path) ||
+         !text(PyTuple_GET_ITEM(row, 2), ref.digest) || !text(PyTuple_GET_ITEM(row, 4), ref.origin_call_id) || !text(PyTuple_GET_ITEM(row, 5), ref.coverage))
+        return {};
+      ref.size_bytes = *size;
+      result.snapshot_refs.emplace_back(std::move(ref));
+    }
+    if(item(9) != Py_None) {
+      auto effect = history_py_detail::integer(item(9));
+      if(!effect || *effect > static_cast<unsigned>(ir::Effect::unknown)) return {};
+      result.effect = static_cast<ir::Effect>(*effect);
+    }
+    if(item(10) != Py_None) {
+      auto hint = converter<history::ToolSuccessHint>::from(ctx, item(10));
+      if(!hint) return {};
+      input.hint = std::move(*hint);
+    }
+    return input;
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::ToolContexts> {
   static optional<::pal::native_v1::history::ToolContexts> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1;

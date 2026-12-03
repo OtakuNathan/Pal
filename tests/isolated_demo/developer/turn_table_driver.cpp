@@ -157,6 +157,79 @@ void delta_benchmark() {
               << std::chrono::duration<double, std::milli>(end - middle).count() << " ms\n";
   }
 }
+void typed_tool_result_fields() {
+  ir::ToolResult value;
+  value.call_id = "c";
+  value.name = "n";
+  value.content = std::string("报价\n\0", sizeof("报价\n\0") - 1);
+  value.content.append("\\\"\x7f\xf0\x9f\x98\x80");
+  value.ok = false;
+  value.status = "failed";
+  value.replay_result_ref = "opaque";
+  value.snapshot_refs = {{"one", "路径", "hash", 0, "c", "all"}, {"two", "path", "digest", UINT64_MAX, "c", "partial"}};
+  value.effect = ir::Effect::unknown;
+  const std::string structured = R"json({"z":[],"a":{"num":18446744073709551615,"unicode":"\u4f60\u597d"},"f":0.25})json";
+  const std::string context = R"json({"event":true,"list":[null,-1,1.125]})json";
+  auto typed = ir::decode_authored_tool_result({value, structured, context});
+  check(std::holds_alternative<ir::ToolResult>(typed));
+  auto encode = [](ir::ToolResult result) {
+    ir::Message message;
+    message.role = ir::Role::tool;
+    message.message_id = "r";
+    message.parts.emplace_back(std::move(result));
+    return std::get<ir::Json>(ir::encode_message(message))["parts"][0];
+  };
+  auto expected = value;
+  expected.structured = std::get<ir::Json>(ir::parse_json(structured));
+  expected.context_delivery = std::get<ir::Json>(ir::parse_json(context));
+  auto serialized = encode(expected).dump(-1, ' ', true);
+  auto legacy = ir::decode_tool_result(std::get<ir::Json>(ir::parse_json(serialized)));
+  check(encode(std::get<ir::ToolResult>(std::move(typed))) == encode(std::get<ir::ToolResult>(std::move(legacy))));
+  auto error = [](ir::AuthoredToolResult input, ir::ErrorKind kind) {
+    auto decoded = ir::decode_authored_tool_result(std::move(input));
+    auto* refusal = std::get_if<ir::Error>(&decoded);
+    check(refusal && refusal->kind == kind);
+  };
+  error({value, "[]", {}}, ir::ErrorKind::schema);
+  error({value, R"json({"x":1,"x":2})json", {}}, ir::ErrorKind::schema);
+  error({value, R"json({"x":18446744073709551616})json", {}}, ir::ErrorKind::schema);
+  error({value, "{", {}}, ir::ErrorKind::syntax);
+  auto bad = value;
+  bad.content = "\xc0\x80";
+  error({bad, {}, {}}, ir::ErrorKind::schema);
+  bad = value;
+  bad.effect = static_cast<ir::Effect>(100);
+  error({bad, {}, {}}, ir::ErrorKind::schema);
+  bad = value;
+  bad.snapshot_refs[0].snapshot_id = "  ";
+  error({bad, {}, {}}, ir::ErrorKind::schema);
+  // One outer envelope level is still charged for either open value.
+  std::string nested = "{}";
+  for(unsigned i = 0; i < 126; ++i) nested = "{\"n\":" + nested + "}";
+  check(std::holds_alternative<ir::ToolResult>(ir::decode_authored_tool_result({value, nested, {}})));
+  nested = "{\"n\":" + nested + "}";
+  error({value, {}, nested}, ir::ErrorKind::limit);
+  // Both object payloads share the original 2M-node limit. Each is legal
+  // separately; their combination crosses the bound.
+  std::string wide = "{\"x\":[";
+  wide.reserve(2'000'016);
+  for(unsigned i = 0; i < 999'995; ++i) wide += "0,";
+  wide += "0]}";
+  error({value, wide, wide}, ir::ErrorKind::limit);
+  // Exact bytes include ASCII escaping and both open-object placeholders.
+  auto limit_value = value;
+  limit_value.content.clear();
+  auto baseline = encode(limit_value);
+  baseline["structured"] = ir::Json::object();
+  baseline["context_delivery"] = ir::Json::object();
+  constexpr std::size_t cap = 128 * 1024 * 1024;
+  const auto room = cap - baseline.dump(-1, ' ', true).size();
+  limit_value.content.assign(room / 6, '\x01');
+  limit_value.content.append(room % 6, 'x');
+  check(std::holds_alternative<ir::ToolResult>(ir::decode_authored_tool_result({limit_value, "{}", "{}"})));
+  limit_value.content += 'x';
+  error({std::move(limit_value), "{}", "{}"}, ir::ErrorKind::limit);
+}
 void tool_result_publication() {
   TurnTable table, other;
   auto payload = ir::Json::parse(turn("t", "active", 0, "prefix"), nullptr, false);
@@ -196,7 +269,7 @@ void tool_result_publication() {
   auto separator = std::string("\n\nNext tool hints: ");
   check(table.prepare_tool_result("t", "result", part.dump(), "time", true, true, ToolSuccessHint{"other", hint.body}).outcome.code == TableCode::schema);
   check(table.prepare_tool_result("t", "result", part.dump(), "time", true, true, ToolSuccessHint{"inspect", ""}).outcome.code == TableCode::schema);
-  auto prepared = table.prepare_tool_result("t", "result", part.dump(), "time", true, true, hint);
+  auto prepared = table.prepare_typed_tool_result("t", "result", {result, {}, {}}, "time", true, true, hint);
   check(bool(prepared.outcome) && prepared.rollback.value && !table.has_successful_tool("inspect").seen);
   check(table.lookup("t").token.value == draft.token.value);
   check(ir::Json::parse(read_tool_reference_facts(prepared.references).payload, nullptr, false) == part["snapshot_refs"]);
@@ -219,7 +292,7 @@ void tool_result_publication() {
   check(table.read("t", undo.token).payload == original && undo.token.value != draft.token.value);
   check(table.prepare_tool_rollback("t", "c", prepared.rollback, false).outcome.code == TableCode::stale);
   auto again = table.prepare_tool_result("t", "result", part.dump(), "time", true, false, hint);
-  auto wait = table.prepare_tool_result("t", "result", part.dump(), "time", false, false, hint);
+  auto wait = table.prepare_typed_tool_result("t", "result", {result, {}, {}}, "time", false, false, hint);
   check(bool(again.outcome) && bool(wait.outcome) && !wait.rollback.value && !wait.references.value);
   check(bool(table.publish(again.ticket)) && table.publish(wait.ticket).code == TableCode::stale);
   check(bool(table.abort(wait.ticket)));
@@ -753,6 +826,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   delta_round_parity();
+  typed_tool_result_fields();
   tool_result_publication();
   frozen_span_contract();
   compact_install_contract();

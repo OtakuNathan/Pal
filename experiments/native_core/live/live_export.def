@@ -409,6 +409,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_hinted_tool_result)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableToolPrepared, std::string, std::string, std::string, std::string, ::pal::native_v1::history::ToolSuccessHint, bool, bool)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_typed_tool_result)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableToolPrepared, std::string, std::string, ::pal::native_v1::history::ToolResultPublicationInput, std::string, bool, bool)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_tool_rollback)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableToolPrepared, const std::string&, const std::string&, ::pal::native_v1::history::ToolRollbackPin, bool)
     END_MEMBER_CALLABLE_GROUP

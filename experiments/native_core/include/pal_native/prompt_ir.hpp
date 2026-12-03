@@ -79,6 +79,12 @@ struct ToolResult {
   std::vector<SnapshotRef> snapshot_refs;
   std::optional<Effect> effect;
 };
+// Authored extension boundary: fixed IR fields move as native values;
+// only the two open object fields still require canonical JSON decoding.
+struct AuthoredToolResult {
+  ToolResult value;
+  std::optional<std::string> structured_json, context_delivery_json;
+};
 using Part = std::variant<Text, Image, ArtifactRef, Reasoning, ToolCall, ToolResult>;
 struct Replay {
   ShapeId shape;
@@ -393,6 +399,7 @@ public:
 // duplicate keys and integers outside JSON's exact 64-bit native range.
 [[nodiscard]] Result<Json> parse_json(std::string_view);
 [[nodiscard]] Result<ToolResult> decode_tool_result(Json);
+[[nodiscard]] Result<ToolResult> decode_authored_tool_result(AuthoredToolResult);
 [[nodiscard]] Result<SnapshotRef> decode_snapshot_reference(Json);
 [[nodiscard]] Result<Message> decode_message(Json);
 [[nodiscard]] Result<Json> encode_message(Message const&);

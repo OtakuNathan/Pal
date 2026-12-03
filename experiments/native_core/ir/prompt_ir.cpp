@@ -64,7 +64,7 @@ struct Builder final : JsonTokenSink {
     std::optional<std::string> key;
   };
   std::vector<Frame> stack;
-  std::size_t nodes = 0;
+  std::size_t nodes = 0, depth_offset = 0;
   bool have_root = false;
   Status failure;
   bool reject(ErrorKind kind, std::string_view message) {
@@ -108,7 +108,7 @@ struct Builder final : JsonTokenSink {
   }
   bool string(string_t& value) override { return add(std::move(value)) != nullptr; }
   bool push(Json value) {
-    if(stack.size() >= 128) return reject(ErrorKind::limit, "IR JSON depth limit");
+    if(stack.size() >= 128 - depth_offset) return reject(ErrorKind::limit, "IR JSON depth limit");
     auto* child = add(std::move(value));
     if(!child) return false;
     stack.push_back({child, {}});
@@ -491,6 +491,98 @@ Result<ToolResult> decode_tool_result(Json v) {
   auto* tool = std::get_if<ToolResult>(&std::get<Part>(result));
   if(!tool) return Error{ErrorKind::schema, "tool result part required"};
   return std::move(*tool);
+}
+// The old public envelope has a 128 MiB ASCII JSON limit, 2M nodes and
+// depth 128. Keep those admission bounds for the typed input without writing
+// an envelope merely to measure it. Count the exact Python canonical spelling
+// of scalar strings; open objects already arrived in that spelling.
+Result<ToolResult> decode_authored_tool_result(AuthoredToolResult input) {
+  auto& result = input.value;
+  IR_REQUIRE(!result.structured && !result.context_delivery, "authored object must use its open field");
+  IR_STATUS(identifier(result.call_id));
+  IR_STATUS(identifier(result.name));
+  IR_REQUIRE(!result.status.empty(), "empty authored tool result status");
+  constexpr std::size_t byte_limit = 128 * 1024 * 1024, node_limit = 2'000'000;
+  constexpr std::string_view shell =
+      R"json({"kind":"tool_result","call_id":"","name":"","content":"","ok":true,"status":"","structured":null,"context_delivery":null,"replay_result_ref":"","snapshot_refs":[]})json";
+  constexpr std::string_view ref_shell = R"json({"snapshot_id":"","path":"","digest":"","size_bytes":0,"origin_call_id":"","coverage":""})json";
+  std::size_t bytes = shell.size() + !result.ok - 4 * (bool(input.structured_json) + bool(input.context_delivery_json));
+  // Root plus ten children; the two open values replace their null nodes.
+  std::size_t nodes = 11 + bool(result.effect) - bool(input.structured_json) - bool(input.context_delivery_json);
+  auto debit = [&](std::size_t count) -> Status {
+    if(count > byte_limit - bytes) return Error{ErrorKind::limit, "IR JSON byte limit"};
+    bytes += count;
+    return {};
+  };
+  // For ordinary tool results the conservative bound proves admission
+  // without scanning the scalar output again just to count JSON escapes.
+  // The exact (allocation-free) calculation is only needed near the limit.
+  std::size_t extra_upper = 0;
+  auto scalar = [&](std::string_view value) -> Status {
+    IR_STATUS(debit(value.size()));
+    if(!valid_utf8(value)) return Error{ErrorKind::schema, "invalid authored tool result UTF-8"};
+    extra_upper += std::min(byte_limit - extra_upper, value.size() * 5);
+    return {};
+  };
+  const std::array<std::string_view, 5> fields{result.call_id, result.name, result.content, result.status, result.replay_result_ref};
+  for(auto field : fields) IR_STATUS(scalar(field));
+  if(result.effect) {
+    auto spelling = name(*result.effect, Effect_names);
+    IR_REQUIRE(spelling, "invalid IR enum value");
+    IR_STATUS(debit(std::string_view(R"json(,"effect":"")json").size() + spelling->size()));
+  }
+  if(result.snapshot_refs.size() > (node_limit - nodes) / 7) return Error{ErrorKind::limit, "IR JSON node limit"};
+  nodes += result.snapshot_refs.size() * 7;
+  bool first = true;
+  for(auto const& ref : result.snapshot_refs) {
+    IR_STATUS(identifier(ref.snapshot_id));
+    IR_STATUS(debit(ref_shell.size() + !first));
+    first = false;
+    for(auto n = ref.size_bytes; n >= 10; n /= 10) IR_STATUS(debit(1));
+    IR_STATUS(scalar(ref.snapshot_id));
+    IR_STATUS(scalar(ref.path));
+    IR_STATUS(scalar(ref.digest));
+    IR_STATUS(scalar(ref.origin_call_id));
+    IR_STATUS(scalar(ref.coverage));
+  }
+  if(input.structured_json) IR_STATUS(debit(input.structured_json->size()));
+  if(input.context_delivery_json) IR_STATUS(debit(input.context_delivery_json->size()));
+  if(extra_upper > byte_limit - bytes) {
+    auto measure_extra = [&](std::string_view value) -> Status {
+      std::size_t escaped = 0;
+      // Valid UTF-8: a continuation byte contributes nothing beyond its lead.
+      for(unsigned char c : value) {
+        if(c < 0x80) {
+          if(c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') escaped += 2;
+          else escaped += c < 0x20 || c == 0x7f ? 6 : 1;
+        } else if(c >= 0xc0) escaped += c >= 0xf0 ? 12 : 6;
+      }
+      return debit(escaped - value.size());
+    };
+    for(auto field : fields) IR_STATUS(measure_extra(field));
+    for(auto const& ref : result.snapshot_refs) {
+      IR_STATUS(measure_extra(ref.snapshot_id));
+      IR_STATUS(measure_extra(ref.path));
+      IR_STATUS(measure_extra(ref.digest));
+      IR_STATUS(measure_extra(ref.origin_call_id));
+      IR_STATUS(measure_extra(ref.coverage));
+    }
+  }
+  auto open = [&](std::optional<std::string> const& payload, std::optional<Json>& destination) -> Status {
+    if(!payload) return {};
+    Builder builder;
+    builder.nodes = nodes;
+    builder.depth_offset = 1;
+    if(auto error = scan_json(*payload, builder, JsonScanMode::automatic)) return error;
+    if(!builder.have_root || !builder.stack.empty()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
+    IR_STATUS(object(builder.root));
+    nodes = builder.nodes;
+    destination = std::move(builder.root);
+    return {};
+  };
+  IR_STATUS(open(input.structured_json, result.structured));
+  IR_STATUS(open(input.context_delivery_json, result.context_delivery));
+  return std::move(result);
 }
 Result<Message> decode_message(Json v) {
   IR_STATUS(fields(v, {"role", "parts", "message_id", "state", "semantic_kind", "prompt_region", "replay", "metadata"}, {"instruction_scope"}));

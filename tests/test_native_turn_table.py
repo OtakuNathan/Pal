@@ -908,13 +908,16 @@ def test_native_tool_result_publication_and_rollback_match_portable(native_modul
     monkeypatch.setattr("pal.llm.ir.uuid4", lambda: identity)
     monkeypatch.setattr("pal.memory.native_turn_storage.uuid4", lambda: identity)
     ref = ResultSnapshotRef("ref", "/opaque/path", "digest", 42, "a", "full")
-    result = ToolResultIR("a", "call_tool", "body", structured={"current": [1, True]}, snapshot_refs=(ref,),
-                          context_delivery={"kind": "example"}, replay_result_ref="replay", effect=EffectOutcome.APPLIED)
+    result = ToolResultIR("a", "call_tool", "body\n\x00 报价😀", structured={"current": [1, True, 2**64-1], "空": {}}, snapshot_refs=(ref,),
+                          context_delivery={"kind": "example", "empty": [], "fraction": 0.25}, replay_result_ref="replay", effect=EffectOutcome.APPLIED)
     def forbidden(*args, **kwargs):
         raise AssertionError("native tool write read or encoded the full L1 record")
     with monkeypatch.context() as patch:
         patch.setattr(NativeTurnTable, "get", forbidden)
         patch.setattr(NativeTurnTable, "prepare", forbidden)
+        if getattr(native_module, "HISTORY_TYPED_TOOL_RESULT_ENABLED", False):
+            patch.setattr("pal.memory.native_turn_storage.part_to_payload", forbidden)
+            patch.setattr("pal.memory.native_turn_storage.part_from_payload", forbidden)
         publication = direct.publish_native_l1_tool_result("t", result, rollback=True)
         assert publication is not None and publication.rollback is not None
         assert direct.has_successful_tool("inspect")
@@ -943,6 +946,76 @@ def test_native_tool_result_publication_and_rollback_match_portable(native_modul
         direct.rollback_native_l1_tool_result(repeated)
     assert stale.value.code is TableCode.STALE
     assert not direct.active_l1_turn("t").pending_call_ids
+
+
+def test_typed_tool_result_wire_matches_legacy_and_rejects_without_publication(native_module, table_factory, monkeypatch):
+    from uuid import UUID
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.shared.result_snapshot import ResultSnapshotRef
+    from pal.shared.tool_protocol import EffectOutcome, ToolCallIR, ToolResultIR, ToolSuccessHint
+
+    if not getattr(native_module, "HISTORY_TYPED_TOOL_RESULT_ENABLED", False):
+        pytest.skip("typed authored tool result boundary required")
+    stores = [L1TurnStore(table_factory=table_factory) for _ in range(2)]
+    stores[0]._records._typed_tool_result = False  # compare identical native owner, legacy input
+    call = ToolCallIR("c", "call_tool", {"name": "probe"})
+    base = L1TurnIR.begin("t", user_text="fixed", metadata={"conversation_tracking": True})
+    assistant = LLMMessageIR(MessageRole.ASSISTANT, (call,), message_id="a")
+    for store in stores:
+        store.append(base)
+        store.stream_assistant("t", assistant)
+    initial = stores[0].get("t")
+    assert stores[1].get("t") == initial
+    monkeypatch.setattr("pal.memory.native_turn_storage.uuid4", lambda: UUID("10000000-0000-4000-8000-000000000000"))
+    valid = ToolResultIR("c", "call_tool", "quoted: \"\\\x00\x7f\n 继续😀", structured={"z": [], "a": {"n": -2**63, "u": 2**64-1}},
+                         context_delivery={"kind": "event", "items": [False, None, 1.25]}, replay_result_ref="opaque",
+                         snapshot_refs=(ResultSnapshotRef("ref", "/路径", "hash", 2**64-1, "c", "full"),))
+    cases = (
+        replace(valid, status=""), replace(valid, ok=1), replace(valid, ok=None),
+        replace(valid, content="\ud800"), replace(valid, content="\ud83d\ude00"),
+        replace(valid, structured={1: "non-string key"}), replace(valid, structured={"x": frozenset({1})}),
+        replace(valid, structured={"n": 2**64}), replace(valid, structured={"n": float("nan")}),
+        replace(valid, snapshot_refs=(replace(valid.snapshot_refs[0], size_bytes=-1),)),
+        replace(valid, snapshot_refs=(replace(valid.snapshot_refs[0], size_bytes=1.0),)),
+        replace(valid, snapshot_refs=(replace(valid.snapshot_refs[0], size_bytes=True),)),
+    )
+    for invalid in cases:
+        errors = []
+        for store in stores:
+            with pytest.raises((L1TurnProtocolError, ValueError)) as rejected:
+                store._records.prepare_tool_result("t", invalid, "stamp", rollback=True, references=False)
+            errors.append((type(rejected.value), getattr(rejected.value, "code", None)))
+            assert store.get("t") is initial or store.get("t") == initial
+            assert not store.has_successful_tool("probe")
+        assert errors[0] == errors[1]
+    # The ordinary result contains no open values at all. No JSON serialization
+    # should occur anywhere in its native preparation or publication.
+    target = stores[1]
+    scalar_result = ToolResultIR("c", "call_tool", "routine success")
+    def no_json(*args, **kwargs):
+        pytest.fail("fixed tool result crossed a JSON envelope")
+    with monkeypatch.context() as patch:
+        patch.setattr("pal.memory.native_turn_storage.json.dumps", no_json)
+        patch.setattr("pal.memory.native_turn_storage.json.loads", no_json)
+        scalar = target.publish_native_tool_result("t", scalar_result, "stamp", rollback=True)
+    assert scalar is not None
+    assert target.get("t").messages[-1].parts[0] == scalar_result
+    target.rollback_native_tool_result(scalar)
+    assert target.get("t") == initial
+
+    # A successful result with each explicit local effect (including None)
+    # preserves the exact metadata, snapshots, guidance and rollback proof.
+    hint = ToolSuccessHint("probe", '[{"name":"next"}]')
+    for effect in (None, *EffectOutcome):
+        result = replace(valid, effect=effect)
+        publications = [store.publish_native_tool_result("t", result, "stamp", rollback=True, hint=hint) for store in stores]
+        assert all(publication is not None and publication.rollback is not None for publication in publications)
+        assert stores[0].get("t") == stores[1].get("t")
+        actual = stores[1].get("t").messages[-1].parts[0]
+        assert actual == replace(result, content=result.content + "\n\nNext tool hints: " + hint.body)
+        for store, publication in zip(stores, publications):
+            store.rollback_native_tool_result(publication)
+            assert store.get("t") == initial and not store.has_successful_tool("probe")
 
 
 def test_native_tool_reference_validation_is_detached_and_legacy_observers_are_explicit(native_module, table_factory):
