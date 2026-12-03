@@ -4972,3 +4972,102 @@ compilation or channel delivery. The model-host .text increased from
 787,560 to 788,584 bytes and the resident from 3,409,656 to 3,414,392;
 IR .text is unchanged at 251,765. Hardware I-cache counters remain
 unavailable.
+
+## Typed native usage-boundary profile and measured policy
+
+At `f47d2805`, host ABI 14 accepts a typed profile consisting of the
+live cache generation and exact endpoint configuration digest. The FF
+budget owner constructs the partition from that profile and the actual
+sealed policy (tool choice, thinking level and optional manual budget).
+It no longer accepts a second Python encoding of those policy fields
+on the typed path. The scope and endpoint remain separate owner keys.
+Legacy opaque string boundaries remain in a distinct compatibility
+namespace. Scope, tools, reasoning-context, instruction, exact
+fingerprint and prefix checks retain their existing semantics.
+
+The immutable measured usage prefix now owns its policy partition.
+When provider settlement arrives, it combines that partition with the
+then-live profile, rather than reading another operation's policy or
+reconstructing the measured request. A live profile refresh therefore
+keeps the prior publication semantics. The owned Compact successor
+uses the same typed profile contract and derives the partition from its
+native constructed request. No shape/IR ABI or generated lifecycle
+topology changes.
+
+The facade caches the existing configuration digest for a validated
+immutable endpoint snapshot and exact current adapter and replay binding
+facts. It never caches a mutable repository row as authority. Changed
+snapshot, adapter or registry binding recomputes the digest, and refresh
+clears the bounded cache. Numeric JSON type and signed-zero distinctions
+are preserved instead of using Python numeric equality to alias two
+different digest inputs. Unrecognized configuration value types select
+the original digest, not an unproved cache hit. The exact adapter and
+binding facts checked for a cache entry also supply its digest input.
+
+C++ and Portal differential cases exercise both measured and inline
+settlement, profile refresh, different digest/generation/scope,
+tool choice, thinking level and manual budget, malformed profile,
+legacy separation and preserved temperature/output-cap behavior.
+Runtime tests verify the actual typed profile at resident HTTP/SSE and
+Compact successor admission and compare usage receipts with their
+portable prefix/partition reference.
+
+The two guarded TLA+ data models now distinguish profile/policy
+partition at usage publication and matching. BudgetBookSafety checked
+304,581 distinct states, and UsagePrefixSafety checked 7,076. Three
+new mutants (wrong partition, live rather than measured policy, and
+another request's policy) were detected. The initial 60-second/128 MiB
+budget model check timed out after expanding the state space; the
+harness gives those two models 180 seconds/512 MiB without reducing the
+bound. The complete actual registry and Compact suites then passed
+38 safe models and detected 117 expected mutants.
+
+The exception-disabled build, 41 CTest cases, 22 architecture checks,
+102-file mypy check, compact formatting and inventory passed.
+The focused suite passed 288 cases (8 skipped); the installed CPython
+3.12 wheel passed 273 (23 skipped); the prior ABI 13 wheel with the
+new facade passed ten cases (three new-feature skips).
+All four local CI batches passed on the exact business commit:
+9,437 native passes (99 skipped) and 8,620 portable passes (916 skipped).
+
+Standalone Memcheck freed all 74,352 allocations with zero errors.
+Seven integrated real resident HTTP/restore/tool/Compact and typed
+usage/configuration tests passed without invalid access. Unsuppressed
+process loss is again 2,664 definite, zero indirect and 1,264 possible
+bytes in the previously identified dependency initialization and
+glibc loader stacks, not a whole-process leak-free claim.
+
+Post-CI measurements used packaged CPython 3.12 and real selected
+native L1/active pins, with an existing usage boundary published from
+the same request prefix and a new active user message following the
+accepted reply. Each sample recreated the validated endpoint snapshot
+and request facade, selected native route/guard, constructed the usage
+boundary identity, measured budget and prepared retained Generate,
+synchronized L and opened a stream without submitting to a provider.
+The pinned effective policy and exact measured prefix were held
+constant; all samples matched the boundary. Four processes per
+variant ran on separate physical CPU cores with variant order reversed
+on alternating cores. Each process warmed eight requests, then
+measured five groups of 30. Legacy and typed variants use the same
+ABI 14 library; the prior library uses the legacy boundary. All use
+the same current facade and typed budget surface. Units are microseconds;
+p95 is the median of each process p95.
+
+| Settled batches / local metadata bytes | Boundary contract | Identity median / p95 | Budget median / p95 | Complete local opening median / p95 |
+| --- | --- | ---: | ---: | ---: |
+| 1 / 0 | Previous ABI 13 | 17.31 / 18.60 | 85.14 / 91.19 | 135.54 / 145.31 |
+| 1 / 0 | ABI 14 JSON | 17.16 / 18.81 | 85.13 / 92.05 | 135.25 / 146.40 |
+| 1 / 0 | ABI 14 typed | 5.82 / 6.54 | 75.72 / 82.97 | 125.83 / 137.33 |
+| 1024 / 0 | Previous ABI 13 | 17.76 / 19.48 | 87.92 / 95.25 | 150.32 / 162.21 |
+| 1024 / 0 | ABI 14 JSON | 17.75 / 19.21 | 88.62 / 96.46 | 150.50 / 163.15 |
+| 1024 / 0 | ABI 14 typed | 6.21 / 6.93 | 80.90 / 89.23 | 144.75 / 156.94 |
+| 1024 / 8192 | Previous ABI 13 | 18.22 / 20.24 | 90.54 / 99.48 | 154.36 / 166.87 |
+| 1024 / 8192 | ABI 14 JSON | 18.02 / 20.10 | 90.70 / 100.32 | 154.07 / 167.79 |
+| 1024 / 8192 | ABI 14 typed | 5.89 / 6.67 | 78.68 / 85.55 | 141.54 / 151.01 |
+
+The warm identity p95 falls about 64–67% against the same library's
+legacy path; complete opening p95 improves about 4–10%. This
+does not measure cold configuration transitions, provider latency or
+channel delivery. Model-host .text grows from 788,584 to 790,312;
+resident extension .text decreases from 3,414,392 to 3,413,944;
+IR remains 251,765 bytes. Hardware I-cache counters remain unavailable.

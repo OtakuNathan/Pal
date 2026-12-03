@@ -33,9 +33,9 @@ def main() -> int:
                   ("generation_phase.inc", "ModelGenerationPhase", "Reclaimable"))
     modules = [SPEC / (name + ".tla") for _, name, _ in topologies]
 
-    def check(module, name, *, support=False, invariant=None, extra_support=None):
+    def check(module, name, *, support=False, invariant=None, extra_support=None, heap="128m", timeout=60):
         command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
-                   "--output", output / name, "--workers", "1", "--heap", "128m", "--timeout", "60"]
+                   "--output", output / name, "--workers", "1", "--heap", heap, "--timeout", str(timeout)]
         if support:
             for topology in modules:
                 command += ["--support-module", topology]
@@ -471,7 +471,8 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nCONSTANT Limit=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=step)
         budget = SPEC / "BudgetBookSafety.tla"
-        check(budget, budget.stem)
+        # The policy-partition dimension increases the exact bounded state space.
+        check(budget, budget.stem, heap="512m", timeout=180)
         for name, before, after, invariant, marker in (
             ("budget_wrong_facts_same_length", "facts'=IF pins=recipe THEN facts ELSE Facts(pins)",
              "facts'=IF Len(pins)=Len(recipe) THEN facts ELSE Facts(pins)", "ExactFacts", "Measure =="),
@@ -493,9 +494,9 @@ def main() -> int:
             module.write_text(source[:cut] + body.replace(before, after, 1))
             (path / "BudgetBookSafety.cfg").write_text(
                 f"SPECIFICATION Spec\nCONSTANT Max=2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
-            check(module, name, invariant=invariant)
+            check(module, name, invariant=invariant, heap="512m", timeout=180)
         usage = SPEC / "UsagePrefixSafety.tla"
-        check(usage, usage.stem)
+        check(usage, usage.stem, heap="512m", timeout=180)
         source = usage.read_text()
         for name, before, after in (
             ("usage_latest_request", "<<r, response>>", "<<latest, response>>"),
@@ -511,7 +512,7 @@ def main() -> int:
             module = path / usage.name
             module.write_text(source.replace(before, after, 1))
             (path / "UsagePrefixSafety.cfg").write_text(usage.with_suffix(".cfg").read_text())
-            check(module, name, invariant="ExactPublication")
+            check(module, name, invariant="ExactPublication", heap="512m", timeout=180)
         count_cache = SPEC / "CountCacheSafety.tla"
         check(count_cache, count_cache.stem)
         for name, before, after, invariant, marker in (

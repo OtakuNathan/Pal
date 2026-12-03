@@ -279,6 +279,19 @@ owner seals the full typed request, reuses an immutable empty suffix, and
 skips empty fact-segment construction. Retained Count/Generate use the same
 measured request. Inline tools, unported extension metadata, unpinned
 policy and older images keep the explicit legacy envelope.
+Host ABI 14 also accepts a typed usage profile: the live cache generation
+and the exact endpoint configuration digest. The budget owner derives the
+tool choice, thinking level and manual budget partition from the actual
+sealed request and retains those facts with a measured usage prefix.
+Settlement uses the live profile identity but the immutable measured
+policy; it cannot pick up another in-flight operation's setting. The
+existing scope, tools, reasoning-context and fingerprint checks remain.
+The facade retains the static digest only for a validated immutable
+endpoint snapshot and exact current adapter/replay registry facts; the
+legacy digest spelling is preserved (including numeric JSON types).
+Mutable endpoint rows are recomputed rather than trusted as reusable
+configuration. Legacy opaque boundary strings remain a distinct input.
+
 The actual two-turn JSON/SSE runtime tests prohibit serialization of settled
 history through Python and still match the independent Python codec.
 Core's recipe is tied to the exact effective message tuple and revoked if
