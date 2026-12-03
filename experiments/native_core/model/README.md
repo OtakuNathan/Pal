@@ -246,6 +246,17 @@ as ABI boundary, no retained raw table alias). The native recipe compares
 actual batch identities: unchanged recipes reuse the L token, a proven
 prefix appends only new fragments, and a changed same-length recipe cold
 replaces. A later table replacement cannot modify a pinned prior batch.
+Host ABI 11 accepts the table owner's immutable settled batch-series pin
+with separately owned leading raw/wire batches. The native L recipe
+checks exact series identity and leading seals on the warm path, and
+checks exact constituent ancestry when the selection changes. The budget
+owner retains an aggregate segment of immutable per-batch facts for each
+exact series recipe, without owning the history payload. Warm budget
+preparation reuses that aggregate rather than iterating stable batches.
+The aggregate preserves fingerprint order, scoped-instruction measurement
+and the original replay guard error precedence; changed selections reuse
+unchanged individual facts and construct a new aggregate. No model shape
+ABI changes; legacy batch tuples remain supported.
 The actual two-turn JSON/SSE runtime tests prohibit serialization of settled
 history through Python and still match the independent Python codec.
 Core's recipe is tied to the exact effective message tuple and revoked if

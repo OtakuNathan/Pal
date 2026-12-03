@@ -4701,3 +4701,91 @@ This is a local presentation/program benchmark, not live-provider or
 whole-service latency. Model-host and IR .text are unchanged (775,272
 and 251,765 bytes); resident extension .text rises from 3,385,656 to
 3,390,072 bytes. Hardware I-cache counters remain unavailable.
+
+## Native settled batch series and aggregate stable budget facts
+
+At `816eb70d`, the cold native table selection seals an immutable ordered
+batch-series pin and the union of its already-computed admission facts
+on the table owner. A warm selection reuses the same exact detached pin.
+The request view carries that pin and extent; the preamble and any
+continuity seed remain separate leading raw/wire batch values. The
+admitted route inspects the aggregate settled facts, then the leading
+and active/authored suffix, rather than traversing each settled batch.
+Budget, retained opening and model-lane L synchronization consume the
+series directly instead of converting a Python tuple of all batch
+handles on each admission. The exact series seal and exact leading seals
+admit the native L warm path; changed selections still compare constituent
+batch identities to distinguish append from replacement. The existing
+table-selection and left-publication lifecycles are unchanged.
+
+The budget owner retains an immutable aggregate fact segment for the
+exact series recipe. It references the constituent immutable fact blocks
+and indexes their offsets, avoiding a duplicate fingerprint array.
+Its cached recipe identity is weak, so it does not retain the original
+history payload. On warm admission the stable aggregate is reused
+without walking the settled blocks. Changed series rebuild the aggregate
+using unchanged per-batch facts where possible. Prefix equality and
+partial tails still compare the exact underlying fingerprints; aggregated
+measurement preserves scoped instruction expiry, image/native-window
+flags, and the first replay-guard error in the original segment order.
+The model host SONAME is 11; the IR and shape module ABI remain unchanged.
+Legacy batch tuples and older history selection receipts remain supported.
+
+The actual native selected-history test compares the series and raw tuple
+budget receipts, route admission, exact warm L token reuse, extension and
+replacement with a retained prior selection. Image facts reject the same
+route without materializing L. Real resident tests verify the series
+handle reaching the budget converter and unchanged preamble/raw-versus-wire
+ownership. The C++ budget driver compares every tail offset of a composed
+prefix with the previous separated facts and checks both replay error
+orders and owner lifetime (the recipe retains no payload after the pin
+dies). The BudgetBookSafety model explicitly permits reuse only for the
+same exact fact recipe: TLC explored 79,211 distinct states and rejected
+the same-length alias mutant. The complete actual registry and compact
+suites passed 38 safe models and detected 114 expected mutants.
+
+The exception-disabled build, 41 CTest cases, 22 architecture checks,
+102-file mypy check, compact formatting and formal inventory passed.
+The initial focused suite passed 214 cases (8 skipped); the final owner
+publication and aggregate path passed four final parity cases and the
+full CI batches on `816eb70d`: 9,432 native passes (99 skipped),
+8,620 portable passes (911 skipped). The new installed CPython 3.12
+wheel passed 201 HTTP/history cases (21 skipped), and the preceding
+ABI 10 wheel with the new facade passed 200 cases (22 skipped).
+
+Standalone Memcheck freed all 47,136 budget driver allocations and all
+334,105 history driver allocations, with zero errors in both. Eleven
+integrated Memcheck tests exercised exact series selection, private
+resident generation, tool and context publication, and Compact parity.
+No invalid access was observed. Unsuppressed process-wide losses remain
+the separately reproduced third-party initialization stacks (2,600
+definite, zero indirect, 1,264 possible bytes).
+
+Post-CI comparison alternated four processes per complete CPython 3.12
+package, reversing version order every other pair on four physical CPU
+cores. Each process selected actual native L1 turns once and warmed
+eight requests. Each of five groups measured 30 fresh request views,
+route admission, native budget and retained Generate preparation, and
+the complete local L synchronization/Generate opening. Prepared streams
+were closed without provider submission. Each settled batch contains
+two fixed messages and R contains one message. Units are microseconds;
+p95 is the median of process p95 measurements.
+
+| Settled batches | Previous budget median / p95 | Series budget median / p95 | Previous total median / p95 | Series total median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 51.20 / 56.46 | 57.56 / 67.89 | 83.09 / 91.61 | 92.57 / 110.93 |
+| 64 | 76.36 / 92.48 | 52.57 / 68.55 | 112.49 / 137.40 | 85.96 / 115.27 |
+| 1024 | 434.90 / 495.89 | 52.77 / 62.05 | 526.26 / 611.05 | 95.71 / 111.03 |
+
+At 1024 settled batches (2048 messages), budget p95 fell 87.5 percent
+and total admission p95 81.8 percent. The warm selected-series cost is
+nearly independent of settled count in this workload. The initial
+one-batch run was noisier on the new version; a balanced repeat yielded
+budget median/p95 51.93/58.67 versus 51.61/59.89 and total median/p95
+84.31/95.08 versus 84.18/98.82. No small-prefix speedup is claimed.
+The benchmark has no changing L, authored continuity transformation,
+provider I/O or channel delivery, so it does not establish the same
+scaling for cold selection or live-provider latency. Model-host .text
+grew from 775,272 to 793,832 bytes, resident extension .text from
+3,390,072 to 3,404,664; IR .text is unchanged at 251,765. Hardware
+I-cache counters remain unavailable.

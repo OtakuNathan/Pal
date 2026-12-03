@@ -259,6 +259,13 @@ returns no row data; cold selection builds the receipt on the owner. Settled
 replacement, settlement and full replacement advance the closed epoch.
 Reset/compact full replacement also drops the facade's obsolete memo; an
 in-flight caller's detached pins remain valid independently of the table.
+The cold selection also seals an ordered immutable batch series on the
+table owner, with the exact message count and union of its already-computed
+admission facts. The warm selection returns no new series; it reuses the
+same detached owner-issued value. The model boundary can carry one series
+pin rather than reconstruct the entire settled batch list. A continuity
+seed, when needed, remains a separate leading value with its own raw/wire
+representation. The series carries no table mutation authority.
 
 The default admitted native-direct request consumes these batches without
 constructing Python settled L1 messages. Indexed visibility supplies
