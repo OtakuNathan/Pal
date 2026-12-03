@@ -8,6 +8,7 @@ from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Callable, Protocol, cast
 
 from pal.shared import GuardAction, GuardStatus
+from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 
 if TYPE_CHECKING:
     from pal.core.runtime_config import RuntimeConfig
@@ -170,6 +171,7 @@ class ToolStagnationGuardProcess:
 AuthoredSignature = tuple[str, str, str]  # name, provider, canonical args
 AuthoredResult = str | tuple[bool, str, str]  # whole extension bytes or ok, structured, text
 AuthoredWire = tuple[str, str, str, str, AuthoredResult]
+AcceptedWire = tuple[str, object, int, str, str, AuthoredResult]
 NativeVerdictWire = tuple[int, bool, tuple[str, ...]]
 _RESULT_FIELDS = frozenset({"ok", "structured", "text"})
 
@@ -198,6 +200,7 @@ class StagnationDigestCode(IntEnum):
     INVALID_TEXT = 1
     INVALID_CANONICAL = 2
     UNAVAILABLE = 3
+    INVALID_LOCATOR = 4
 
 
 class NativeStagnationDigestError(RuntimeError):
@@ -214,11 +217,20 @@ class AuthoredStagnationGuard(ABC):
     @abstractmethod
     def observe_authored(self, turn_id: str, signature: AuthoredSignature, payload: Any) -> NativeVerdictWire: ...
 
+    @property
+    @abstractmethod
+    def accepted_enabled(self) -> bool: ...
+
+    @abstractmethod
+    def observe_accepted(self, turn_id: str, pin: NativeIRPin, part_index: int,
+                         call_id: str, payload: Any) -> NativeVerdictWire: ...
+
 
 class NativeGuardBinding(Protocol):
     def valid(self) -> bool: ...
     def observe(self, observation: tuple[str, tuple[tuple[str, str], ...]]) -> NativeVerdictWire: ...
     def observe_authored(self, observation: AuthoredWire) -> tuple[int, NativeVerdictWire]: ...
+    def observe_accepted(self, observation: AcceptedWire) -> tuple[int, NativeVerdictWire]: ...
     def repeated(self, turn: str) -> bool: ...
     def clear(self, turn: str) -> None: ...
 
@@ -226,6 +238,7 @@ class NativeGuardBinding(Protocol):
 class NativeGuardModule(Protocol):
     TURN_STAGNATION_ENABLED: int
     TURN_STAGNATION_AUTHORED_ENABLED: int
+    TURN_STAGNATION_ACCEPTED_ENABLED: int
     TurnStagnation: Callable[[int, int], NativeGuardBinding]
 
 
@@ -249,6 +262,10 @@ class NativeToolStagnationGuard(AuthoredStagnationGuard):
             self._authored_enabled = native.TURN_STAGNATION_AUTHORED_ENABLED == 1
         except AttributeError:
             self._authored_enabled = False  # earlier installed native image
+        try:
+            self._accepted_enabled = native.TURN_STAGNATION_ACCEPTED_ENABLED == 1
+        except AttributeError:
+            self._accepted_enabled = False  # earlier installed native image
         repeat = config.stagnation_repeat_threshold
         oscillation = config.stagnation_oscillation_window
         self._native = native.TurnStagnation(repeat if repeat > 0 else 3, oscillation if oscillation > 0 else 4)
@@ -267,6 +284,21 @@ class NativeToolStagnationGuard(AuthoredStagnationGuard):
         if code != 0:
             # Digest refusal never advances the native observation window, and
             # cannot be retried via a second digest/observation path.
+            raise NativeStagnationDigestError(StagnationDigestCode(code))
+        return verdict
+
+    @property
+    def accepted_enabled(self) -> bool:
+        return self._accepted_enabled
+
+    def observe_accepted(self, turn_id: str, pin: NativeIRPin, part_index: int,
+                         call_id: str, payload: Any) -> NativeVerdictWire:
+        if not self._accepted_enabled:
+            raise RuntimeError("native accepted stagnation contract unavailable")
+        if pin.kind is not NativeIRPinKind.RESPONSE:
+            raise NativeStagnationDigestError(StagnationDigestCode.INVALID_LOCATOR)
+        code, verdict = self._native.observe_accepted((turn_id, pin.handle, part_index, call_id, "", _authored_result(payload)))
+        if code != 0:
             raise NativeStagnationDigestError(StagnationDigestCode(code))
         return verdict
 

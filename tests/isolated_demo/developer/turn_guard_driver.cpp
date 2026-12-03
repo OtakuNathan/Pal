@@ -5,6 +5,10 @@
 #include <source_location>
 #include <cstdio>
 #include <algorithm>
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+#include "pal_native/prompt_ir.hpp"
+#include <iostream>
+#endif
 using namespace pal::native_v1::turn_guard;
 void check(bool valid, std::source_location source = std::source_location::current()) {
   if(!valid) {
@@ -77,7 +81,62 @@ void authored_contract() {
   auto extension = guard.observe({"t", {{signature, "45fc7b2f05712864bb7c1bc4056b47e2eed3e17cfa07c69b973fb7146ca0eb65"}}});
   check(extension.kind == Kind::repeat && extension.last_repeated);
 }
-int main() {
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+namespace ir = pal::native_v1::ir;
+void accepted_case(std::string_view arguments, std::string signature) {
+  auto value = ir::parse_json(arguments);
+  check(std::holds_alternative<ir::Json>(value));
+  ir::Response response;
+  response.message.role = ir::Role::assistant;
+  response.message.message_id = "response-id";
+  response.message.state = ir::State::complete;
+  response.message.parts.emplace_back(ir::Text{"prefix"});
+  response.message.parts.emplace_back(ir::ToolCall{"call-id", "probe", std::get<ir::Json>(std::move(value))});
+  response.finish_reason = ir::Finish::tool_calls;
+  auto sealed = ir::NativeValues::seal_response(std::move(response));
+  check(std::holds_alternative<ir::ResponseRef>(sealed));
+  auto pin = std::get<ir::ResponseRef>(std::move(sealed));
+  const std::string fingerprint = "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b";
+  AcceptedObservation input{"pin-turn", pin, 1, "call-id", "", CanonicalJson{"null"}};
+  Guard guard({2, 4});
+  auto first = guard.observe_accepted(input);
+  check(first.code == DigestCode::ok && !first.verdict.last_repeated);
+  auto wrong = input;
+  wrong.part_index = 0;
+  check(guard.observe_accepted(wrong).code == DigestCode::invalid_locator);
+  wrong.part_index = 1;
+  wrong.call_id = "other";
+  check(guard.observe_accepted(wrong).code == DigestCode::invalid_locator);
+  wrong.part_index = 99;
+  check(guard.observe_accepted(wrong).code == DigestCode::invalid_locator);
+  auto second = guard.observe({"pin-turn", {{signature, fingerprint}}});
+  check(second.kind == Kind::repeat && second.last_repeated && second.matched == std::vector<std::string>{signature, signature});
+  check(guard.observe_accepted(input).verdict.last_repeated);
+}
+// Extra parity protocol for test/developer use: canonical Python signature,
+// tab, one JSON object exactly as a provider could supply it.
+int accepted_parity() {
+  std::string line;
+  std::size_t count = 0;
+  while(std::getline(std::cin, line)) {
+    auto tab = line.find('\t');
+    check(tab == 64);
+    accepted_case(std::string_view(line).substr(tab + 1), line.substr(0, tab));
+    ++count;
+  }
+  check(count > 0);
+  return 0;
+}
+#endif
+int main(int argc, char** argv) {
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+  if(argc == 2 && std::string_view(argv[1]) == "--accepted-parity") return accepted_parity();
+  accepted_case(R"json({"z":[1.0,-0.0,true,null,1e-7],"a":{"雪":"😀","x":18446744073709551615}})json",
+                "6c2e59012b44c44ec9e43e6a5176c0bc2ca041cd07a37f7433f15a0f28baa753");
+#else
+  (void)argc;
+  (void)argv;
+#endif
   authored_contract();
   std::mt19937 random(42);
   for(std::size_t repeat = 1; repeat <= 6; ++repeat)

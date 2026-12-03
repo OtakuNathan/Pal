@@ -215,11 +215,11 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "transport_value_converters.hpp"
 #include "execution_dispatch_converters.hpp"
 #include "execution_catalog_converters.hpp"
-#include "turn_guard_converters.hpp"
 #include "channel_preview_converters.hpp"
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
 #include "native_batch_converters.hpp"
 #endif
+#include "turn_guard_converters.hpp"
 #include "effect_value_converters.hpp"
 #include "ingress_converters.hpp"
 #include "notice_value_converters.hpp"
@@ -665,6 +665,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_CHECKPOINT_DELTA_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", 1) != 0 ||

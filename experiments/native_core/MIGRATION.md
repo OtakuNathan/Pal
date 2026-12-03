@@ -676,6 +676,15 @@ The native resident and its transient native side-turn each construct
 an independent native stagnation owner before admission. The current
 authored Portal observation transfers canonical open argument/structured
 bytes and fixed tool name/provider, success and output text as typed values.
+For an exact accepted native tool call, the Portal observation instead
+carries its sealed response pin and part/call identity. The guard resolves
+that part synchronously and streams the native argument object in Python
+canonical key order (including exact integer and floating-point spelling).
+Small objects sort stack indices; larger/nested objects reuse bounded
+guard-owned scratch, without copying or modifying the sealed JSON. An
+explicitly authored call has no native locator authority; it retains the
+authored path, as do images predating the accepted observation contract.
+A refused locator never retries as a Python digest or advances the guard.
 The native guard streams CPython-compatible ASCII JSON escapes directly
 into a reused SHA-256 context; ordinary large output does not allocate a
 whole serialized result or compute a Python digest. Arbitrary extension
@@ -696,9 +705,9 @@ admission/close; the ring is a bounded data reducer, not another lifecycle
 state machine. Guard cleanup is independent of snapshot/visibility
 cleanup at native close, and the transient owner cannot observe the
 main turn's window. The portable process remains available in explicit
-Python/sidecar paths. The authored plugin payload and its canonical
-fingerprint creation are still Facade work; this is not a claim that
-the entire TurnExecutor or those Facades have been migrated.
+Python/sidecar paths. The authored plugin payload and normalization of
+its open fields remain Facade work; this is not a claim that the entire
+TurnExecutor or those Facades have been migrated.
 
 ## Follow-up: shape-certified terminal replay pin
 

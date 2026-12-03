@@ -148,3 +148,50 @@ def test_authored_stagnation_refuses_invalid_boundary_without_observing(native_m
                     ("t", False, "", "{}", "null")):
         with pytest.raises((TypeError, ValueError, RuntimeError)):
             binding.observe_authored(invalid)
+
+
+def test_accepted_native_signature_matches_python_canonical_json(native_module):
+    """Exercise the no-exception business driver against the Python oracle."""
+    import json
+    import math
+    import os
+    from pathlib import Path
+    import struct
+    import subprocess
+
+    from pal.core.tool_stagnation import canonical_tool_signature_hash
+
+    if not getattr(native_module, "TURN_STAGNATION_ACCEPTED_ENABLED", False):
+        pytest.skip("native accepted digest boundary required")
+    build = os.environ.get("PAL_NATIVE_LIVE_DIR")
+    driver = Path(build) / "native_turn_guard_driver" if build else None
+    if driver is None or not driver.is_file():
+        pytest.skip("standalone native parity driver not in installed image")
+    rng = random.Random(1723)
+    values = [
+        0.0, -0.0, 5e-324, -5e-324, 1e-4, 1e-5, 1e15, 1e16,
+        1.2345678901234567, 1.7976931348623157e308, 2.2250738585072014e-308,
+        -2**63, 2**64 - 1, True, False, None, '雪😀\x7f\x00"\\',
+    ]
+    for _ in range(8000):
+        value = struct.unpack("!d", rng.getrandbits(64).to_bytes(8, "big"))[0]
+        if math.isfinite(value):
+            values.append(value)
+    rows = [
+        {},
+        {"\U00010000": "b", "\uffff": "a", "z": values[:18], "a": {"\x00": "\n", "": []}},
+        {f"key-{i:03d}": [i, str(i)] for i in reversed(range(40))},
+        {f"outer-{i:03d}": {f"child-{j:03d}": [i, j] for j in reversed(range(40))}
+         for i in reversed(range(30))},
+        {f"wide-{i:05d}": i for i in reversed(range(16400))},
+    ]
+    for i in range(0, len(values), 21):
+        rows.append({"z": values[i:i + 21], "a": {"nested": [True, {"\u96ea": 1.0}]}})
+    encoded = "".join(
+        canonical_tool_signature_hash("probe", args)
+        + "\t" + json.dumps(args, ensure_ascii=True, separators=(",", ":")) + "\n"
+        for args in rows
+    )
+    result = subprocess.run([str(driver), "--accepted-parity"], input=encoded, text=True,
+                            capture_output=True, check=False, timeout=30)
+    assert result.returncode == 0, result.stderr

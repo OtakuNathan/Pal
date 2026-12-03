@@ -358,6 +358,12 @@ class NativeToolCallSequence(Sequence[_ToolCallIR]):
     def call_id_at(self, index: int) -> str:
         return self.receipt.calls[index].call_id
 
+    def accepted_locator(self, index: int, value: _ToolCallIR) -> NativeCallLocator | None:
+        """Prove this facade call came from this exact immutable receipt."""
+        if self._cache.get(index) is value:
+            return self.receipt.calls[index]
+        return None
+
     def _seed(self, index: int, value: _ToolCallIR) -> None:
         if value.call_id != self.call_id_at(index) or (index in self._cache and self._cache[index] != value):
             raise RuntimeError("native tool call cache identity changed")

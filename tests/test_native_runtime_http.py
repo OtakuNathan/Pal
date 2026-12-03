@@ -1041,7 +1041,13 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     def actual_call(view, index):
         if index not in view._cache:
             reads.append(view.call_id_at(index))
-        return old_call_read(view, index)
+        call = old_call_read(view, index)
+        assert view.accepted_locator(index, call) == view.receipt.calls[index]
+        # A separately authored value, even with equal fields, is not
+        # authority to hash the native pin instead of its own arguments.
+        from pal.shared.tool_protocol import ToolCallIR
+        assert view.accepted_locator(index, ToolCallIR(call.call_id, call.name, call.arguments)) is None
+        return call
     def no_terminal_parts(*args, **kwargs):
         raise AssertionError("native tool round materialized all terminal parts")
     monkeypatch.setattr(NativeTerminalParts, "_materialize", no_terminal_parts)
@@ -1063,11 +1069,35 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     digest_observed = []
     if getattr(native_module, "TURN_STAGNATION_AUTHORED_ENABLED", False):
         from pal.core.tool_stagnation import NativeToolStagnationGuard
-        authored = NativeToolStagnationGuard.observe_authored
-        def observe(guard, turn, signature, payload):
-            digest_observed.append(turn)
-            return authored(guard, turn, signature, payload)
-        monkeypatch.setattr(NativeToolStagnationGuard, "observe_authored", observe)
+        if getattr(native_module, "TURN_STAGNATION_ACCEPTED_ENABLED", False):
+            from pal.core.tool_stagnation import canonical_tool_signature_hash, canonical_result_fingerprint, ToolExecutionRecord
+            from pal.core.runtime_config import RuntimeConfig
+            from dataclasses import replace
+            accepted = NativeToolStagnationGuard.observe_accepted
+            def observe_pin(guard, turn, pin, part, call_id, payload):
+                # Compare the actual receipt to the portable digest, with an
+                # independent window; do not add observations to production.
+                name, args = pin.read_tool_value(part, call_id)
+                parity = NativeToolStagnationGuard(native_module, replace(RuntimeConfig.defaults(), stagnation_repeat_threshold=2))
+                accepted(parity, turn, pin, part, call_id, payload)
+                from pal.core.tool_stagnation import NativeStagnationDigestError, StagnationDigestCode
+                with pytest.raises(NativeStagnationDigestError) as refused:
+                    accepted(parity, turn, pin, part, "not-admitted", payload)
+                assert refused.value.code == StagnationDigestCode.INVALID_LOCATOR
+                signature = canonical_tool_signature_hash(name, args)
+                verdict = parity.observe_batch(turn, [ToolExecutionRecord(turn, 1, signature, canonical_result_fingerprint(payload))])
+                assert verdict.last_repeated and verdict.matched_window == (signature, signature)
+                digest_observed.append(turn)
+                return accepted(guard, turn, pin, part, call_id, payload)
+            monkeypatch.setattr(NativeToolStagnationGuard, "observe_accepted", observe_pin)
+            monkeypatch.setattr(NativeToolStagnationGuard, "observe_authored", forbidden)
+            monkeypatch.setattr("pal.core.turn_executor.authored_tool_signature", forbidden)
+        else:
+            authored = NativeToolStagnationGuard.observe_authored
+            def observe(guard, turn, signature, payload):
+                digest_observed.append(turn)
+                return authored(guard, turn, signature, payload)
+            monkeypatch.setattr(NativeToolStagnationGuard, "observe_authored", observe)
         monkeypatch.setattr("pal.core.turn_executor.canonical_tool_signature_hash", forbidden)
         monkeypatch.setattr("pal.core.turn_executor.canonical_result_fingerprint", forbidden)
     wire = []

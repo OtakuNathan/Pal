@@ -771,12 +771,14 @@ class TurnExecutor:
         """
         self._ensure_not_interrupted(continuation)
         execution_call = effect.tool_call
+        pending_index = len(continuation.pending_tool_results)
         if execution_call is None and continuation.pending_tool_call_batch:
-            pending_index = len(continuation.pending_tool_results)
             if 0 <= pending_index < len(continuation.pending_tool_call_batch):
                 execution_call = continuation.pending_tool_call_batch[pending_index]
         if execution_call is None:
             raise ValueError("ToolCallEffect requires a tool call")
+        batch = continuation.pending_tool_call_batch
+        locator = batch.accepted_locator(pending_index, execution_call) if type(batch) is NativeToolCallSequence else None
         tool_budget = self._build_tool_call_budget(continuation, execution_call=execution_call)
         self._log_tool_call_start(continuation, execution_call)
         observed_name = execution_call.name
@@ -863,9 +865,13 @@ class TurnExecutor:
         sequence = continuation.tool_batch_count
         guard = self.turn_manager.guard
         if isinstance(guard, AuthoredStagnationGuard) and guard.authored_enabled:
-            signature = authored_tool_signature(execution_call.name, execution_call.args)
-            observed = guard.observe_authored(continuation.turn_id, signature,
-                self.context.execution_runtime.stagnation_payload(execution_call, tool_result))
+            if guard.accepted_enabled and locator is not None:
+                observed = guard.observe_accepted(continuation.turn_id, batch.receipt.pin, locator.part_index, locator.call_id,
+                    self.context.execution_runtime.stagnation_payload(execution_call, tool_result))
+            else:
+                signature = authored_tool_signature(execution_call.name, execution_call.args)
+                observed = guard.observe_authored(continuation.turn_id, signature,
+                    self.context.execution_runtime.stagnation_payload(execution_call, tool_result))
             # Hash refusal leaves the sequence untouched. A guard verdict
             # refusal after an observed stamp preserves the portable ordering.
             continuation.tool_batch_count += 1

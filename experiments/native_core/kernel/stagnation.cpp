@@ -9,6 +9,11 @@
 #include <cstring>
 #include <string_view>
 #include <openssl/evp.h>
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+#include "pal_native/prompt_ir.hpp"
+#include <charconv>
+#include <cmath>
+#endif
 #if defined(PAL_NATIVE_REQUIRE_STAGNATION_NOEXCEPT) && defined(__cpp_exceptions)
 #error "Turn stagnation business code must build without exceptions"
 #endif
@@ -168,6 +173,144 @@ public:
     }
     write("\"");
   }
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+  template <class Integer> void integer(Integer value) noexcept {
+    char bytes[32];
+    auto rendered = std::to_chars(bytes, bytes + sizeof(bytes), value);
+    if(rendered.ec != std::errc{}) {
+      code_ = DigestCode::invalid_canonical;
+      return;
+    }
+    write({bytes, static_cast<std::size_t>(rendered.ptr - bytes)});
+  }
+  void floating(double value) noexcept {
+    if(!std::isfinite(value)) {
+      code_ = DigestCode::invalid_canonical;
+      return;
+    }
+    if(std::signbit(value)) write("-");
+    if(value == 0) {
+      write("0.0");
+      return;
+    }
+    // Shortest round-tripping digits, with Python's fixed/scientific cutoffs.
+    char bytes[64];
+    auto rendered = std::to_chars(bytes, bytes + sizeof(bytes), std::abs(value), std::chars_format::scientific);
+    if(rendered.ec != std::errc{}) {
+      code_ = DigestCode::invalid_canonical;
+      return;
+    }
+    std::string_view scientific(bytes, rendered.ptr - bytes);
+    auto e = scientific.find('e');
+    if(e == scientific.npos || e + 2 >= scientific.size()) {
+      code_ = DigestCode::invalid_canonical;
+      return;
+    }
+    int exponent = 0;
+    auto parsed = std::from_chars(bytes + e + 2, rendered.ptr, exponent);
+    if(parsed.ec != std::errc{} || parsed.ptr != rendered.ptr) {
+      code_ = DigestCode::invalid_canonical;
+      return;
+    }
+    if(scientific[e + 1] == '-') exponent = -exponent;
+    if(exponent < -4 || exponent >= 16) {
+      write(scientific);
+      return;
+    }
+    char digits[32];
+    std::size_t count = 0;
+    for(auto c : scientific.substr(0, e))
+      if(c != '.') digits[count++] = c;
+    std::string_view significant(digits, count);
+    if(exponent < 0) {
+      write("0.");
+      for(int i = -1; i > exponent; --i) write("0");
+      write(significant);
+    } else {
+      auto integral = static_cast<std::size_t>(exponent + 1);
+      if(integral >= count) {
+        write(significant);
+        for(auto i = count; i < integral; ++i) write("0");
+        write(".0");
+      } else {
+        write(significant.substr(0, integral));
+        write(".");
+        write(significant.substr(integral));
+      }
+    }
+  }
+  void json(ir::Json const& value, std::vector<std::size_t>& key_order, std::size_t depth = 0) noexcept {
+    if(code_ != DigestCode::ok) return;
+    if(depth >= 128) {
+      code_ = DigestCode::invalid_canonical;
+      return;
+    }
+    if(value.is_string()) {
+      quoted(value.get_ref<std::string const&>());
+      return;
+    }
+    if(value.is_number_unsigned()) {
+      integer(value.get<std::uint64_t>());
+      return;
+    }
+    if(value.is_number_integer()) {
+      integer(value.get<std::int64_t>());
+      return;
+    }
+    if(value.is_number_float()) {
+      floating(value.get<double>());
+      return;
+    }
+    if(value.is_null()) {
+      write("null");
+      return;
+    }
+    if(value.is_boolean()) {
+      write(value.get<bool>() ? "true" : "false");
+      return;
+    }
+    if(value.is_array()) {
+      write("[");
+      bool first = true;
+      for(auto const& child : value) {
+        if(!first) write(",");
+        first = false;
+        json(child, key_order, depth + 1);
+      }
+      write("]");
+      return;
+    }
+    if(!value.is_object()) {
+      code_ = DigestCode::invalid_canonical;
+      return;
+    }
+    write("{");
+    // IR deliberately preserves wire order. Sort indices, never the owner.
+    // Small objects use stack scratch. Large objects share the guard's
+    // reusable index buffer; nested objects use disjoint appended spans.
+    // Retain only numeric indices, not iterators into an owner or scratch.
+    auto const& object = value.get_ref<ir::Json::object_t const&>();
+    std::array<std::size_t, 16> local;
+    const auto offset = key_order.size();
+    const auto size = object.size();
+    const auto large = size > local.size();
+    if(large) key_order.resize(offset + size);
+    auto keys = large ? std::span<std::size_t>(key_order).subspan(offset, size) : std::span<std::size_t>(local).first(size);
+    for(std::size_t i = 0; i < size; ++i) keys[i] = i;
+    std::sort(keys.begin(), keys.end(), [&](auto a, auto b) { return (object.begin() + a)->first < (object.begin() + b)->first; });
+    for(std::size_t i = 0; i < size && code_ == DigestCode::ok; ++i) {
+      if(i) write(",");
+      // Descendants may grow key_order and invalidate the sorted span.
+      // Reacquire its slot by offset after each synchronous descendant.
+      auto const& entry = *(object.begin() + (large ? key_order[offset + i] : local[i]));
+      quoted(entry.first);
+      write(":");
+      json(entry.second, key_order, depth + 1);
+    }
+    if(large) key_order.resize(offset);
+    write("}");
+  }
+#endif
   DigestCode finish(std::string& value) noexcept {
     flush();
     if(code_ != DigestCode::ok) return code_;
@@ -182,26 +325,31 @@ public:
     return DigestCode::ok;
   }
 };
-DigestCode make_stamp(EVP_MD_CTX* context, AuthoredObservation const& input, Stamp& stamp) noexcept {
-  DigestWriter writer(context);
+DigestCode write_result(DigestWriter& writer, AuthoredResult const& result, Stamp& stamp) noexcept {
   writer.begin();
-  writer.literal("{\"args\":");
-  writer.canonical(input.args);
-  writer.literal(",\"provider_id\":");
-  writer.quoted(input.provider_id);
-  writer.literal(",\"tool_name\":");
-  writer.quoted(input.tool_name);
-  writer.literal("}");
-  if(auto code = writer.finish(stamp.signature); code != DigestCode::ok) return code;
-  writer.begin();
-  if(auto* fields = std::get_if<ResultFields>(&input.result)) {
+  if(auto* fields = std::get_if<ResultFields>(&result)) {
     writer.literal(fields->ok ? "{\"ok\":true,\"structured\":" : "{\"ok\":false,\"structured\":");
     writer.canonical(fields->structured);
     writer.literal(",\"text\":");
     writer.quoted(fields->text);
     writer.literal("}");
-  } else writer.canonical(std::get<CanonicalJson>(input.result));
+  } else writer.canonical(std::get<CanonicalJson>(result));
   return writer.finish(stamp.fingerprint);
+}
+template <class Arguments>
+DigestCode make_stamp(EVP_MD_CTX* context, std::string_view name, std::string_view provider, Arguments arguments, AuthoredResult const& result,
+                      Stamp& stamp) noexcept {
+  DigestWriter writer(context);
+  writer.begin();
+  writer.literal("{\"args\":");
+  arguments(writer);
+  writer.literal(",\"provider_id\":");
+  writer.quoted(provider);
+  writer.literal(",\"tool_name\":");
+  writer.quoted(name);
+  writer.literal("}");
+  if(auto code = writer.finish(stamp.signature); code != DigestCode::ok) return code;
+  return write_result(writer, result, stamp);
 }
 } // namespace
 
@@ -284,10 +432,30 @@ Verdict Guard::observe(Observation observation) noexcept {
 AuthoredVerdict Guard::observe_authored(AuthoredObservation observation) noexcept {
   if(!digest_) digest_.reset(EVP_MD_CTX_new());
   Stamp stamp;
-  auto code = make_stamp(digest_.get(), observation, stamp);
+  auto code = make_stamp(
+      digest_.get(), observation.tool_name, observation.provider_id, [&](DigestWriter& writer) { writer.canonical(observation.args); }, observation.result,
+      stamp);
+  return publish(std::move(observation.turn), code, std::move(stamp));
+}
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+AuthoredVerdict Guard::observe_accepted(AcceptedObservation observation) noexcept {
+  if(!digest_) digest_.reset(EVP_MD_CTX_new());
+  Stamp stamp;
+  auto result = ir::visit_response_tool_call(std::move(observation.response), observation.part_index, observation.call_id, [&](ir::ToolCall const& call) {
+    return make_stamp(
+        digest_.get(), call.name, observation.provider_id, [&](DigestWriter& writer) { writer.json(call.arguments, key_order_); }, observation.result, stamp);
+  });
+  // Avoid turning one unusually wide argument tree into unbounded
+  // resident high-water storage. Normal large objects reuse the scratch.
+  if(key_order_.capacity() > 16384) std::vector<std::size_t>{}.swap(key_order_);
+  if(auto* code = std::get_if<DigestCode>(&result)) return publish(std::move(observation.turn), *code, std::move(stamp));
+  return {DigestCode::invalid_locator, {}};
+}
+#endif
+AuthoredVerdict Guard::publish(std::string turn, DigestCode code, Stamp stamp) noexcept {
   if(code != DigestCode::ok) return {code, {}}; // no window update on digest failure
   if(!valid()) return {DigestCode::ok, {Kind::invalid_configuration, false, {}}};
-  auto& window = turns_.try_emplace(std::move(observation.turn), capacity_).first->second;
+  auto& window = turns_.try_emplace(std::move(turn), capacity_).first->second;
   window.append(std::move(stamp));
   return {DigestCode::ok, window.evaluate(policy_)};
 }

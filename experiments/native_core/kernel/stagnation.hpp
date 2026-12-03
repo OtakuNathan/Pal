@@ -6,6 +6,9 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+#include "pal_native/ir_ref.hpp"
+#endif
 
 struct evp_md_ctx_st;
 
@@ -39,12 +42,22 @@ struct ResultFields {
   CanonicalJson structured;
   std::string text;
 };
+using AuthoredResult = std::variant<CanonicalJson, ResultFields>;
 struct AuthoredObservation {
   std::string turn, tool_name, provider_id;
   CanonicalJson args;
-  std::variant<CanonicalJson, ResultFields> result;
+  AuthoredResult result;
 };
-enum class DigestCode : std::uint8_t { ok, invalid_text, invalid_canonical, unavailable };
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+struct AcceptedObservation {
+  std::string turn;
+  ir::ResponseRef response;
+  std::size_t part_index;
+  std::string call_id, provider_id;
+  AuthoredResult result;
+};
+#endif
+enum class DigestCode : std::uint8_t { ok, invalid_text, invalid_canonical, unavailable, invalid_locator };
 struct AuthoredVerdict {
   DigestCode code = DigestCode::ok;
   Verdict verdict;
@@ -71,6 +84,10 @@ class Guard final {
   const std::size_t capacity_;
   std::unordered_map<std::string, Window> turns_;
   std::unique_ptr<evp_md_ctx_st, DigestContextDeleter> digest_;
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+  std::vector<std::size_t> key_order_;
+#endif
+  AuthoredVerdict publish(std::string turn, DigestCode code, Stamp stamp) noexcept;
 
 public:
   explicit Guard(Policy policy) noexcept;
@@ -79,6 +96,9 @@ public:
   [[nodiscard]] bool valid() const noexcept;
   Verdict observe(Observation observation) noexcept;
   [[nodiscard]] AuthoredVerdict observe_authored(AuthoredObservation observation) noexcept;
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+  [[nodiscard]] AuthoredVerdict observe_accepted(AcceptedObservation observation) noexcept;
+#endif
   [[nodiscard]] bool repeated(std::string turn) const noexcept;
   void clear(std::string turn) noexcept;
 };
