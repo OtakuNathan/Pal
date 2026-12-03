@@ -172,7 +172,7 @@ class TurnExecutor:
         self.llm = context.port_registry.observe(LLM_RUNTIME)
         self.memory = context.port_registry.observe(MEMORY)
         self.projection = HistoryProjection(self.memory, state.diagnostics,
-            self._project_messages_for_prompt, self._resolve_llm_capabilities_for_endpoint)
+            self._project_messages_for_prompt, self._resolve_llm_capabilities_for_endpoint, native_settled_projection=True)
         self.state = state
         self.turn_manager = turn_manager
         self._config = config or RuntimeConfig.defaults()

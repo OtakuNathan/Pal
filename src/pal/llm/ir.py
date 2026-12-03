@@ -660,6 +660,7 @@ class NativeHistoryFacts:
     unbound_reasoning: bool
     effort_update: bool
     replay_bindings: tuple[tuple[str, str, str], ...]
+    compact_scope_clean: bool = False
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -679,6 +680,7 @@ class NativeHistoryBatch:
     message_ids: tuple[str, ...]
     handle: object = field(compare=False, repr=False)
     facts: NativeHistoryFacts | None = None
+    read_conversation_ids: Callable[[object], tuple[str, ...]] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.table_id <= 0 or self.record_token <= 0 or self.handle is None:
@@ -716,7 +718,15 @@ class NativeRightMessages(Sequence[LLMMessageIR]):
         return self._active
 
     def with_tail(self, tail: tuple[LLMMessageIR, ...]) -> "NativeRightMessages":
-        return NativeRightMessages(self.batch, tail, self._read_active)
+        view = NativeRightMessages(self.batch, tail, self._read_active)
+        object.__setattr__(view, "_active", self._active)
+        return view
+
+    def prefix_with_suffix(self, count: int, suffix: tuple[LLMMessageIR, ...]) -> NativeRightMessages | tuple[LLMMessageIR, ...]:
+        pinned = len(self.batch.message_ids)
+        if count < pinned:
+            return (*self[:count], *suffix)
+        return self.with_tail((*self.tail[:count - pinned], *suffix))
 
     def message_ids(self) -> tuple[str, ...]:
         return (*self.batch.message_ids, *(message.message_id for message in self.tail))
@@ -790,6 +800,11 @@ class NativeProjectedMessages(Sequence[LLMMessageIR]):
     @property
     def batches(self) -> tuple[NativeHistoryBatch, ...]:
         return self._batches
+
+    def with_right(self, right: tuple[LLMMessageIR, ...] | NativeRightMessages) -> NativeProjectedMessages:
+        view = NativeProjectedMessages(self._preamble, self._batches, right, self._read_left)
+        object.__setattr__(view, "_left", self._left)
+        return view
 
     @property
     def right(self) -> tuple[LLMMessageIR, ...] | NativeRightMessages:
@@ -992,6 +1007,65 @@ class LLMRequestIR:
         if isinstance(self.messages, (NativeProjectedMessages, NativeRightMessages)):
             return self.messages.message_ids()
         return tuple(message.message_id for message in self.messages)
+
+    def with_message_suffix(self, suffix: tuple[LLMMessageIR, ...], *, keep: int | None = None) -> LLMRequestIR:
+        """Keep an exact leading extent and append external messages after it."""
+        source = self.messages
+        count = len(source) if keep is None else keep
+        if not 0 <= count <= len(source):
+            raise ValueError("request prefix exceeds source messages")
+        if count == len(source) and not suffix:
+            return self
+        recipe = self.native_history_projection
+        if recipe is not None and recipe.source_messages is source and count >= recipe.prefix_count:
+            right = recipe.right_messages()
+            limit = count - recipe.prefix_count
+            if isinstance(source, NativeProjectedMessages):
+                tail = (right.prefix_with_suffix(limit, suffix) if isinstance(right, NativeRightMessages)
+                        else (*right[:limit], *suffix))
+                messages = source.with_right(tail)
+            else:
+                messages = (*source[:count], *suffix)
+            return replace(self, messages=messages, native_history_projection=replace(recipe, source_messages=messages))
+        messages = (source.prefix_with_suffix(count, suffix) if isinstance(source, NativeRightMessages)
+                    else (*source[:count], *suffix))
+        return replace(self, messages=messages, native_history_projection=None)
+
+    def conversation_message_ids(self) -> tuple[str, ...]:
+        """Anchor coverage excludes system and developer messages at every position."""
+        def authored_ids(messages: Sequence[LLMMessageIR]) -> tuple[str, ...]:
+            return tuple(m.message_id for m in messages if m.role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER})
+
+        messages = self.messages
+        ids: list[str] = []
+        if isinstance(messages, NativeProjectedMessages):
+            ids.extend(authored_ids(messages.preamble))
+            for batch in messages.batches:
+                if batch.read_conversation_ids is None:
+                    return authored_ids(messages)
+                ids.extend(batch.read_conversation_ids(batch.handle))
+            messages = messages.right
+        if isinstance(messages, NativeRightMessages) and messages.batch.read_conversation_ids is not None:
+            ids.extend(messages.batch.read_conversation_ids(messages.batch.handle))
+            messages = messages.tail
+        ids.extend(authored_ids(messages))
+        return tuple(ids)
+
+
+def request_has_image_input(request: LLMRequestIR) -> bool:
+    recipe = request.native_history_projection
+    if recipe is not None and recipe.source_messages is request.messages:
+        if recipe.prefix_has_image:
+            return True
+        messages = recipe.right_messages()
+    else:
+        messages = request.messages
+    if isinstance(messages, NativeRightMessages):
+        facts = messages.batch.facts
+        if facts and facts.has_image:
+            return True
+        messages = messages.tail
+    return any(isinstance(part, ImagePartIR) for message in messages for part in message.parts)
 
 
 @dataclass(frozen=True)

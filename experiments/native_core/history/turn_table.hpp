@@ -505,6 +505,14 @@ inline TableIdRange read_frozen_ids(FrozenSpanPin pin) {
   result.total = result.ids.size();
   return result;
 }
+inline TableIdRange compact_conversation_ids(ir::MessageBatch batch) {
+  if(!batch) return {{TableCode::invalid, "compact projection batch missing"}};
+  TableIdRange result{};
+  for(auto const& message : *batch)
+    if(message.role != ir::Role::system && message.role != ir::Role::developer) result.ids.push_back(message.message_id);
+  result.total = result.ids.size();
+  return result;
+}
 [[nodiscard]] inline ir::Json encode_turn_fields(Turn const& turn, std::uint64_t revision, ir::Json messages) {
   return encode_turn_fields(turn.id, turn.state, turn.metadata, revision, std::move(messages));
 }
@@ -1383,6 +1391,10 @@ public:
   }
   static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts) {
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
+    // HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: a published batch contains no
+    // authored developer context for a future compact scope to expire.
+    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && message.metadata.contains("pal_authored"))
+      return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
     for(auto const& part : message.parts) {
       if(std::holds_alternative<ir::ArtifactRef>(part)) return TableOutcome{TableCode::unsupported, "projection requires artifact exposure"};
       facts.image |= std::holds_alternative<ir::Image>(part);

@@ -342,6 +342,118 @@ def test_native_projected_messages_only_read_left_for_explicit_compatibility():
     assert reads == [True]
 
 
+def test_compact_anchor_and_repair_reuse_exact_native_batches(native_module, table_factory, monkeypatch):
+    from pal.memory.turn_ir import L1TurnState
+    from pal.llm.cache_capabilities import PromptCacheDialect
+    from pal.llm.compaction_engine import CompactionClockKind, CompactionEngine, _repair_request
+    from pal.llm.history_projection import HistoryProjection
+    from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, NativeHistoryProjection,
+                            NativeProjectedMessages, PromptRegionIR, TextPartIR, WireShape)
+    from pal.llm.native_model_invocation import NativeProjectionBridge, NativeRouteAdmission, NativeRouteReason, _admit
+    from pal.llm.native_model_service import NativeEndpointConfig, NativeModelHost
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import endpoint
+    from pal.llm.prompt_cache import PromptCacheCoordinator, PromptCachePlan, PromptCacheTrackPlan
+    from pal.llm.resident_compaction import PalCompactionPolicy
+    from pal.llm.shapes.base import ShapeContext
+    from pal.memory.native_selection import NativeSelectedTurn
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from tests.isolated_demo.developer.test_native_lr_projection import expected
+
+    if not (getattr(native_module, "HISTORY_COMPACT_PROJECTION_FACTS_ENABLED", False)
+            and getattr(native_module, "MODEL_SERVICE_ENABLED", False)):
+        pytest.skip("native compact projection facts and model host required")
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    def message(role, text, region):
+        return LLMMessageIR(role, (TextPartIR(text),), message_id=text, prompt_region=region)
+    pre = message(MessageRole.SYSTEM, "system", PromptRegionIR.STABLE_SYSTEM)
+    left = message(MessageRole.USER, "frozen", PromptRegionIR.SETTLED_HISTORY)
+    right = message(MessageRole.USER, "private R", PromptRegionIR.ACTIVE_INPUT)
+    store.append(L1TurnIR("t", (left,), L1TurnState.SETTLED))
+    selected = store.select_native_history("")
+    def forbidden(*_):
+        pytest.fail("decoded a frozen anchor body")
+    view = NativeProjectedMessages((pre,), selected.batches, (right,), forbidden)
+    base = LLMRequestIR(view, (), GenerationPolicyIR(128), logical_scope_id="pal:resident",
+        native_history_projection=NativeHistoryProjection(1, selected.batches, view))
+    ctx = ShapeContext(WireShape.OPENAI_RESPONSE, "endpoint", "offline")
+    cache = PromptCacheCoordinator()
+    plan = PromptCachePlan("scope", "key", PromptCacheDialect.OPENAI_AUTOMATIC,
+        anchor=PromptCacheTrackPlan("anchor", "5m", submitted_message_id="frozen", submitted_fingerprint="fingerprint"))
+    cache._remember(plan, request=base, context=ctx)
+    addition = message(MessageRole.ASSISTANT, "new in L", PromptRegionIR.SETTLED_HISTORY)
+    store.append(L1TurnIR("second", (addition,), L1TurnState.SETTLED))
+    memory.history_root.promote()
+    memory.history_root.begin_right_turn("r", user_message=right)
+    cut = memory.begin_left_compaction("run", reason="compare")
+    monkeypatch.setattr(NativeSelectedTurn, "materialize", forbidden)
+    projection = HistoryProjection(None, [], forbidden, lambda _: {"capabilities": {"_pal_native_direct_projection": True}},
+                                   native_settled_projection=True)
+    replay, dialect, shape = projection.compaction_replay(memory,
+        llm_runtime=SimpleNamespace(prompt_cache_eligible_anchor_request=cache.eligible_anchor_request),
+        logical_scope_id="pal:resident", preferred_endpoint_id="endpoint", include_active=False,
+        active_turn_id="", left_message_ids=cut.message_ids())
+    assert replay.message_ids() == ("system", "frozen", "new in L")
+    snap = memory.capture_compaction(cut, target_input_budget=8192, reserved_output_tokens=512,
+        clock_kind=CompactionClockKind.USER_TURN, clock_value=1, replay_request=replay,
+        replay_dialect=dialect, replay_wire_shape=shape)
+    compact = CompactionEngine(PalCompactionPolicy())._request(snap, "", attempt=1)
+    repaired = _repair_request(compact, output="bad JSON", error="invalid", target=128)
+    host = NativeModelHost(native_module)
+    bridge = NativeProjectionBridge(host, direct=True)
+    binding = DirectEndpointTransport(credential_resolver=lambda _: "offline").bind(
+        endpoint("endpoint", "offline", provider="test", transport="http", base_url="http://127.0.0.1:1/v1",
+                 capabilities_blob={}, supports_response_continuation=False))
+    try:
+        host.mount(NativeEndpointConfig("endpoint", "offline", "http://127.0.0.1:1/v1",
+                                       "openai_response", "test", direct=True))
+        first = None
+        for req in (compact, repaired):
+            assert req.native_history_projection.source_messages is req.messages
+            assert req.native_history_projection.batches[0] is selected.batches[0]
+            assert "private R" not in req.message_ids()
+            assert NativeRouteAdmission.select(binding, req) is NativeRouteReason.DIRECT
+            _, admitted, _ = _admit(binding, req, None, stream=False, chain=False, split=True)
+            projected, token = bridge.prepare("endpoint", admitted)
+            assert token.count == 2 and (first is None or token == first)
+            first = token
+            oracle = replace(req, messages=(pre, left, *req.messages.right), native_history_projection=None)
+            stream = host.generate("endpoint", projected, "comparison", stream=False, timeout_ms=3000,
+                                   left=token, expected_wire=expected(WireShape.OPENAI_RESPONSE, oracle))
+            host.close_stream(stream.stream_id)
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("count", range(6))
+def test_anchor_cut_can_split_or_drop_an_active_batch(count):
+    from pal.llm.compaction_engine import _replay_scope_safe
+    from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, NativeHistoryBatch,
+        NativeHistoryFacts, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, PromptRegionIR, TextPartIR)
+
+    facts = NativeHistoryFacts(False, False, False, False, (), compact_scope_clean=True)
+    pre = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("pre"),), prompt_region=PromptRegionIR.STABLE_SYSTEM)
+    left = LLMMessageIR(MessageRole.USER, (TextPartIR("left"),), message_id="l", prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    active = tuple(LLMMessageIR(MessageRole.USER, (TextPartIR(s),), message_id=s,
+                               prompt_region=PromptRegionIR.ACTIVE_INPUT) for s in ("a", "b", "tail"))
+    reads = []
+    def read_active():
+        reads.append("active")
+        return active[:2]
+    batch = NativeHistoryBatch(1, 1, ("l",), object(), facts)
+    r = NativeRightMessages(NativeHistoryBatch(1, 2, ("a", "b"), object(), facts), active[2:], read_active)
+    source = NativeProjectedMessages((pre,), (batch,), r, lambda: (left,))
+    request = LLMRequestIR(source, (), GenerationPolicyIR(100), native_history_projection=NativeHistoryProjection(1, (batch,), source))
+    control = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("old control"),), semantic_kind="pal_prompt_context",
+                           metadata={"pal_authored": True, "scope_turn_id": "old"})
+    cut = request.with_message_suffix((control,), keep=count)
+    assert not _replay_scope_safe(cut, preserve_turn_scoped=False)
+    assert reads == (["active"] if count == 3 else [])
+    assert (cut.native_history_projection is not None) == (count >= 2)
+    assert tuple(cut.messages) == (*(pre, left, *active)[:count], control)
+
+
 def test_native_selected_evidence_reads_only_matching_messages(native_module, table_factory):
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.shared.tool_protocol import ToolCallIR, ToolResultIR

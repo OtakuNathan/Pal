@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Mapping
 
-from pal.llm.ir import LLMMessageIR, ReplayEnvelope, WireShape
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.shared.json_values import thaw_json
 
 NATIVE_WINDOW_KEY = "_pal_compaction"
@@ -42,6 +42,20 @@ class PremiumCompactionError(RuntimeError):
 
 def is_native_window(message: LLMMessageIR) -> bool:
     return message.replay is not None and NATIVE_WINDOW_KEY in message.replay.payload
+
+
+def request_has_native_window(request: LLMRequestIR) -> bool:
+    recipe = request.native_history_projection
+    messages = request.messages
+    if recipe is not None and recipe.source_messages is messages:
+        if recipe.prefix_has_native_window:
+            return True
+        messages = recipe.right_messages()
+    if isinstance(messages, NativeRightMessages):
+        if messages.batch.facts and messages.batch.facts.has_native_window:
+            return True
+        messages = messages.tail
+    return any(is_native_window(message) for message in messages)
 
 
 def native_origin(endpoint: Any) -> str:

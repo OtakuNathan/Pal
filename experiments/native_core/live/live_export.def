@@ -206,6 +206,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_compact_refs)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin, bool)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compact_conversation_ids)
+    DECL_CALLABLE(::pal::native_v1::history::TableIdRange, ::pal::native_v1::ir::MessageBatch)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_submission)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::SubmissionPin)
 END_CALLABLE_GROUP

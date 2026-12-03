@@ -364,12 +364,16 @@ def prepare_context(
 def applicable_context(messages: Sequence[LLMMessageIR], *, active_turn_id: str,
                        preserve_turn_scoped: bool = False) -> list[LLMMessageIR]:
     """Old control records never become active instructions in another turn."""
-    return [m for m in messages if not (
+    return [m for m in messages if not expired_context(m, active_turn_id=active_turn_id, preserve_turn_scoped=preserve_turn_scoped)]
+
+
+def expired_context(m: LLMMessageIR, *, active_turn_id: str, preserve_turn_scoped: bool) -> bool:
+    return bool(
         m.semantic_kind == CONTEXT_KIND and m.metadata.get("pal_authored")
         and m.role == MessageRole.DEVELOPER
         and m.metadata.get("scope_turn_id") != active_turn_id
         and not (preserve_turn_scoped and m.instruction_scope == InstructionScopeIR.NEXT_USER_MESSAGE)
-    )]
+    )
 
 
 def projected_context(turn: "L1TurnIR") -> list[LLMMessageIR]:

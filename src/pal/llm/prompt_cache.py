@@ -1355,7 +1355,7 @@ class PromptCacheCoordinator:
             return
         # The anchor identifies the end of this exact prefix, not a complete
         # request which may also contain later dynamic messages or R content.
-        prefix_request = replace(request, messages=request.messages[:position + 1], request_instructions="")
+        prefix_request = replace(request.with_message_suffix((), keep=position + 1), request_instructions="")
         self._anchor_evidence[plan.scope_key] = _AnchorReadEvidence(
             request=prefix_request,
             anchor_message_id=message_id,

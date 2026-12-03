@@ -21,12 +21,14 @@ from pal.llm.contracts import (
     collect_generation,
 )
 from pal.llm.conversions import request_ir_from_prompt
-from pal.llm.compaction import PremiumCompactionError, is_native_window
+from pal.llm.compaction import PremiumCompactionError, request_has_native_window
 from pal.memory.compaction_candidate import CompactionCandidate
 from pal.llm.ir import (
     LLMMessageIR,
     LLMRequestIR,
     MessageRole,
+    NativeProjectedMessages,
+    NativeRightMessages,
     PromptRegionIR,
     TextPartIR,
 )
@@ -238,13 +240,28 @@ class CompactionRunResult:
         return diagnostic_text("\n".join(details), limit=None)
 
 
+def _replay_scope_safe(request: LLMRequestIR, *, preserve_turn_scoped: bool) -> bool:
+    from pal.memory.prompt_context import expired_context
+
+    def clean(messages: Sequence[LLMMessageIR]) -> bool:
+        return not any(expired_context(m, active_turn_id="", preserve_turn_scoped=preserve_turn_scoped) for m in messages)
+
+    messages = request.messages
+    if isinstance(messages, NativeProjectedMessages) and all(batch.facts and batch.facts.compact_scope_clean for batch in messages.batches):
+        if not clean(messages.preamble):
+            return False
+        messages = messages.right
+    if isinstance(messages, NativeRightMessages) and messages.batch.facts and messages.batch.facts.compact_scope_clean:
+        messages = messages.tail
+    return clean(messages)
+
+
 def _scope_safe_snapshot(snapshot: CompactionSnapshot) -> CompactionSnapshot:
     """Compaction is a new instruction scope, including when using a warm anchor."""
-    from pal.memory.prompt_context import applicable_context
     records = snapshot._transcripts
     items = replace(records, scope_safe=True) if isinstance(records, FrozenCompactTranscripts) else _scope_safe_items(records)
     replay = snapshot.replay_request
-    if replay is not None and len(applicable_context(replay.messages, active_turn_id="", preserve_turn_scoped=snapshot.replay_wire_shape == "anthropic_messages")) != len(replay.messages):
+    if replay is not None and not _replay_scope_safe(replay, preserve_turn_scoped=snapshot.replay_wire_shape == "anthropic_messages"):
         replay = None  # Do not preserve a checkpoint at the cost of an expired instruction.
     return replace(snapshot, memory_items=items, replay_request=replay,
                    replay_dialect=snapshot.replay_dialect if replay else "",
@@ -279,8 +296,7 @@ class CompactionEngine:
         if snapshot.metadata.get("compaction_strategy") == "openai_responses":
             return await self._run_native(snapshot, llm_runtime=llm_runtime,
                 commit_hooks=commit_hooks)
-        native_source = snapshot.replay_request is not None and any(
-            is_native_window(m) for m in snapshot.replay_request.messages)
+        native_source = snapshot.replay_request is not None and request_has_native_window(snapshot.replay_request)
         if not native_source:
             snapshot = _scope_safe_snapshot(snapshot)
         retained: list[CompactionUnit] | None = None
@@ -757,8 +773,7 @@ class CompactionEngine:
                 prompt_region=PromptRegionIR.ACTIVE_DYNAMIC,
             )
             return replace(
-                replay,
-                messages=(*replay.messages, tail),
+                replay.with_message_suffix((tail,)),
                 request_instructions="",
                 policy=replace(
                     replay.policy,
@@ -1003,7 +1018,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
 
 
 def _repair_request(request, *, output: str, error: str, target: int | None):
-    messages = list(request.messages)
+    messages = []
     if output:
         messages.append(LLMMessageIR(role=MessageRole.ASSISTANT, parts=(TextPartIR(output),),
             semantic_kind="compaction_failed_output"))
@@ -1016,7 +1031,7 @@ def _repair_request(request, *, output: str, error: str, target: int | None):
             instruction += f"\nThe output was too long. Target at most {target:,} visible tokens; preserve active constraints and remove repeated history."
         messages.append(LLMMessageIR(role=MessageRole.USER, parts=(TextPartIR(instruction),),
             semantic_kind="compaction_repair_request"))
-    return replace(request, messages=tuple(messages))
+    return request.with_message_suffix(tuple(messages))
 
 
 def _estimate_visible_tokens(text: str) -> int:

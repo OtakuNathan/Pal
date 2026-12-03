@@ -49,6 +49,7 @@ from pal.llm.ir import (
     TextPartIR,
     ThinkingLevel,
     WireShape,
+    request_has_image_input,
 )
 from pal.llm.prompt_cache import CacheProfileError
 from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY, accepts_replay, compatible_replay_bindings
@@ -66,7 +67,7 @@ from pal.llm.context_budget import (
 from pal.llm.model_adapter import BoundModelAdapter, bind_model_adapter
 from pal.llm.invocation_contracts import ModelAdapterInvokerPort
 from pal.llm.ir import ReplayEnvelope
-from pal.llm.compaction import (NATIVE_WINDOW_KEY, is_native_window, native_origin,
+from pal.llm.compaction import (NATIVE_WINDOW_KEY, is_native_window, native_origin, request_has_native_window,
                                 validate_native_window, PremiumCompactionError)
 from pal.llm.models import LLMEndpointModel
 from pal.llm.output_recovery import (
@@ -2318,8 +2319,8 @@ class LLMRuntime:
             matched = tail is not None
             baseline = boundary.tokens if matched else 0
             estimate = growth + baseline
-            native = any(is_native_window(m) for m in request.messages)
-            uncertain = _request_has_image_input(delta)
+            native = request_has_native_window(request)
+            uncertain = request_has_image_input(delta)
         details = {"local_input_tokens": estimate, "increment_tokens": growth,
                    "baseline_tokens": baseline,
                    "standard_input_limit": price, "physical_input_budget": physical,
@@ -2355,7 +2356,7 @@ class LLMRuntime:
             preferred_endpoint_source=str(metadata.get("preferred_endpoint_source") or "").strip() or None,
             endpoint_fallback_policy=str(metadata.get("endpoint_fallback_policy") or "").strip() or None,
         )
-        if request is not None and _request_has_image_input(request):
+        if request is not None and request_has_image_input(request):
             return [endpoint for endpoint in endpoints if bool(endpoint.supports_vision)]
         return endpoints
 
@@ -2957,23 +2958,6 @@ def _estimate_request_tokens(request: LLMRequestIR) -> int:
     for tool in request.tools:
         chars += len(tool.name) + len(tool.description) + len(json.dumps(thaw_json(tool.input_schema), ensure_ascii=False).encode())
     return max(1, native_tokens + (chars + 3) // 4)
-
-
-def _request_has_image_input(request: LLMRequestIR) -> bool:
-    from pal.llm.ir import NativeRightMessages
-    recipe = request.native_history_projection
-    if recipe is not None and recipe.source_messages is request.messages:
-        if recipe.prefix_has_image:
-            return True
-        messages = recipe.right_messages()
-    else:
-        messages = request.messages
-    if isinstance(messages, NativeRightMessages):
-        facts = messages.batch.facts
-        if facts and facts.has_image:
-            return True
-        messages = messages.tail
-    return any(isinstance(part, ImagePartIR) for message in messages for part in message.parts)
 
 
 def _retry_delay(attempt: int) -> float:

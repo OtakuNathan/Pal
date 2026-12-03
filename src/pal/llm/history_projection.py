@@ -7,7 +7,7 @@ from pal.llm.contracts import LLMService
 from pal.memory.contracts import MemoryServicePort
 from pal.memory.history_contracts import LeftSnapshot
 from uuid import uuid4
-from pal.llm.ir import ImagePartIR, LLMMessageIR, LLMRequestIR, PromptRegionIR, NativeRightMessages
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, PromptRegionIR, request_has_image_input
 from pal.memory.contracts import MemoryPackRequest
 
 
@@ -30,11 +30,12 @@ class HistoryProjection:
 
     def __init__(self, memory: ServiceRef[MemoryServicePort], diagnostics: list[dict[str, Any]],
         project_messages: Callable[..., list[LLMMessageIR]],
-        capabilities: Callable[[str | None], dict[str, Any]]) -> None:
+        capabilities: Callable[[str | None], dict[str, Any]], *, native_settled_projection: bool = False) -> None:
         self.memory = memory
         self.diagnostics = diagnostics
         self.project_messages = project_messages
         self.capabilities = capabilities
+        self.native_settled_projection = native_settled_projection
 
     def prepare(
         self, llm_runtime: Any, request: LLMRequestIR
@@ -60,19 +61,8 @@ class HistoryProjection:
         # history root. Use the complete request with the ordinary codec.
         if request.metadata.get("history_visibility") == "active_turn":
             return None
-        from pal.llm.compaction import is_native_window
-        recipe = request.native_history_projection
-        if recipe is not None and recipe.source_messages is request.messages:
-            right = recipe.right_messages()
-            if isinstance(right, NativeRightMessages):
-                facts = right.batch.facts
-                native_window = recipe.prefix_has_native_window or bool(facts and facts.has_native_window) or any(
-                    is_native_window(message) for message in right.tail)
-            else:
-                native_window = recipe.prefix_has_native_window or any(is_native_window(message) for message in right)
-        else:
-            native_window = any(is_native_window(message) for message in request.messages)
-        if native_window:
+        from pal.llm.compaction import request_has_native_window
+        if request_has_native_window(request):
             return None  # The complete canonical native window is encoded once by the codec.
         projection = llm_runtime.projection_port
         if projection is None:
@@ -812,11 +802,7 @@ class HistoryProjection:
                 # The anchor is not LEFT content: its cached prefix either
                 # reaches past the cut into R or predates the segment.
                 return None, "", ""
-            anchor_conversation_ids = tuple(
-                str(message.message_id)
-                for message in anchor_request.messages
-                if message.role.value not in {"system", "developer"}
-            )
+            anchor_conversation_ids = anchor_request.conversation_message_ids()
             anchor_position = model_left_ids.index(anchor_message_id)
             if anchor_conversation_ids != model_left_ids[: anchor_position + 1]:
                 # W02/W03 prefix equality: the cached prefix must be L
@@ -849,59 +835,53 @@ class HistoryProjection:
                 "server", "provider", "hosted",
             }:
                 return None, "", ""
-        for message in anchor_request.messages:
-            for part in message.parts:
-                if isinstance(part, ImagePartIR):
-                    return None, "", ""
+        if request_has_image_input(anchor_request):
+            return None, "", ""
 
+        capabilities = self.capabilities(preferred_endpoint_id)
+        use_batches = (self.native_settled_projection and not capabilities.get("supports_turn_scoped_instructions")
+                       and bool(capabilities.get("capabilities", {}).get("_pal_native_direct_projection")))
         try:
             memory_pack = memory_service.build_pack(
-                MemoryPackRequest(turn_kind="chat", include_l1_recent_context=False)
+                MemoryPackRequest(turn_kind="chat", include_l1_recent_context=False, native_history_projection=use_batches)
             )
         except Exception:
             return None, "", ""
         if anchor_request.metadata.get("continuity_id", "") != memory_pack.metadata.get("continuity_id", ""):
             return None, "", ""
-        capabilities = self.capabilities(
-            preferred_endpoint_id
-        )
         from pal.memory.context_view import projected_messages
+        from pal.memory.native_selection import NativeSettledHistory, SelectedMessages
 
         suffix: list[LLMMessageIR] = []
         anchor_found = False
         live_ids: list[str] = []
         left_id_set = set(left_ids) if left_ids is not None else None
-        anchor_ids = {
-            str(message.message_id) for message in anchor_request.messages
-        }
 
-        def project_into_suffix(messages: list[LLMMessageIR], *, settled: bool) -> None:
+        def follows_anchor(message_id: str) -> bool:
             nonlocal anchor_found
-            for message in messages:
-                message_id = str(message.message_id)
-                if left_id_set is not None and message_id not in left_id_set:
-                    # v3 I10: anything outside the fenced LEFT segment is
-                    # right-side territory — it never enters the source.
-                    continue
-                live_ids.append(message_id)
-                if anchor_found:
-                    suffix.append(
-                        replace(
-                            message,
-                            prompt_region=PromptRegionIR.ACTIVE_DYNAMIC,
-                        )
-                    )
-                elif message.message_id == anchor_message_id:
-                    anchor_found = True
+            if left_id_set is not None and message_id not in left_id_set:
+                return False
+            live_ids.append(message_id)
+            if anchor_found:
+                return True
+            anchor_found = message_id == anchor_message_id
+            return False
 
-        for settled_turn in list((memory_pack.l1_turns if memory_pack is not None else ()) or ()):
-            projected = self.project_messages(
-                list(projected_messages(settled_turn, settled=True)),
-                turn_id=str((settled_turn.turn_id if settled_turn is not None else '') or ""),
-                artifact_scope_key=logical_scope_id,
-                capabilities=capabilities,
-            )
-            project_into_suffix(projected, settled=True)
+        def append_projected(messages: Sequence[LLMMessageIR]) -> None:
+            suffix.extend(replace(m, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC)
+                          for m in messages if follows_anchor(m.message_id))
+
+        settled = memory_pack.l1_turns
+        if use_batches and isinstance(settled, NativeSettledHistory):
+            for record in settled.records:
+                needed = [identity for identity in record.batch.message_ids if follows_anchor(identity)]
+                if needed:
+                    visible = SelectedMessages(record)
+                    suffix.extend(replace(visible[identity], prompt_region=PromptRegionIR.ACTIVE_DYNAMIC) for identity in needed)
+        else:
+            for turn in settled:
+                append_projected(self.project_messages(list(projected_messages(turn, settled=True)),
+                    turn_id=turn.turn_id, artifact_scope_key=logical_scope_id, capabilities=capabilities))
         if include_active and active_turn_id:
             active_turn_reader = (memory_service.active_l1_turn if memory_service is not None else None)
             active_turn = (
@@ -916,7 +896,7 @@ class HistoryProjection:
                     artifact_scope_key=logical_scope_id,
                     capabilities=capabilities,
                 )
-                project_into_suffix(projected_active, settled=False)
+                append_projected(projected_active)
         if not anchor_found:
             return None, "", ""
         if left_ids is not None:
@@ -936,18 +916,10 @@ class HistoryProjection:
         # live order up to anchor_message_id; every eligible live message
         # strictly after the anchor must be carried by the suffix exactly
         # once (duplicated live ids refuse warm instead of guessing).
-        duplicated = {
-            message_id
-            for message_id in live_ids
-            if live_ids.count(message_id) > 1
-        }
-        if duplicated:
+        if len(set(live_ids)) != len(live_ids):
             return None, "", ""
         return (
-            replace(
-                anchor_request,
-                messages=(*anchor_request.messages, *suffix),
-            ),
+            anchor_request.with_message_suffix(tuple(suffix)),
             dialect,
             wire_shape,
         )
