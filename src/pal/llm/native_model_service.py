@@ -614,7 +614,10 @@ class NativeModelHost:
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
-        self.presents_native_updates = getattr(binding_module, "MODEL_PRESENTATION_POLL_ENABLED", 0) == 1
+        try:
+            self.presents_native_updates = binding_module.MODEL_PRESENTATION_POLL_ENABLED == 1
+        except AttributeError:
+            self.presents_native_updates = False  # Previous resident image.
         self._endpoint_plan_limit = max(1, capacity)
         try:
             self._prepare_model_mount = binding_module.prepare_model_mount if binding_module.MODEL_MOUNT_PIN_ENABLED == 1 else None
