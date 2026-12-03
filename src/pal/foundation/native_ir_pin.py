@@ -19,6 +19,7 @@ class NativeIRPinKind(IntEnum):
     ASSISTANT_DELTA = 2
     ASSISTANT_PREVIEW = 3
     COMPACT_OUTPUT = 4
+    COMPACT_MARKER = 5
 
 
 @dataclass(frozen=True, slots=True, eq=False)

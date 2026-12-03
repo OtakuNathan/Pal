@@ -906,6 +906,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(control_compact)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::Step, ::pal::native_v1::model::compact::Control)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(complete_compact_replay)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::ReplayCompleted, ::pal::native_v1::model::compact::CompleteReplay)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(finish_compact)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::FailureDisposition, ::pal::native_v1::model::compact::Finish)
     END_MEMBER_CALLABLE_GROUP

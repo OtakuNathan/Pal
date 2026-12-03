@@ -144,9 +144,11 @@ public:
       return invalid("unexpected observation for budget count");
     }
     if(auto* attempt = std::get_if<compact::AttemptId>(&found->second.payload)) {
-      if(std::holds_alternative<CompactionProposal>(value)) {
-        auto step = compacts.settle_submission(*attempt);
-        if(step.action != compact::Action::verify_successor) return invalid(step.diagnostic);
+      if(auto* proposal = std::get_if<CompactionProposal>(&value)) {
+        auto joined = compacts.settle_submission(*attempt, *proposal);
+        if(joined.step.action != compact::Action::verify_successor) return invalid(joined.step.diagnostic);
+        if(joined.marker.value)
+          return OwnedCompactProposal{std::move(joined.output), std::move(joined.marker), std::move(proposal->usage), std::move(proposal->diagnostics)};
       } else if(!std::holds_alternative<Activity>(value) && !std::holds_alternative<Failure>(value) && !std::holds_alternative<Cancelled>(value))
         return invalid("unexpected observation for compact submission");
       return HostObservation(std::move(value));
@@ -551,12 +553,28 @@ public:
   compact::Step control_compact(compact::Control input) {
     return streams_.write([input](HostStreams& streams) { return streams.compacts.control(input); });
   }
+  compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) {
+    return streams_.write([input](HostStreams& streams) { return streams.compacts.complete_replay(input); });
+  }
   compact::FailureDisposition finish_compact(compact::Finish input) {
     return streams_.write([input](HostStreams& streams) { return streams.compacts.finish(input); });
   }
   template <class Done>
   void prepare_compact_count(HostAux input, compact::AttemptId attempt, compact::CountStage stage, budget::GenerateSeed seed, CountProjection projection,
                              Done done) {
+    std::optional<ir::RequestRef> successor;
+    if(stage == compact::CountStage::successor) {
+      auto wire = project_measured_input(seed.right, std::move(projection));
+      if(auto* failure = std::get_if<Failure>(&wire)) {
+        done(HostBudgetOpening(std::move(*failure)));
+        return;
+      }
+      successor.emplace(std::move(std::get<ir::RequestRef>(wire)));
+      if(!streams_.read([attempt, &successor](HostStreams const& streams) { return streams.compacts.verifies_successor(attempt, *successor); })) {
+        done(HostBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact successor lost its owned replay")));
+        return;
+      }
+    }
     auto prepared = streams_.write([attempt, stage, &seed](HostStreams& streams) { return streams.compacts.prepare(attempt, stage, seed); });
     if(auto* value = std::get_if<compact::CountReceipt>(&prepared)) {
       done(HostBudgetOpening(*value));
@@ -566,7 +584,7 @@ public:
       done(HostBudgetOpening(std::move(*failure)));
       return;
     }
-    auto wire = project_measured_input(std::move(seed.right), std::move(projection));
+    auto wire = successor ? std::variant<ir::RequestRef, Failure>(std::move(*successor)) : project_measured_input(std::move(seed.right), std::move(projection));
     if(auto* failure = std::get_if<Failure>(&wire)) {
       done(HostBudgetOpening(std::move(*failure)));
       return;
@@ -581,10 +599,11 @@ public:
       prepare_aux(
           std::move(input),
           [this, attempt, operation, seed = std::move(seed), done = std::move(done)](HostAuxResult value) mutable {
-            if(std::holds_alternative<CompactionEvidence>(value)) {
-              auto step = streams_.write([attempt, operation, &seed](HostStreams& streams) { return streams.compacts.authorize(attempt, operation, seed); });
-              if(step.action != compact::Action::submit && step.action != compact::Action::describe) {
-                done(HostAuxResult(step));
+            if(auto* evidence = std::get_if<CompactionEvidence>(&value)) {
+              auto decision = streams_.write(
+                  [attempt, operation, &seed, evidence](HostStreams& streams) { return streams.compacts.authorize(attempt, operation, seed, *evidence); });
+              if(decision.retained || (decision.step.action != compact::Action::submit && decision.step.action != compact::Action::describe)) {
+                done(HostAuxResult(decision.step));
                 return;
               }
             }
@@ -927,12 +946,12 @@ public:
           auto pending = input.pending;
           auto tail = input.tail;
           measure_planned(state, std::move(input.budget), false, true,
-                          [&state, pending, tail, done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+                          [&state, pending, tail, replay = std::move(input.replay), done = std::move(done)](budget::PreparedGeneration prepared) mutable {
                             if(!prepared.input) {
                               done(PreparedCompact(PreparedCompactGeneration{std::move(prepared)}));
                               return;
                             }
-                            auto started = state.begin_compact({*prepared.input, pending, tail});
+                            auto started = state.begin_compact({*prepared.input, pending, tail, std::move(replay)});
                             if(auto* failure = std::get_if<Failure>(&started)) {
                               done(PreparedCompact(std::move(*failure)));
                               return;
@@ -1101,6 +1120,10 @@ public:
   compact::Step control_compact(compact::Control input) noexcept {
     compact::Step refused{compact::Action::refused, 0, "native compact owner unavailable"};
     return wait<compact::Step>([input](ModelHostState& state, auto done) { done(state.control_compact(input)); }, refused, refused);
+  }
+  compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) noexcept {
+    return wait<compact::ReplayCompleted>([input](ModelHostState& state, auto done) { done(state.complete_compact_replay(input)); },
+                                          host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
   }
   compact::FailureDisposition finish_compact(compact::Finish input) noexcept {
     return wait<compact::FailureDisposition>([input](ModelHostState& state, auto done) { done(state.finish_compact(input)); },

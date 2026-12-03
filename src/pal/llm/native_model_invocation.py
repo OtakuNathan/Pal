@@ -23,7 +23,7 @@ from pal.llm.ir import (
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
-    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
+    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview,
 )
@@ -626,7 +626,7 @@ def iterate_native_auxiliary(
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool,
     projection_bridge: NativeProjectionBridge | None, budget_plan: NativeBudgetPlan | None = None,
     measured_input: NativeGenerationInput | None = None, compact_count: CompactCountQuery | None = None, owned_compact: OwnedCompactQuery | None = None,
-) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence]:
+) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence | NativeCompactDescription]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
     spec = binding.spec
@@ -676,7 +676,7 @@ def iterate_native_auxiliary(
                                          native_history_projection=None)
             receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
                 timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left, budget_plan=budget_plan)
-    if isinstance(receipt, (NativeCounted, NativeSourceTier, NativeCompactCount, NativeCompactionEvidence)):
+    if isinstance(receipt, (NativeCounted, NativeSourceTier, NativeCompactCount, NativeCompactionEvidence, NativeCompactDescription)):
         if control is not None:
             control.raise_if_cancelled()
         return receipt

@@ -296,9 +296,27 @@ struct OwnedCompactOpening {
   compact::AttemptId attempt;
   compact::OwnedOp operation;
 };
+namespace compact {
+using DecimalRanges = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+struct MarkerRoute {
+  std::string model, origin, adapter;
+  std::shared_ptr<const DecimalRanges> decimals;
+};
+struct MarkerFacts {
+  std::string endpoint, model, origin, adapter;
+  std::optional<std::string> base, effective;
+};
+using MarkerResult = std::variant<replay::CompactMarkerPin, Failure>;
+struct CompleteReplay {
+  AttemptId attempt;
+  bool same_adapter;
+};
+using ReplayCompleted = std::variant<replay::CompactMarkerPin, Step, Failure>;
+}
 struct PrepareCompactGeneration {
   budget::PlanningInput budget;
   bool pending, tail;
+  std::optional<compact::MarkerRoute> replay{};
 };
 struct PreparedCompactGeneration {
   budget::PreparedGeneration prepared;
@@ -308,6 +326,7 @@ using PreparedCompact = std::variant<PreparedCompactGeneration, Failure>;
 struct CompactStart {
   budget::GenerateSeed seed;
   bool pending, tail;
+  std::optional<compact::MarkerRoute> replay{};
 };
 using CompactStarted = std::variant<compact::AttemptId, Failure>;
 struct CompactCountOpening {
@@ -316,13 +335,24 @@ struct CompactCountOpening {
   compact::CountStage stage;
 };
 using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
-struct Observed : std::variant<HostObservation, budget::ProviderCount, budget::SourceTier, compact::CountReceipt> {
+struct OwnedCompactProposal {
+  replay::CompactOutputPin output;
+  replay::CompactMarkerPin marker;
+  ir::Json usage, diagnostics;
+};
+static_assert(sizeof(OwnedCompactProposal) <= sizeof(HostObservation), "owned compact receipt must not enlarge common observation storage");
+struct Observed : std::variant<HostObservation, budget::ProviderCount, budget::SourceTier, compact::CountReceipt, OwnedCompactProposal> {
   using variant::variant;
   Observed(Failure failure) : variant(HostObservation(std::move(failure))) {}
   HostObservation raw() && {
     if(auto* observation = std::get_if<HostObservation>(this)) return std::move(*observation);
     if(auto* decision = std::get_if<budget::ProviderCount>(this)) return HostObservation(Counted{decision->input_tokens});
     if(auto* tier = std::get_if<budget::SourceTier>(this)) return HostObservation(Counted{tier->input_tokens});
+    if(auto* proposal = std::get_if<OwnedCompactProposal>(this)) {
+      // Explicit compatibility port: native observed consumers retain the pins.
+      if(!proposal->output.value) return HostObservation(Failure{FailureKind::protocol, Extent::submitted, "missing owned compact output", {}, nullptr, {}});
+      return HostObservation(CompactionProposal{*proposal->output.value, std::move(proposal->usage), std::move(proposal->diagnostics)});
+    }
     return HostObservation(Counted{std::get<compact::CountReceipt>(*this).input_tokens});
   }
 };

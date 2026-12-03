@@ -591,6 +591,14 @@ def main() -> int:
              r'/\ TRUE', "EvidenceOrdered"),
             ("compact_pending_before_source", r'/\ sourceReady /\ pendingNeeded /\ ~pendingReady',
              r'/\ pendingNeeded /\ ~pendingReady', "PendingOrdered"),
+            ("compact_marker_not_retained", r"""markerReady'=(markerReady \/ event'="Authorize")""",
+             "markerReady'=markerReady", "MarkerReady"),
+            ("compact_proposal_not_joined", r"""proposalReady'=(proposalReady \/ event'="Submitted")""",
+             "proposalReady'=proposalReady", "ProposalJoined"),
+            ("compact_wrong_successor_replay", r"""/\ (event'="CheckSuccessor" => proposalReady /\ replayExact)""",
+             r"""/\ (event'="CheckSuccessor" => proposalReady)""", "CountExact"),
+            ("compact_wrong_bound_count", """published'=IF event'="Accept" THEN counted ELSE published""",
+             """published'=IF event'="Accept" THEN (counted+1)%3 ELSE published""", "PublicationExact"),
         ):
             path = work / name
             path.mkdir()

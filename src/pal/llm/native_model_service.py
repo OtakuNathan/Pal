@@ -76,6 +76,7 @@ class NativeCompactPreparation:
     pending: bool
     tail: bool
     started: Callable[[int], None]
+    route: tuple[str, str, str] | None = None
 
 
 class OwnedCompactOp(IntEnum):
@@ -270,17 +271,24 @@ class NativeBudgetCounted(NativeCounted):
     premium: bool
 
 
+@dataclass(frozen=True, slots=True)
+class NativeCompactDescription:
+    step: CompactStep
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class NativeCompactionProposal:
     body: tuple[Mapping[str, Any], ...] | NativeCompactOutput
     usage: Mapping[str, Any]
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
+    marker_pin: NativeIRPin | None = field(default=None, repr=False, compare=False)
 
     def __init__(self, output: tuple[Mapping[str, Any], ...] | NativeCompactOutput, usage: Mapping[str, Any],
-                 diagnostics: Mapping[str, Any] | None = None) -> None:
+                 diagnostics: Mapping[str, Any] | None = None, marker_pin: NativeIRPin | None = None) -> None:
         object.__setattr__(self, "body", output)
         object.__setattr__(self, "usage", usage)
         object.__setattr__(self, "diagnostics", {} if diagnostics is None else diagnostics)
+        object.__setattr__(self, "marker_pin", marker_pin)
 
     @property
     def output(self) -> tuple[Mapping[str, Any], ...]:
@@ -415,12 +423,14 @@ class NativeModelBinding(Protocol):
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
-    def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool]) -> Tagged: ...
+    def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool] |
+                                   tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool, tuple[str, str, str]]) -> Tagged: ...
     def describe_retained_input(self, value: OpeningValue) -> Tagged: ...
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
+    def complete_compact_replay(self, value: tuple[int, bool]) -> Tagged: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
@@ -504,6 +514,7 @@ class NativeModelModule(Protocol):
     def bound_compact_marker(self, pin: object, count: int) -> Tagged: ...
     def read_compact_marker_fields(self, pin: object) -> str: ...
     def read_compact_marker_prefix(self, pin: object) -> str: ...
+    MODEL_COMPACT_REPLAY_OWNER_ENABLED: int
     MODEL_COMPACT_MARKER_ENABLED: int
     MODEL_COMPACT_PREPARE_ENABLED: int
     MODEL_COMPACT_SUBMIT_ENABLED: int
@@ -610,6 +621,10 @@ class NativeModelHost:
             self._select_compact_prefix = binding_module.select_compact_prefix
         except AttributeError:
             self._select_compact_prefix = None
+        try:
+            self.owns_compact_replay = binding_module.MODEL_COMPACT_REPLAY_OWNER_ENABLED == 1
+        except AttributeError:
+            self.owns_compact_replay = False
         try:
             self.seals_compact_marker = binding_module.MODEL_COMPACT_MARKER_ENABLED == 1
         except AttributeError:
@@ -806,8 +821,13 @@ class NativeModelHost:
         need_usage = bool(retain_usage and self.retains_usage_prefix and boundary)
         if retain_generate and self.retains_generate_input:
             if compact_preparation is not None:
-                attempt, prepared = _tagged(binding.prepare_compact_generation(
-                    ((value, limits), compact_preparation.pending, compact_preparation.tail)))
+                compact_value = ((value, limits), compact_preparation.pending, compact_preparation.tail)
+                if compact_preparation.route is not None:
+                    if not self.owns_compact_replay:
+                        raise NativeBudgetError(BudgetCode.INVALID, "native compact replay owner unavailable")
+                    attempt, prepared = _tagged(binding.prepare_compact_generation((*compact_value, compact_preparation.route)))
+                else:
+                    attempt, prepared = _tagged(binding.prepare_compact_generation(compact_value))
                 if type(attempt) is not int or attempt < 0:
                     raise NativeBudgetError(BudgetCode.INVALID, "invalid native compact attempt")
                 if attempt:
@@ -925,6 +945,19 @@ class NativeModelHost:
             raise LLMTransportError("invalid native count mount refusal")
         return self._stream_receipt(_tagged(tagged), poll)
 
+    def compact_marker_from_pin(self, handle: object, endpoint: str, model: str) -> NativeSealedCompactMarker:
+        if not self.seals_compact_marker or handle is None:
+            raise LLMTransportError("native compact marker omitted its pin")
+        return NativeSealedCompactMarker(handle, endpoint, model, self._read_compact_marker_fields, self._read_compact_marker_prefix)
+
+    def complete_compact_replay(self, attempt: int, *, same_adapter: bool) -> object:
+        tagged = self._require().complete_compact_replay((attempt, same_adapter))
+        if tagged[0] == 2:
+            if tagged[1][0] != CompactAction.REFUSED:
+                raise LLMTransportError("invalid native compact completion refusal")
+            raise NativeCompactAdmissionError(tagged[1][2])
+        return _tagged(tagged)
+
     def seal_compact_marker(self, source: NativeCompactionEvidence, successor: NativeCompactionEvidence | None,
                             *, endpoint: str, model: str, origin: str, adapter: str, base: str | None) -> NativeSealedCompactMarker:
         before = source._prefix
@@ -963,7 +996,7 @@ class NativeModelHost:
                           left: NativeLeftToken | None = None, budget_plan: NativeBudgetPlan | None = None,
                           measured_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
                           compact_count: CompactCountQuery | None = None, owned_compact: OwnedCompactQuery | None = None,
-                          ) -> NativeStreamReceipt | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionEvidence:
+                          ) -> NativeStreamReceipt | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionEvidence | NativeCompactDescription:
         if owned_compact is not None and (not self.owns_compact_submit or measured_input is None
                 or kind is not (NativeAuxKind.COMPACT if owned_compact[1] is OwnedCompactOp.SUBMIT else NativeAuxKind.DESCRIBE_COMPACT) or target or compact_count is not None
                 or budget_plan is not None or mode is not NativeCountMode.GENERATION):
@@ -1006,9 +1039,14 @@ class NativeModelHost:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native auxiliary mount refusal")
         if tagged[0] == 9:
-            if owned_compact is None or tagged[1][0] != CompactAction.REFUSED:
+            if owned_compact is None:
                 raise LLMTransportError("invalid owned compact admission receipt")
-            raise NativeCompactAdmissionError(tagged[1][2])
+            if tagged[1][0] == CompactAction.REFUSED:
+                raise NativeCompactAdmissionError(tagged[1][2])
+            if (not self.owns_compact_replay or kind is not NativeAuxKind.DESCRIBE_COMPACT
+                    or tagged[1][0] not in (CompactAction.DESCRIBE, CompactAction.SUBMIT)):
+                raise LLMTransportError("invalid owned compact description receipt")
+            return NativeCompactDescription(tagged[1])
         if tagged[0] == 8:
             if compact_count is None:
                 raise LLMTransportError("unexpected cached compact count receipt")
@@ -1040,13 +1078,16 @@ class NativeModelHost:
         return self._stream_receipt(_tagged(tagged), poll)
 
     @staticmethod
-    def _compact_proposal(value: str | tuple[object, str]) -> NativeCompactionProposal:
+    def _compact_proposal(value: str | tuple[object, str] | tuple[object, str, object]) -> NativeCompactionProposal:
         from pal.shared.json_values import freeze_json_mapping
         if isinstance(value, tuple):
-            handle, meta = value
+            if len(value) not in (2, 3):
+                raise LLMTransportError("invalid native compact proposal")
+            handle, meta = value[:2]
             body = NativeCompactOutput(NativeIRPin(NativeIRPinKind.COMPACT_OUTPUT, handle))
             fields = json.loads(meta)
-            return NativeCompactionProposal(body, freeze_json_mapping(fields["usage"]), freeze_json_mapping(fields["diagnostics"]))
+            return NativeCompactionProposal(body, freeze_json_mapping(fields["usage"]), freeze_json_mapping(fields["diagnostics"]),
+                                            NativeIRPin(NativeIRPinKind.COMPACT_MARKER, value[2]) if len(value) == 3 else None)
         payload = json.loads(value)
         return NativeCompactionProposal(tuple(freeze_json_mapping(item) for item in payload["output"]),
                                         freeze_json_mapping(payload["usage"]), freeze_json_mapping(payload["diagnostics"]))

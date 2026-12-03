@@ -281,6 +281,7 @@ PyObject* verify_ir_pin(PyObject*, PyObject* args) {
     return PyBool_FromLong(pin && bool(*pin));
   }
   if(kind == 4) return PyBool_FromLong(portal::compact_output_py_detail::get(value) != nullptr);
+  if(kind == 5) return PyBool_FromLong(portal::compact_marker_py_detail::get(value) != nullptr);
 #endif
   return PyBool_FromLong(0);
 }
@@ -530,6 +531,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_settle_budget_count(*state->context, module, ::pal::native_v1::model::settle_budget_count);
     portal::export_read_compact_prefix(*state->context, module, portal::pal_live::read_compact_prefix);
     portal::export_select_compact_prefix(*state->context, module, portal::pal_live::select_compact_prefix);
+    // Capture the interpreter's decimal classification at bootstrap, never on
+    // the FF lane or in the first compact attempt.
+    (void)portal::model_host_py_detail::compact_decimals();
     portal::export_seal_compact_marker(*state->context, module, portal::pal_live::seal_compact_marker);
     portal::export_bound_compact_marker(*state->context, module, portal::pal_live::bound_compact_marker);
     portal::export_read_compact_marker_fields(*state->context, module, portal::pal_live::read_compact_marker_fields);
@@ -581,6 +585,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SLOTS_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_COMPACT_REPLAY_OWNER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_MARKER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_PREPARE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SUBMIT_ENABLED", model_enabled) != 0 ||

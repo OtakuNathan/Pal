@@ -421,7 +421,7 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
     thread.start()
     host = NativeModelHost(native_module)
     config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
-                                  "openai_response", "aux-poll", options={"count_input": True, "compact": True}, direct=True)
+                                  "openai_response", "aux-poll", options={"count_input": True, "compact": True, "native_origin": "a" * 64}, direct=True)
     req = request()
     measured = None
     if host.retains_aux_input:
@@ -660,6 +660,81 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
                 assert host.finish_compact(attempt, False) is False
                 vanished = await joined(opened)
                 assert isinstance(vanished, NativeFailure) and vanished.extent is SubmissionExtent.SUBMITTED
+
+            if host.owns_compact_replay:
+                from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+                from pal.llm.ir import LLMMessageIR, MessageRole, NativeCompactPayload, ReplayEnvelope, WireShape
+                from pal.llm.native_model_service import NativeCompactDescription
+                origin = "a" * 64
+                route = (config.model_id, origin, "fixture-adapter")
+                replay_source = replace(source, model_hint=config.model_id)
+                replay_pending = replace(local, model_hint=config.model_id)
+                replay_pending_seed = host.measure_budget("endpoint", "", "", replay_pending,
+                    limits=NativeBudgetLimits(1000, 0, 100, 0, 900, 900, False, True, False), retain_generate=True).generation_input
+                assert replay_pending_seed is not None
+                for same_adapter in (True, False):
+                    started = []
+                    prepared = NativeCompactPreparation(True, False, started.append, route)
+                    with pytest.raises(NativeModelError):
+                        host.measure_budget("endpoint", "", "", source, limits=limits, retain_generate=True, compact_preparation=prepared)
+                    assert not started
+                    replay_seed = host.measure_budget("endpoint", "", "", replay_source, limits=limits,
+                        retain_generate=True, compact_preparation=prepared).generation_input
+                    assert replay_seed is not None and len(started) == 1
+                    attempt = started[0]
+                    with pytest.raises(NativeCompactAdmissionError):
+                        host.complete_compact_replay(attempt, same_adapter=True)
+                    assert (await joined(open_count(attempt, CompactCountStage.SOURCE, replay_source, replay_seed))).step[0] == CompactAction.PREPARE_PENDING
+                    assert (await joined(open_count(attempt, CompactCountStage.PENDING, replay_pending, replay_pending_seed))).step[0] == CompactAction.DESCRIBE
+                    with pytest.raises(NativeCompactAdmissionError):
+                        owned(attempt, NativeAuxKind.DESCRIBE_COMPACT, replay_pending, replay_pending_seed, OwnedCompactOp.DESCRIBE_PENDING)
+                    evidence = owned(attempt, NativeAuxKind.DESCRIBE_COMPACT, replay_source, replay_seed)
+                    assert isinstance(evidence, NativeCompactDescription) and evidence.step[0] == CompactAction.DESCRIBE
+                    evidence = owned(attempt, NativeAuxKind.DESCRIBE_COMPACT, replay_pending, replay_pending_seed, OwnedCompactOp.DESCRIBE_PENDING)
+                    assert isinstance(evidence, NativeCompactDescription) and evidence.step[0] == CompactAction.SUBMIT
+                    proposal = await joined(owned(attempt, NativeAuxKind.COMPACT, replay_source, replay_seed))
+                    assert isinstance(proposal, NativeCompactionProposal) and proposal.marker_pin is not None
+                    assert proposal.marker_pin.kind is NativeIRPinKind.COMPACT_MARKER
+                    with pytest.raises(ValueError):
+                        NativeIRPin(NativeIRPinKind.COMPACT_MARKER, proposal.body.pin.handle)
+                    marker = host.compact_marker_from_pin(proposal.marker_pin.handle, "endpoint", config.model_id)
+                    assert "input_token_upper_bound" not in marker
+                    with pytest.raises(NativeCompactAdmissionError):
+                        host.complete_compact_replay(attempt, same_adapter=True)
+                    bare = replace(successor, model_hint=config.model_id)
+                    next_limits = NativeBudgetLimits(1000, 0, 100, 0, 0, 42, False, True, False)
+                    bare_seed = host.measure_budget("endpoint", "", "", bare, limits=next_limits, retain_generate=True).generation_input
+                    sent = len(seen)
+                    with pytest.raises(NativeModelError):
+                        open_count(attempt, CompactCountStage.SUCCESSOR, bare, bare_seed)
+                    assert len(seen) == sent
+                    replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "endpoint", config.model_id, NativeCompactPayload(proposal.body, marker))
+                    seed_message = LLMMessageIR(MessageRole.ASSISTANT, replay=replay, semantic_kind="conversation_continuity")
+                    exact = replace(bare, messages=(seed_message, bare.messages[-1]))
+                    from pal.shared.json_values import thaw_json
+                    for field, replacement in (
+                        ("output", [{"type": "compaction", "encrypted_content": "different"}]),
+                        ("_pal_compaction", {**thaw_json(marker), "adapter": "different"}),
+                    ):
+                        altered = replace(replay, payload={**thaw_json(replay.payload), field: replacement})
+                        wrong = replace(exact, messages=(replace(seed_message, replay=altered), bare.messages[-1]))
+                        wrong_seed = host.measure_budget("endpoint", "", "", wrong, limits=next_limits, retain_generate=True).generation_input
+                        with pytest.raises(NativeModelError, match="invalid_request"):
+                            open_count(attempt, CompactCountStage.SUCCESSOR, wrong, wrong_seed)
+                    assert len(seen) == sent
+                    exact_seed = host.measure_budget("endpoint", "", "", exact, limits=next_limits, retain_generate=True).generation_input
+                    assert (await joined(open_count(attempt, CompactCountStage.SUCCESSOR, exact, exact_seed))).step[0] == CompactAction.CHECK_BINDING
+                    assert host.control_compact(attempt, CompactControl.COMPLETE_BINDING, same_adapter=True)[0] == CompactAction.REFUSED
+                    if same_adapter:
+                        final = host.complete_compact_replay(attempt, same_adapter=True)
+                        bound = host.compact_marker_from_pin(final, "endpoint", config.model_id)
+                        assert bound["input_token_upper_bound"] == 42 and "input_token_upper_bound" not in marker
+                    else:
+                        with pytest.raises(NativeCompactAdmissionError, match="adapter changed"):
+                            host.complete_compact_replay(attempt, same_adapter=False)
+                        assert host.finish_compact(attempt, False) is True
+                    with pytest.raises(NativeCompactAdmissionError):
+                        host.complete_compact_replay(attempt, same_adapter=True)
 
             attempts = [host.begin_compact(seed, pending=False, tail=False) for _ in range(16)]
             with pytest.raises(NativeModelError):
@@ -1163,7 +1238,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
     try:
         base = request()
         system, developer = (replace(m, prompt_region=PromptRegionIR.STABLE_SYSTEM) for m in base.messages[:2])
-        dated = replace(developer, parts=(TextPartIR(developer.text + "\n\nUTC context date: 2026-11-28"),))
+        dated = replace(developer, parts=(TextPartIR(developer.text + "\n\nUTC context date: 𝟐０٢६-１１-٢٨"),))
         user = replace(base.messages[2], prompt_region=PromptRegionIR.SETTLED_HISTORY,
             metadata={"pal_effort_update": {"endpoint_id": "endpoint", "model_id": ep.model_id,
                 "wire_shape": WireShape.OPENAI_RESPONSE.value, "route_origin": native_origin(ep), "effort": "low"}})
@@ -1289,12 +1364,23 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     from pal.llm.native_model_service import NativeCompactionEvidence
                     compact_owner.setattr(NativeCompactionEvidence, "select_prefix", forbidden)
                     compact_owner.setattr(NativeSealedCompactMarker, "_read_fields", forbidden)
-                    seal = host.seal_compact_marker
-                    def observe_seal(*args, **kwargs):
-                        before = seal(*args, **kwargs)
-                        sealed_inputs.append(before)
-                        return before
-                    compact_owner.setattr(host, "seal_compact_marker", observe_seal)
+                    if host.owns_compact_replay:
+                        compact_owner.setattr(host, "seal_compact_marker", forbidden)
+                        compact_owner.setattr(host, "bound_compact_marker", forbidden)
+                        wrap = host.compact_marker_from_pin
+                        def observe_wrap(*args, **kwargs):
+                            marker = wrap(*args, **kwargs)
+                            if not sealed_inputs:
+                                sealed_inputs.append(marker)
+                            return marker
+                        compact_owner.setattr(host, "compact_marker_from_pin", observe_wrap)
+                    else:
+                        seal = host.seal_compact_marker
+                        def observe_seal(*args, **kwargs):
+                            before = seal(*args, **kwargs)
+                            sealed_inputs.append(before)
+                            return before
+                        compact_owner.setattr(host, "seal_compact_marker", observe_seal)
                 if host.owns_compact:
                     compact_owner.setattr(host, "compact_admission", forbidden)
                     compact_owner.setattr(runtime, "_count_native_program", forbidden)
@@ -1302,11 +1388,14 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                         compact_owner.setattr(host, "begin_compact", forbidden)
                     if host.owns_compact_submit:
                         from pal.llm.native_model_service import CompactControl
-                        control = host.control_compact
-                        def binding_only(attempt, action, **kwargs):
-                            assert action is CompactControl.COMPLETE_BINDING
-                            return control(attempt, action, **kwargs)
-                        compact_owner.setattr(host, "control_compact", binding_only)
+                        if host.owns_compact_replay:
+                            compact_owner.setattr(host, "control_compact", forbidden)
+                        else:
+                            control = host.control_compact
+                            def binding_only(attempt, action, **kwargs):
+                                assert action is CompactControl.COMPLETE_BINDING
+                                return control(attempt, action, **kwargs)
+                            compact_owner.setattr(host, "control_compact", binding_only)
                         compact_owner.setattr(host, "finish_compact", forbidden)
                 actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
             if host.seals_compact_marker:

@@ -108,14 +108,20 @@ inline m::Failure encode_failure(ir::Error error) {
   result.ir_error = error.kind;
   return result;
 }
-inline PyObject* compact_proposal(py_backend::context_t& ctx, m::CompactionProposal proposal, int accepted, int refused) {
-  if(!m::replay::window_output(proposal.output))
-    return tagged(refused, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "invalid compact output")));
-  m::replay::CompactOutputPin pin{std::make_shared<const ir::Json>(std::move(proposal.output))};
+inline PyObject* compact_proposal(py_backend::context_t& ctx, m::CompactionProposal proposal, int accepted, int refused,
+                                  m::replay::CompactMarkerPin marker = {}, m::replay::CompactOutputPin pin = {}) {
+  if(!pin.value) {
+    if(marker.value || !m::replay::window_output(proposal.output))
+      return tagged(refused, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "invalid compact output")));
+    pin = m::replay::CompactOutputPin{std::make_shared<const ir::Json>(std::move(proposal.output))};
+  }
   py_backend::object_ref handle(history_py_detail::checked(py_backend::converter<m::replay::CompactOutputPin>::to(ctx, std::move(pin))),
                                 py_backend::ref_policy::owned);
   auto meta = ir::Json{{"usage", std::move(proposal.usage)}, {"diagnostics", std::move(proposal.diagnostics)}};
   py_backend::object_ref details(history_py_detail::checked(text(ctx, meta.dump())), py_backend::ref_policy::owned);
+  if(marker.value)
+    return tagged(accepted, history_py_detail::checked(Py_BuildValue("(NNN)", handle.release(), details.release(),
+                                                                     py_backend::converter<m::replay::CompactMarkerPin>::to(ctx, std::move(marker)))));
   return tagged(accepted, history_py_detail::checked(Py_BuildValue("(NN)", handle.release(), details.release())));
 }
 inline PyObject* acknowledgement(py_backend::context_t& ctx, auto const& value) {
@@ -547,13 +553,37 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Prepar
     return m::budget::PrepareGeneration{std::move(*planning), PyTuple_GET_ITEM(value, 1) == Py_True};
   }
 };
+namespace model_host_py_detail {
+inline std::shared_ptr<const m::compact::DecimalRanges> compact_decimals() {
+  static const auto ranges = [] {
+    m::compact::DecimalRanges out;
+    for(std::uint32_t cp = 0; cp < 0x110000; ++cp) {
+      if(!Py_UNICODE_ISDECIMAL(cp)) continue;
+      if(!out.empty() && out.back().second + 1 == cp) out.back().second = cp;
+      else out.emplace_back(cp, cp);
+    }
+    return std::make_shared<const m::compact::DecimalRanges>(std::move(out));
+  }();
+  return ranges;
+}
+}
 template <> struct py_backend::converter<::pal::native_v1::model::PrepareCompactGeneration> {
   static optional<::pal::native_v1::model::PrepareCompactGeneration> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 3) || !PyBool_Check(PyTuple_GET_ITEM(value, 1)) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
+    if((!tuple(value, 3) && !tuple(value, 4)) || !PyBool_Check(PyTuple_GET_ITEM(value, 1)) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
     auto planning = converter<m::budget::PlanningInput>::from(ctx, PyTuple_GET_ITEM(value, 0));
     if(!planning) return {};
-    return m::PrepareCompactGeneration{std::move(*planning), PyTuple_GET_ITEM(value, 1) == Py_True, PyTuple_GET_ITEM(value, 2) == Py_True};
+    std::optional<m::compact::MarkerRoute> route;
+    if(tuple(value, 4)) {
+      auto* facts = PyTuple_GET_ITEM(value, 3);
+      if(!tuple(facts, 3)) return {};
+      auto model = converter<std::string>::from(ctx, PyTuple_GET_ITEM(facts, 0));
+      auto origin = converter<std::string>::from(ctx, PyTuple_GET_ITEM(facts, 1));
+      auto adapter = converter<std::string>::from(ctx, PyTuple_GET_ITEM(facts, 2));
+      if(!model || !origin || !adapter) return {};
+      route.emplace(m::compact::MarkerRoute{std::move(*model), std::move(*origin), std::move(*adapter), compact_decimals()});
+    }
+    return m::PrepareCompactGeneration{std::move(*planning), PyTuple_GET_ITEM(value, 1) == Py_True, PyTuple_GET_ITEM(value, 2) == Py_True, std::move(route)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::PreparedCompact> {
@@ -759,6 +789,23 @@ template <> struct py_backend::converter<::pal::native_v1::model::GenerateOpenin
   static optional<::pal::native_v1::model::GenerateOpening> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
     return read_opening<m::GenerateOpening>(ctx, value, generation_seed);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::compact::CompleteReplay> {
+  static optional<::pal::native_v1::model::compact::CompleteReplay> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2) || !PyBool_Check(PyTuple_GET_ITEM(value, 1))) return {};
+    auto attempt = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    if(!attempt || !*attempt) return {};
+    return m::compact::CompleteReplay{{*attempt}, PyTuple_GET_ITEM(value, 1) == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::compact::ReplayCompleted> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::compact::ReplayCompleted value) {
+    using namespace model_host_py_detail;
+    if(auto* failure_value = std::get_if<m::Failure>(&value)) return tagged(1, failure(ctx, *failure_value));
+    if(auto* step = std::get_if<m::compact::Step>(&value)) return tagged(2, converter<m::compact::Step>::to(ctx, *step));
+    return tagged(0, converter<m::replay::CompactMarkerPin>::to(ctx, std::move(std::get<m::replay::CompactMarkerPin>(value))));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::CompactStart> {
@@ -1000,6 +1047,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::Observed> {
     if(auto* decision = std::get_if<m::budget::ProviderCount>(&value)) return tagged(17, converter<m::budget::ProviderCount>::to(ctx, *decision));
     if(auto* tier = std::get_if<m::budget::SourceTier>(&value)) return tagged(18, PyBool_FromLong(tier->premium));
     if(auto* compact = std::get_if<m::compact::CountReceipt>(&value)) return tagged(19, converter<m::compact::CountReceipt>::to(ctx, *compact));
+    if(auto* proposal = std::get_if<m::OwnedCompactProposal>(&value))
+      return compact_proposal(ctx, m::CompactionProposal{ir::Json::array(), std::move(proposal->usage), std::move(proposal->diagnostics)}, 16, 7,
+                              std::move(proposal->marker), std::move(proposal->output));
     return converter<m::HostObservation>::to(ctx, std::move(std::get<m::HostObservation>(value)));
   }
 };

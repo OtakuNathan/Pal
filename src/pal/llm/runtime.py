@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -406,13 +406,15 @@ class LLMRuntime:
         owner = host if host is not None and host.owns_compact else None
         attempt: int | None = None
         owns_submission = owner is not None and owner.owns_compact_submit
+        owns_replay = owner is not None and owner.owns_compact_replay
 
         def started(number: int) -> None:
             nonlocal attempt
             attempt = number
 
         preparation = NativeCompactPreparation(
-            next_request is not None, bool(request.metadata.get("compact_includes_right_tail")), started
+            next_request is not None, bool(request.metadata.get("compact_includes_right_tail")), started,
+            (endpoint.model_id, native_origin(endpoint), adapter.identity) if owns_replay else None,
         ) if owner is not None and owner.prepares_compact else None
 
         def finish_owner(possible: bool) -> bool:
@@ -509,15 +511,25 @@ class LLMRuntime:
                 evidence = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
                     kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=prepared.generation_input,
                     owned_compact=(attempt, OwnedCompactOp.DESCRIBE_SOURCE) if owns_submission and attempt is not None else None)
-                if not isinstance(evidence, NativeCompactionEvidence):
-                    raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
-                effective_effort = evidence.effective_effort
+                if owns_replay:
+                    if not isinstance(evidence, NativeCompactDescription):
+                        raise LLMRequestPreparationError("Native compact description receipt is invalid")
+                    _compact_step(evidence.step, CompactAction.DESCRIBE if pending is not None else CompactAction.SUBMIT)
+                    effective_effort = None
+                else:
+                    if not isinstance(evidence, NativeCompactionEvidence):
+                        raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
+                    effective_effort = evidence.effective_effort
                 pending_evidence = None
                 if pending is not None:
                     pending_evidence = yield from invoker.native_auxiliary_program(endpoint, pending.request,
                         kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input,
                         owned_compact=(attempt, OwnedCompactOp.DESCRIBE_PENDING) if owns_submission and attempt is not None else None)
-                    if not isinstance(pending_evidence, NativeCompactionEvidence):
+                    if owns_replay:
+                        if not isinstance(pending_evidence, NativeCompactDescription):
+                            raise LLMRequestPreparationError("Native compact successor description receipt is invalid")
+                        _compact_step(pending_evidence.step, CompactAction.SUBMIT)
+                    elif not isinstance(pending_evidence, NativeCompactionEvidence):
                         raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
                 if owns_submission:
                     target = 0
@@ -553,13 +565,20 @@ class LLMRuntime:
                 if not isinstance(proposal, NativeCompactionProposal):
                     raise LLMRequestPreparationError("Native compact proposal receipt is invalid")
                 output, usage = proposal.body, thaw_json(proposal.usage)
-                if host is not None and host.seals_compact_marker:
+                if owns_replay:
+                    assert host is not None
+                    if not isinstance(output, NativeCompactOutput) or proposal.marker_pin is None:
+                        raise LLMRequestPreparationError("Native compact proposal omitted its owned replay pin")
+                    sealed_marker = host.compact_marker_from_pin(proposal.marker_pin.handle, endpoint.endpoint_id, endpoint.model_id)
+                elif host is not None and host.seals_compact_marker:
                     if not isinstance(output, NativeCompactOutput):
                         raise LLMRequestPreparationError("Native compact proposal omitted its output pin")
+                    assert isinstance(evidence, NativeCompactionEvidence) and (pending_evidence is None or isinstance(pending_evidence, NativeCompactionEvidence))
                     sealed_marker = host.seal_compact_marker(evidence, pending_evidence, endpoint=endpoint.endpoint_id,
                         model=endpoint.model_id, origin=native_origin(endpoint), adapter=adapter.identity,
                         base=base.value if base is not None else None)
                 else:
+                    assert isinstance(evidence, NativeCompactionEvidence) and (pending_evidence is None or isinstance(pending_evidence, NativeCompactionEvidence))
                     prefix = evidence.select_prefix(pending_evidence)
             else:
                 # Explicit compatibility route. Never a fallback from a
@@ -648,11 +667,18 @@ class LLMRuntime:
                         raise LLMRequestPreparationError("Endpoint adapter changed during compaction; retry with the current binding")
             if sealed_marker is not None:
                 assert host is not None and isinstance(output, NativeCompactOutput)
-                replay = replace(replay, payload=NativeCompactPayload(output, host.bound_compact_marker(sealed_marker, tokens)))
+                if owns_replay:
+                    assert attempt is not None
+                    bound = host.complete_compact_replay(attempt, same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter)
+                    attempt = None
+                    marker = host.compact_marker_from_pin(bound, endpoint.endpoint_id, endpoint.model_id)
+                else:
+                    marker = host.bound_compact_marker(sealed_marker, tokens)
+                replay = replace(replay, payload=NativeCompactPayload(output, marker))
             else:
                 window["input_token_upper_bound"] = tokens
                 replay = replace(replay, payload=make_payload())
-            if owns_submission:
+            if owns_submission and not owns_replay:
                 assert owner is not None and attempt is not None
                 _compact_step(owner.control_compact(attempt, CompactControl.COMPLETE_BINDING,
                     same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter), CompactAction.COMPLETE)
