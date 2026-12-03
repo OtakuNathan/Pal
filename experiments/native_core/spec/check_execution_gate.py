@@ -87,6 +87,16 @@ def main() -> int:
         (mutant / safety.name).write_text(text)
         (mutant / safety.with_suffix(".cfg").name).write_text(safety.with_suffix(".cfg").read_text())
         check(mutant / safety.name, "reader_bypasses_writer", SPEC / "ExecutionGatePhase.tla", "WriterPreferred")
+
+        mutant = work / "refuse_before_credit_return"
+        mutant.mkdir()
+        safety = SPEC / "ExecutionGateTicketSafety.tla"
+        original = safety.read_text()
+        guard = r'state="Refused" /\ ~credit /\ ~notified'
+        assert original.count(guard) == 1
+        (mutant / safety.name).write_text(original.replace(guard, r'state="Refused" /\ ~notified'))
+        (mutant / safety.with_suffix(".cfg").name).write_text(safety.with_suffix(".cfg").read_text())
+        check(mutant / safety.name, mutant.name, SPEC / "ExecutionGateTicket.tla", "QuiescentOnRefusal")
     return 0
 
 
