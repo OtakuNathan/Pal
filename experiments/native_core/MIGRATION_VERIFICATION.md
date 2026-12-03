@@ -4275,3 +4275,54 @@ claimed. The repeated request-policy/projection preparation and replay
 packaging after joined Compact remain the next native ownership targets;
 reducing duplicated compiled paths and measuring instruction footprint
 remain performance work.
+
+## Sealed native compact replay marker
+
+At `75fe9501`, the compact marker's route, adapter, covered prefix and
+effort fields are constructed in native code. The prefix is selected from
+the existing native description evidence and pinned without serializing
+or cloning it through Python. A second immutable marker binds the verified
+successor count and shares the selected prefix. The Python replay envelope
+holds the native output and marker handles; its legacy mapping reads are
+lazy. Inline R and frozen history insertion/install carry those handles
+with an empty marker slot, not a serialization of the marker fields.
+The native attachment refuses replaced or nonempty slots and a different
+endpoint/model binding. The old scalar/prefix receipt path remains for older
+images. The model-host SONAME is now 7 because its compact slot layout has
+changed; the shape ABI and generated state relations are unchanged.
+
+The real direct-vs-portable compaction fixture forbids the earlier prefix
+selection call and marker field reads during native compaction and history
+installation. It checks the final count, unchanged unbound marker, duplicate
+binding refusal, malformed slots, reversed pin types and route rejection,
+including native frozen successor insertion. The final replay, compact
+wire sequence, diagnostics and installed durable history match the portable
+path. The focused tests passed 126 cases with eight skips. All 41 CTest
+cases, 22 architecture tests, the 102-file mypy check, and compact formatting
+passed. The actual TLC registry and compact runs passed 37 safety models
+and detected 104 expected mutants. Both complete local CI suites passed
+without retry: 9,421 native passes with 99 skips, and 8,620 portable passes
+with 900 skips. The fresh CPython 3.12 wheel and current facade with the
+preceding ABI 6 image each passed 60 auxiliary and HTTP cases with 20
+skips. The history-only image also built and imported with history enabled
+and model/marker capabilities disabled.
+
+Standalone Memcheck exercised a sealed marker in source preparation,
+a wrong-route refusal, owned Describe, Compact, successor Count and
+retirement. All 10,628 allocations were freed with zero errors. Twelve
+integrated Memcheck tests passed without invalid reads/writes. Definite
+loss was 2,480 bytes (2,240 in cryptography initialization and 240 in
+pydantic_core), zero indirect bytes, and 1,384 possible bytes. The known
+third-party initialization stacks are not suppressed; the whole Python
+process is not claimed leak-free.
+
+The post-CI alternating loopback benchmark on one CPU used the preceding
+and new complete CPython 3.12 wheels. For each of three processes per
+version, two exact Counts were warmed and five groups of 60 actual Compact
+requests were measured. Median group latency was 2,020.40 µs before and
+2,023.32 µs after. Median process p95 was 2,055.04 and 2,055.18 µs. The
+change is effectively flat on this workload. The model-host .text grew from
+702,184 to 705,128 bytes, and the resident extension .text from 3,336,696
+to 3,360,504 bytes. No latency or instruction-footprint reduction is claimed.
+Joining the evidence and marker directly with its attempt and avoiding
+repeated successor request preparation remain native ownership work.

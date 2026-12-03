@@ -814,3 +814,15 @@ The facade's older scalar describe/submitted control actions are refused
 by this image; prior ABI images retain their original controls. Python
 still runs the model hooks and prepares the replay envelope, and still
 supplies the endpoint adapter identity at publication.
+
+For host ABI 7, the compact replay marker is a sealed native value as well.
+The prefix comparison chooses an existing immutable evidence pin, and
+the marker retains that pin together with the compact route, adapter and
+effort facts. Binding the counted successor produces another immutable
+marker sharing the same prefix. Native inline request slots and frozen
+history insertion/install consume the output and marker pins with an
+empty marker slot; a nonempty slot or mismatched route is refused.
+Portable readers still see the exact legacy replay mapping, materialized
+only when read. This change extends the host's slot layout, not the shape
+image ABI. The attempt's evidence/body retention and successor preparation
+still require consolidation on the model lane.
