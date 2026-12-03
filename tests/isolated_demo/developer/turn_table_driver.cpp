@@ -278,7 +278,8 @@ void frozen_span_contract() {
   left["messages"][1]["metadata"] = {{"conversation_origin", "archive"}, {"committed_items", ir::Json::array()}};
   auto tagged = direct.prepare(TableChange::append, {{left.dump()}});
   check(bool(tagged.outcome) && bool(direct.publish(tagged.ticket)));
-  auto marked = direct.capture_frozen_source({1, 0}, "@1:tagged", {});
+  auto marked = direct.capture_mixed_source({1, 0}, "@1:tagged", {}, [](std::uint32_t c) noexcept { return c >= 32 && c < 127; }).source;
+  check(bool(marked.outcome) && marked.pin.value);
   auto split = project_frozen_compact(marked.pin, "[]", true, pal::native_v1::model::replay::window_schema);
   check(bool(split.outcome) && split.raw != split.wire && split.wire->slices().size() == 1 && split.raw->slices().size() == 1);
   auto const& model_range = split.wire->slices().front();
