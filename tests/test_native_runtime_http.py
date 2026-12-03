@@ -732,6 +732,10 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         if getattr(native_module, "HISTORY_ACTIVE_PROJECTION_ENABLED", False):
             pinned_tools = getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False)
             assert right_budgets and all(len(value) == (9 if pinned_tools else 8) for _, value in right_budgets)
+            if getattr(native_module, "MODEL_BOUNDARY_PROFILE_ENABLED", False):
+                profiles = [value[2] for _, value in right_budgets if value[1]]
+                assert profiles and all(type(profile) is tuple and len(profile) == 2 and
+                                        type(profile[0]) is int and len(profile[1]) == 64 for profile in profiles)
             if pinned_tools:
                 frozen = right_budgets[0][0].native_tools
                 assert frozen is not None and frozen.definitions
@@ -873,9 +877,15 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
         old_measure = NativeModelHost.measure_budget
         old_remember = NativeModelHost.remember_budget
 
+        def reference_key(endpoint, scope, boundary, request):
+            if isinstance(boundary, tuple):
+                return (endpoint, scope, boundary, request.policy.tool_choice,
+                        request.policy.thinking_level, request.policy.thinking_budget_tokens)
+            return endpoint, scope, boundary
+
         def observe_budget(host, endpoint, scope, boundary, request, **kwargs):
             receipt = old_measure(host, endpoint, scope, boundary, request, **kwargs)
-            reference = reference_boundaries.get((endpoint, scope, boundary))
+            reference = reference_boundaries.get(reference_key(endpoint, scope, boundary, request))
             tail = reference.tail(request) if reference is not None else None
             delta = replace(request, messages=tail, tools=(),
                 request_instructions="" if request.request_instructions == reference.request_instructions
@@ -892,7 +902,7 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
                     assert kwargs["usage_prefix"].source() is request
                     guard.setattr(host, "_budget_value", forbidden)
                 old_remember(host, endpoint, scope, boundary, request, response, tokens, **kwargs)
-            reference_boundaries[(endpoint, scope, boundary)] = UsageBoundary(
+            reference_boundaries[reference_key(endpoint, scope, boundary, request)] = UsageBoundary(
                 tuple(message_fingerprint(m) for m in (*request.messages, response)), request.tools,
                 request.policy.reasoning_context, tokens, request.request_instructions)
             boundary_calls.append(tokens)

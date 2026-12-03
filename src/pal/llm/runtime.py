@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal, TypeVar, overload
 
 from pal.llm.contracts import (
@@ -31,7 +32,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem, materialize_presentation
-from pal.llm.native_model_service import ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -202,6 +203,36 @@ class EndpointResolver:
 
 _CALL_FACTS: ContextVar[dict[str, Any] | None] = ContextVar("llm_call_facts", default=None)
 
+@dataclass(frozen=True, slots=True)
+class _NativeBoundaryConfiguration:
+    spec: LLMEndpointSpec
+    adapter_identity: str
+    replay_bindings: tuple[tuple[str, str, str], ...]
+    digest: str
+
+
+def _same_frozen_config_json(left: object, right: object) -> bool:
+    """Compare exact JSON spelling facts, not Python's bool/int/float equality.
+
+    Unsupported (potentially mutable or user-authored) values cannot select a
+    cache hit. The digest's existing cold encoder remains authoritative.
+    """
+    kind = type(left)
+    if kind is not type(right):
+        return False
+    if kind is MappingProxyType:
+        return (len(left) == len(right) and all(type(k) is str for k in right)
+                and all(type(k) is str and k in right and _same_frozen_config_json(v, right[k])
+                        for k, v in left.items()))
+    if kind is tuple:
+        return len(left) == len(right) and all(_same_frozen_config_json(a, b) for a, b in zip(left, right))
+    if kind is float:
+        return left.hex() == right.hex()
+    if kind in (str, int, bool, type(None)):
+        return left == right
+    return False
+
+
 @dataclass
 class LLMRuntime:
     endpoint_resolver: EndpointResolver
@@ -226,6 +257,7 @@ class LLMRuntime:
     model_hooks: ModelHookRegistry = field(init=False)
     model_adapters: dict[str, BoundModelAdapter] = field(default_factory=dict, init=False)
     _usage_boundaries: dict[tuple, UsageBoundary] = field(default_factory=dict, init=False, repr=False)
+    _native_boundary_configs: dict[str, _NativeBoundaryConfiguration] = field(default_factory=dict, init=False, repr=False)
     _native_token_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     provider_response_hooks: ProviderResponseHookRegistry = field(init=False)
     _response_hook_defaults: ProviderResponseHookRegistry = field(init=False, repr=False)
@@ -876,7 +908,9 @@ class LLMRuntime:
         capabilities[REPLAY_BINDINGS_KEY] = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
         return capabilities
 
-    def _endpoint_identity_fields(self, endpoint: LLMEndpointModel) -> dict[str, Any]:
+    def _endpoint_identity_fields(self, endpoint: LLMEndpointModel, *,
+                                  adapter_identity: str | None = None,
+                                  replay_bindings: tuple[tuple[str, str, str], ...] | None = None) -> dict[str, Any]:
         """R1 (review 95373ef): the endpoint object's OWN configuration.
 
         Everything here is recomputable from a live endpoint at reuse time.
@@ -886,7 +920,7 @@ class LLMRuntime:
         configuration identity."""
 
         return {
-            "adapter": self.model_adapters[endpoint.endpoint_id].identity,
+            "adapter": (self.model_adapters[endpoint.endpoint_id].identity if adapter_identity is None else adapter_identity),
             "endpoint_id": str(endpoint.endpoint_id),
             "model_id": str(endpoint.model_id),
             "wire_shape": str(endpoint.wire_shape),
@@ -894,7 +928,8 @@ class LLMRuntime:
             "base_url": str(endpoint.base_url or ""),
             "auth_kind": str(endpoint.auth_kind),
             "credential_ref": str(endpoint.credential_ref or ""),
-            "replay_compatible_bindings": compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints),
+            "replay_compatible_bindings": (compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+                                           if replay_bindings is None else replay_bindings),
             "context_window": int(getattr(endpoint, "context_window", 0) or 0),
             "max_output_tokens": int(getattr(endpoint, "max_output_tokens", 0) or 0),
             "supports_tools": bool(endpoint.supports_tools),
@@ -914,7 +949,9 @@ class LLMRuntime:
             ),
         }
 
-    def _endpoint_config_digest(self, endpoint: LLMEndpointModel) -> str:
+    def _endpoint_config_digest(self, endpoint: LLMEndpointModel, *,
+                                adapter_identity: str | None = None,
+                                replay_bindings: tuple[tuple[str, str, str], ...] | None = None) -> str:
         """R1: digest over the endpoint's own config, recomputable anywhere.
 
         This is the reuse admission check for projections and plans: the
@@ -924,11 +961,41 @@ class LLMRuntime:
 
         return hashlib.sha256(
             json.dumps(
-                self._endpoint_identity_fields(endpoint),
+                self._endpoint_identity_fields(endpoint, adapter_identity=adapter_identity, replay_bindings=replay_bindings),
                 sort_keys=True,
                 default=str,
             ).encode("utf-8")
         ).hexdigest()
+
+    def _native_boundary_config_digest(self, endpoint) -> str:
+        # Only an exact validated immutable snapshot can reuse the static
+        # configuration digest. A live mutable repository row keeps the
+        # original recomputable identity at publication/refresh time.
+        if type(endpoint) is not LLMEndpointSpec or not endpoint._validated:
+            return self._endpoint_config_digest(endpoint)
+        adapter_identity = self.model_adapters[endpoint.endpoint_id].identity
+        bindings = tuple((shape, ep, model) for shape, ep, model in
+                         compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints))
+        exact_facts = type(adapter_identity) is str and all(type(field) is str for row in bindings for field in row)
+        if not exact_facts:
+            self._native_boundary_configs.pop(endpoint.endpoint_id, None)
+            return self._endpoint_config_digest(endpoint)
+        cached = self._native_boundary_configs.get(endpoint.endpoint_id)
+        if (cached is not None and cached.adapter_identity == adapter_identity and cached.replay_bindings == bindings
+                and (cached.spec is endpoint or
+                     (_same_frozen_config_json(cached.spec.capabilities_blob, endpoint.capabilities_blob)
+                      and cached.spec == endpoint))):
+            return cached.digest
+        # Use the exact facts checked above; do not reread mutable registry
+        # or adapter information while constructing a reusable digest.
+        digest = self._endpoint_config_digest(endpoint, adapter_identity=adapter_identity, replay_bindings=bindings)
+        if not _same_frozen_config_json(endpoint.capabilities_blob, endpoint.capabilities_blob):
+            self._native_boundary_configs.pop(endpoint.endpoint_id, None)
+            return digest
+        if endpoint.endpoint_id not in self._native_boundary_configs and len(self._native_boundary_configs) >= 256:
+            self._native_boundary_configs.pop(next(iter(self._native_boundary_configs)))
+        self._native_boundary_configs[endpoint.endpoint_id] = _NativeBoundaryConfiguration(endpoint, adapter_identity, bindings, digest)
+        return digest
 
     def _projection_binding(
         self,
@@ -1078,6 +1145,7 @@ class LLMRuntime:
         self.model_adapters = adapters
         self._native_token_counts.clear()
         self._usage_boundaries.clear()
+        self._native_boundary_configs.clear()
         if isinstance(self.endpoint_invoker, ModelAdapterInvokerPort):
             self.endpoint_invoker.configure_model_hooks(model_hooks)
         self.provider_response_hooks = response_hooks
@@ -2570,9 +2638,13 @@ class LLMRuntime:
             )
         raise LLMRequestPreparationError("native generation policy refused its endpoint limits")
 
+    @staticmethod
+    def _boundary_scope(request):
+        return (request.metadata.get("projection_scope_id") or request.logical_scope_id
+                or request.metadata.get("prompt_cache_scope_id"))
+
     def _boundary_key(self, endpoint, request):
-        scope = (request.metadata.get("projection_scope_id") or request.logical_scope_id
-                 or request.metadata.get("prompt_cache_scope_id"))
+        scope = self._boundary_scope(request)
         if not scope:
             return None
         return (scope, self.cache_profile_generation, self._endpoint_config_digest(endpoint),
@@ -2662,10 +2734,11 @@ class LLMRuntime:
             selected = self._effective_thinking_level(endpoint)
             if selected != (compiled.policy.thinking_level.value if compiled.policy.thinking_level is not None else None):
                 return None
-        scope, boundary = self._native_budget_key(self._boundary_key(endpoint, compiled))
+        host = self._native_budget_host(endpoint, compiled)
+        scope, boundary = self._native_budget_key(endpoint, compiled, host)
         limits = self._native_budget_limits(endpoint, compiled, verify=False,
             price=standard_input_limit(endpoint), counter=adapter.input_counter)
-        return NativeCompactSuccessorContext(scope, boundary, self._native_replay_policy(endpoint, bindings, check_replay=True, host=self._native_budget_host(endpoint, compiled)), limits)
+        return NativeCompactSuccessorContext(scope, boundary, self._native_replay_policy(endpoint, bindings, check_replay=True, host=host), limits)
 
     def _native_budget_host(self, endpoint, request: LLMRequestIR | None = None) -> NativeModelHost | None:
         if self._native_direct_for(endpoint, request):
@@ -2673,10 +2746,17 @@ class LLMRuntime:
             return self.endpoint_invoker.native_model_host
         return None
 
-    @staticmethod
-    def _native_budget_key(key: tuple | None) -> tuple[str, str]:
-        if key is None:
+    def _native_budget_key(self, endpoint, request, host: NativeModelHost | None) -> tuple[str, NativeBoundaryValue]:
+        scope = self._boundary_scope(request)
+        if not scope:
             return "", ""
+        generation = self.cache_profile_generation
+        if (host is not None and host.retains_boundary_profile and type(scope) is str
+                and type(generation) is int and 0 < generation < 2**64):
+            # Effective policy belongs to the measured native request,
+            # not to the Python cache key. Pass only live profile identity.
+            return scope, (generation, self._native_boundary_config_digest(endpoint))
+        key = self._boundary_key(endpoint, request)
         return str(key[0]), json.dumps(key, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
     def _measure_native_budget(self, endpoint, request, *, replay_policy=None, host: NativeModelHost | None = None,
@@ -2686,7 +2766,7 @@ class LLMRuntime:
             host = self._native_budget_host(endpoint, request)
         if host is None:
             raise RuntimeError("native budget host unavailable")
-        scope, boundary = self._native_budget_key(self._boundary_key(endpoint, request))
+        scope, boundary = self._native_budget_key(endpoint, request, host)
         try:
             if limits is not None:
                 return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy, limits=limits, retain_usage=retain_usage, retain_generate=retain_generate,
@@ -2720,11 +2800,10 @@ class LLMRuntime:
                 or usage.usage_anomaly or response.finish_reason not in {LLMFinishReason.STOP, LLMFinishReason.TOOL_CALLS, LLMFinishReason.LENGTH}
                 or not usage.has("input_tokens") or not usage.has("output_tokens")):
             return
-        key = self._boundary_key(endpoint, request)
-        if not key:
+        if not self._boundary_scope(request):
             return
         if (host := self._native_budget_host(endpoint, request)) is not None:
-            scope, boundary = self._native_budget_key(key)
+            scope, boundary = self._native_budget_key(endpoint, request, host)
             try:
                 host.remember_budget(endpoint.endpoint_id, scope, boundary, request, response.message,
                                      usage.input_tokens + usage.output_tokens, usage_prefix=prefix)
@@ -2734,6 +2813,7 @@ class LLMRuntime:
                 # response whose provider operation has already joined.
                 self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason=exc.code.name.lower())
             return
+        key = self._boundary_key(endpoint, request)
         prefix = tuple(message_fingerprint(m) for m in (*request.messages, response.message))
         if len(self._usage_boundaries) >= 256 and key not in self._usage_boundaries:
             self._usage_boundaries.pop(next(iter(self._usage_boundaries), None), None)

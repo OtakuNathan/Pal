@@ -169,6 +169,119 @@ def test_portal_native_usage_boundary_exact_semantics(native_module, retained, m
         host.close()
 
 
+@pytest.mark.parametrize("retained", [False, True])
+def test_typed_usage_boundary_partitions_by_native_policy(native_module, retained, monkeypatch):
+    from pal.llm.native_model_service import BudgetCode, NativeBudgetError, NativeBudgetLimits, NativeModelHost
+
+    if not getattr(native_module, "MODEL_BOUNDARY_PROFILE_ENABLED", False):
+        pytest.skip("native typed boundary profile required")
+    host = NativeModelHost(native_module)
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("user"),), message_id="u")
+    reply = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("reply"),), message_id="a")
+    tail = LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="r")
+    base = LLMRequestIR((user,), (), GenerationPolicyIR(128, thinking_level="high", thinking_budget_tokens=64))
+    successor = replace(base, messages=(user, reply, tail))
+    old = (1, "a" * 64)
+    live = (2, "a" * 64)
+    try:
+        if retained:
+            limits = NativeBudgetLimits(4096, 0, 128, 0, 0, 0, False, False, False)
+            receipt = host.measure_budget("endpoint", "scope", old, base, limits=limits, retain_usage=True)
+            assert receipt.usage_prefix is not None
+            with monkeypatch.context() as guard:
+                guard.setattr(host, "_budget_value", lambda *_a, **_k: pytest.fail("usage boundary re-encoded measured request"))
+                host.remember_budget("endpoint", "scope", live, base, reply, 142, usage_prefix=receipt.usage_prefix)
+        else:
+            host.remember_budget("endpoint", "scope", live, base, reply, 142)
+
+        def measure(value=successor, profile=live, scope="scope"):
+            return host.measure_budget("endpoint", scope, profile, value)
+        assert measure().baseline == 142
+        for profile in (old, (2, "b" * 64), "legacy"):
+            assert not measure(profile=profile).matched
+        for policy in (replace(base.policy, tool_choice="none"), replace(base.policy, thinking_level="low"),
+                       replace(base.policy, thinking_budget_tokens=65), replace(base.policy, thinking_budget_tokens=None)):
+            assert not measure(replace(successor, policy=policy)).matched
+        # Temperature and max output are deliberately not in the legacy
+        # cache partition; changing them must not invalidate usage reuse.
+        assert measure(replace(successor, policy=replace(base.policy, temperature=0.25, max_output_tokens=256))).baseline == 142
+        assert not measure(scope="other").matched
+        for invalid in ((0, "a" * 64), (1, "invalid"), (1, "A" * 64)):
+            with pytest.raises(NativeBudgetError) as error:
+                measure(profile=invalid)
+            assert error.value.code is BudgetCode.SCHEMA
+        with pytest.raises(NativeBudgetError):
+            measure(scope="")
+        with pytest.raises(TypeError):
+            measure(profile=(True, "a" * 64))
+        assert measure().baseline == 142
+    finally:
+        host.close()
+
+
+def test_native_boundary_configuration_cache_requires_exact_snapshot_and_live_bindings(native_module, monkeypatch):
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from tests.test_llm_runtime_ir import _Invoker, _Settings
+    from tests.test_model_switch import endpoint
+
+    if not getattr(native_module, "MODEL_BOUNDARY_PROFILE_ENABLED", False):
+        pytest.skip("native typed boundary profile required")
+    raw = endpoint("endpoint", "gpt-6.2-sol", capabilities_blob={"custom_identity": {"n": 1, "zero": -0.0}})
+    rt = LLMRuntime(EndpointResolver(endpoints=(raw,)), _Settings(), endpoint_invoker=_Invoker())
+    host = NativeModelHost(native_module)
+    req = LLMRequestIR((), (), GenerationPolicyIR(128), logical_scope_id="scope")
+    digest = rt._endpoint_config_digest
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return digest(*args, **kwargs)
+    monkeypatch.setattr(rt, "_endpoint_config_digest", counted)
+    try:
+        spec = LLMEndpointSpec.from_value(raw)
+        scope, profile = rt._native_budget_key(spec, req, host)
+        assert scope == "scope" and profile == (rt.cache_profile_generation, digest(spec))
+        equivalent = LLMEndpointSpec.from_value(raw)
+        assert equivalent is not spec
+        assert rt._native_budget_key(equivalent, req, host) == (scope, profile)
+        assert len(calls) == 1
+        # JSON spelling is stricter than Python's numeric equality.
+        raw.capabilities_blob = {"custom_identity": {"n": 1.0, "zero": -0.0}}
+        changed = LLMEndpointSpec.from_value(raw)
+        assert changed == spec
+        assert rt._native_budget_key(changed, req, host)[1] != profile
+        raw.capabilities_blob = {"custom_identity": {"n": 1.0, "zero": 0.0}}
+        signed = LLMEndpointSpec.from_value(raw)
+        assert signed == changed
+        assert rt._native_budget_key(signed, req, host)[1] != (rt.cache_profile_generation, digest(changed))
+        assert len(calls) == 3
+        # A currently registered compatible endpoint changes the admitted
+        # static route even if the target's immutable snapshot is identical.
+        other = endpoint("other", raw.model_id, capabilities_blob=raw.capabilities_blob)
+        rt.endpoint_resolver.endpoints = (raw, other)
+        assert rt._native_budget_key(signed, req, host)[1] == (rt.cache_profile_generation, digest(signed))
+        assert len(calls) == 4
+        adapter = rt.model_adapters[raw.endpoint_id]
+        rt.model_adapters[raw.endpoint_id] = replace(adapter, response_revision="new")
+        assert rt._native_budget_key(signed, req, host)[1] == (rt.cache_profile_generation, digest(signed))
+        assert len(calls) == 5
+        # Mutable rows are recomputed, not trusted as reusable provenance.
+        raw.context_window += 1
+        assert rt._native_budget_key(raw, req, host)[1] == (rt.cache_profile_generation, digest(raw))
+        assert len(calls) == 6
+        rt.cache_profile_generation += 1
+        assert rt._native_budget_key(signed, req, host)[1] == (rt.cache_profile_generation, digest(signed))
+        assert len(calls) == 6
+        assert rt._native_budget_key(signed, replace(req, logical_scope_id=""), host) == ("", "")
+        host.retains_boundary_profile = False
+        assert json.loads(rt._native_budget_key(signed, req, host)[1]) == [
+            "scope", rt.cache_profile_generation, digest(signed), "auto", None, None]
+    finally:
+        host.close()
+        rt.close()
+
+
 @pytest.mark.parametrize("shape", list(WireShape))
 def test_native_replay_guard_matches_structural_python_validation(native_module, shape):
     from pal.llm.native_model_service import BudgetCode, NativeBudgetError, NativeModelHost

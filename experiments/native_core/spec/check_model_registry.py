@@ -478,6 +478,7 @@ def main() -> int:
             ("budget_remeasure_stable", "prepared'=Changed(recipe,pins)", "prepared'=Len(pins)", "StablePrepared", "Measure =="),
             ("budget_match_by_size", "Prefix(current',boundary)", "Len(current')>=Len(boundary)", "MatchExact", "Measure =="),
             ("budget_match_wrong_tools", r"/\ tool=boundaryTools", r"/\ TRUE", "MatchExact", "Measure =="),
+            ("budget_match_wrong_partition", r"/\ key=boundaryPartition", r"/\ TRUE", "MatchExact", "Measure =="),
             ("budget_baseline_without_match", "baseline'=IF matched' THEN boundaryTokens ELSE 0", "baseline'=boundaryTokens", "BaselineExact", "Measure =="),
             ("budget_refusal_changes_recipe", r"/\ UNCHANGED <<recipe,facts,prepared,current", r"/\ recipe'= <<1>> /\ UNCHANGED <<facts,prepared,current", "RefusalRetains", "Refuse =="),
         ):
@@ -499,6 +500,8 @@ def main() -> int:
         for name, before, after in (
             ("usage_latest_request", "<<r, response>>", "<<latest, response>>"),
             ("usage_old_profile", "[published EXCEPT ![profile]", "[published EXCEPT ![issuedAt[r]]"),
+            ("usage_live_policy", "![profile][measuredPolicy[r]]", "![profile][livePolicy]"),
+            ("usage_latest_policy", "![profile][measuredPolicy[r]]", "![profile][measuredPolicy[latest]]"),
             ("usage_wrong_receipt", "published' = IF r = wanted", "published' = IF TRUE"),
         ):
             if source.count(before) != 1:

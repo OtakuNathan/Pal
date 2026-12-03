@@ -1439,6 +1439,8 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 def observe_successor(attempt, context, config, **kwargs):
                     native_successors.append(attempt)
                     assert not context.limits.verify
+                    if host.retains_boundary_profile and context.scope:
+                        assert isinstance(context.boundary, tuple) and len(context.boundary) == 2
                     return open_successor(attempt, context, config, **kwargs)
                 during_count.setattr(host, "open_owned_successor", observe_successor)
             elif host.reuses_compact_successor:

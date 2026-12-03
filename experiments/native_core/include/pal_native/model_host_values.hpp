@@ -81,6 +81,14 @@ struct Reply {
   std::size_t prepared_stable = 0;
   explicit operator bool() const noexcept { return code == Code::ok; }
 };
+// Only cold configuration facts cross the owner boundary. The budget
+// owner partitions by the actual admitted request's effective settings.
+struct BoundaryProfile {
+  std::uint64_t generation;
+  std::string configuration;
+  auto operator<=>(BoundaryProfile const&) const = default;
+};
+using BoundarySelection = std::variant<std::string, BoundaryProfile>;
 // Typed projected request surface. Metadata owned by the facade never
 // enters this budget/retained-model value; tools must be an owner pin or empty.
 struct Surface {
@@ -91,7 +99,7 @@ struct Surface {
 };
 struct Input {
   LeftKey key;
-  std::string boundary;
+  BoundarySelection boundary;
   std::string preamble;
   ir::StableBatchList stable;
   std::string right;
@@ -184,7 +192,7 @@ struct PreparedGeneration {
 };
 struct RememberUsage {
   UsagePrefix prefix;
-  std::string boundary;
+  BoundarySelection boundary;
   std::string response;
   Tokens tokens;
   ir::ResponseRef response_pin{};
@@ -390,7 +398,8 @@ struct CompactCountOpening {
 struct OwnedSuccessorOpening {
   compact::AttemptId attempt;
   MountRequest mount;
-  std::string scope, boundary;
+  std::string scope;
+  budget::BoundarySelection boundary;
   replay::GuardRequest guard;
   budget::Limits limits;
   std::uint32_t timeout_ms;

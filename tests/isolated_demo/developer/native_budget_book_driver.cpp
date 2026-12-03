@@ -101,6 +101,51 @@ int main() {
     check(typed_book.measure(std::move(invalid)).code == b::Code::schema);
   }
   {
+    b::Book profiles;
+    const b::BoundaryProfile old{1, std::string(64, 'a')}, live{2, std::string(64, 'a')}, changed{2, std::string(64, 'b')};
+    auto source = first;
+    source.policy.thinking_level = ir::Thinking::high;
+    source.policy.thinking_budget_tokens = 20;
+    auto measured = input(source);
+    measured.boundary = old;
+    auto receipt = profiles.measure_request(std::move(measured), true);
+    check(receipt.reply && bool(receipt.usage));
+    check(bool(profiles.remember_usage({receipt.usage, live, encode(reply), 142})));
+    auto next_request = source;
+    next_request.messages = batch({next});
+    auto measure = [&](ir::Request const& r, b::BoundarySelection identity, std::string scope = "scope") {
+      auto value = input(r, {stable, batch({user, reply})});
+      value.boundary = std::move(identity);
+      value.key.scope = std::move(scope);
+      return profiles.measure(std::move(value));
+    };
+    check(measure(next_request, live).baseline == 142);
+    check(!measure(next_request, old).matched && !measure(next_request, changed).matched);
+    check(!measure(next_request, live, "other").matched);
+    check(!measure(next_request, "legacy").matched);
+    auto wrong = next_request;
+    wrong.policy.tool_choice = "none";
+    check(!measure(wrong, live).matched);
+    wrong = next_request;
+    wrong.policy.thinking_level = ir::Thinking::low;
+    check(!measure(wrong, live).matched);
+    wrong = next_request;
+    wrong.policy.thinking_budget_tokens = 21;
+    check(!measure(wrong, live).matched);
+    wrong = next_request;
+    wrong.policy.thinking_budget_tokens.reset();
+    check(!measure(wrong, live).matched);
+    check(measure(next_request, live).baseline == 142);
+    check(measure(next_request, b::BoundaryProfile{0, live.configuration}).code == b::Code::schema);
+    check(measure(next_request, b::BoundaryProfile{1, "bad"}).code == b::Code::schema);
+    check(measure(next_request, live, "").code == b::Code::schema);
+    check(profiles.remember_usage({receipt.usage, b::BoundaryProfile{1, "bad"}, encode(reply), 1}).code == b::Code::invalid);
+    auto fresh = input(source);
+    fresh.boundary = old;
+    check(bool(profiles.remember({std::move(fresh), encode(reply), 55})));
+    check(measure(next_request, old).baseline == 55 && measure(next_request, live).baseline == 142);
+  }
+  {
     b::Book lookup;
     auto source = batch({user, reply});
     auto identity = source.identity();

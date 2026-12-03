@@ -156,10 +156,14 @@ def without_replay_payload(guard: ReplayGuard) -> ReplayGuard:
     return {**guard, "check_payload": False}
 
 
+NativeBoundaryProfile = tuple[int, str]
+NativeBoundaryValue = str | NativeBoundaryProfile
+
+
 @dataclass(frozen=True, slots=True)
 class NativeCompactSuccessorContext:
     scope: str
-    boundary: str
+    boundary: NativeBoundaryValue
     guard: ReplayGuard
     limits: NativeBudgetLimits
 
@@ -475,9 +479,9 @@ BudgetSurfaceWire = tuple[str, tuple[CompactSlot, ...], object, float | None, st
 BudgetEnvelope = InlineEnvelope | BudgetSurfaceWire
 RequestValue = tuple[str, InlineEnvelope, int] | tuple[str, InlineEnvelope, int, object] | tuple[str, InlineEnvelope, int, object | None, object]
 Tagged = tuple[int, Any]
-BudgetValue = (tuple[str, str, str, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire]
-               | tuple[str, str, str, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object]
-               | tuple[str, str, str, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object | None, object])
+BudgetValue = (tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire]
+               | tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object]
+               | tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object | None, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
@@ -511,7 +515,7 @@ class NativeModelBinding(Protocol):
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
-    def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, str, ReplayGuardWire, NativeBudgetLimits], int, bool]) -> Tagged: ...
+    def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, NativeBoundaryValue, ReplayGuardWire, NativeBudgetLimits], int, bool]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
     def complete_compact_replay(self, value: tuple[int, bool]) -> Tagged: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
@@ -526,7 +530,7 @@ class NativeModelBinding(Protocol):
     def plan_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
     def plan_count_request(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
     def plan_generation_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetPlanValue, object | None]: ...
-    def remember_usage(self, value: tuple[object, object, int, str]) -> BudgetReceiptValue: ...
+    def remember_usage(self, value: tuple[object, object, int, NativeBoundaryValue]) -> BudgetReceiptValue: ...
     def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
@@ -602,6 +606,7 @@ class NativeModelModule(Protocol):
     def prepare_replay_policy(self, value: ReplayPolicyValue) -> ReplayPinValue: ...
     MODEL_REPLAY_GUARD_PIN_ENABLED: int
     MODEL_BUDGET_SURFACE_ENABLED: int
+    MODEL_BOUNDARY_PROFILE_ENABLED: int
     MODEL_BATCH_SERIES_ENABLED: int
     MODEL_PRESENTATION_POLL_ENABLED: int
     MODEL_MOUNT_PIN_ENABLED: int
@@ -661,6 +666,10 @@ class NativeModelHost:
             self.retains_budget_surface = binding_module.MODEL_BUDGET_SURFACE_ENABLED == 1
         except AttributeError:
             self.retains_budget_surface = False
+        try:
+            self.retains_boundary_profile = binding_module.MODEL_BOUNDARY_PROFILE_ENABLED == 1
+        except AttributeError:
+            self.retains_boundary_profile = False
         try:
             self.retains_batch_series = binding_module.MODEL_BATCH_SERIES_ENABLED == 1
         except AttributeError:
@@ -1008,7 +1017,7 @@ class NativeModelHost:
             raise LLMTransportError("invalid native left recipe receipt")
         return NativeLeftToken(endpoint, scope, token, count)
 
-    def _budget_value(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
+    def _budget_value(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
                       replay_policy: ReplayGuard | None = None, *, typed_surface: bool = False) -> BudgetValue:
         recipe = request.native_history_projection
         if recipe is None:
@@ -1053,7 +1062,7 @@ class NativeModelHost:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget receipt")
         return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan, usage_prefix, generation_input)
 
-    def measure_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
+    def measure_budget(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
                        *, replay_policy: ReplayGuard | None = None, limits: NativeBudgetLimits | None = None,
                        retain_usage: bool = False, retain_generate: bool = False,
                        compact_preparation: NativeCompactPreparation | None = None) -> NativeBudgetReceipt:
@@ -1124,7 +1133,7 @@ class NativeModelHost:
             raise NativeBudgetError(BudgetCode(code), "required count unavailable" if code == BudgetCode.INVALID else "native count settlement unavailable")
         return NativeBudgetDecision((high << 64) | low, target, premium)
 
-    def remember_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
+    def remember_budget(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
                         response: LLMMessageIR, tokens: int, *, usage_prefix: NativeUsagePrefix | None = None) -> None:
         if not 0 <= tokens <= 0xFFFFFFFFFFFFFFFF:
             raise NativeBudgetError(BudgetCode.LIMIT, "native usage boundary token range")

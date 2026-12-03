@@ -268,12 +268,41 @@ inline bool tools_equal(std::span<ir::ToolDefinition const> a, std::span<ir::Too
   return true;
 }
 
+struct PolicyPartition {
+  std::string tool_choice;
+  std::optional<ir::Thinking> thinking;
+  std::optional<std::uint64_t> thinking_budget;
+  auto operator<=>(PolicyPartition const&) const = default;
+};
+inline PolicyPartition partition(ir::Policy const& policy) { return {policy.tool_choice, policy.thinking_level, policy.thinking_budget_tokens}; }
+struct ProfileBoundary {
+  BoundaryProfile profile;
+  PolicyPartition policy;
+  auto operator<=>(ProfileBoundary const&) const = default;
+};
+using BoundaryIdentity = std::variant<std::string, ProfileBoundary>;
+template <class Variant> inline bool boundary_empty(Variant const& value) noexcept {
+  auto* legacy = std::get_if<std::string>(&value);
+  return legacy && legacy->empty();
+}
+inline bool valid_boundary(BoundarySelection const& value) noexcept {
+  if(auto* legacy = std::get_if<std::string>(&value)) return legacy->size() <= 4096;
+  auto const& profile = std::get<BoundaryProfile>(value);
+  return profile.generation && profile.configuration.size() == 64 &&
+         std::all_of(profile.configuration.begin(), profile.configuration.end(), [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); });
+}
+inline ir::Result<BoundaryIdentity> resolve_boundary(BoundarySelection selection, PolicyPartition policy) {
+  if(auto* legacy = std::get_if<std::string>(&selection)) return BoundaryIdentity(std::move(*legacy));
+  if(policy.tool_choice.size() > 4096) return schema("invalid native budget tool partition");
+  return BoundaryIdentity(ProfileBoundary{std::move(std::get<BoundaryProfile>(selection)), std::move(policy)});
+}
 struct UsageFacts {
   LeftKey key;
   Sequence prefix;
   ir::ToolBatch tools;
   std::optional<ir::ReasoningContext> reasoning;
   std::string instructions;
+  PolicyPartition policy;
 };
 class Book {
   struct Stable {
@@ -292,7 +321,7 @@ class Book {
   };
   struct BoundaryKey {
     LeftKey key;
-    std::string identity;
+    BoundaryIdentity identity;
     auto operator<=>(BoundaryKey const&) const = default;
   };
   struct Boundary {
@@ -307,6 +336,7 @@ class Book {
     Sequence sequence;
     ir::RequestRef request;
     bool frozen_tools;
+    BoundaryIdentity boundary;
     std::size_t stable_prepared = 0;
   };
   std::map<LeftKey, Recipe> recipes_;
@@ -317,8 +347,8 @@ class Book {
   std::size_t capacity_;
   std::uint64_t ordinal_ = 1;
   static bool valid(Input const& input) noexcept {
-    return !input.key.endpoint.empty() && input.key.endpoint.size() <= 512 && input.key.scope.size() <= 512 && input.boundary.size() <= 4096 &&
-           (!input.key.scope.empty() || input.boundary.empty()) && input.stable.size() <= 4096;
+    return !input.key.endpoint.empty() && input.key.endpoint.size() <= 512 && input.key.scope.size() <= 512 && valid_boundary(input.boundary) &&
+           (!input.key.scope.empty() || boundary_empty(input.boundary)) && input.stable.size() <= 4096;
   }
   template <class Map> void evict(Map& values) {
     if(values.size() < capacity_) return;
@@ -369,6 +399,9 @@ class Book {
       if(auto* error = std::get_if<ir::Error>(&right)) return *error;
       value.request = std::move(std::get<0>(right));
     }
+    auto identity = resolve_boundary(std::move(input.boundary), partition(value.request->policy));
+    if(auto* error = std::get_if<ir::Error>(&identity)) return *error;
+    value.boundary = std::move(std::get<0>(identity));
     auto previous = recipes_.find(input.key);
     auto& recipe = value.recipe;
     recipe.preamble_bytes = std::move(input.preamble);
@@ -491,7 +524,6 @@ public:
   MeasuredRequest measure_request(Input input, bool retain_usage = false, ir::RequestRef retained = {}) {
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.key;
-    BoundaryKey bk{key, input.boundary};
     // Keep the owning guard separate from the request consumed by prepare.
     auto guard_request = std::move(input.replay_policy);
     std::optional<replay::LegacyGuard> decoded_policy;
@@ -521,9 +553,10 @@ public:
       auto guard = guard_replay(value.sequence, *policy, check_route, check_payload);
       if(!guard) return guard;
     }
+    BoundaryKey bk{key, std::move(value.boundary)};
     auto found = boundaries_.find(bk);
     bool matched =
-        !bk.identity.empty() && found != boundaries_.end() && found->second.reasoning == value.request->policy.reasoning_context &&
+        !boundary_empty(bk.identity) && found != boundaries_.end() && found->second.reasoning == value.request->policy.reasoning_context &&
         (found->second.tools == value.request->tools || tools_equal(ir::tool_definitions(found->second.tools), ir::tool_definitions(value.request->tools))) &&
         prefix_matches(value.sequence, found->second.prefix);
     auto start = matched ? found->second.prefix.count : 0;
@@ -543,21 +576,21 @@ public:
     if(!add(estimate, baseline)) return reply_error(limit());
     auto result = Reply{Code::ok, {}, estimate, growth, baseline, matched, size.image, native_window(value.sequence), value.stable_prepared};
     UsagePrefix prefix;
-    if(retain_usage && !bk.identity.empty()) {
-      prefix = std::make_shared<const UsageFacts>(
-          UsageFacts{key, std::move(value.sequence), value.request->tools, value.request->policy.reasoning_context, value.request->request_instructions});
+    if(retain_usage && !boundary_empty(bk.identity)) {
+      prefix = std::make_shared<const UsageFacts>(UsageFacts{key, std::move(value.sequence), value.request->tools, value.request->policy.reasoning_context,
+                                                             value.request->request_instructions, partition(value.request->policy)});
     }
     commit_recipe(std::move(key), std::move(value.recipe));
     return {result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix)};
   }
   Reply remember(Remember input) {
-    if(input.input.boundary.empty() || input.input.key.scope.empty()) return {Code::invalid, "missing native budget boundary"};
+    if(boundary_empty(input.input.boundary) || input.input.key.scope.empty()) return {Code::invalid, "missing native budget boundary"};
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.input.key;
-    BoundaryKey bk{key, input.input.boundary};
     auto prepared = prepare(std::move(input.input));
     if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
     auto value = std::move(std::get<0>(prepared));
+    BoundaryKey bk{key, std::move(value.boundary)};
     Boundary candidate{std::move(value.sequence),           value.request->tools, value.request->policy.reasoning_context,
                        value.request->request_instructions, input.tokens,         0};
     auto reply = finish_usage(std::move(bk), std::move(candidate), std::move(input.response), std::move(input.response_pin));
@@ -568,10 +601,12 @@ public:
     return reply;
   }
   Reply remember_usage(RememberUsage input) {
-    if(!input.prefix || input.boundary.empty() || input.boundary.size() > 4096) return {Code::invalid, "invalid measured usage boundary"};
+    if(!input.prefix || boundary_empty(input.boundary) || !valid_boundary(input.boundary)) return {Code::invalid, "invalid measured usage boundary"};
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto const& p = *input.prefix;
-    return finish_usage({p.key, std::move(input.boundary)}, {p.prefix, p.tools, p.reasoning, p.instructions, input.tokens, 0}, std::move(input.response),
+    auto identity = resolve_boundary(std::move(input.boundary), p.policy);
+    if(auto* error = std::get_if<ir::Error>(&identity)) return reply_error(*error);
+    return finish_usage({p.key, std::move(std::get<0>(identity))}, {p.prefix, p.tools, p.reasoning, p.instructions, input.tokens, 0}, std::move(input.response),
                         std::move(input.response_pin));
   }
 

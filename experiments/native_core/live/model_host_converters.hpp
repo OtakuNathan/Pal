@@ -507,13 +507,30 @@ inline optional<BudgetSurfaceWire> read_budget_surface(py_backend::context_t& ct
   return BudgetSurfaceWire{{std::move(policy), std::move(hint), std::move(*scope), std::move(*instructions), std::move(*suffix)}, std::move(*slots)};
 }
 }
+template <> struct py_backend::converter<::pal::native_v1::model::budget::BoundarySelection> {
+  using Selection = ::pal::native_v1::model::budget::BoundarySelection;
+  static optional<Selection> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(tuple(value, 2)) {
+      auto generation = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+      auto* configuration = PyTuple_GET_ITEM(value, 1);
+      if(!generation || !PyUnicode_CheckExact(configuration)) return {};
+      auto digest = converter<std::string>::from(ctx, configuration);
+      if(!digest) return {};
+      return Selection(m::budget::BoundaryProfile{*generation, std::move(*digest)});
+    }
+    auto legacy = converter<std::string>::from(ctx, value);
+    if(!legacy) return {};
+    return Selection(std::move(*legacy));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Input> {
   static optional<::pal::native_v1::model::budget::Input> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
     if(!tuple(value, 7) && !tuple(value, 8) && !tuple(value, 9)) return {};
     auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
-    auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    auto boundary = converter<m::budget::BoundarySelection>::from(ctx, PyTuple_GET_ITEM(value, 2));
     auto preamble = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
     auto stable = converter<ir::StableBatchList>::from(ctx, PyTuple_GET_ITEM(value, 4));
     auto* encoded = PyTuple_GET_ITEM(value, 5);
@@ -576,7 +593,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Rememb
     if(!tuple(value, 4)) return {};
     auto* prefix = read_usage(PyTuple_GET_ITEM(value, 0));
     auto tokens = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
-    auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+    auto boundary = converter<m::budget::BoundarySelection>::from(ctx, PyTuple_GET_ITEM(value, 3));
     if(!prefix || !tokens || !boundary) return {};
     auto* source = PyTuple_GET_ITEM(value, 1);
     if(PyUnicode_Check(source)) {
@@ -685,7 +702,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::OwnedSuccessor
     auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 3));
     if(!id || !*id || !mount || !tuple(context, 4) || !timeout || !*timeout || *timeout > UINT32_MAX) return {};
     auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(context, 0));
-    auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(context, 1));
+    auto boundary = converter<m::budget::BoundarySelection>::from(ctx, PyTuple_GET_ITEM(context, 1));
     auto guard = converter<m::replay::GuardRequest>::from(ctx, PyTuple_GET_ITEM(context, 2));
     auto limits = read_budget_limits(PyTuple_GET_ITEM(context, 3));
     if(!scope || !boundary || !guard || !limits) return {};
