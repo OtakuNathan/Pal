@@ -115,6 +115,14 @@ struct ProviderCount {
   Tokens input_tokens, target;
   bool premium;
 };
+struct SourcePrice {
+  Tokens standard;
+};
+struct SourceTier {
+  Tokens input_tokens;
+  bool premium;
+};
+using CountPolicy = std::variant<CountTerms, SourcePrice>;
 struct UsageFacts;
 using UsagePrefix = std::shared_ptr<UsageFacts const>;
 struct MeasuredRequest {
@@ -146,6 +154,7 @@ struct GenerationBudget {
 struct GenerateSeed {
   std::string endpoint;
   ir::RequestRef right;
+  SourcePrice source_price{};
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -278,13 +287,14 @@ struct RetainedAux {
   CountMode mode;
   std::uint64_t target;
 };
-using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply>;
-struct Observed : std::variant<HostObservation, budget::ProviderCount> {
+using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply, budget::SourceTier>;
+struct Observed : std::variant<HostObservation, budget::ProviderCount, budget::SourceTier> {
   using variant::variant;
   Observed(Failure failure) : variant(HostObservation(std::move(failure))) {}
   HostObservation raw() && {
     if(auto* observation = std::get_if<HostObservation>(this)) return std::move(*observation);
-    return HostObservation(Counted{std::get<budget::ProviderCount>(*this).input_tokens});
+    if(auto* decision = std::get_if<budget::ProviderCount>(this)) return HostObservation(Counted{decision->input_tokens});
+    return HostObservation(Counted{std::get<budget::SourceTier>(*this).input_tokens});
   }
 };
 struct ObservedPoll {

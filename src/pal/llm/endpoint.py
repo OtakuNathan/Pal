@@ -29,7 +29,7 @@ from pal.llm.decode_diagnostics import DecodeFailureCapture
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeModelHost
+from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeModelHost
 from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeUpdate, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
@@ -459,7 +459,7 @@ class ShapeEndpointInvoker:
         mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
         timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None,
         poll_native: bool, budget_plan: NativeBudgetPlan | None = None, measured_input: NativeGenerationInput | None = None,
-    ) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal | NativeCompactionEvidence]:
+    ) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactionProposal | NativeCompactionEvidence]:
         if self.native_model_host is None or not self.native_direct_for(endpoint, request):
             raise RuntimeError("native auxiliary program requires the admitted direct model host")
         binding = self._binding(endpoint)

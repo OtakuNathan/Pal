@@ -23,7 +23,7 @@ from pal.llm.ir import (
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
-    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
+    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview,
 )
@@ -626,7 +626,7 @@ def iterate_native_auxiliary(
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool,
     projection_bridge: NativeProjectionBridge | None, budget_plan: NativeBudgetPlan | None = None,
     measured_input: NativeGenerationInput | None = None,
-) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal | NativeCompactionEvidence]:
+) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactionProposal | NativeCompactionEvidence]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
     spec = binding.spec
@@ -674,7 +674,7 @@ def iterate_native_auxiliary(
                                          native_history_projection=None)
             receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
                 timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left, budget_plan=budget_plan)
-    if isinstance(receipt, (NativeCounted, NativeCompactionEvidence)):
+    if isinstance(receipt, (NativeCounted, NativeSourceTier, NativeCompactionEvidence)):
         if control is not None:
             control.raise_if_cancelled()
         return receipt
@@ -710,7 +710,9 @@ def iterate_native_auxiliary(
                         control.mark_provider_started()
                     elif value.http_status is None and control.provider_started:
                         control.touch_network()
-            elif isinstance(value, NativeCounted) and kind is NativeAuxKind.COUNT:
+            elif isinstance(value, NativeSourceTier) and kind is NativeAuxKind.COUNT and mode is NativeCountMode.COMPACT_SOURCE_PRICE:
+                return value
+            elif isinstance(value, NativeCounted) and kind is NativeAuxKind.COUNT and mode is not NativeCountMode.COMPACT_SOURCE_PRICE:
                 return value
             elif isinstance(value, NativeCompactionProposal) and kind is NativeAuxKind.COMPACT:
                 return value

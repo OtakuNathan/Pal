@@ -402,7 +402,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Genera
   }
 };
 namespace model_host_py_detail {
-inline constexpr char generation_name[] = "pal.native.model.generation_input.v1";
+inline constexpr char generation_name[] = "pal.native.model.generation_input.v2";
 inline m::budget::GenerateSeed const* generation_seed(PyObject* item) noexcept {
   if(!PyCapsule_IsValid(item, generation_name)) return nullptr;
   return static_cast<m::budget::GenerateSeed const*>(PyCapsule_GetPointer(item, generation_name));
@@ -690,6 +690,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetOpen
         [&](auto const& item) -> PyObject* {
           if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::budget::ProviderCount>)
             return tagged(5, converter<m::budget::ProviderCount>::to(ctx, item));
+          else if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::budget::SourceTier>) return tagged(7, PyBool_FromLong(item.premium));
           else return converter<m::HostAuxResult>::to(ctx, m::HostAuxResult(item));
         },
         value);
@@ -792,6 +793,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::Observed> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::Observed value) {
     using namespace model_host_py_detail;
     if(auto* decision = std::get_if<m::budget::ProviderCount>(&value)) return tagged(17, converter<m::budget::ProviderCount>::to(ctx, *decision));
+    if(auto* tier = std::get_if<m::budget::SourceTier>(&value)) return tagged(18, PyBool_FromLong(tier->premium));
     return converter<m::HostObservation>::to(ctx, std::move(std::get<m::HostObservation>(value)));
   }
 };

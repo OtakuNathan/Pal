@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -352,9 +352,19 @@ class LLMRuntime:
             return False
         control = LLMStreamControl()
 
-        if self._native_budget_host(endpoint, request) is not None:
+        host = self._native_budget_host(endpoint, request)
+        if host is not None:
             def program():
                 prepared = yield from self._compile_request_program(endpoint, request, count_native=False, poll_native=True, retain_for="auxiliary")
+                if host.prices_compact_source:
+                    if prepared.generation_input is None or not isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
+                        raise LLMRequestPreparationError("Native price probe lost its measured request")
+                    tier = yield from self.endpoint_invoker.native_auxiliary_program(
+                        endpoint, prepared.request, kind=NativeAuxKind.COUNT, mode=NativeCountMode.COMPACT_SOURCE_PRICE,
+                        stream_control=control.for_auxiliary_request(), poll_native=True, measured_input=prepared.generation_input)
+                    if not isinstance(tier, NativeSourceTier):
+                        raise LLMRequestPreparationError("Native compact source omitted its price tier")
+                    return tier.premium
                 count = yield from self._count_native_program(endpoint, prepared.request, compact_source=True,
                                                               control=control, poll_native=True, measured_input=prepared.generation_input)
                 return count > limit

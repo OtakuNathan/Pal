@@ -376,6 +376,46 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
         assert isinstance(receipt, NativeCompactionProposal)
         assert result.close().is_detached
 
+        if host.prices_compact_source:
+            from pal.llm.ir import TextPartIR
+            from pal.llm.native_model_service import NativeBudgetError, NativeBudgetLimits, NativeCountMode, NativeSourceTier
+
+            last = replace(req.messages[-1], parts=(TextPartIR("tier probe"),))
+            source = replace(req, messages=(*req.messages[:-1], last))
+            def price(standard, *, poll):
+                limits = NativeBudgetLimits(1000, 0, 100, 0, standard, 1, False, True, False)
+                seed = host.measure_budget("endpoint", "", "", source, limits=limits, retain_generate=True).generation_input
+                return host.prepare_auxiliary("endpoint", source, kind=NativeAuxKind.COUNT,
+                    mode=NativeCountMode.COMPACT_SOURCE_PRICE, timeout_ms=5000, config=config, poll=poll, measured_input=seed)
+
+            sent = len(seen)
+            with pytest.raises(NativeBudgetError):
+                host.prepare_auxiliary("endpoint", source, kind=NativeAuxKind.COUNT, mode=NativeCountMode.COMPACT_SOURCE_PRICE,
+                    timeout_ms=5000, config=config)
+            assert len(seen) == sent
+            # Both operations start cold and retain their own threshold across the pull.
+            high = price(41, poll=False)
+            equal = price(42, poll=True)
+            assert isinstance(high, NativeStreamReceipt) and isinstance(equal, NativeStreamReceipt)
+            sync = _Stream(host, high.stream_id, high.poll_fd)
+            asynchronous = _Stream(host, equal.stream_id, equal.poll_fd)
+            try:
+                value = await asynchronous.pull_async()
+                while isinstance(value, NativeActivity):
+                    value = await asynchronous.pull_async()
+                assert value == NativeSourceTier(False)
+                value = sync.pull()
+                while isinstance(value, NativeActivity):
+                    value = sync.pull()
+                assert value == NativeSourceTier(True)
+            finally:
+                assert asynchronous.close().is_detached
+                assert sync.close().is_detached
+            sent = len(seen)
+            for standard in (0, 41, 42, 43):
+                assert price(standard, poll=True) == NativeSourceTier(bool(standard and 42 > standard))
+            assert len(seen) == sent
+
         if host.joins_budget_count:
             from pal.llm.native_model_service import NativeBudgetCounted, NativeBudgetLimits
 
@@ -1165,7 +1205,7 @@ def test_standalone_native_compaction_evidence_and_window(mode):
         thread.join(timeout=2)
 
 
-@pytest.mark.parametrize("case", ["premium_provider_failure", "premium_refused_prepare", "tail_above_tier"])
+@pytest.mark.parametrize("case", ["premium_provider_failure", "premium_refused_prepare", "tail_above_tier", "tier_count_failure"])
 def test_runtime_direct_compact_premium_requires_submission(native_module, monkeypatch, case):
     import asyncio
     import pal.llm.runtime as runtime_module
@@ -1190,8 +1230,9 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
             seen.append(self.path)
             self.rfile.read(int(self.headers["Content-Length"]))
             compact = self.path.endswith("/compact")
-            raw = b'{"error":{"message":"provider rejected"}}' if compact else b'{"input_tokens":41}'
-            self.send_response(400 if compact else 200)
+            failed = compact or case == "tier_count_failure"
+            raw = b'{"error":{"message":"provider rejected"}}' if failed else b'{"input_tokens":41}'
+            self.send_response(400 if failed else 200)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -1219,9 +1260,22 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
     monkeypatch.setattr(invoker, "invoke_operation", forbidden)
     monkeypatch.setattr(asyncio, "to_thread", forbidden)
     try:
+        if case == "tier_count_failure":
+            from pal.llm.transport_contracts import LLMHTTPTransportError
+            with pytest.raises(LLMHTTPTransportError) as refused:
+                asyncio.run(runtime.native_source_over_standard_limit(req))
+            assert refused.value.status == 400
+            native = refused.value.__cause__
+            assert isinstance(native, NativeModelError)
+            assert native.failure.extent is not SubmissionExtent.NOT_SUBMITTED
+            assert seen == ["/v1/responses/input_tokens"]
+            return
         if host.retains_aux_input:
             monkeypatch.setattr(host, "_request", forbidden)
-            assert asyncio.run(runtime.native_source_over_standard_limit(req))
+            with monkeypatch.context() as source_probe:
+                if host.prices_compact_source:
+                    source_probe.setattr(runtime, "_count_native_program", forbidden)
+                assert asyncio.run(runtime.native_source_over_standard_limit(req))
             with monkeypatch.context() as at_limit:
                 at_limit.setattr(runtime_module, "standard_input_limit", lambda spec: 41)
                 assert not asyncio.run(runtime.native_source_over_standard_limit(req))

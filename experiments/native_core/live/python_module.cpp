@@ -575,6 +575,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SLOTS_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_SOURCE_PRICE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_AUX_INPUT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_GENERATE_INPUT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_USAGE_PREFIX_ENABLED", model_enabled) != 0 ||

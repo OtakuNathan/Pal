@@ -758,3 +758,10 @@ successor may use the entire target. The machine records premium exposure at
 submission or an uncertain submit failure. Python drives the effects and
 assembles the replay envelope. Portable invokers and older resident images
 keep their existing admission path.
+
+The compact source price probe counts the shape's compact projection.
+Each retained model input carries the standard price threshold from its
+own budget measurement. The FF model lane compares the exact provider
+count to that threshold on a joined stream or cache hit. Only the tier
+crosses Portal. A different threshold can reuse the same exact wire count.
+Model host ABI 3 covers the extended measured input and observation types.

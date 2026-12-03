@@ -73,6 +73,10 @@ public:
     Unlock unlock;
     return lane_->plan_count_request(std::move(value));
   }
+  auto open_source_price(::pal::native_v1::model::GenerateOpening value) noexcept {
+    Unlock unlock;
+    return lane_->open_source_price(std::move(value));
+  }
   auto open_retained_count(::pal::native_v1::model::RetainedCount value) noexcept {
     Unlock unlock;
     return lane_->open_retained_count(std::move(value));
