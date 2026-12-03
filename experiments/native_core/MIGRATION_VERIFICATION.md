@@ -4171,3 +4171,59 @@ attempt and reports describe/submission receipts. These remaining
 lane crossings are candidates for coalescing in the next native
 compact orchestration work. No local latency improvement is claimed
 from this ownership migration.
+
+## Compact description and submission settlement on the owner lane
+
+At `dbd025c9`, the resident attempt receives source and optional pending
+description receipts in order. It binds the exact measured source and
+pending seals. The final description authorizes one submission. The
+submission opening obtains the target within the lane and attaches its
+attempt identity to the host stream. The joined provider proposal
+advances the Jacquard admission machine to successor verification.
+The final adapter receipt completes and retires the run in one command
+after replay packaging. New ABI 6 images refuse the old scalar
+description/submission control actions. Previous images keep their
+existing path.
+
+The loopback parity tests forbid the previous scalar gates, require only
+the complete-binding control on success, and forbid a second finish call.
+Direct tests cover a pending description before source, duplicate and
+wrong source receipts, unapproved or repeated submission, a premature
+submitted control, and a late proposal after attempt retirement with
+its original submission extent. The 86-case focused native suite
+passed with eight skips. Real cancellation during Count and submitted
+Compact remains covered.
+
+The updated Count/submit ownership model explored 1,229,873 distinct
+states. The new evidence model verifies ordered description before
+authorization. The model registry and compact suites passed 37 safety
+models and detected the 104 expected mutants, including unjoined
+submission, unretired success, skipped evidence and pending before
+source. All 41 native CTest cases, 22 architecture cases and the
+102-file mypy check passed. Standalone Memcheck exercised actual
+owned Describe, Compact and successor Count and final retirement:
+all 10,261 allocations were freed with zero errors.
+
+The fresh ABI 6 CPython 3.12 wheel and current facade with ABI 5 each
+passed 59 auxiliary and HTTP cases with 20 skips. Eleven integrated
+Memcheck cases passed with no invalid reads or writes. It reported
+2,600 bytes definitely lost in cryptography and pydantic_core
+initialization stacks, zero indirectly lost and 1,264 bytes possibly
+lost. Both full local CI configurations passed after one native batch
+retry: 9,420 native passes with 99 skips and 8,620 portable passes with
+899 skips. The first native batch run reported libcurl code 56 at
+upload reuse in the unchanged standalone HTTP driver. Thirty direct
+repetitions and the whole rerun batch passed. The original receive
+failure has no confirmed root cause.
+
+The post-CI loopback benchmark measured the same complete wheels
+in alternating order on one CPU, with three fresh processes, two
+warmed exact Counts and five groups of 60 actual Compact calls per
+process. ABI 4 before moving Count ownership measured 1,954.74 µs
+median and 2,004.73 µs p95. ABI 5 measured 2,032.52 and 2,067.65 µs.
+ABI 6 measured 2,034.36 and 2,065.90 µs. Median local latency and p95
+are essentially unchanged from ABI 5. The model-host .text section
+grew from 647,976 to 685,480 bytes. The ownership consolidation
+removed three separate lane commands on success, yet this workload
+has not recovered the earlier Count-owner regression. The attempt
+creation and repeated bound-request preparation remain migration work.
