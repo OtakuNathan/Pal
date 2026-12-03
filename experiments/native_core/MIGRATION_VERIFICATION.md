@@ -4114,3 +4114,60 @@ bytes. Instruction-cache hardware counters were unavailable because
 perf is not installed on this machine. The retained-value slice improves
 ownership and removes the effective policy JSON round-trip; the measured
 end-to-end local time was essentially unchanged.
+
+## Compact Count ownership on the FF model lane
+
+At `ecc22635`, each compact run retains its admission machine on the
+model lane. A measured generation input supplies the original exact
+source seal, physical window, provider maximum, standard tier, estimate
+and target. Count preparation reserves one receipt per attempt and
+stage. The cached and streamed paths settle on the same owner. Pending
+input that fits locally bypasses both the wire projection and the poll
+channel. The Jacquard phase reaches Binding after successor budget
+verification, then accepts the caller's current adapter identity
+receipt. Success, failure and cancellation explicitly retire the run.
+A late receipt keeps its Count submission extent and cannot mutate a
+new run.
+
+Tests exercised independent outstanding attempts, a wrong source seal,
+out-of-order and duplicate openings, cached settlement, local and exact
+pending checks, successor refusal, capacity recovery, stale receipts and
+real cancellation in Count and Compact. The real compact parity fixture
+forbids both the former scalar Count program and the facade-owned
+admission machine on the new path. The focused suite passed 86 cases
+with eight skips. The new generated Binding transition and its safety
+model passed TLC. The new Count ownership model explored 92,113 distinct
+states, including replay after replacement. Negative models expose early
+Binding, mismatched owners and mismatched targets. The full native model
+registry and compact checks passed 36 safety models and detected 100
+expected mutants.
+
+All 41 CTest cases, 22 architecture checks and 102-file mypy checks
+passed. The freshly packaged native CPython 3.12 image passed 59 HTTP
+and auxiliary cases with 20 skips. The facade with the preceding ABI 4
+image passed 57 with 22 skips, including the two owner-specific
+cancellation cases. Standalone Memcheck exercised native compiled
+policy, measured Count, Compact, successor verification and final
+attempt removal. All 10,135 allocations were freed with zero errors.
+Eleven integrated cases passed under Memcheck, reporting no invalid
+reads or writes. The integrated process reported 2,600 bytes definitely
+lost (2,360 in cryptography initialization and 240 in pydantic_core),
+zero indirectly lost and 1,264 bytes possibly lost.
+
+Both complete local CI suites passed. Native CPython 3.13 recorded
+9,420 passes with 99 skips. Portable CPython 3.12 recorded 8,620
+passes with 899 skips.
+
+A post-CI comparison of the full preceding and new CPython 3.12 wheels
+used the same CPU, three processes per version, and five groups of 60
+real loopback Compact calls per process with a pending successor. The
+two exact Count requests were warmed before measuring. Each measured
+Compact still made an HTTP request. Median group latency across
+processes was 1,962.63 µs before and 2,052.95 µs after (4.6 percent
+higher). Median per-process p95 moved from 2,019.70 to 2,085.73 µs
+(3.3 percent higher). The model host .text section grew from 607,720
+to 647,976 bytes. The caller still separately opens and retires the
+attempt and reports describe/submission receipts. These remaining
+lane crossings are candidates for coalescing in the next native
+compact orchestration work. No local latency improvement is claimed
+from this ownership migration.
