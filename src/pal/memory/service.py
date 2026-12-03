@@ -35,6 +35,7 @@ from pal.memory.contracts import (
     L1CloseKind,
     L1TranscriptMessage,
     L2Entry,
+    RECALL_PROMOTION_THRESHOLD,
     L2HeatLevel,
     L2HeatState,
     L2Store,
@@ -1341,6 +1342,20 @@ class MemoryService(RegisteredOpeningOwner):
 
     async def abuild_pack(self, request: MemoryPackRequest) -> MemoryPack:
         return self.build_pack(request)
+
+    def record_l3_recall(self, entries: list[L2Entry], hits: list[dict[str, Any]]) -> None:
+        if self.l2_store is None:
+            if self.role_recall_refs is not None:
+                self.project_l3_entries(entries, touch=False)
+            return
+        hot, cool = [], []
+        for entry, hit in zip(entries, hits, strict=True):
+            group = hot if hit.get("scores", {}).get("final", 0) >= RECALL_PROMOTION_THRESHOLD else cool
+            group.append(entry)
+        if hot:
+            self.project_l3_entries(hot, touch=True, top_of_mind=True)
+        if cool:
+            self.project_l3_entries(cool, touch=True, top_of_mind=False)
 
     def project_l3_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None:
         if self.role_recall_refs is not None:

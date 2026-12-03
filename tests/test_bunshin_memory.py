@@ -962,7 +962,7 @@ def test_role_keeps_only_live_l3_references_and_native_restore_retires_the_old_c
     assert legacy.l2_entries() == () and legacy.l1_store.turns.get("keep").messages[0].text == "live L1"
 
     role = MemoryService(l2_store=None, role_recall_refs={})
-    role.project_l3_entries([entry, entry], touch=True)
+    role.record_l3_recall([entry, entry], [{}, {}])
     assert role.result_memory_refs() == ["case:7"] and role.l2_entries() == ()
     role_port = MemoryRuntimeStatePort(role)
     role_saved = role_port.snapshot_state()

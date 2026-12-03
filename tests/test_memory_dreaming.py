@@ -758,8 +758,10 @@ class DreamingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(provider.repository.get_document(self.refs[0]))
                 self.assertTrue(provider.read_only)
                 self.assertFalse(provider.indexes_writable)
-                document = provider.repository.get_document(self.refs[0])
-                bundle.memory_service.project_l2_entries([provider._project_entry(document, source_kind="l3_recall", candidate_state="stable")], touch=True)
+                from pal.memory.contracts import MemoryQuery
+                recalled = provider.recall(MemoryQuery(mem_ref=self.refs[0]))
+                self.assertEqual(recalled.metadata["lookup_status"], "found")
+                self.assertIsNone(bundle.memory_service.l2_store)
                 memory = MemoryResults(run_id="workflow")
                 memory.bind_generation(bundle.memory_generation_id, bundle.memory_service)
                 results = Results(

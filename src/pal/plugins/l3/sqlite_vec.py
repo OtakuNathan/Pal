@@ -34,7 +34,7 @@ from pal.memory import (
 )
 from pal.memory.mutations import mutation_id_from_call
 from pal.memory.candidates import memory_star_from_args, star_text_fields
-from pal.memory.contracts import RECALL_PROMOTION_THRESHOLD, L3BatchCommitRequest, L3BatchCommitResult
+from pal.memory.contracts import L3BatchCommitRequest, L3BatchCommitResult
 from pal.memory.embedding import EmbeddingProviderPort, OllamaEmbeddingProvider
 from pal.memory.embedding_config import embedding_configuration
 from pal.memory.embedding_space import (
@@ -829,12 +829,7 @@ class SQLiteVecL3Plugin:
         projected_entries = [self._project_entry(hit, source_kind="l3_recall", candidate_state="candidate") for hit in hits]
         if not self.read_only:
             self.repository.bump_usage([hit["document_id"] for hit in hits])
-        hot_entries = [entry for entry, (_, doc_id, hit) in zip(projected_entries, limited) if hit.get("scores", {}).get("final", 0) >= RECALL_PROMOTION_THRESHOLD]
-        cool_entries = [entry for entry in projected_entries if entry not in hot_entries]
-        if hot_entries:
-            self.service.project_l3_entries(hot_entries, touch=True, top_of_mind=True)
-        if cool_entries:
-            self.service.project_l3_entries(cool_entries, touch=True, top_of_mind=False)
+        self.service.record_l3_recall(projected_entries, hits)
         degraded_reason = str(self.last_embedding_error or embedding_health.get("last_error")
                               or refreshed.get("last_embedding_error") or "").strip()
         degraded = bool(vector_query_text) and bool(degraded_reason)
