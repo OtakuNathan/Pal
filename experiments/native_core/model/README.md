@@ -740,5 +740,12 @@ and output handles alongside a small envelope. Each validates the envelope's
 empty prefix slot and fills the native replay object before publication.
 The final token count updates the marker while retaining both handles.
 Explicit public reads produce cached immutable Python views that survive
-endpoint retirement and model host shutdown. Authored
-requests and the public L2 entry can still request ordinary Python data.
+endpoint retirement and model host shutdown.
+
+When a Python-authored suffix contains a native compact result, its envelope
+carries the message identity and position beside the output handle and optional
+preamble handle. The FF model lane restores each replay into the decoded JSON
+before the usual budget and request checks. Positions start at the inline
+suffix even when the request has a separate native prefix. The model-host
+library uses ABI version 2 for the owning slot values. Previous model images
+receive ordinary public JSON through the capability-checked facade.

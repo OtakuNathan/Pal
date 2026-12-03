@@ -1,5 +1,6 @@
 #pragma once
 #include "turn_table.hpp"
+#include "pal_native/compact_request.hpp"
 
 namespace pal::native_v1::history {
 // A canonical compact operation retains the visible ranges of its sealed source. Preserve a separate
@@ -175,17 +176,8 @@ inline TableCompactSuccessor project_compact_successor(TurnTable const& table, F
 }
 using CompactPrefixRef = std::optional<std::reference_wrapper<const ir::Json>>;
 inline TableOutcome attach_compact_output(ir::Json& shell, ir::Json const& output, CompactPrefixRef prefix) {
-  if(!shell.is_object() || shell.size() != 1 || !shell.contains("_pal_compaction")) return {TableCode::schema, "invalid pinned compact seed envelope"};
-  auto& marker = shell.at("_pal_compaction");
-  if(prefix) {
-    auto slot = marker.find("covered_prefix");
-    if(slot == marker.end() || !slot->is_array() || !slot->empty()) return {TableCode::schema, "invalid pinned compact prefix slot"};
-    *slot = prefix->get();
-  }
-  auto full = ir::Json::object();
-  full["output"] = output;
-  full["_pal_compaction"] = std::move(marker);
-  shell = std::move(full);
+  if(auto error = model::replay::attach_compact_payload(shell, output, prefix ? std::optional<ir::Json>(prefix->get()) : std::nullopt))
+    return table_error(*error);
   return {};
 }
 template <class CheckWindow>

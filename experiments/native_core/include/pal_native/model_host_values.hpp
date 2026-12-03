@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_types.hpp"
+#include "pal_native/compact_request.hpp"
 #include "pal_native/model_registry_status.hpp"
 #include <memory>
 #include <optional>
@@ -84,6 +85,7 @@ struct Input {
   ir::MessageBatch right_batch{};
   ir::ToolBatch frozen_tools{};
   ir::FrozenInput frozen_input{};
+  std::vector<replay::CompactMessageSlot> compact_slots{};
 };
 using Tokens = std::uint64_t;
 struct Limits {
@@ -217,6 +219,7 @@ struct HostRequest {
   ir::MessageBatch right_batch{};
   ir::ToolBatch frozen_tools{};
   ir::FrozenInput frozen_input{};
+  std::vector<replay::CompactMessageSlot> compact_slots{};
 };
 struct HostGenerate {
   HostRequest input;

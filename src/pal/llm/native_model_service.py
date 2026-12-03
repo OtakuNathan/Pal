@@ -13,10 +13,10 @@ import json
 from pathlib import Path
 import re
 import weakref
-from typing import Any, Callable, Mapping, NamedTuple, Protocol, cast
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPrefix, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
@@ -341,11 +341,13 @@ def read_native_preview(pin: NativeIRPin) -> tuple[ContentPartIR, ...]:
 
 NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeCompactionProposal
 
-RequestValue = tuple[str, str, int] | tuple[str, str, int, object] | tuple[str, str, int, object | None, object]
+CompactSlot = tuple[int, str, object]
+InlineEnvelope = str | tuple[str, tuple[CompactSlot, ...]]
+RequestValue = tuple[str, InlineEnvelope, int] | tuple[str, InlineEnvelope, int, object] | tuple[str, InlineEnvelope, int, object | None, object]
 Tagged = tuple[int, Any]
-BudgetValue = (tuple[str, str, str, str, tuple[object, ...], str, str]
-               | tuple[str, str, str, str, tuple[object, ...], str, str, object]
-               | tuple[str, str, str, str, tuple[object, ...], str, str, object | None, object])
+BudgetValue = (tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, str]
+               | tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, str, object]
+               | tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, str, object | None, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
@@ -401,6 +403,7 @@ class NativeModelModule(Protocol):
     def select_compact_prefix(self, source: object, successor: object) -> bool: ...
     def read_compact_prefix(self, pin: object) -> str: ...
     MODEL_AUX_INPUT_ENABLED: int
+    MODEL_COMPACT_SLOTS_ENABLED: int
     MODEL_GENERATE_INPUT_ENABLED: int
     MODEL_USAGE_PREFIX_ENABLED: int
     MODEL_COUNT_INPUT_ENABLED: int
@@ -462,6 +465,10 @@ class NativeModelHost:
         except AttributeError:
             self.retains_aux_input = False
         try:
+            self._compact_slots = binding_module.MODEL_COMPACT_SLOTS_ENABLED == 1
+        except AttributeError:
+            self._compact_slots = False
+        try:
             self._read_compact_prefix = binding_module.read_compact_prefix
             self._select_compact_prefix = binding_module.select_compact_prefix
         except AttributeError:
@@ -512,28 +519,38 @@ class NativeModelHost:
         if code != RegistryCode.OK:
             raise NativeModelMountError(RegistryCode(code), system)
 
-    @staticmethod
-    def _request(endpoint: str, request: LLMRequestIR, timeout_ms: int) -> RequestValue:
+    def _request(self, endpoint: str, request: LLMRequestIR, timeout_ms: int) -> RequestValue:
         if not 0 < timeout_ms <= 0xFFFFFFFF:
             raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, "invalid timeout"))
-        payload, right, tools = NativeModelHost._encode_right(request)
+        payload, right, tools = self._encode_right(request)
         if tools is not None:
             return endpoint, payload, timeout_ms, right, tools
         if right is not None:
             return endpoint, payload, timeout_ms, right
         return endpoint, payload, timeout_ms
 
-    @staticmethod
-    def _encode_right(request: LLMRequestIR) -> tuple[str, object | None, object | None]:
+    def _encode_right(self, request: LLMRequestIR) -> tuple[InlineEnvelope, object | None, object | None]:
         messages = request.messages
         frozen = request.native_tools
         right = None
         if isinstance(messages, NativeRightMessages):
             right = messages.batch.handle
             messages = messages.tail
-        envelope = request_envelope(request, messages, () if frozen is not None else request.tools)
+        slots: list[CompactSlot] = []
+
+        def inline_messages() -> Iterator[LLMMessageIR]:
+            for index, message in enumerate(messages):
+                replay = message.replay
+                if replay is not None and isinstance(replay.payload, NativeCompactPayload):
+                    marker, pins = replay.payload.seed_fields(prefix_pins=True)
+                    slots.append((index, message.message_id, pins))
+                    message = replace(message, replay=replace(replay, payload={"_pal_compaction": marker}))
+                yield message
+
+        envelope = request_envelope(request, inline_messages() if self._compact_slots else messages,
+                                    () if frozen is not None else request.tools)
         payload = json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        return payload, right, frozen.handle if frozen is not None else None
+        return (payload, tuple(slots)) if slots else payload, right, frozen.handle if frozen is not None else None
 
     def prepare_left(
         self, endpoint: str, scope: str, segment: tuple[LLMMessageIR, ...], *,
@@ -574,8 +591,7 @@ class NativeModelHost:
             raise LLMTransportError("invalid native left recipe receipt")
         return NativeLeftToken(endpoint, scope, token, count)
 
-    @staticmethod
-    def _budget_value(endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
+    def _budget_value(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
                       replay_policy: Mapping[str, Any] | None = None) -> BudgetValue:
         recipe = request.native_history_projection
         if recipe is None:
@@ -594,7 +610,7 @@ class NativeModelHost:
         else:
             payload = json.dumps([message_to_payload(message) for message in preamble],
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        right_payload, right_pin, tools = NativeModelHost._encode_right(right)
+        right_payload, right_pin, tools = self._encode_right(right)
         if isinstance(right.messages, NativeRightMessages) and isinstance(right.messages.batch, NativeCompactBatch):
             right_pin = right.messages.batch.raw_handle
         guard = "" if replay_policy is None else json.dumps(dict(replay_policy), ensure_ascii=False,

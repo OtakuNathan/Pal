@@ -1,5 +1,5 @@
 #pragma once
-#include "pal_native/prompt_ir.hpp"
+#include "pal_native/compact_request.hpp"
 #include <algorithm>
 #include <set>
 
@@ -78,11 +78,6 @@ inline bool has_opaque(ir::MessageView message) {
     if(auto* reasoning = std::get_if<ir::Reasoning>(&part); reasoning && !reasoning->text.empty()) return true;
   return message.replay && contains_opaque(message.replay->payload);
 }
-// Detached output from a joined Compact operation. The resident owns its
-// control block and can keep it after retiring the producing shape image.
-struct CompactOutputPin {
-  std::shared_ptr<const ir::Json> value;
-};
 inline bool window_output(ir::Json const& output) {
   if(!output.is_array() || output.empty()) return false;
   bool encrypted = false;

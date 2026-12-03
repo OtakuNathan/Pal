@@ -883,13 +883,33 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     return prepare(endpoint, request, **kwargs)
                 during_count.setattr(host, "_request", forbidden)
                 during_count.setattr(host, "prepare_auxiliary", observe_opening)
-            if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
+            if (frozen and hasattr(native_module, "insert_pinned_compact_seed")) or getattr(native_module, "MODEL_COMPACT_SLOTS_ENABLED", False):
                 from pal.llm.ir import NativeCompactOutput, NativeCompactPayload
                 during_count.setattr(NativeCompactOutput, "materialize", forbidden)
                 if getattr(native_module, "HISTORY_COMPACT_PREFIX_ENABLED", False):
                     from pal.llm.ir import NativeCompactPrefix
                     during_count.setattr(NativeCompactPrefix, "materialize", forbidden)
             actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
+            if not frozen and getattr(native_module, "MODEL_COMPACT_SLOTS_ENABLED", False):
+                from pal.llm.native_model_service import BudgetCode
+                replay = actual[0]
+                first = LLMMessageIR(MessageRole.ASSISTANT, replay=replay, semantic_kind="conversation_continuity")
+                second = replace(first, message_id="another-seed")
+                authored = replace(src, messages=(first, user, second))
+                budget = host._budget_value("endpoint", "", "", authored)
+                body, slots = budget[5]
+                assert [(i, key) for i, key, _ in slots] == [(0, first.message_id), (2, second.message_id)]
+                assert "encrypted_content" not in body
+                rows = json.loads(body)["messages"]
+                assert rows[0]["replay"]["payload"][NATIVE_WINDOW_KEY]["covered_prefix"] == []
+                def measure(value):
+                    return host._binding.measure_budget((*budget[:5], value, *budget[6:]))
+                for invalid in ((slots[0], slots[0]), slots[::-1], ((3, first.message_id, slots[0][2]),),
+                                ((0, second.message_id, slots[0][2]),)):
+                    assert measure((body, invalid))[0] == BudgetCode.SCHEMA
+                with pytest.raises(TypeError):
+                    measure((body, ((0, first.message_id, object()),)))
+                assert measure((body, slots))[0] == BudgetCode.OK
             if host.retains_aux_input:
                 source, kind, mode = openings[0]
                 assert (kind, mode) == (NativeAuxKind.COUNT, NativeCountMode.COMPACT_SOURCE)

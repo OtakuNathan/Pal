@@ -74,12 +74,60 @@ template <> struct py_backend::converter<::pal::native_v1::model::MountInput> {
                          std::move(strings[5]), std::move(strings[6]), std::move(strings[7]), std::move(parsed),     direct == Py_True};
   }
 };
+namespace model_host_py_detail {
+inline constexpr char compact_prefix_name[] = "pal.native.compact_prefix.v1";
+}
+template <> struct py_backend::converter<pal_live::CompactPrefixView> {
+  static optional<pal_live::CompactPrefixView> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!PyCapsule_IsValid(value, compact_prefix_name)) return {};
+    return pal_live::CompactPrefixView{std::cref(*static_cast<const ir::Json*>(PyCapsule_GetPointer(value, compact_prefix_name)))};
+  }
+};
+namespace model_host_py_detail {
+struct InlineEnvelope {
+  std::string bytes;
+  std::vector<m::replay::CompactMessageSlot> slots;
+};
+inline optional<InlineEnvelope> inline_envelope(py_backend::context_t& ctx, PyObject* value) {
+  PyObject* entries = nullptr;
+  if(tuple(value, 2)) {
+    entries = PyTuple_GET_ITEM(value, 1);
+    if(!PyTuple_CheckExact(entries) || !PyTuple_GET_SIZE(entries)) return {};
+    value = PyTuple_GET_ITEM(value, 0);
+  }
+  auto bytes = py_backend::converter<std::string>::from(ctx, value);
+  if(!bytes) return {};
+  InlineEnvelope result{std::move(*bytes), {}};
+  if(!entries) return result;
+  result.slots.reserve(PyTuple_GET_SIZE(entries));
+  for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
+    auto* row = PyTuple_GET_ITEM(entries, i);
+    if(!tuple(row, 3)) return {};
+    auto position = history_py_detail::integer(PyTuple_GET_ITEM(row, 0));
+    auto id = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 1));
+    if(!position || *position > std::numeric_limits<std::size_t>::max() || !id || id->empty()) return {};
+    auto* pins = PyTuple_GET_ITEM(row, 2);
+    std::optional<ir::Json> prefix;
+    if(tuple(pins, 2)) {
+      auto view = py_backend::converter<pal_live::CompactPrefixView>::from(ctx, PyTuple_GET_ITEM(pins, 1));
+      if(!view) return {};
+      prefix.emplace(view->value.get());
+      pins = PyTuple_GET_ITEM(pins, 0);
+    }
+    auto output = py_backend::converter<m::replay::CompactOutputPin>::from(ctx, pins);
+    if(!output) return {};
+    result.slots.push_back({static_cast<std::size_t>(*position), std::move(*id), std::move(*output), std::move(prefix)});
+  }
+  return result;
+}
+}
 template <> struct py_backend::converter<::pal::native_v1::model::HostRequest> {
   static optional<::pal::native_v1::model::HostRequest> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
     if(!tuple(value, 3) && !tuple(value, 4) && !tuple(value, 5)) return {};
     auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
-    auto request = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto request = inline_envelope(ctx, PyTuple_GET_ITEM(value, 1));
     auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
     if(!endpoint || !request || !timeout || *timeout > std::numeric_limits<std::uint32_t>::max()) return {};
     ir::ToolBatch tools;
@@ -96,8 +144,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRequest> {
       else if(auto batch = converter<ir::MessageBatch>::from(ctx, item)) right = std::move(*batch);
       else return {};
     }
-    return m::HostRequest{std::move(*endpoint), std::move(*request), static_cast<std::uint32_t>(*timeout),
-                          std::move(right),     std::move(tools),    std::move(frozen)};
+    return m::HostRequest{std::move(*endpoint), std::move(request->bytes), static_cast<std::uint32_t>(*timeout), std::move(right), std::move(tools),
+                          std::move(frozen),    std::move(request->slots)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::LeftAccess> {
@@ -156,7 +204,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
     auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
     auto preamble = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
     auto* pins = PyTuple_GET_ITEM(value, 4);
-    auto right = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 5));
+    auto right = inline_envelope(ctx, PyTuple_GET_ITEM(value, 5));
     auto policy = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 6));
     if(!endpoint || !scope || !boundary || !preamble || !right || !policy || !PyTuple_CheckExact(pins)) return {};
     std::vector<ir::MessageBatch> stable;
@@ -184,11 +232,12 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
                             std::move(*boundary),
                             std::move(*preamble),
                             std::move(stable),
-                            std::move(*right),
+                            std::move(right->bytes),
                             std::move(*policy),
                             std::move(right_batch),
                             std::move(tools),
-                            std::move(frozen)};
+                            std::move(frozen),
+                            std::move(right->slots)};
   }
 };
 namespace model_host_py_detail {
@@ -552,16 +601,6 @@ template <> struct py_backend::converter<::pal::native_v1::model::GenerateOpenin
   static optional<::pal::native_v1::model::GenerateOpening> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
     return read_opening<m::GenerateOpening>(ctx, value, generation_seed);
-  }
-};
-namespace model_host_py_detail {
-inline constexpr char compact_prefix_name[] = "pal.native.compact_prefix.v1";
-}
-template <> struct py_backend::converter<pal_live::CompactPrefixView> {
-  static optional<pal_live::CompactPrefixView> from(context_t&, PyObject* value) {
-    using namespace model_host_py_detail;
-    if(!PyCapsule_IsValid(value, compact_prefix_name)) return {};
-    return pal_live::CompactPrefixView{std::cref(*static_cast<const ir::Json*>(PyCapsule_GetPointer(value, compact_prefix_name)))};
   }
 };
 template <> struct py_backend::converter<pal_live::CompactEvidenceOpening> {

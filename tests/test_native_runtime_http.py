@@ -558,19 +558,19 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         right_reads.append("".join(traceback.format_stack(limit=20)))
         return old_right(view)
 
-    def budget_value(endpoint, scope, boundary, request, *args, **kwargs):
-        value = old_budget_value(endpoint, scope, boundary, request, *args, **kwargs)
+    def budget_value(host, endpoint, scope, boundary, request, *args, **kwargs):
+        value = old_budget_value(host, endpoint, scope, boundary, request, *args, **kwargs)
         right_budgets.append((request, value))
         return value
 
-    def request_value(endpoint, request, timeout_ms):
-        value = old_request_value(endpoint, request, timeout_ms)
+    def request_value(host, endpoint, request, timeout_ms):
+        value = old_request_value(host, endpoint, request, timeout_ms)
         right_sends.append((request, value))
         return value
 
     monkeypatch.setattr(NativeRightMessages, "_materialize", read_right)
-    monkeypatch.setattr(NativeModelHost, "_budget_value", staticmethod(budget_value))
-    monkeypatch.setattr(NativeModelHost, "_request", staticmethod(request_value))
+    monkeypatch.setattr(NativeModelHost, "_budget_value", budget_value)
+    monkeypatch.setattr(NativeModelHost, "_request", request_value)
     monkeypatch.setattr(NativeModelHost, "measure_budget", measure)
     monkeypatch.setattr(NativeSelectedTurn, "materialize", materialize)
     monkeypatch.setattr(NativeActiveTurn, "materialize", materialize_active)
@@ -1098,12 +1098,12 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
     sends = []
     previous_request = NativeModelHost._request
 
-    def encode(endpoint, request, timeout):
-        value = previous_request(endpoint, request, timeout)
+    def encode(host, endpoint, request, timeout):
+        value = previous_request(host, endpoint, request, timeout)
         sends.append((request, value))
         return value
 
-    monkeypatch.setattr(NativeModelHost, "_request", staticmethod(encode))
+    monkeypatch.setattr(NativeModelHost, "_request", encode)
     retained_sends = []
     original_generate = NativeModelHost.generate
     def observe_generation(host, endpoint, request, response_id, **kwargs):

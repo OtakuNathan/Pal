@@ -273,7 +273,7 @@ class Book {
   }
   ir::Result<Prepared> prepare(Input input) {
     if(!valid(input)) return schema("invalid native budget identity");
-    auto parsed = ir::parse_json(input.right);
+    auto parsed = replay::parse_request_envelope(input.right, std::move(input.compact_slots));
     if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
     bool frozen_tools = bool(input.frozen_tools);
     auto right = ir::decode_request_with_tools(std::move(std::get<0>(parsed)), {}, std::move(input.frozen_tools));
