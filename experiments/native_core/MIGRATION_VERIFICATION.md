@@ -5232,3 +5232,100 @@ These are local publication measurements, not provider/tool execution
 or end-to-end turn latency. Resident .text increases from 3,422,136 to
 3,436,408; IR from 251,765 to 256,629; model host remains 790,312 bytes.
 No hardware I-cache counters were available.
+
+## Native model-switch control history selection
+
+Business commits `e32115e1` and `222b52e5` add the optional exact control-selection
+receipt to the settled table owner. The ordinary frozen batch/series is
+reused when the unfiltered closed epoch and token are current, selected
+record count equals the current table count and settled visibility has
+not omitted a next-user-scoped instruction. Handoff evidence and
+nonempty unbound reasoning are accumulated while the immutable batch
+and series are built. Warm control reads do not visit message bodies.
+Native Compact standalone seed placement reuses the existing pinned
+seed contract and its exact `conversation_continuity` compatibility
+reader. No second publication authority or new lifecycle machine exists.
+
+The first integrated implementation used the ordinary empty budget scope.
+Its long-history measurement still rebuilt native stable facts because
+Book intentionally does not store empty-scope recipes. The correction
+uses separate reserved history and fixed-only budget scopes with empty
+usage boundary keys. On a repeated exact advice, both full measures
+report zero prepared stable messages after the first measurement; fixed
+measurement cannot evict the historical recipe. Control scopes never
+retain a generation or usage prefix.
+
+Core constructs fixed control fragments using the native memory pack,
+then takes the exact history selection and reads the tool surface. The
+optional `NativeSwitchPrompt` retains the original fixed message shell
+and a cold reader so arbitrary Python message/tool hooks and unsupported
+source projections preserve their original contracts. Native advice
+uses an explicitly read-only budget compilation, with no retained
+Generate/Aux input or provider Count. Incompatible opaque replay or
+effort binding is an advisory answer, not a generation admission or a
+reason to materialize the frozen batch. The fixed-only capacity check
+remains exact. Active records, visible scoped instructions, anchored
+continuity or other unsupported native projections still take the
+explicit compatibility reader before admission; this is not a claim
+that every control source has been migrated.
+
+`ControlSelectionSafety` extends the generated TurnPublication relation;
+177,527 distinct states passed. Mutants omitting the active count,
+scoped visibility, epoch, input filter or token guard each produced the
+expected counterexample. The complete rerun of publication, history
+round/cut, Compact run and model registry checks passed 47 positive
+models and 136 expected mutant counterexamples. The new native driver
+also checks selected-token staleness and active-only warm selection
+refusal in the actual table.
+
+Direct CPython parity covers empty/ordinary L, opaque replay, unbound
+reasoning, continuity-only history, installed native Compact seed and
+effort markers across same and cross-model targets. It compares the
+actual Core control surface and rejects Python record reads, selected
+materialization, compatibility request construction and provider Count
+on the admitted native path. Same-model capacity pressure and fixed
+prompt overflow are covered, as are explicit arbitrary hook fallback
+and unchanged settings. The exception-disabled resident build passed
+all 41 CTest targets; focused tests passed 294 including architecture
+checks. Contract mypy checked 102 sources and formal inventory passed.
+The prior installed image passed 135 tests (two expected feature skips).
+Standalone unsuppressed Memcheck freed all 336,989 allocations with
+zero errors.
+
+Both the initial and corrected business commits passed all four local
+CI batches in each
+configuration: 9,441 native passes (99 skipped), 8,620 portable passes
+(920 skipped). The installed CPython 3.12 wheel passed 311 focused tests.
+Six integrated real control, history publication, resident HTTP, restore
+and tool-round cases passed under Memcheck, with no invalid accesses.
+Unsuppressed process loss remains 2,664 definite, zero indirect and
+1,264 possible bytes in the previously identified dependency and glibc
+loader stacks; this is not a whole-process leak-free claim.
+
+Post-CI measurements used CPython 3.12 installed images and the same
+final Python facade for all variants. Each sample performs complete
+Core model-switch advice (fixed prompt and tool capture, historical
+selection or compatibility materialization, policy, capacity and replay
+check) for a different model, without provider I/O. The ordinary profile
+has two 224-ish-byte text messages per settled record; the opaque profile
+has a text user contribution and a bound Responses replay per record.
+Four processes on distinct physical cores warmed eight calls and measured
+five groups of 20; variant order was reversed on alternating cores. Each
+call verifies advice parity. Units are microseconds; p95 is median of
+process p95s.
+
+| Settled batches | History | Previous median / p95 | Current legacy median / p95 | Native median / p95 |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | plain | 736.23 / 794.72 | 732.82 / 784.52 | 646.39 / 681.59 |
+| 1 | opaque | 745.79 / 781.28 | 758.82 / 827.03 | 662.13 / 711.09 |
+| 1024 | plain | 110793.95 / 132877.13 | 110944.49 / 133914.68 | 659.05 / 725.95 |
+| 1024 | opaque | 159906.41 / 180018.76 | 159238.18 / 179554.74 | 665.15 / 693.64 |
+
+Before separate recipe keys, the same 1024-batch native control path
+measured p95 16,270.77 / 21,260.10 us. Corrected warm p95 is 725.95 /
+693.64 us, approximately 184x / 259x faster than the same-image legacy
+path and nearly independent of the measured L extent. This is local
+read-only model-switch advice, not end-to-end generation latency or
+cold selection/replacement. Resident .text increases from 3,436,408 to
+3,441,208 bytes; IR remains 256,629 and model host 790,312 bytes.
+No hardware I-cache counter evidence was available.

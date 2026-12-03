@@ -1245,3 +1245,15 @@ back through Python. Authored hooks and changed external policy remain
 explicit preparation effects; a native refusal never triggers a portable
 retry. See the measured parity and ownership evidence in
 [MIGRATION_VERIFICATION.md](MIGRATION_VERIFICATION.md).
+
+## Follow-up: exact native model-switch advice
+
+The control compiler now reuses the native settled memory pack and its
+closed epoch, unfiltered selection and detached replay/effort facts for
+admitted read-only model-switch advice. Separate bounded budget recipe
+identities preserve frozen L while checking the fixed-only capacity.
+Incompatible replay can require a compact without attempting generation
+or rereading the frozen transcript. Unsupported scoped/active records,
+anchored continuity, noncanonical projections and explicit Python model
+hooks still have their original compatibility reader. See
+[MIGRATION_VERIFICATION.md](MIGRATION_VERIFICATION.md).
