@@ -476,6 +476,45 @@ class NativeCompactOutput:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class NativeCompactPrefix:
+    handle: object = field(repr=False)
+    read: Callable[[object], str] = field(repr=False)
+    choose_successor: Callable[[object, object], bool] = field(repr=False)
+    _items: tuple[Mapping[str, Any], ...] | None = field(default=None, init=False, repr=False)
+
+    def materialize(self) -> tuple[Mapping[str, Any], ...]:
+        if self._items is None:
+            items = json.loads(self.read(self.handle))
+            object.__setattr__(self, "_items", tuple(freeze_json_mapping(item) for item in items))
+        assert self._items is not None
+        return self._items
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeCompactMarker(Mapping[str, Any]):
+    fields: Mapping[str, Any]
+    prefix: NativeCompactPrefix
+
+    def __post_init__(self) -> None:
+        fields = freeze_json_mapping(self.fields)
+        if fields.get("covered_prefix") != ():
+            raise ValueError("expected an empty compact prefix slot")
+        object.__setattr__(self, "fields", fields)
+
+    def __getitem__(self, key: str) -> Any:
+        return self.prefix.materialize() if key == "covered_prefix" else self.fields[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.fields)
+
+    def __len__(self) -> int:
+        return len(self.fields)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self.fields
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class NativeCompactPayload(Mapping[str, Any]):
     body: NativeCompactOutput
     marker: Mapping[str, Any]
@@ -483,7 +522,13 @@ class NativeCompactPayload(Mapping[str, Any]):
     def __post_init__(self) -> None:
         if type(self.body) is not NativeCompactOutput:
             raise ValueError("missing compact output")
-        object.__setattr__(self, "marker", freeze_json_mapping(self.marker))
+        if type(self.marker) is not NativeCompactMarker:
+            object.__setattr__(self, "marker", freeze_json_mapping(self.marker))
+
+    def seed_fields(self, *, prefix_pins: bool) -> tuple[Mapping[str, Any], object]:
+        if prefix_pins and isinstance(self.marker, NativeCompactMarker):
+            return self.marker.fields, (self.body.pin.handle, self.marker.prefix.handle)
+        return self.marker, self.body.pin.handle
 
     def __getitem__(self, key: str) -> Any:
         if key == "output":

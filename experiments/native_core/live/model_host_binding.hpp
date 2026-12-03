@@ -1,7 +1,22 @@
 #pragma once
 #include "pal_native/model_host_port.hpp"
+#include "../history/compact_preamble.hpp"
 #include <Python.h>
 namespace portal::pal_live {
+struct CompactEvidenceOpening {
+  ::pal::native_v1::model::HostAuxResult result;
+};
+// The Portal call frame pins both capsule arguments through this synchronous read.
+struct CompactPrefixView {
+  std::reference_wrapper<const ::pal::native_v1::ir::Json> value;
+};
+inline std::string read_compact_prefix(CompactPrefixView prefix) { return prefix.value.get().dump(); }
+inline bool select_compact_prefix(CompactPrefixView source, CompactPrefixView successor) {
+  auto const& before = source.value.get();
+  auto const& after = successor.value.get();
+  auto decimal = [](std::uint32_t cp) { return Py_UNICODE_ISDECIMAL(cp); };
+  return ::pal::native_v1::history::compact_preamble::covers_successor(before, after, decimal);
+}
 class ModelHost {
   using Lane = ::pal::native_v1::model::ModelHostPort;
   struct Unlock {
@@ -84,6 +99,11 @@ public:
   auto generate(::pal::native_v1::model::HostGenerate value) noexcept {
     Unlock unlock;
     return lane_->generate(std::move(value));
+  }
+  CompactEvidenceOpening describe_retained_input(::pal::native_v1::model::GenerateOpening opening) noexcept {
+    using namespace ::pal::native_v1::model;
+    Unlock unlock;
+    return {lane_->prepare_retained_aux({std::move(opening), AuxKind::describe_compact, CountMode::generation, 0})};
   }
   auto prepare_retained_aux(::pal::native_v1::model::RetainedAux value) noexcept {
     Unlock unlock;

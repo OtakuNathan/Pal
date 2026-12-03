@@ -526,6 +526,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::AsyncResidentJournal::register_all(*state->context, module);
 #ifdef PAL_NATIVE_MODEL_SERVICE
     portal::export_settle_budget_count(*state->context, module, ::pal::native_v1::model::settle_budget_count);
+    portal::export_read_compact_prefix(*state->context, module, portal::pal_live::read_compact_prefix);
+    portal::export_select_compact_prefix(*state->context, module, portal::pal_live::select_compact_prefix);
     portal::export_read_compact_output(*state->context, module, portal::pal_live::read_compact_output);
     portal::exports::ModelHost::register_all(*state->context, module);
     constexpr int model_enabled = 1;
@@ -594,6 +596,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_SELECTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SUBMISSION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_MIXED_SOURCE_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_COMPACT_PREFIX_ENABLED", model_enabled && payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_SUCCESSOR_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_REFS_ENABLED", payload_enabled) != 0 ||

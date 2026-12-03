@@ -732,10 +732,13 @@ The full portable envelope remains available for standalone IR requests.
 With a Responses Compact proposal, the resident validates the opaque output
 and moves it into a detached immutable native value. Both synchronous and
 polled callers receive this handle with separate usage and diagnostics.
-A frozen successor receives a small seed envelope and the output handle.
-History checks the seed and inserts it after the leading system/developer
-messages. It copies the output once into the seed's native replay JSON.
-The final token count updates the marker while retaining the same output.
-Reading the public output produces a cached immutable Python view and works
-after the endpoint has retired and the model host has closed. Authored
+Measured source and successor descriptions return detached logical preambles.
+The history rule selects one of those handles and accepts retirement of a
+trailing developer UTC date when the resulting preamble matches the successor.
+The frozen successor and history installer both accept the selected preamble
+and output handles alongside a small envelope. Each validates the envelope's
+empty prefix slot and fills the native replay object before publication.
+The final token count updates the marker while retaining both handles.
+Explicit public reads produce cached immutable Python views that survive
+endpoint retirement and model host shutdown. Authored
 requests and the public L2 entry can still request ordinary Python data.

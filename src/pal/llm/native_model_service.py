@@ -13,10 +13,10 @@ import json
 from pathlib import Path
 import re
 import weakref
-from typing import Any, Mapping, NamedTuple, Protocol, cast
+from typing import Any, Callable, Mapping, NamedTuple, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPrefix, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
@@ -246,10 +246,32 @@ class NativeCompactionProposal:
         return self.body.materialize() if isinstance(self.body, NativeCompactOutput) else self.body
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class NativeCompactionEvidence:
-    covered_prefix: tuple[Mapping[str, Any], ...]
+    _prefix: NativeCompactPrefix | tuple[Mapping[str, Any], ...] = field(repr=False)
     effective_effort: str | None
+
+    def __init__(self, covered_prefix: NativeCompactPrefix | tuple[Mapping[str, Any], ...], effective_effort: str | None):
+        object.__setattr__(self, "_prefix", covered_prefix)
+        object.__setattr__(self, "effective_effort", effective_effort)
+
+    @property
+    def covered_prefix(self) -> tuple[Mapping[str, Any], ...]:
+        if isinstance(self._prefix, NativeCompactPrefix):
+            return self._prefix.materialize()
+        return self._prefix
+
+    def select_prefix(self, successor: NativeCompactionEvidence | None) -> NativeCompactPrefix | list[dict[str, Any]]:
+        before = self._prefix
+        after = successor._prefix if successor is not None else before
+        if isinstance(before, NativeCompactPrefix) and isinstance(after, NativeCompactPrefix):
+            return after if before is not after and before.choose_successor(before.handle, after.handle) else before
+        if isinstance(before, NativeCompactPrefix) or isinstance(after, NativeCompactPrefix):
+            raise LLMTransportError("incompatible compact evidence representations")
+        from pal.llm.compaction import compact_covered_preamble
+        from pal.shared.json_values import thaw_json
+        source = thaw_json(before)
+        return source if before is after else compact_covered_preamble(source, thaw_json(after))
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +372,7 @@ class NativeModelBinding(Protocol):
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
+    def describe_retained_input(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
     def generate_retained(self, value: tuple[OpeningValue, str, bool]) -> Tagged: ...
     def open_retained_count(self, value: OpeningValue) -> Tagged: ...
@@ -375,6 +398,8 @@ class NativeModelBinding(Protocol):
 
 
 class NativeModelModule(Protocol):
+    def select_compact_prefix(self, source: object, successor: object) -> bool: ...
+    def read_compact_prefix(self, pin: object) -> str: ...
     MODEL_AUX_INPUT_ENABLED: int
     MODEL_GENERATE_INPUT_ENABLED: int
     MODEL_USAGE_PREFIX_ENABLED: int
@@ -436,6 +461,11 @@ class NativeModelHost:
             self.retains_aux_input = binding_module.MODEL_AUX_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_aux_input = False
+        try:
+            self._read_compact_prefix = binding_module.read_compact_prefix
+            self._select_compact_prefix = binding_module.select_compact_prefix
+        except AttributeError:
+            self._select_compact_prefix = None
         self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
         code, system = self._binding.status()
         if code != 0:
@@ -721,7 +751,10 @@ class NativeModelHost:
             if budget_plan is not None:
                 raise NativeBudgetError(BudgetCode.INVALID, "conflicting count plans")
             opening = self._measured_opening(endpoint, request, measured_input, config, timeout_ms, poll, left, layout)
-            tagged = self._require().prepare_retained_aux((opening, int(kind), int(mode), target))
+            if kind is NativeAuxKind.DESCRIBE_COMPACT and mode is NativeCountMode.GENERATION and not target and self._select_compact_prefix is not None:
+                tagged = self._require().describe_retained_input(opening)
+            else:
+                tagged = self._require().prepare_retained_aux((opening, int(kind), int(mode), target))
         else:
             mount = None if config is None else self._mount_value(config)
             value = (self._request(endpoint, request, timeout_ms), int(kind), int(mode), target, mount, poll,
@@ -743,6 +776,13 @@ class NativeModelHost:
             if kind is not NativeAuxKind.COUNT:
                 raise LLMTransportError("unexpected cached auxiliary receipt")
             return NativeCounted(int(tagged[1]))
+        if tagged[0] == 6:
+            if kind is not NativeAuxKind.DESCRIBE_COMPACT or self._select_compact_prefix is None:
+                raise LLMTransportError("unexpected pinned compact evidence")
+            handle, effort = tagged[1]
+            if handle is None or (effort is not None and not isinstance(effort, str)):
+                raise LLMTransportError("invalid pinned compact evidence")
+            return NativeCompactionEvidence(NativeCompactPrefix(handle, self._read_compact_prefix, self._select_compact_prefix), effort)
         if tagged[0] == 4:
             if kind is not NativeAuxKind.DESCRIBE_COMPACT:
                 raise LLMTransportError("unexpected native compact evidence")

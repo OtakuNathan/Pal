@@ -49,6 +49,8 @@ from pal.llm.ir import (
     NativeRightMessages,
     NativeCompactBatch,
     NativeCompactOutput,
+    NativeCompactMarker,
+    NativeCompactPrefix,
     NativeCompactPayload,
     TextPartIR,
     ThinkingLevel,
@@ -406,15 +408,13 @@ class LLMRuntime:
                     kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=prepared.generation_input)
                 if not isinstance(evidence, NativeCompactionEvidence):
                     raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
-                source_prefix = thaw_json(evidence.covered_prefix)
                 effective_effort = evidence.effective_effort
-                next_prefix = source_prefix
+                pending_evidence = None
                 if pending is not None:
                     pending_evidence = yield from invoker.native_auxiliary_program(endpoint, pending.request,
                         kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input)
                     if not isinstance(pending_evidence, NativeCompactionEvidence):
                         raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
-                    next_prefix = thaw_json(pending_evidence.covered_prefix)
                 target = (pending or prepared).target_input_budget
                 if not target:
                     raise LLMRequestPreparationError("Native compact target input budget unavailable")
@@ -434,6 +434,7 @@ class LLMRuntime:
                 if not isinstance(proposal, NativeCompactionProposal):
                     raise LLMRequestPreparationError("Native compact proposal receipt is invalid")
                 output, usage = proposal.body, thaw_json(proposal.usage)
+                prefix = evidence.select_prefix(pending_evidence)
             else:
                 # Explicit compatibility route. Never a fallback from a
                 # refused or submitted native effect.
@@ -464,17 +465,20 @@ class LLMRuntime:
                            and item.get("reasoning", {}).get("effort")]
                 effective_effort = updates[-1] if updates else None
 
-            from pal.llm.compaction import compact_covered_preamble
-            prefix = compact_covered_preamble(source_prefix, next_prefix)
+                from pal.llm.compaction import compact_covered_preamble
+                prefix = compact_covered_preamble(source_prefix, next_prefix)
             from pal.llm.effort_updates import EFFORT_PIN
-            window = {"version": 1, "origin": native_origin(endpoint), "covered_prefix": prefix,
+            window = {"version": 1, "origin": native_origin(endpoint), "covered_prefix": [] if isinstance(prefix, NativeCompactPrefix) else prefix,
                       "adapter": adapter.identity}
             if effective_effort is not None and base is not None:
                 window[EFFORT_PIN] = {"endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
                                      "route_origin": native_origin(endpoint),
                     "wire_shape": endpoint.wire_shape, "base": base.value, "effective": effective_effort}
-            replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id,
-                NativeCompactPayload(output, window) if isinstance(output, NativeCompactOutput) else {"output": output, NATIVE_WINDOW_KEY: window})
+            def make_payload() -> Mapping[str, Any]:
+                marker = NativeCompactMarker(window, prefix) if isinstance(prefix, NativeCompactPrefix) else window
+                return NativeCompactPayload(output, marker) if isinstance(output, NativeCompactOutput) else {"output": output, NATIVE_WINDOW_KEY: marker}
+
+            replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id, make_payload())
             validate_native_window(replay)
             seed = LLMMessageIR(role=MessageRole.ASSISTANT, replay=replay,
                                 semantic_kind="conversation_continuity")
@@ -499,8 +503,7 @@ class LLMRuntime:
             if self.model_adapters.get(endpoint.endpoint_id) is not adapter:
                 raise LLMRequestPreparationError("Endpoint adapter changed during compaction; retry with the current binding")
             window["input_token_upper_bound"] = tokens
-            replay = replace(replay, payload=NativeCompactPayload(output, window)
-                             if isinstance(output, NativeCompactOutput) else {"output": output, NATIVE_WINDOW_KEY: window})
+            replay = replace(replay, payload=make_payload())
             return replay, tokens, usage
 
         try:

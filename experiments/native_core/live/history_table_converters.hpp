@@ -1,5 +1,22 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<pal_live::CompactSeedPins> {
+  static optional<pal_live::CompactSeedPins> from(context_t& ctx, PyObject* value) {
+    ::pal::native_v1::history::CompactPrefixRef prefix;
+#ifdef PAL_NATIVE_MODEL_SERVICE
+    if(PyTuple_CheckExact(value)) {
+      if(PyTuple_GET_SIZE(value) != 2) return {};
+      auto view = converter<pal_live::CompactPrefixView>::from(ctx, PyTuple_GET_ITEM(value, 1));
+      if(!view) return {};
+      prefix = view->value;
+      value = PyTuple_GET_ITEM(value, 0);
+    }
+#endif
+    auto output = converter<::pal::native_v1::model::replay::CompactOutputPin>::from(ctx, value);
+    if(!output) return {};
+    return pal_live::CompactSeedPins{std::move(*output), prefix};
+  }
+};
 namespace table_py_detail {
 using namespace ::pal::native_v1::history;
 inline optional<std::vector<std::string>> route_strings(py_backend::context_t& ctx, PyObject* value) {

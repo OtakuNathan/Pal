@@ -548,6 +548,38 @@ template <> struct py_backend::converter<::pal::native_v1::model::RetainedCount>
     return read_opening<m::RetainedCount>(ctx, value, read_count_seed);
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::GenerateOpening> {
+  static optional<::pal::native_v1::model::GenerateOpening> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    return read_opening<m::GenerateOpening>(ctx, value, generation_seed);
+  }
+};
+namespace model_host_py_detail {
+inline constexpr char compact_prefix_name[] = "pal.native.compact_prefix.v1";
+}
+template <> struct py_backend::converter<pal_live::CompactPrefixView> {
+  static optional<pal_live::CompactPrefixView> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!PyCapsule_IsValid(value, compact_prefix_name)) return {};
+    return pal_live::CompactPrefixView{std::cref(*static_cast<const ir::Json*>(PyCapsule_GetPointer(value, compact_prefix_name)))};
+  }
+};
+template <> struct py_backend::converter<pal_live::CompactEvidenceOpening> {
+  static PyObject* to(context_t& ctx, pal_live::CompactEvidenceOpening value) {
+    using namespace model_host_py_detail;
+    auto* evidence = std::get_if<m::CompactionEvidence>(&value.result);
+    if(!evidence) return converter<m::HostAuxResult>::to(ctx, value.result);
+    auto owned = std::unique_ptr<ir::Json>(new(std::nothrow) ir::Json(std::move(evidence->covered_prefix)));
+    if(!owned) return PyErr_NoMemory();
+    auto* capsule =
+        PyCapsule_New(owned.get(), compact_prefix_name, [](PyObject* pin) { delete static_cast<ir::Json*>(PyCapsule_GetPointer(pin, compact_prefix_name)); });
+    if(!capsule) return nullptr;
+    (void)owned.release();
+    py_backend::object_ref pin(capsule, py_backend::ref_policy::owned);
+    auto* effort = evidence->effective_effort ? text(ctx, std::move(*evidence->effective_effort)) : Py_NewRef(Py_None);
+    return tagged(6, history_py_detail::checked(Py_BuildValue("(NN)", pin.release(), effort)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::RetainedAux> {
   static optional<::pal::native_v1::model::RetainedAux> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;

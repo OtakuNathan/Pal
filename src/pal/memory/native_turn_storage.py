@@ -173,6 +173,7 @@ class NativeTableModule(Protocol):
     HISTORY_GENERATION_FACTS_ENABLED: int
     HISTORY_LEGACY_PREAMBLE_ENABLED: int
     HISTORY_CONVERSATION_MEMBERSHIP_ENABLED: int
+    HISTORY_COMPACT_PREFIX_ENABLED: int
     HISTORY_COMPACT_REFERENCES_ENABLED: int
     HISTORY_INITIAL_SNAPSHOT_REFERENCES_ENABLED: int
     HISTORY_SCOPED_PROMPT_ENABLED: int
@@ -348,6 +349,7 @@ class FrozenSourceReaders(NamedTuple):
     compact_input: tuple[ProjectCompactInput, ReadCompactInput] | None
     insert_seed: InsertCompactSeed | None = None
     insert_pinned: InsertPinnedCompactSeed | None = None
+    prefix_pins: bool = False
 
 
 def _project_compact_input(readers: tuple[ProjectCompactInput, ReadCompactInput],
@@ -641,9 +643,10 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             raise L1TurnProtocolError("native compact install unavailable")
         replay = seed.messages[0].replay if len(seed.messages) == 1 else None
         if self._prepare_pinned_install is not None and replay is not None and type(replay.payload) is NativeCompactPayload:
-            message = replace(seed.messages[0], replay=replace(replay, payload={"_pal_compaction": replay.payload.marker}))
+            marker, pins = replay.payload.seed_fields(prefix_pins=bool(self._frozen_readers and self._frozen_readers.prefix_pins))
+            message = replace(seed.messages[0], replay=replace(replay, payload={"_pal_compaction": marker}))
             reply = self._prepare_pinned_install(proof._pin, proof.whole, proof.intra, proof.stamp,
-                _encode(replace(seed, messages=(message,))), references, replay.payload.body.pin.handle)
+                _encode(replace(seed, messages=(message,))), references, pins)
         else:
             reply = self._native.prepare_compact_install(proof._pin, proof.whole, proof.intra, proof.stamp, _encode(seed), references)
         code, diagnostic, ticket, token, rows, retired = reply
@@ -713,9 +716,10 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         def with_seed(seed: LLMMessageIR) -> NativeRightMessages:
             replay = seed.replay
             if insert_pinned is not None and replay is not None and type(replay.payload) is NativeCompactPayload:
-                shell = replace(seed, replay=replace(replay, payload={"_pal_compaction": replay.payload.marker}))
+                marker, pins = replay.payload.seed_fields(prefix_pins=readers.prefix_pins)
+                shell = replace(seed, replay=replace(replay, payload={"_pal_compaction": marker}))
                 envelope = json.dumps(message_to_payload(shell), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-                return _compact_messages(insert_pinned(successor, envelope, replay.payload.body.pin.handle), read, conversation_ids)
+                return _compact_messages(insert_pinned(successor, envelope, pins), read, conversation_ids)
             value = json.dumps(message_to_payload(seed), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             return _compact_messages(insert(successor, value), read, conversation_ids)
         return _compact_messages(result, read, conversation_ids, with_seed)
@@ -1506,9 +1510,13 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         insert_pinned = binding.insert_pinned_compact_seed
     except AttributeError:
         insert_pinned = None
+    try:
+        prefix_pins = binding.HISTORY_COMPACT_PREFIX_ENABLED == 1
+    except AttributeError:
+        prefix_pins = False
     frozen_readers = FrozenSourceReaders(binding.read_frozen_turn, binding.read_frozen_ids,
                       binding.read_frozen_compact_refs if has_compact_refs else None, compact_input,
-                      binding.insert_compact_seed if has_successor else None, insert_pinned) if has_frozen_source else None
+                      binding.insert_compact_seed if has_successor else None, insert_pinned, prefix_pins) if has_frozen_source else None
     try:
         frozen_span = binding.HISTORY_FROZEN_SPAN_ENABLED == 1
     except AttributeError:

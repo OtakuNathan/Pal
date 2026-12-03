@@ -163,6 +163,55 @@ def test_portal_native_compact_proposal_is_opaque_value(native_module):
         thread.join(timeout=2)
 
 
+def test_pinned_compact_preambles_match_python_after_shutdown(native_module):
+    from pal.llm.compaction import compact_covered_preamble
+    from pal.llm.ir import TextPartIR
+    from pal.llm.native_model_service import NativeAuxKind, NativeBudgetLimits, NativeEndpointConfig, NativeModelHost
+    from pal.shared.json_values import thaw_json
+
+    if not hasattr(native_module, "select_compact_prefix"):
+        pytest.skip("pinned compact evidence required")
+    config = NativeEndpointConfig("ep", "offline", "http://127.0.0.1:1/v1", "openai_response", "compact",
+                                  options={"compact": True}, direct=True)
+    host = NativeModelHost(native_module)
+    limits = NativeBudgetLimits(32768, 0, 128, 0, 0, 0, False, False, False)
+    base = request()
+    def describe(lines):
+        messages = (base.messages[0], *(replace(base.messages[1], parts=(TextPartIR(line),), message_id=f"d{i}")
+                                       for i, line in enumerate(lines)), base.messages[-1])
+        req = replace(base, messages=messages)
+        seed = host.measure_budget("ep", "", "", req, limits=limits, retain_generate=True).generation_input
+        return host.prepare_auxiliary("ep", req, config=config, kind=NativeAuxKind.DESCRIBE_COMPACT,
+                                      timeout_ms=1000, measured_input=seed)
+
+    stamp = "UTC context date: 2026-11-28"
+    unicode_stamp = "UTC context date: 𝟐０٢६-１１-٢٨"
+    pairs = [
+        (("keep",), ("keep",)),
+        ((stamp,), ()),
+        ((stamp, stamp, "other"), ("other",)),
+        (("keep\n\n" + unicode_stamp,), ("keep",)),
+        (("keep\n\n" + stamp + "\n",), ("keep\n",)),
+        ((stamp + "\n",), ("\n",)),
+        (("prefix " + stamp,), ("prefix ",)),
+        (("old\n\n" + stamp,), ("new",)),
+        (("old\n\n" + stamp + "\n\n",), ("old\n\n",)),
+        ((stamp.replace("2", "²"),), ()),
+        ((stamp, "x", stamp), ("x", stamp)),
+    ]
+    try:
+        receipts = [(describe(before), describe(after)) for before, after in pairs]
+        host.retire("ep")
+    finally:
+        host.close()
+    for source, successor in receipts:
+        before, after = thaw_json(source.covered_prefix), thaw_json(successor.covered_prefix)
+        assert thaw_json(source.select_prefix(successor).materialize()) == compact_covered_preamble(before, after)
+        assert source.select_prefix(None).materialize() is source.covered_prefix
+    with pytest.raises(TypeError):
+        native_module.select_compact_prefix(object(), None)
+
+
 def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
     import asyncio
     from pal.llm.native_model_invocation import _Stream
@@ -813,6 +862,11 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             monkeypatch.setattr(NativeRightMessages, "_materialize", forbidden)
         openings = []
         with monkeypatch.context() as during_count:
+            if hasattr(native_module, "select_compact_prefix"):
+                from pal.llm import compaction
+                from pal.llm.native_model_service import NativeCompactionEvidence
+                during_count.setattr(compaction, "compact_covered_preamble", forbidden)
+                during_count.setattr(NativeCompactionEvidence, "covered_prefix", property(forbidden))
             if host.retains_aux_input:
                 from pal.llm.native_model_service import NativeAuxKind, NativeCountMode, NativeModelError, SubmissionExtent
                 prepare = host.prepare_auxiliary
@@ -832,6 +886,9 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
                 from pal.llm.ir import NativeCompactOutput, NativeCompactPayload
                 during_count.setattr(NativeCompactOutput, "materialize", forbidden)
+                if getattr(native_module, "HISTORY_COMPACT_PREFIX_ENABLED", False):
+                    from pal.llm.ir import NativeCompactPrefix
+                    during_count.setattr(NativeCompactPrefix, "materialize", forbidden)
             actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
             if host.retains_aux_input:
                 source, kind, mode = openings[0]
@@ -852,11 +909,23 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 table = memory.history_root.store._records._native
                 result, successor = table.project_compact_successor(cut.native_span._pin, "[]")
                 assert result[0] == TableCode.OK
-                duplicate = replace(replay, payload={"output": [], NATIVE_WINDOW_KEY: replay.payload.marker})
+                duplicate = replace(replay, payload={"output": [], NATIVE_WINDOW_KEY: expected[0].payload[NATIVE_WINDOW_KEY]})
                 message = LLMMessageIR(MessageRole.ASSISTANT, replay=duplicate, semantic_kind="conversation_continuity")
                 rejected = native_module.insert_pinned_compact_seed(successor, json.dumps(message_to_payload(message)),
                                                                    replay.payload.body.pin.handle)
                 assert rejected[0] == TableCode.SCHEMA
+                if getattr(native_module, "HISTORY_COMPACT_PREFIX_ENABLED", False):
+                    fields, pins = replay.payload.seed_fields(prefix_pins=True)
+                    assert fields["covered_prefix"] == ()
+                    def shell_with_prefix(value):
+                        bad_marker = {**fields, "covered_prefix": value}
+                        bad_replay = replace(replay, payload={NATIVE_WINDOW_KEY: bad_marker})
+                        return message_to_payload(replace(message, replay=bad_replay))
+                    bad_slot = shell_with_prefix([{"role": "system"}])
+                    rejected = native_module.insert_pinned_compact_seed(successor, json.dumps(bad_slot), pins)
+                    assert rejected[0] == TableCode.SCHEMA and "prefix slot" in rejected[1]
+                    with pytest.raises(TypeError):
+                        native_module.insert_pinned_compact_seed(successor, json.dumps(bad_slot), pins[::-1])
                 if hasattr(table, "prepare_pinned_compact_install"):
                     from pal.llm.compaction_engine import CompactionClockKind, CompactionEngine
                     from pal.llm.resident_compaction import PalCompactionPolicy
@@ -879,6 +948,10 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     refused = table.prepare_pinned_compact_install(proof._pin, proof.whole, proof.intra, proof.stamp,
                                                                   json.dumps(malformed), False, replay.payload.body.pin.handle)
                     assert refused[0] == TableCode.SCHEMA and not refused[2]
+                    if getattr(native_module, "HISTORY_COMPACT_PREFIX_ENABLED", False):
+                        refused = table.prepare_pinned_compact_install(proof._pin, proof.whole, proof.intra, proof.stamp,
+                            json.dumps({**malformed, "messages": [bad_slot]}), False, pins)
+                        assert refused[0] == TableCode.SCHEMA and not refused[2] and "prefix slot" in refused[1]
                     during_count.setattr(CompactionCandidate, "as_entry", forbidden)
                     decision = asyncio.run(CompactionEngine(PalCompactionPolicy()).run(snapshot, llm_runtime=CompletedModel(),
                                                                                       commit_hooks=archive))
@@ -893,6 +966,7 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     assert code == TableCode.OK
                     seed = json.loads(raw)["messages"][0]
                     assert seed["replay"]["payload"]["output"] == compact_output
+                    assert seed["replay"]["payload"][NATIVE_WINDOW_KEY] == thaw_json(expected[0].payload[NATIVE_WINDOW_KEY])
                     assert seed["metadata"]["conversation_history"]["conversation_id"] == "session"
                     assert actual[0].payload.body._items is None
         if frozen and hasattr(native_module, "insert_pinned_compact_seed"):

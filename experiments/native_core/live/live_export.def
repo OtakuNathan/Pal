@@ -210,7 +210,7 @@ BEGIN_CALLABLE_GROUP(insert_compact_seed)
     DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::CompactSuccessorPin, std::string)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(insert_pinned_compact_seed)
-    DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::CompactSuccessorPin, std::string, ::pal::native_v1::model::replay::CompactOutputPin)
+    DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::CompactSuccessorPin, std::string, ::portal::pal_live::CompactSeedPins)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_compact_input)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::CompactInputView)
@@ -353,7 +353,7 @@ BEGIN_CLASS(pal_live, HistoryTable)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, std::string)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_pinned_compact_install)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCompactPrepared, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, std::string, std::string, bool, ::pal::native_v1::model::replay::CompactOutputPin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCompactPrepared, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, std::string, std::string, bool, ::portal::pal_live::CompactSeedPins)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_compact_install)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCompactPrepared, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, std::string, std::string, bool)
@@ -790,6 +790,12 @@ END_CLASS
 BEGIN_CALLABLE_GROUP(settle_budget_count)
     DECL_CALLABLE(::pal::native_v1::model::budget::Decision, ::pal::native_v1::model::budget::CountResult)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(select_compact_prefix)
+    DECL_CALLABLE(bool, ::portal::pal_live::CompactPrefixView, ::portal::pal_live::CompactPrefixView)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_compact_prefix)
+    DECL_CALLABLE(std::string, ::portal::pal_live::CompactPrefixView)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_compact_output)
     DECL_CALLABLE(std::string, ::pal::native_v1::model::replay::CompactOutputPin)
 END_CALLABLE_GROUP
@@ -830,6 +836,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_generation)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::PreparedGeneration, ::pal::native_v1::model::budget::PrepareGeneration)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(describe_retained_input)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::CompactEvidenceOpening, ::pal::native_v1::model::GenerateOpening)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_retained_aux)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostAuxResult, ::pal::native_v1::model::RetainedAux)
