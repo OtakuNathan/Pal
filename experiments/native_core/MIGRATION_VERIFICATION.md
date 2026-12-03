@@ -4059,3 +4059,58 @@ The initial Count was the only HTTP request in each process. The
 comparison measures local query preparation and cached Count settlement,
 including the Python facade. It does not measure provider latency or the
 whole resident.
+
+## Retained effective policy through native request assembly
+
+At `04c8da5e`, the compiled policy result carries its effective settings
+as an opaque value. The owning Portal input takes a typed copy into the
+FF model lane. Budget and direct request decoding use this value and
+validate the authored temperature and tool choice. A full inline policy
+with a retained value, missing authored fields, a missing or mismatched
+handle, and invalid authored temperature are refused. A replacement of
+the public policy drops the handle. Public serialization and previous
+images still receive the complete original policy.
+
+The 2,560-case policy parity matrix passed with the retained compiler,
+including loss of the pin on an authored replacement. The direct
+compact tests observed native policy pins on source, pending and
+successor inputs. A representative policy's inline JSON fell from
+188 to 40 bytes while the public JSON remained complete. The real
+resident HTTP acceptance was updated to read the new envelope shape and
+verify both the tool and policy pins. The original internal assertion
+assumed a string and failed; the corrected real resident suite passed
+all 39 cases. The fresh CPython 3.12 wheel passed 57 auxiliary and HTTP
+cases with 20 skips, and the current facade against the preceding wheel
+passed 56 with 21 skips.
+
+All 41 CTest cases, 22 architecture cases and the 102-file mypy check
+passed. The model registry and compact verifiers passed 35 safety
+models and observed 97 expected mutants. Standalone Memcheck ran the
+retained policy decoder, a conflicting inline refusal, budget parity,
+Count and Compact. It freed all 9,416 allocations with zero errors.
+Five integrated cases passed after the assertion update. The integrated
+Memcheck reported no invalid reads or writes, 2,600 bytes definitely
+lost (2,360 in cryptography stacks and 240 in pydantic_core), zero
+indirectly lost and 1,264 bytes possibly lost.
+
+One initial concurrent CI run of the unchanged HTTP bridge echo
+driver exited with SIGABRT and no diagnostic. Thirty repeated original
+driver echoes and thirty repeats with a temporary source-location
+diagnostic completed. The failure was not reproduced, and its cause
+remains unconfirmed.
+
+After rerunning the two affected native CI batches and their corrected
+portable assertion, the local complete suite recorded 9,418 native
+passes with 99 skips and 8,620 portable passes with 897 skips. The
+two previously failed batches both completed with no failures.
+
+The post-CI CPython 3.12 wheel benchmark repeated the previous protocol
+on a single CPU with three fresh processes per version and seven groups
+of 200 warm exact-wire Count cache hits. Median local query latency was
+329.79 µs before and 329.18 µs after. This difference is within the
+run-to-run variation. The model-host ELF .text section changed from
+604,456 to 607,720 bytes and the IR library from 246,901 to 248,245
+bytes. Instruction-cache hardware counters were unavailable because
+perf is not installed on this machine. The retained-value slice improves
+ownership and removes the effective policy JSON round-trip; the measured
+end-to-end local time was essentially unchanged.
