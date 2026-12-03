@@ -3595,3 +3595,57 @@ were no invalid reads or writes.
 All eight standard local pytest batches passed on `82f2408b`. Native CPython
 3.13 passed 9,410 with 99 skips; portable CPython 3.12 passed 8,619 with 890
 skips. The optional strict replay verdicts above are reported separately.
+
+## Reusing the sealed tool surface across Count and Generate
+
+Production revision `9c93202f` replaces the request's tool vector with an
+immutable tool-surface pin. Inline definitions are validated once when
+sealed. Execution's sorted native surface carries its uniqueness guarantee.
+Unsorted inline tools retain their original order, and duplicate names can
+still round-trip through the IR before a shape refuses them at admission.
+Changing a request's history prefix or retaining a usage boundary copies the
+pin. Budget matching uses pin identity or Python-compatible structural
+equality when comparing different seals. Each shape still owns the mapping
+from these definitions into the provider's request body.
+
+The native IR test checks exact surface identity after decode, encoded parity
+with inline definitions, rejection of simultaneous inline and pinned tools,
+and invalid schemas. The HTTP test used execution's frozen-surface binding
+and captured the request received from each of the four shape images. All
+four matched the corresponding Python codec, including the tool order and
+schemas. The ABI 16 host refused all four ABI 15 shapes, and the ABI 15 host
+refused all four ABI 16 shapes with ABI_MISMATCH. The ELF model host records
+`libpal_native_ir.so.16` as its runtime dependency.
+
+An isolated release harness counted calls to C++ operator new and cumulative
+requested bytes during one decode of an already parsed request with a
+frozen tool pin. The three tool contracts taken from the offline replay
+fixture fell from 49 allocations and 3,916 bytes to 11 allocations and
+1,320 bytes. With 64 tools containing 8 KiB schema descriptions, the result
+fell from 332 allocations and 542,576 bytes to the same 11 and 1,320.
+These measurements exclude construction of the shared surface and provider
+wire encoding. They measure transient allocation, not process RSS.
+
+A direct model-host probe also presented the same duplicate tool definition
+twice. All four shapes returned invalid_request/not_submitted. The complete
+CPython 3.12 wheel passed 116 focused cases. The new Python source with the
+previous complete native image passed the 10 frozen-surface and preview
+cases. CTest passed 41 cases, the 22 architecture checks passed, mypy
+checked 102 sources and all 252 native files passed compact format checking.
+The model-registry TLC suite verified 29 positive cases and detected all
+87 expected mutants. The tool surface adds no lifecycle transitions.
+
+Standalone Memcheck on the native budget/IR driver reported zero errors
+and all 34,048 allocations freed. All four HTTP shape cases passed under
+integrated Memcheck. The Python process reported 240 bytes definitely
+lost in pydantic_core, zero indirectly lost and 1,696 possibly lost. It
+reported no invalid reads or writes.
+
+After the eight local CI batches finished, three fresh processes per image
+ran seven timed samples of 1,000 decoded requests each. Alternating old and
+new builds on the same logical CPU within each workload, the median of the
+process medians was 2.60 to 1.73 µs for the replay fixture and 23.70 to
+1.76 µs for the 64-tool stress case. This times the isolated IR decode
+with an already sealed tool surface, excluding model and HTTP latency.
+Native CPython 3.13 passed 9,410 cases with 99 skips and portable CPython
+3.12 passed 8,619 with 890 skips on revision `9c93202f`.

@@ -7,6 +7,13 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
+Model ABI 16 carries an immutable tool-surface pin in the prompt request.
+The execution-owned surface, budget boundary and prepared provider request
+can share one ordered set of definitions. Inline IR seals its definitions
+at decode. The registry checks the model ABI before binding a shape. Rebuild
+external shape images with the ABI 16 headers and pair the model host with
+the versioned prompt IR library.
+
 `ServiceAdapter<Backend>` is the thin native module ABI projection. It uses
 Portal's generated `bind_erased_async` view and `invocation<R>`; the host's
 `BoundInvocation<R>` adds only the admission/lifetime guard, and FF consumes
