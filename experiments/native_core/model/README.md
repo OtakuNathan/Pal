@@ -448,6 +448,15 @@ separate batches or filtering fields can still allocate a native batch.
 Local-only decisions release R at the end of measurement. Standalone
 Count and older images use their existing request contract.
 
+On a scoped generation, `MODEL_USAGE_PREFIX_ENABLED` lets the budget owner
+return the exact measured message fingerprints, tool definitions, reasoning
+context and instructions in an immutable handle. The prepared request owns
+this handle through retry and completion. Accepted usage adds the terminal
+message to those facts and publishes the token count under the cache profile
+selected at completion. A later measurement on the same scope can proceed
+while an earlier response is in flight. Standalone preflight does not retain
+a usage prefix.
+
 The direct Responses compact program now uses these same FF receipts for
 exact compact-source Count, Compact and successor Count. A pure
 `describe_compact` prepare returns typed logical-preamble/effective-effort

@@ -24,3 +24,6 @@ PAL_HOST_CALL(cancel, CancelResult, HostNumber)
 PAL_HOST_CALL(close, CloseResult, HostNumber)
 PAL_HOST_CALL(count, CountResult, HostRequest)
 PAL_HOST_CALL(compact, CompactResult, HostCompact)
+
+PAL_HOST_CALL(plan_generation_budget, budget::GenerationBudget, budget::PlanningInput)
+PAL_HOST_CALL(remember_usage, budget::Reply, budget::RememberUsage)

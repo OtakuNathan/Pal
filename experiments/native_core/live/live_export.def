@@ -822,6 +822,12 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(plan_budget)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Planned, ::pal::native_v1::model::budget::PlanningInput)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(plan_generation_budget)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::GenerationBudget, ::pal::native_v1::model::budget::PlanningInput)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remember_usage)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Reply, ::pal::native_v1::model::budget::RememberUsage)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(plan_count_request)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::CountPlan, ::pal::native_v1::model::budget::PlanningInput)
     END_MEMBER_CALLABLE_GROUP

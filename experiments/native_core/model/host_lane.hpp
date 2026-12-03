@@ -402,15 +402,22 @@ public:
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.synchronize(std::move(input)); });
   }
   budget::Reply measure_budget(budget::Input input) { return measure_request(std::move(input)).reply; }
-  budget::MeasuredRequest measure_request(budget::Input input) {
+  budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false) {
     auto admission = registry_.bind(input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
-    return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.measure_request(std::move(input)); });
+    return budgets_.write(
+        [input = std::move(input), retain_usage](budget::Book& book) mutable { return book.measure_request(std::move(input), retain_usage); });
   }
   budget::Reply remember_budget(budget::Remember input) {
     auto admission = registry_.bind(input.input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
     return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.remember(std::move(input)); });
+  }
+  budget::Reply remember_usage(budget::RememberUsage input) {
+    if(!input.prefix) return {budget::Code::invalid, "missing measured usage prefix"};
+    auto admission = registry_.bind(input.prefix->key.endpoint).status();
+    if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
+    return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.remember_usage(std::move(input)); });
   }
   LeftReceipt forget_left(LeftAccess input) {
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.forget(std::move(input)); });
@@ -799,19 +806,25 @@ public:
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.measure_budget(std::move(value))); },
                                {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }
-  budget::CountPlan plan_count_request(budget::PlanningInput input) noexcept {
-    return wait<budget::CountPlan>(
-        [input = std::move(input)](ModelHostState& state, auto done) mutable {
-          auto measured = state.measure_request(std::move(input.request));
+  budget::CountPlan plan_count_request(budget::PlanningInput input) noexcept { return plan_request(std::move(input), false).count; }
+  budget::GenerationBudget plan_generation_budget(budget::PlanningInput input) noexcept { return plan_request(std::move(input), true); }
+
+private:
+  budget::GenerationBudget plan_request(budget::PlanningInput input, bool retain_usage) noexcept {
+    return wait<budget::GenerationBudget>(
+        [input = std::move(input), retain_usage](ModelHostState& state, auto done) mutable {
+          auto measured = state.measure_request(std::move(input.request), retain_usage);
           // The constexpr policy runs to completion in this stack frame.
           budget::plan_budget(measured.reply, input.limits, [&measured, &done](budget::Planned plan) noexcept {
             std::optional<budget::CountSeed> seed;
             if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms});
-            done(budget::CountPlan{std::move(plan), std::move(seed)});
+            done(budget::GenerationBudget{{std::move(plan), std::move(seed)}, std::move(measured.usage)});
           });
         },
-        {{{budget::Code::closed, "native model host closed"}, {}}, {}}, {{{budget::Code::capacity, "native model host queue full"}, {}}, {}});
+        {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }
+
+public:
   budget::Planned plan_budget(budget::PlanningInput input) noexcept {
     return wait<budget::Planned>(
         [input = std::move(input)](ModelHostState& state, auto done) mutable {
@@ -821,6 +834,10 @@ public:
   }
   budget::Reply remember_budget(budget::Remember value) noexcept {
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_budget(std::move(value))); },
+                               {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
+  }
+  budget::Reply remember_usage(budget::RememberUsage value) noexcept {
+    return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_usage(std::move(value))); },
                                {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }
   LeftReceipt forget_left(LeftAccess value) noexcept {

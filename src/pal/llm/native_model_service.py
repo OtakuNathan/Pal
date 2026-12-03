@@ -17,6 +17,7 @@ from typing import Any, Mapping, NamedTuple, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.request_contracts import NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -125,6 +126,7 @@ class NativeBudgetReceipt:
     native_window: bool
     prepared_stable: int
     plan: NativeBudgetPlan | None = None
+    usage_prefix: NativeUsagePrefix | None = field(default=None, repr=False, compare=False)
 
 
 class NativeLeftError(LLMTransportError):
@@ -322,6 +324,7 @@ BudgetValue = (tuple[str, str, str, str, tuple[object, ...], str, str]
                | tuple[str, str, str, str, tuple[object, ...], str, str, object]
                | tuple[str, str, str, str, tuple[object, ...], str, str, object | None, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
+BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
 
 
@@ -340,8 +343,10 @@ class NativeModelBinding(Protocol):
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
-    def plan_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetReceiptValue, int, int, int, bool, object | None]: ...
-    def plan_count_request(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetReceiptValue, int, int, int, bool, object | None]: ...
+    def plan_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
+    def plan_count_request(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
+    def plan_generation_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetPlanValue, object | None]: ...
+    def remember_usage(self, value: tuple[object, object, int, str]) -> BudgetReceiptValue: ...
     def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
@@ -356,6 +361,7 @@ class NativeModelBinding(Protocol):
 
 
 class NativeModelModule(Protocol):
+    MODEL_USAGE_PREFIX_ENABLED: int
     MODEL_COUNT_INPUT_ENABLED: int
     MODEL_BUDGET_COUNT_ENABLED: int
     MODEL_BUDGET_POLICY_ENABLED: int
@@ -402,6 +408,10 @@ class NativeModelHost:
             self.retains_count_input = binding_module.MODEL_COUNT_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_count_input = False
+        try:
+            self.retains_usage_prefix = binding_module.MODEL_USAGE_PREFIX_ENABLED == 1
+        except AttributeError:
+            self.retains_usage_prefix = False
         self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
         code, system = self._binding.status()
         if code != 0:
@@ -542,16 +552,18 @@ class NativeModelHost:
         return endpoint, scope, boundary, payload, pins, right_payload, guard
 
     @staticmethod
-    def _budget_receipt(value: BudgetReceiptValue, plan: NativeBudgetPlan | None = None) -> NativeBudgetReceipt:
+    def _budget_receipt(value: BudgetReceiptValue, plan: NativeBudgetPlan | None = None,
+                        usage_prefix: NativeUsagePrefix | None = None) -> NativeBudgetReceipt:
         code, diagnostic, estimate, growth, baseline, matched, uncertain, native_window, prepared = value
         if code != BudgetCode.OK:
             raise NativeBudgetError(BudgetCode(code), diagnostic)
         if min(estimate, growth, baseline, prepared) < 0 or estimate != growth + baseline or (not matched and baseline):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget receipt")
-        return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan)
+        return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan, usage_prefix)
 
     def measure_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
-                       *, replay_policy: Mapping[str, Any] | None = None, limits: NativeBudgetLimits | None = None) -> NativeBudgetReceipt:
+                       *, replay_policy: Mapping[str, Any] | None = None, limits: NativeBudgetLimits | None = None,
+                       retain_usage: bool = False) -> NativeBudgetReceipt:
         binding = self._require()
         if limits is not None:
             if not self.plans_budget:
@@ -561,13 +573,22 @@ class NativeModelHost:
         value = self._budget_value(endpoint, scope, boundary, request, replay_policy)
         if limits is None:
             return self._budget_receipt(binding.measure_budget(value))
-        plan = binding.plan_count_request if self.retains_count_input else binding.plan_budget
-        measured, physical, target, count, premium, terms = plan((value, limits))
+        prefix = None
+        if retain_usage and self.retains_usage_prefix and boundary:
+            planned, handle = binding.plan_generation_budget((value, limits))
+            if planned[0][0] == BudgetCode.OK:
+                if handle is None:
+                    raise NativeBudgetError(BudgetCode.INVALID, "native budget omitted its usage prefix")
+                prefix = NativeUsagePrefix(weakref.ref(request), (endpoint, scope), handle)
+        else:
+            plan = binding.plan_count_request if self.retains_count_input else binding.plan_budget
+            planned = plan((value, limits))
+        measured, physical, target, count, premium, terms = planned
         action = BudgetCountAction(count)
         if (action is BudgetCountAction.LOCAL) != (terms is None):
             raise NativeBudgetError(BudgetCode.INVALID, "inconsistent native budget count plan")
         source = weakref.ref(request) if self.retains_count_input and terms is not None else None
-        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source))
+        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source), prefix)
 
     def settle_budget(self, plan: NativeBudgetPlan, count: int | None) -> NativeBudgetDecision:
         if plan.terms is None or self._settle_count is None:
@@ -580,14 +601,21 @@ class NativeModelHost:
         return NativeBudgetDecision((high << 64) | low, target, premium)
 
     def remember_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
-                        response: LLMMessageIR, tokens: int) -> None:
+                        response: LLMMessageIR, tokens: int, *, usage_prefix: NativeUsagePrefix | None = None) -> None:
         if not 0 <= tokens <= 0xFFFFFFFFFFFFFFFF:
             raise NativeBudgetError(BudgetCode.LIMIT, "native usage boundary token range")
         pin = response.native_response_pin
         value = pin.handle if pin is not None else None
         if value is None:
             value = json.dumps(message_to_payload(response), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        self._budget_receipt(self._require().remember_budget((self._budget_value(endpoint, scope, boundary, request), value, tokens)))
+        binding = self._require()
+        if usage_prefix is not None:
+            if usage_prefix.source() is not request or usage_prefix.binding != (endpoint, scope):
+                raise NativeBudgetError(BudgetCode.INVALID, "measured usage binding changed")
+            # The live cache profile can change while the measured request is in flight.
+            self._budget_receipt(binding.remember_usage((usage_prefix.handle, value, tokens, boundary)))
+            return
+        self._budget_receipt(binding.remember_budget((self._budget_value(endpoint, scope, boundary, request), value, tokens)))
 
     def forget_left(self, token: NativeLeftToken) -> None:
         code, diagnostic, _, _ = self._require().forget_left(token.access)

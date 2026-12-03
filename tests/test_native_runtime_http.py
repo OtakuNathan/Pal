@@ -806,8 +806,12 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
             budget_calls.append((request.native_history_projection, receipt))
             return receipt
 
-        def observe_remember(host, endpoint, scope, boundary, request, response, tokens):
-            old_remember(host, endpoint, scope, boundary, request, response, tokens)
+        def observe_remember(host, endpoint, scope, boundary, request, response, tokens, **kwargs):
+            with monkeypatch.context() as guard:
+                if host.retains_usage_prefix:
+                    assert kwargs["usage_prefix"].source() is request
+                    guard.setattr(host, "_budget_value", forbidden)
+                old_remember(host, endpoint, scope, boundary, request, response, tokens, **kwargs)
             reference_boundaries[(endpoint, scope, boundary)] = UsageBoundary(
                 tuple(message_fingerprint(m) for m in (*request.messages, response)), request.tools,
                 request.policy.reasoning_context, tokens, request.request_instructions)

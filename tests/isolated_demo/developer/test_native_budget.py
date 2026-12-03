@@ -83,7 +83,8 @@ def test_request_budget_matches_python(driver):
     ]
 
 
-def test_portal_native_usage_boundary_exact_semantics(native_module):
+@pytest.mark.parametrize("retained", [False, True])
+def test_portal_native_usage_boundary_exact_semantics(native_module, retained, monkeypatch):
     from pal.llm.context_budget import UsageBoundary, message_fingerprint
     from pal.llm.ir import PromptRegionIR
     from pal.llm.native_model_service import NativeModelHost
@@ -118,7 +119,38 @@ def test_portal_native_usage_boundary_exact_semantics(native_module):
     ]
     host = NativeModelHost(native_module)
     try:
-        host.remember_budget("endpoint", "scope", "boundary", base, response, 142)
+        if retained:
+            from pal.llm.native_model_service import NativeBudgetError, NativeBudgetLimits
+            if not host.retains_usage_prefix:
+                pytest.skip("measured usage prefix required")
+            limits = NativeBudgetLimits(4096, 0, 128, 0, 0, 0, True, False, False)
+
+            def measure(source, *, retain=True):
+                return host.measure_budget("endpoint", "scope", "boundary", source, limits=limits, retain_usage=retain)
+
+            assert measure(base, retain=False).usage_prefix is None
+            prefix = measure(base).usage_prefix
+            assert prefix.source() is base
+            newer = replace(base, messages=(tail,))
+            later = measure(newer).usage_prefix
+            with monkeypatch.context() as patch:
+                def forbid_request(*_):
+                    pytest.fail("usage settlement re-encoded its measured request")
+
+                patch.setattr(host, "_budget_value", forbid_request)
+                host.remember_budget("endpoint", "scope", "boundary", newer, response, 999, usage_prefix=later)
+                with pytest.raises(NativeBudgetError):
+                    host.remember_budget("endpoint", "scope", "boundary", newer, response, 1, usage_prefix=prefix)
+                host.remember_budget("endpoint", "scope", "boundary", base, response, 142, usage_prefix=prefix)
+                with pytest.raises(NativeBudgetError):
+                    host.remember_budget("endpoint", "other", "boundary", base, response, 1, usage_prefix=prefix)
+                with pytest.raises(NativeBudgetError):
+                    host.remember_budget("endpoint", "scope", "x" * 4097, base, response, 1, usage_prefix=prefix)
+                # Settings can change the boundary key while a generation is in flight.
+                host.remember_budget("endpoint", "scope", "refreshed", base, response, 55, usage_prefix=prefix)
+            assert host.measure_budget("endpoint", "scope", "refreshed", successor).baseline == 55
+        else:
+            host.remember_budget("endpoint", "scope", "boundary", base, response, 142)
         for request in cases:
             measured = host.measure_budget("endpoint", "scope", "boundary", request)
             rest = boundary.tail(request)

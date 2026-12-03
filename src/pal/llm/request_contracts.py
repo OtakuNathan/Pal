@@ -1,8 +1,9 @@
 """Generation plans and transport admission receipts, independent of runtime owners."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
+from weakref import ReferenceType
 
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.ir import LLMRequestIR
@@ -24,6 +25,14 @@ class LLMProgressEvent:
     payload: dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class NativeUsagePrefix:
+    """Measured semantic facts for one exact effective request and endpoint scope."""
+    source: ReferenceType[LLMRequestIR] = field(repr=False)
+    binding: tuple[str, str]
+    handle: object = field(repr=False)
+
+
 @dataclass(frozen=True)
 class PreparedLLMRequest:
     endpoint: LLMEndpointSpec
@@ -31,6 +40,7 @@ class PreparedLLMRequest:
     estimated_input_tokens: int
     target_input_budget: int
     budget_details: Mapping[str, Any] | None = None
+    usage_prefix: NativeUsagePrefix | None = field(default=None, repr=False, compare=False)
 
     @property
     def compact_required(self) -> bool:

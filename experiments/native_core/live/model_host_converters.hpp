@@ -191,6 +191,38 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
                             std::move(frozen)};
   }
 };
+namespace model_host_py_detail {
+inline constexpr char usage_name[] = "pal.native.budget.usage_prefix.v1";
+inline m::budget::UsagePrefix const* read_usage(PyObject* item) noexcept {
+  if(!PyCapsule_IsValid(item, usage_name)) return nullptr;
+  return static_cast<m::budget::UsagePrefix const*>(PyCapsule_GetPointer(item, usage_name));
+}
+inline PyObject* usage_value(m::budget::UsagePrefix prefix) {
+  if(!prefix) return Py_NewRef(Py_None);
+  auto owned = std::unique_ptr<m::budget::UsagePrefix>(new(std::nothrow) m::budget::UsagePrefix(std::move(prefix)));
+  if(!owned) return PyErr_NoMemory();
+  auto* item = PyCapsule_New(owned.get(), usage_name, [](PyObject* capsule) { delete read_usage(capsule); });
+  if(item) (void)owned.release();
+  return item;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::model::budget::RememberUsage> {
+  static optional<::pal::native_v1::model::budget::RememberUsage> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 4)) return {};
+    auto* prefix = read_usage(PyTuple_GET_ITEM(value, 0));
+    auto tokens = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    auto boundary = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+    if(!prefix || !tokens || !boundary) return {};
+    auto* source = PyTuple_GET_ITEM(value, 1);
+    if(PyUnicode_Check(source)) {
+      auto response = converter<std::string>::from(ctx, source);
+      if(response) return m::budget::RememberUsage{*prefix, std::move(*boundary), std::move(*response), *tokens, {}};
+    } else if(auto pin = converter<ir::ResponseRef>::from(ctx, source))
+      return m::budget::RememberUsage{*prefix, std::move(*boundary), {}, *tokens, std::move(*pin)};
+    return {};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Remember> {
   static optional<::pal::native_v1::model::budget::Remember> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
@@ -287,6 +319,13 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::CountP
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::CountPlan value) {
     using namespace model_host_py_detail;
     return planned_value(ctx, value.plan, count_seed(std::move(value.seed)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::GenerationBudget> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::GenerationBudget value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(
+        Py_BuildValue("(NN)", converter<m::budget::CountPlan>::to(ctx, std::move(value.count)), usage_value(std::move(value.usage))));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::budget::CountResult> {

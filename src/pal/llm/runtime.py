@@ -34,7 +34,7 @@ from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgr
 from pal.llm.native_model_service import BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
-from pal.llm.request_contracts import LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
+from pal.llm.request_contracts import NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
 from pal.llm.ir import (
     GenerationPolicyIR,
     ImagePartIR,
@@ -1222,7 +1222,7 @@ class LLMRuntime:
                 prepared = generation_plan.prepared
             else:
                 try:
-                    prepared = self._compile_request(endpoint, request)
+                    prepared = self._compile_request(endpoint, request, retain_usage=True)
                 except CacheProfileError as exc:
                     self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)
                     return _failure_result(_public_failure_text(exc), exc=exc)
@@ -1277,7 +1277,7 @@ class LLMRuntime:
                         self.last_projection_receipt = receipt
                         if (facts := _CALL_FACTS.get()) is not None:
                             facts["projection_receipt"] = receipt
-                    self._remember_usage(endpoint, effective, response)
+                    self._remember_usage(endpoint, effective, response, prepared.usage_prefix)
                     return self._success(endpoint, response, projection_receipt=receipt)
                 except LLMEndpointSpecStaleError as exc:
                     if allow_stale_refresh and not effective.metadata.get("single_compaction_attempt"):
@@ -1453,7 +1453,7 @@ class LLMRuntime:
             else:
                 try:
                     prepared = yield from self._compile_request_program(endpoint, request, stream_control=stream_control,
-                                                                        poll_native=poll_native)
+                                                                        poll_native=poll_native, retain_usage=True)
                 except CacheProfileError as exc:
                     self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)
                     yield LLMResponseUpdate(_failure_result(_public_failure_text(exc), exc=exc).response, delta_kind=LLMResponseDeltaKind.STATE)
@@ -1557,7 +1557,7 @@ class LLMRuntime:
                         self.last_projection_receipt = receipt
                         if (facts := _CALL_FACTS.get()) is not None:
                             facts["projection_receipt"] = receipt
-                    self._remember_usage(endpoint, effective, completed)
+                    self._remember_usage(endpoint, effective, completed, prepared.usage_prefix)
                     self._record_success(endpoint, completed)
                     self.last_endpoint_id = endpoint.endpoint_id
                     if (facts := _CALL_FACTS.get()) is not None:
@@ -2085,15 +2085,16 @@ class LLMRuntime:
         *,
         check_replay: bool = True,
         count_native: bool = True,
+        retain_usage: bool = False,
         stream_control: LLMStreamControl | None = None,
     ) -> PreparedLLMRequest:
         return _run_native_sync(self._compile_request_program(
             endpoint, request, check_replay=check_replay, count_native=count_native,
-            stream_control=stream_control, poll_native=False))
+            stream_control=stream_control, poll_native=False, retain_usage=retain_usage))
 
     def _compile_request_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, check_replay: bool = True,
-        count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool,
+        count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool, retain_usage: bool = False,
     ) -> Generator[NativePull, None, PreparedLLMRequest]:
         endpoint = LLMEndpointSpec.from_value(endpoint)
         endpoint_request = replace(request, model_hint=endpoint.model_id)
@@ -2202,7 +2203,7 @@ class LLMRuntime:
                 self._measure_native_budget(endpoint, request, replay_policy={**replay_policy, "check_payload": False})
             return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
                                                    control=stream_control, poll_native=poll_native,
-                                                   replay_policy=replay_policy))
+                                                   replay_policy=replay_policy, retain_usage=retain_usage))
 
         from pal.llm.replay_acceptance import has_opaque_continuation, validate_native_for_send
 
@@ -2284,7 +2285,8 @@ class LLMRuntime:
             return "", ""
         return str(key[0]), json.dumps(key, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
-    def _measure_native_budget(self, endpoint, request, *, replay_policy=None, host: NativeModelHost | None = None, limits: NativeBudgetLimits | None = None):
+    def _measure_native_budget(self, endpoint, request, *, replay_policy=None, host: NativeModelHost | None = None,
+                               limits: NativeBudgetLimits | None = None, retain_usage: bool = False):
         if host is None:
             host = self._native_budget_host(endpoint, request)
         if host is None:
@@ -2292,7 +2294,7 @@ class LLMRuntime:
         scope, boundary = self._native_budget_key(self._boundary_key(endpoint, request))
         try:
             if limits is not None:
-                return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy, limits=limits)
+                return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy, limits=limits, retain_usage=retain_usage)
             return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy)
         except NativeBudgetError as exc:
             if exc.code is BudgetCode.EFFORT_BINDING:
@@ -2309,7 +2311,7 @@ class LLMRuntime:
                 raise ProviderResponseHookError("Native continuation cannot be replayed: " + exc.diagnostic) from exc
             raise
 
-    def _remember_usage(self, endpoint, request, response):
+    def _remember_usage(self, endpoint, request, response, prefix: NativeUsagePrefix | None = None):
         usage = response.usage
         if (response.provider_response_count != 1 or request.metadata.get("compaction_policy")
                 or usage.usage_anomaly or response.finish_reason not in {LLMFinishReason.STOP, LLMFinishReason.TOOL_CALLS, LLMFinishReason.LENGTH}
@@ -2322,7 +2324,7 @@ class LLMRuntime:
             scope, boundary = self._native_budget_key(key)
             try:
                 host.remember_budget(endpoint.endpoint_id, scope, boundary, request, response.message,
-                                     usage.input_tokens + usage.output_tokens)
+                                     usage.input_tokens + usage.output_tokens, usage_prefix=prefix)
             except (NativeBudgetError, NativeModelMountError) as exc:
                 # Usage is advisory, not a second provider settlement.
                 # Report refusal; do not fabricate a boundary or fail a
@@ -2339,7 +2341,7 @@ class LLMRuntime:
         return _run_native_sync(self._budget_program(endpoint, request, verify=verify, control=control, poll_native=False))
 
     def _budget_program(self, endpoint, request, *, verify, control=None,
-                        poll_native: bool, replay_policy=None) -> Generator[NativePull, None, PreparedLLMRequest]:
+                        poll_native: bool, replay_policy=None, retain_usage: bool = False) -> Generator[NativePull, None, PreparedLLMRequest]:
         price = standard_input_limit(endpoint)
         counter = self.model_adapters[endpoint.endpoint_id].input_counter
         host = self._native_budget_host(endpoint, request)
@@ -2353,7 +2355,8 @@ class LLMRuntime:
                     standard=price or 0, watermark=endpoint.context_window or 0, verify=verify, counter=bool(counter),
                     compact=request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy")),
                 )
-            measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits)
+            measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits,
+                                                   retain_usage=retain_usage and not request.metadata.get("compaction_policy"))
             plan = measured.plan
             if limits is not None and plan is None:
                 raise NativeBudgetError(BudgetCode.INVALID, "native measurement omitted its requested policy")
@@ -2412,7 +2415,7 @@ class LLMRuntime:
             premium, target = True, physical
         if premium:
             details["premium_compact"] = True
-        return PreparedLLMRequest(endpoint, request, estimate, target, details)
+        return PreparedLLMRequest(endpoint, request, estimate, target, details, measured.usage_prefix if host is not None else None)
 
     def _enabled_endpoints(self, request: LLMRequestIR | None) -> list[LLMEndpointModel]:
         metadata = dict(request.metadata) if request is not None else {}

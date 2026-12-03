@@ -218,6 +218,13 @@ inline bool tools_equal(std::span<ir::ToolDefinition const> a, std::span<ir::Too
   return true;
 }
 
+struct UsageFacts {
+  LeftKey key;
+  Sequence prefix;
+  ir::ToolBatch tools;
+  std::optional<ir::ReasoningContext> reasoning;
+  std::string instructions;
+};
 class Book {
   struct Stable {
     ir::MessageBatch::Identity source;
@@ -370,7 +377,7 @@ class Book {
 public:
   explicit Book(std::size_t capacity = 256) : capacity_(std::max<std::size_t>(1, capacity)) {}
   Reply measure(Input input) { return measure_request(std::move(input)).reply; }
-  MeasuredRequest measure_request(Input input) {
+  MeasuredRequest measure_request(Input input, bool retain_usage = false) {
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.key;
     BoundaryKey bk{key, input.boundary};
@@ -409,8 +416,13 @@ public:
     auto estimate = growth;
     if(!add(estimate, baseline)) return reply_error(limit());
     auto result = Reply{Code::ok, {}, estimate, growth, baseline, matched, size.image, native_window(value.sequence), value.stable_prepared};
+    UsagePrefix prefix;
+    if(retain_usage && !bk.identity.empty()) {
+      prefix = std::make_shared<const UsageFacts>(
+          UsageFacts{key, std::move(value.sequence), value.request->tools, value.request->policy.reasoning_context, value.request->request_instructions});
+    }
     commit_recipe(std::move(key), std::move(value.recipe));
-    return {result, std::move(value.request), std::move(bk.key.endpoint)};
+    return {result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix)};
   }
   Reply remember(Remember input) {
     if(input.input.boundary.empty() || input.input.key.scope.empty()) return {Code::invalid, "missing native budget boundary"};
@@ -420,9 +432,28 @@ public:
     auto prepared = prepare(std::move(input.input));
     if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
     auto value = std::move(std::get<0>(prepared));
+    Boundary candidate{std::move(value.sequence),           value.request->tools, value.request->policy.reasoning_context,
+                       value.request->request_instructions, input.tokens,         0};
+    auto reply = finish_usage(std::move(bk), std::move(candidate), std::move(input.response), std::move(input.response_pin));
+    if(reply) {
+      commit_recipe(std::move(key), std::move(value.recipe));
+      reply.prepared_stable = value.stable_prepared;
+    }
+    return reply;
+  }
+  Reply remember_usage(RememberUsage input) {
+    if(!input.prefix || input.boundary.empty() || input.boundary.size() > 4096) return {Code::invalid, "invalid measured usage boundary"};
+    if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
+    auto const& p = *input.prefix;
+    return finish_usage({p.key, std::move(input.boundary)}, {p.prefix, p.tools, p.reasoning, p.instructions, input.tokens, 0}, std::move(input.response),
+                        std::move(input.response_pin));
+  }
+
+private:
+  Reply finish_usage(BoundaryKey bk, Boundary boundary, std::string response, ir::ResponseRef pin) {
     std::optional<ir::Message> legacy;
-    if(!input.response_pin) {
-      auto parsed = ir::parse_json(input.response);
+    if(!pin) {
+      auto parsed = ir::parse_json(response);
       if(auto* error = std::get_if<ir::Error>(&parsed)) return reply_error(*error);
       auto message = ir::decode_message(std::move(std::get<0>(parsed)));
       if(auto* error = std::get_if<ir::Error>(&message)) return reply_error(*error);
@@ -430,12 +461,10 @@ public:
     }
     // A native terminal is already a sealed semantic value. The usage
     // boundary consumes it directly and does not cross the JSON edge.
-    auto const& message = input.response_pin ? input.response_pin->message : *legacy;
+    auto const& message = pin ? pin->message : *legacy;
     auto facts = segment_facts(std::span<ir::Message const>(&message, 1));
     if(auto* error = std::get_if<ir::Error>(&facts)) return reply_error(*error);
-    if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return reply_error(*error);
-    Boundary boundary{std::move(value.sequence),           value.request->tools, value.request->policy.reasoning_context,
-                      value.request->request_instructions, input.tokens,         0};
+    if(auto error = boundary.prefix.append(std::move(std::get<0>(facts)))) return reply_error(*error);
     auto found = boundaries_.find(bk);
     if(found != boundaries_.end()) boundary.ordinal = found->second.ordinal;
     else {
@@ -443,9 +472,10 @@ public:
       boundary.ordinal = ordinal_++;
     }
     boundaries_.insert_or_assign(std::move(bk), std::move(boundary));
-    commit_recipe(std::move(key), std::move(value.recipe));
-    return {Code::ok, {}, 0, 0, 0, false, false, false, value.stable_prepared};
+    return {Code::ok};
   }
+
+public:
   void erase_endpoint(std::string_view endpoint) {
     std::erase_if(recipes_, [&](auto const& item) { return item.first.endpoint == endpoint; });
     std::erase_if(boundaries_, [&](auto const& item) { return item.first.key.endpoint == endpoint; });

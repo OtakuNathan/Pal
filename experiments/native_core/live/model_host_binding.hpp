@@ -61,6 +61,14 @@ public:
     Unlock unlock;
     return lane_->remember_budget(std::move(value));
   }
+  auto plan_generation_budget(::pal::native_v1::model::budget::PlanningInput value) noexcept {
+    Unlock unlock;
+    return lane_->plan_generation_budget(std::move(value));
+  }
+  auto remember_usage(::pal::native_v1::model::budget::RememberUsage value) noexcept {
+    Unlock unlock;
+    return lane_->remember_usage(std::move(value));
+  }
   auto forget_left(::pal::native_v1::model::LeftAccess value) noexcept {
     Unlock unlock;
     return lane_->forget_left(std::move(value));

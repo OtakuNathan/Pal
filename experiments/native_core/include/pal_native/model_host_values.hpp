@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/model_types.hpp"
 #include "pal_native/model_registry_status.hpp"
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -112,12 +113,15 @@ struct ProviderCount {
   Tokens input_tokens, target;
   bool premium;
 };
+struct UsageFacts;
+using UsagePrefix = std::shared_ptr<UsageFacts const>;
 struct MeasuredRequest {
   Reply reply;
   ir::RequestRef right{};
   std::string endpoint;
-  MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}) noexcept
-      : reply(result), right(std::move(request)), endpoint(std::move(binding)) {}
+  UsagePrefix usage{};
+  MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}, UsagePrefix prefix = {}) noexcept
+      : reply(result), right(std::move(request)), endpoint(std::move(binding)), usage(std::move(prefix)) {}
   MeasuredRequest(Code code, std::string_view diagnostic) noexcept : reply{code, diagnostic} {}
 };
 // Only a pending Count retains the measured suffix. Endpoint binding stays
@@ -130,6 +134,19 @@ struct CountSeed {
 struct CountPlan {
   Planned plan;
   std::optional<CountSeed> seed;
+};
+struct GenerationBudget {
+  CountPlan count;
+  UsagePrefix usage{};
+  GenerationBudget(CountPlan p, UsagePrefix u) noexcept : count(std::move(p)), usage(std::move(u)) {}
+  GenerationBudget(Code error, std::string_view diagnostic) noexcept : count{{{error, diagnostic}, {}}, {}} {}
+};
+struct RememberUsage {
+  UsagePrefix prefix;
+  std::string boundary;
+  std::string response;
+  Tokens tokens;
+  ir::ResponseRef response_pin{};
 };
 struct CountResult {
   CountTerms terms;
