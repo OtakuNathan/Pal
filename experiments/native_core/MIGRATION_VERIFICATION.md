@@ -3756,3 +3756,56 @@ The Python allocation peak measured during the 1 MiB publication fell
 from 2,366,227 to 2,489 bytes. These numbers describe local accounting
 with a small authored assistant response. They do not measure whole-turn
 latency or resident process memory.
+
+## Sharing the measured request with Generate
+
+Production revision `6ca3288a` lets a native generation attempt open the R
+already decoded during its budget check. Provider Count can hold that same R.
+The endpoint and effective request identity are checked before opening. Each
+retry acquires its own stream and current mount. JSON and SSE both use this
+contract. Preflight alone releases its input after any pending Count.
+
+All four shape images sent the Python codec's expected body from a detached
+compact input after its history owner was reset. Two openings from that input
+used distinct stream IDs. A changed request or endpoint was rejected before
+any HTTP submission. A Responses loopback checked Count and Generate against
+the portable codec for active R, scoped L and unscoped preambles. The test
+disables Python suffix encoding at both openings. The resident JSON/SSE tests
+also check normal tools, interjections and second-turn history through HTTP.
+The new CPython 3.12 wheel passed 38 selected cases. The current facade and
+the preceding complete native image passed 12 compatibility cases.
+
+The native and Python stop fixtures matched on both sides of tool acceptance,
+including tool calls and results, delivery and interrupted closure. Neither
+requested another LLM round. Both strict trace comparisons still report
+differences in causal links and evidence payloads. The demo also records
+uncertain submission when generation is abandoned before acceptance.
+
+The model-registry and turn-program TLC suites passed 34 positive checks and
+detected all 99 expected mutants. This slice reuses the existing lifecycle
+transitions. The exception-disabled build passed 41 CTest cases. The compact
+format check covered 253 native sources and mypy checked 102 Python files.
+
+Standalone Valgrind Memcheck covered a real loopback generation from the
+measured input, stream close, usage settlement and host shutdown. All 6,564
+allocations were freed and Memcheck reported zero errors. Integrated Memcheck
+completed resident HTTP, portable restore and detached generation. It found
+2,480 bytes definitely lost in third-party initialization (2,240 in cryptography
+and 240 in pydantic_core), zero indirectly lost and 1,264 possibly lost. It
+reported no invalid reads or writes.
+
+All eight local CI batches passed on the production commit. Native CPython
+3.13 passed 9,411 tests with 99 skipped. Portable CPython 3.12 passed 8,619
+with 891 skipped.
+
+After CI the previous and current complete CPython 3.12 wheels alternated on
+the same CPU. Three fresh processes per image each timed five samples of 20
+measure/open pairs. Each stream was closed before the first pull and the
+loopback listener observed no connections. For 64 KiB of authored R the
+median Generate opening fell from 368 to 229 µs, and measurement plus
+opening from 749 to 644 µs. For 1 MiB the opening fell from 4.535 to
+2.980 ms, and the pair from 10.282 to 8.640 ms. The previous opening
+encoded 1,049,754 bytes in Python in the 1 MiB case. The new opening
+performed zero Python suffix encodes, and its traced Python allocation
+peak fell from 2,366,940 to 3,990 bytes. Network transfer, token generation
+and process RSS are outside this benchmark.
