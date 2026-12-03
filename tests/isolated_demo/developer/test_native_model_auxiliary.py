@@ -690,6 +690,20 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 assert type(actual[0].payload) is NativeCompactPayload
                 assert actual[0].payload.body._items is None
                 assert actual[0].payload[NATIVE_WINDOW_KEY]["version"] == 1
+                from pal.llm.compaction import validate_native_window
+                from pal.memory.native_turn_storage import TableCode
+                replay = actual[0]
+                invalid = replace(replay, payload=NativeCompactPayload(replay.payload.body, {"version": 0}))
+                with pytest.raises(ValueError, match="invalid native compaction window"):
+                    validate_native_window(invalid)
+                table = memory.history_root.store._records._native
+                result, successor = table.project_compact_successor(cut.native_span._pin, "[]")
+                assert result[0] == TableCode.OK
+                duplicate = replace(replay, payload={"output": [], NATIVE_WINDOW_KEY: replay.payload.marker})
+                message = LLMMessageIR(MessageRole.ASSISTANT, replay=duplicate, semantic_kind="conversation_continuity")
+                rejected = native_module.insert_pinned_compact_seed(successor, json.dumps(message_to_payload(message)),
+                                                                   replay.payload.body.pin.handle)
+                assert rejected[0] == TableCode.SCHEMA
         if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
             from pal.memory.compaction_candidate import CompactionCandidate
             stored = CompactionCandidate(native_window=actual[0]).as_entry().payload["native_window"]["payload"]
