@@ -3158,3 +3158,63 @@ and zero indirect loss.
 All eight isolated local regression batches passed for production revision
 `fcfdbf3c`. The Python 3.13 native matrix passed 9,378 tests and skipped
 99. The Python 3.12 portable matrix passed 8,616 and skipped 861.
+
+## Sharing compact message bodies across metadata views
+
+On Linux x86-64 the raw compact input and the model input now share one
+immutable index of message ranges. Filtering local metadata allocates a
+view receipt. The native driver checks identical addresses for the original
+parts, replay and retained metadata values, distinct range identity for the
+two metadata selections, and reuse when another model view selects the same
+ranges. History capture in this test uses the metadata-capable stamp reader.
+
+Three fresh Python 3.12 processes per configuration held 256 user messages
+of 65,536 bytes each and 256 short assistant replies. Every user message
+had a conversation timestamp. The fixture used the installed wheels before
+and after this change. The retained PSS column is the median increment
+immediately after the first preparation. CPU is the median across processes
+of each process's three timed preparations after warmup. Both measures
+exclude source capture and HTTP.
+
+| Projector | First retained PSS | Preparation CPU |
+| --- | ---: | ---: |
+| Previous native (ABI 14) | 16,504 KiB | 4.971 ms |
+| Native metadata view (ABI 15) | 27 KiB | 0.222 ms |
+| Python reference on current wheel | 16,840 KiB | 55.824 ms |
+
+An additional paired Callgrind sample used 256 user bodies of 4,096 bytes
+each. Simulated instruction counts dropped from 1,618,187 to 622,378 and
+simulated L1 instruction misses from 3,873 to 3,703. The GNU size text
+column grew by 7,199 bytes in the installed IR library and 3,076 in the
+Responses image. It shrank by 297 bytes in the resident extension.
+
+HTTP requests from all four shape images matched independent Python encoders
+after resetting the history owner. Raw and model selections over identical
+backing ranges cannot alias. A raw request with unsupported metadata was
+refused before HTTP and the next model request reused its valid wire chunks.
+A model selection containing an unknown policy also refused. ABI 15 refused
+an actual ABI 14 endpoint image before preparation. The installed wheel
+regression run passed 176 tests, including the history, shape and ABI cases.
+Native loopback driver binaries in that run came from the matching driver build.
+
+Under unsuppressed Memcheck the native history driver and each of the four
+HTTP driver processes freed all allocations and reported zero errors. All
+four integrated Python compact loopback tests passed. That process reported
+240 bytes definitely lost in pydantic_core and zero indirect loss. The 41
+CTests, 102-file contract check, 21 architecture tests and formal inventory
+passed. History cut, compact run and model registry verified 34 positive
+models and detected all 93 expected mutants. No new lifecycle was introduced.
+
+The next-request side of compact still materializes R. On the installed
+wheel, eight new settled turns after the cut (16 messages, 512 KiB of user
+text) caused eight Python turn reads and produced a 16-message successor
+tuple. The source L stayed pinned. Native compact also inserts the continuity
+seed into a Python message list before counting the successor.
+
+All eight isolated local batches passed on the production change
+`c04f3d6c`. Native Python 3.13 passed 9,382 and skipped 99. Portable
+Python 3.12 passed 8,616 and skipped 865. The native history driver used
+the corrected stamp fixture in `1c113851`. The additional resident HTTP
+tool, portable restore and cancellation cases all passed under Memcheck.
+That process reported the existing 2,664 bytes of definite loss and zero
+indirect loss.
