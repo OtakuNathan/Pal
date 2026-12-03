@@ -206,3 +206,31 @@ def test_native_hinted_publication_joins_alias_ledger_and_rollback(native_module
     assert not table.has_successful_tool("starter")
     assert memory.publish_native_l1_tool_result("fresh", ToolResultIR("f", result.name, "result"), rollback=False, hint=hint) is not None
     assert store.get("fresh").messages[-1].parts[0].content == "result" + suffix
+
+    # The real compact installation retires only the covered records. A
+    # retained success keeps the hint suppressed; removing the last one
+    # invalidates a prepared candidate before the next publication.
+    if table.compact_install_enabled:
+        store.replace_all((turn("old1", "starter"), turn("old2", "starter"), pending("active", "g")))
+        assert table.has_successful_tool("starter")
+        def compact(whole, identity):
+            proof = table.capture_frozen_span(whole, 0, identity)
+            assert proof is not None
+            seed = L1TurnIR(identity, (LLMMessageIR(MessageRole.USER, (TextPartIR("summary"),),
+                message_id=identity + ":summary"),), L1TurnState.SETTLED)
+            mutation = table.prepare_compact_install(seed, proof, references=False)
+            assert mutation is not None
+            with mutation.reservation:
+                mutation.reservation.publish()
+        compact(1, "compact1")
+        assert table.has_successful_tool("starter")
+        new_result = ToolResultIR("g", result.name, "result")
+        obsolete = table.prepare_tool_result("active", new_result, "time", rollback=False, references=False, hint=hint)
+        compact(2, "compact2")
+        assert not table.has_successful_tool("starter")
+        with pytest.raises(NativeTurnTableError) as stale:
+            with obsolete.reservation:
+                obsolete.reservation.publish()
+        assert stale.value.code is TableCode.STALE
+        assert memory.publish_native_l1_tool_result("active", new_result, rollback=False, hint=hint) is not None
+        assert store.get("active").messages[-1].parts[0].content == "result" + suffix
