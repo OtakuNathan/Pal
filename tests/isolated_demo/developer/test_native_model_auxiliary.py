@@ -513,6 +513,84 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
                 assert price(standard, poll=True) == NativeSourceTier(bool(standard and 42 > standard))
             assert len(seen) == sent
 
+        if host.owns_compact:
+            from pal.llm.ir import TextPartIR
+            from pal.llm.native_model_service import (CompactAction, CompactControl, CompactCountStage, NativeBudgetLimits,
+                                                      NativeCompactCount, NativeCountMode, NativeFailure, NativeModelError, SubmissionExtent)
+            def seed_for(text, watermark=0, standard=30):
+                last = replace(req.messages[-1], parts=(TextPartIR(text),))
+                source = replace(req, messages=(*req.messages[:-1], last))
+                limits = NativeBudgetLimits(1000, 0, 100, 0, standard, watermark, False, True, False)
+                seed = host.measure_budget("endpoint", "", "", source, limits=limits, retain_generate=True).generation_input
+                assert seed is not None
+                return source, seed
+
+            source, seed = seed_for("compact owner source")
+            local, local_seed = seed_for("pending", 900, 900)
+            refused, refused_seed = seed_for("pending over budget", 1)
+            successor, successor_seed = seed_for("successor", 42)
+
+            def open_count(attempt, stage, req, seed, *, poll=True):
+                mode = NativeCountMode.COMPACT_SOURCE if stage is CompactCountStage.SOURCE else NativeCountMode.GENERATION
+                return host.prepare_auxiliary("endpoint", req, kind=NativeAuxKind.COUNT, mode=mode,
+                    config=config, timeout_ms=5000, poll=poll, measured_input=seed, compact_count=(attempt, stage))
+
+            async def joined(receipt):
+                if not isinstance(receipt, NativeStreamReceipt):
+                    return receipt
+                stream = _Stream(host, receipt.stream_id, receipt.poll_fd)
+                try:
+                    value = await stream.pull_async()
+                    while isinstance(value, NativeActivity):
+                        value = await stream.pull_async()
+                    return value
+                finally:
+                    assert stream.close().is_detached
+
+            first = host.begin_compact(seed, pending=True, tail=False)
+            abandoned = host.begin_compact(seed, pending=True, tail=False)
+            assert host.control_compact(first, CompactControl.DESCRIBED)[0] == CompactAction.REFUSED
+            with pytest.raises(NativeModelError):
+                open_count(first, CompactCountStage.SOURCE, local, local_seed)
+            with pytest.raises(NativeModelError):
+                open_count(first, CompactCountStage.PENDING, local, local_seed)
+            raw_first = open_count(first, CompactCountStage.SOURCE, source, seed)
+            raw_abandoned = open_count(abandoned, CompactCountStage.SOURCE, source, seed)
+            assert isinstance(raw_first, NativeStreamReceipt)
+            assert isinstance(raw_abandoned, NativeStreamReceipt)
+            with pytest.raises(NativeModelError):
+                open_count(first, CompactCountStage.SOURCE, source, seed)
+            assert host.finish_compact(abandoned, False) is False
+            second = host.begin_compact(seed, pending=True, tail=False)
+            assert first != abandoned != second
+            stale = await joined(raw_abandoned)
+            assert isinstance(stale, NativeFailure) and stale.extent is SubmissionExtent.SUBMITTED
+            value = await joined(raw_first)
+            assert isinstance(value, NativeCompactCount) and value.input_tokens == 42
+            assert value.step[0] == CompactAction.PREPARE_PENDING
+            cached = open_count(second, CompactCountStage.SOURCE, source, seed)
+            assert isinstance(cached, NativeCompactCount) and cached.step[0] == CompactAction.PREPARE_PENDING
+            sent = len(seen)
+            pending = open_count(first, CompactCountStage.PENDING, local, local_seed)
+            assert isinstance(pending, NativeCompactCount) and pending.step[0] == CompactAction.DESCRIBE
+            assert len(seen) == sent
+            blocked = await joined(open_count(second, CompactCountStage.PENDING, refused, refused_seed))
+            assert blocked.step[0] == CompactAction.REFUSED and blocked.input_tokens == 42
+            assert host.finish_compact(second, False) is False
+            assert host.control_compact(first, CompactControl.DESCRIBED)[0] == CompactAction.SUBMIT
+            assert host.control_compact(first, CompactControl.SUBMITTED)[0] == CompactAction.VERIFY_SUCCESSOR
+            # The successor budget from this seed is the standard tier (30);
+            # the counted value exceeds it. A different adapter cannot mask it.
+            blocked = await joined(open_count(first, CompactCountStage.SUCCESSOR, successor, successor_seed))
+            assert blocked.step[0] == CompactAction.REFUSED and blocked.input_tokens == 42
+            assert "next request budget" in blocked.step[2]
+            assert host.finish_compact(first, False) is True
+
+            attempts = [host.begin_compact(seed, pending=False, tail=False) for _ in range(16)]
+            with pytest.raises(NativeModelError):
+                host.begin_compact(seed, pending=False, tail=False)
+            assert all(host.finish_compact(attempt, False) is False for attempt in attempts)
+
         if host.joins_budget_count:
             from pal.llm.native_model_service import NativeBudgetCounted, NativeBudgetLimits
 
@@ -1123,7 +1201,11 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 if getattr(native_module, "HISTORY_COMPACT_PREFIX_ENABLED", False):
                     from pal.llm.ir import NativeCompactPrefix
                     during_count.setattr(NativeCompactPrefix, "materialize", forbidden)
-            actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
+            with monkeypatch.context() as compact_owner:
+                if host.owns_compact:
+                    compact_owner.setattr(host, "compact_admission", forbidden)
+                    compact_owner.setattr(runtime, "_count_native_program", forbidden)
+                actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
             if host.compile_policy is not None:
                 assert decisions.count(RequestPolicyCode.OK) >= (3 if with_pending else 2)
             if host.retains_policy:
@@ -1327,7 +1409,7 @@ def test_standalone_native_compaction_evidence_and_window(mode):
         thread.join(timeout=2)
 
 
-@pytest.mark.parametrize("case", ["premium_provider_failure", "premium_refused_prepare", "tail_above_tier", "tier_count_failure"])
+@pytest.mark.parametrize("case", ["premium_provider_failure", "premium_refused_prepare", "tail_above_tier", "tier_count_failure", "cancel_count", "cancel_compact"])
 def test_runtime_direct_compact_premium_requires_submission(native_module, monkeypatch, case):
     import asyncio
     import pal.llm.runtime as runtime_module
@@ -1343,6 +1425,7 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
     if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
         pytest.skip("model-enabled native extension required")
     seen = []
+    release = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -1352,13 +1435,18 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
             seen.append(self.path)
             self.rfile.read(int(self.headers["Content-Length"]))
             compact = self.path.endswith("/compact")
+            if (case == "cancel_count" and not compact) or (case == "cancel_compact" and compact):
+                release.wait(5)
             failed = compact or case == "tier_count_failure"
             raw = b'{"error":{"message":"provider rejected"}}' if failed else b'{"input_tokens":41}'
             self.send_response(400 if failed else 200)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1382,6 +1470,43 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
     monkeypatch.setattr(invoker, "invoke_operation", forbidden)
     monkeypatch.setattr(asyncio, "to_thread", forbidden)
     try:
+        if case in {"cancel_count", "cancel_compact"}:
+            if not host.owns_compact:
+                pytest.skip("image predates owner-side compact counts")
+            from pal.llm.native_model_service import CompactAction, CompactControl
+            attempts = []
+            finished = []
+            begin, finish = host.begin_compact, host.finish_compact
+            def track_begin(*args, **kwargs):
+                attempt = begin(*args, **kwargs)
+                attempts.append(attempt)
+                return attempt
+            def track_finish(attempt, possible):
+                result = finish(attempt, possible)
+                finished.append(attempt)
+                return result
+            monkeypatch.setattr(host, "begin_compact", track_begin)
+            monkeypatch.setattr(host, "finish_compact", track_finish)
+
+            async def cancelled():
+                task = asyncio.create_task(runtime.acompact_native(req))
+                path = "/v1/responses/compact" if case == "cancel_compact" else "/v1/responses/input_tokens"
+                try:
+                    async with asyncio.timeout(3):
+                        while path not in seen:
+                            await asyncio.sleep(.001)
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                finally:
+                    release.set()
+                    if not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+            asyncio.run(cancelled())
+            assert attempts == finished and len(attempts) == 1
+            assert host.control_compact(attempts[0], CompactControl.DESCRIBED)[0] == CompactAction.REFUSED
+            return
         if case == "tier_count_failure":
             from pal.llm.transport_contracts import LLMHTTPTransportError
             with pytest.raises(LLMHTTPTransportError) as refused:
@@ -1416,6 +1541,7 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
                 asyncio.run(runtime.acompact_native(req))
             assert seen == ["/v1/responses/input_tokens"]
     finally:
+        release.set()
         runtime.close()
         server.shutdown()
         server.server_close()

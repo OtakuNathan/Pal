@@ -1,21 +1,9 @@
 #pragma once
-#include <cstdint>
-#include <string_view>
+#include "pal_native/compact_admission_values.hpp"
 #define SM_DEF "compact_admission_phase.inc"
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model::compact {
-using Tokens = std::uint64_t;
-struct TokenCount {
-  Tokens value;
-};
-enum class Action { refused, prepare_pending, count_pending, describe, submit, verify_successor, complete };
-enum class FailureDisposition { ordinary, premium, invalid };
-struct Step {
-  Action action;
-  Tokens target{};
-  std::string_view diagnostic{};
-};
 struct Machine final : jacquard::CompactAdmissionPhase::Machine<Machine> {
   struct Rules {
     template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Machine&) const noexcept { return true; }
@@ -47,6 +35,9 @@ public:
   Step pending_count(TokenCount count) noexcept;
   Step described() noexcept;
   Step submitted() noexcept;
+  bool awaits(CountStage stage) const noexcept;
+  Step successor_count(TokenCount count, TokenCount target) noexcept;
+  Step binding(bool same_adapter) noexcept;
   Step successor(TokenCount count, TokenCount target, bool same_adapter) noexcept;
   FailureDisposition failed(bool possibly_submitted) noexcept;
 };

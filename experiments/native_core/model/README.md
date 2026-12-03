@@ -787,3 +787,18 @@ request or budget input. IR decoding rejects mixed full and retained policy
 fields and still validates the entire sealed request. Public serialization
 and older resident images use the full original policy. Model host ABI 4
 covers the extended request and measurement inputs.
+
+A native compact attempt is now owned by the same FF lane as model
+streams. The retained measured input carries its physical and pricing
+limits, estimate and target. The attempt binds the exact source seal,
+reserves one count receipt at a time, and settles both cached and joined
+source, pending and successor counts in the model lane. Pending inputs
+that fit locally allocate no poll channel or wire projection. The
+generated admission machine reaches Binding after checking the counted
+successor. The caller supplies the current Python adapter identity
+comparison before publication. Explicit finish removes the attempt on
+success, refusal or cancellation. A late count for a retired attempt
+cannot advance a new attempt, and its physical submission extent is
+retained. The host ABI is version 5 for the extended prepared inputs and
+compact count receipts. Older images retain their established scalar
+admission path.

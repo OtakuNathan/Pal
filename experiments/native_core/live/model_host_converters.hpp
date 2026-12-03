@@ -481,7 +481,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Genera
   }
 };
 namespace model_host_py_detail {
-inline constexpr char generation_name[] = "pal.native.model.generation_input.v2";
+inline constexpr char generation_name[] = "pal.native.model.generation_input.v3";
 inline m::budget::GenerateSeed const* generation_seed(PyObject* item) noexcept {
   if(!PyCapsule_IsValid(item, generation_name)) return nullptr;
   return static_cast<m::budget::GenerateSeed const*>(PyCapsule_GetPointer(item, generation_name));
@@ -706,6 +706,63 @@ template <> struct py_backend::converter<::pal::native_v1::model::GenerateOpenin
     return read_opening<m::GenerateOpening>(ctx, value, generation_seed);
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::CompactStart> {
+  static optional<::pal::native_v1::model::CompactStart> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto* seed = generation_seed(PyTuple_GET_ITEM(value, 0));
+    auto* pending = PyTuple_GET_ITEM(value, 1);
+    auto* tail = PyTuple_GET_ITEM(value, 2);
+    if(!seed || !PyBool_Check(pending) || !PyBool_Check(tail)) return {};
+    return m::CompactStart{*seed, pending == Py_True, tail == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CompactStarted> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CompactStarted value) {
+    using namespace model_host_py_detail;
+    if(auto* id = std::get_if<m::compact::AttemptId>(&value)) return tagged(0, number(id->value));
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CompactCountOpening> {
+  static optional<::pal::native_v1::model::CompactCountOpening> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto opening = converter<m::GenerateOpening>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto attempt = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    auto stage = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    if(!opening || !attempt || !*attempt || !stage || *stage > 2) return {};
+    return m::CompactCountOpening{std::move(*opening), {*attempt}, static_cast<m::compact::CountStage>(*stage)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::compact::Control> {
+  static optional<::pal::native_v1::model::compact::Control> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto attempt = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto action = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    auto* same = PyTuple_GET_ITEM(value, 2);
+    if(!attempt || !*attempt || !action || *action > 2 || !PyBool_Check(same)) return {};
+    return m::compact::Control{{*attempt}, static_cast<m::compact::ControlAction>(*action), same == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::compact::Finish> {
+  static optional<::pal::native_v1::model::compact::Finish> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto attempt = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto* possible = PyTuple_GET_ITEM(value, 1);
+    if(!attempt || !*attempt || !PyBool_Check(possible)) return {};
+    return m::compact::Finish{{*attempt}, possible == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::compact::CountReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::compact::CountReceipt value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(
+        Py_BuildValue("(NK)", converter<m::compact::Step>::to(ctx, value.step), static_cast<unsigned long long>(value.input_tokens)));
+  }
+};
 template <> struct py_backend::converter<pal_live::CompactEvidenceOpening> {
   static PyObject* to(context_t& ctx, pal_live::CompactEvidenceOpening value) {
     using namespace model_host_py_detail;
@@ -770,6 +827,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetOpen
           if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::budget::ProviderCount>)
             return tagged(5, converter<m::budget::ProviderCount>::to(ctx, item));
           else if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::budget::SourceTier>) return tagged(7, PyBool_FromLong(item.premium));
+          else if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::compact::CountReceipt>)
+            return tagged(8, converter<m::compact::CountReceipt>::to(ctx, item));
           else return converter<m::HostAuxResult>::to(ctx, m::HostAuxResult(item));
         },
         value);
@@ -873,6 +932,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::Observed> {
     using namespace model_host_py_detail;
     if(auto* decision = std::get_if<m::budget::ProviderCount>(&value)) return tagged(17, converter<m::budget::ProviderCount>::to(ctx, *decision));
     if(auto* tier = std::get_if<m::budget::SourceTier>(&value)) return tagged(18, PyBool_FromLong(tier->premium));
+    if(auto* compact = std::get_if<m::compact::CountReceipt>(&value)) return tagged(19, converter<m::compact::CountReceipt>::to(ctx, *compact));
     return converter<m::HostObservation>::to(ctx, std::move(std::get<m::HostObservation>(value)));
   }
 };

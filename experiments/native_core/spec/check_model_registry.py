@@ -519,8 +519,10 @@ def main() -> int:
         check(phase, phase.stem)
         check(compact, compact.stem, extra_support=phase)
         for name, target, before, after, invariant in (
-            ("compact_early_accept", phase, 'state = "Successor" /\\ state\' = "Complete"',
+            ("compact_early_accept", phase, 'state = "Binding" /\\ state\' = "Complete"',
              'state = "Submit" /\\ state\' = "Complete"', "SuccessorChecked"),
+            ("compact_early_binding", phase, 'state = "Successor" /\\ state\' = "Binding"',
+             'state = "Submit" /\\ state\' = "Binding"', "BudgetChecked"),
             ("compact_unsolicited_count", phase, 'state = "Pending" /\\ state\' = "PendingCount"',
              'state = "Source" /\\ state\' = "PendingCount"', "CountRequested"),
             ("compact_early_charge", compact, "charged' = (charged", r"""charged' = (charged \/ (premium /\ event' = "Authorize")""",
@@ -538,6 +540,27 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=path / phase.name)
+        compact_owner = SPEC / "CompactCountOwnership.tla"
+        check(compact_owner, compact_owner.stem, extra_support=phase)
+        for name, before, after, invariant in (
+            ("compact_stale_owner_count", "IF live /\\ receipt=active", "IF live /\\ receipt[2]=active[2]", "AppliedExact"),
+            ("compact_wrong_target_count", "IF live /\\ receipt=active",
+             "IF live /\\ receipt[1]=active[1] /\\ receipt[2]=active[2]", "AppliedExact"),
+        ):
+            path = work / name
+            path.mkdir()
+            source = compact_owner.read_text()
+            if source.count(before) != 1:
+                raise AssertionError(f"mutant {name} did not select one update")
+            module = path / compact_owner.name
+            # Model a corrupt, differently targeted receipt for the target mutant.
+            if name == "compact_wrong_target_count":
+                source = source.replace("outstanding'=outstanding \cup {active'}",
+                                        "outstanding'=outstanding \cup {active', <<owner,state,3-target>>}", 1)
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SpecOwner\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=phase)
         aux = SPEC / "AuxStreamSafety.tla"
         shape_phase = SPEC / "ShapeStreamPhase.tla"
         check(aux, aux.stem, extra_support=shape_phase)

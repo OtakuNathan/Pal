@@ -74,6 +74,22 @@ public:
     Unlock unlock;
     return lane_->plan_count_request(std::move(value));
   }
+  auto begin_compact(::pal::native_v1::model::CompactStart value) noexcept {
+    Unlock unlock;
+    return lane_->begin_compact(std::move(value));
+  }
+  auto open_compact_count(::pal::native_v1::model::CompactCountOpening value) noexcept {
+    Unlock unlock;
+    return lane_->open_compact_count(std::move(value));
+  }
+  auto control_compact(::pal::native_v1::model::compact::Control value) noexcept {
+    Unlock unlock;
+    return lane_->control_compact(value);
+  }
+  auto finish_compact(::pal::native_v1::model::compact::Finish value) noexcept {
+    Unlock unlock;
+    return lane_->finish_compact(value);
+  }
   auto open_source_price(::pal::native_v1::model::GenerateOpening value) noexcept {
     Unlock unlock;
     return lane_->open_source_price(std::move(value));

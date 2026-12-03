@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Source", "Pending", "PendingCount", "Describe", "Submit", "Successor", "Complete", "Refused"}
-Events == {"PreparePending", "CountPending", "AllowDescribe", "Authorize", "Submitted", "Accept", "Reject"}
+States == {"Source", "Pending", "PendingCount", "Describe", "Submit", "Successor", "Binding", "Complete", "Refused"}
+Events == {"PreparePending", "CountPending", "AllowDescribe", "Authorize", "Submitted", "CheckSuccessor", "Accept", "Reject"}
 AllowedTerminals == {"Complete", "Refused"}
 
 Init == state = "Source" /\ event = "NONE"
@@ -18,13 +18,15 @@ Next ==
   \/ /\ state = "PendingCount" /\ state' = "Describe" /\ event' = "AllowDescribe"
   \/ /\ state = "Describe" /\ state' = "Submit" /\ event' = "Authorize"
   \/ /\ state = "Submit" /\ state' = "Successor" /\ event' = "Submitted"
-  \/ /\ state = "Successor" /\ state' = "Complete" /\ event' = "Accept"
+  \/ /\ state = "Successor" /\ state' = "Binding" /\ event' = "CheckSuccessor"
+  \/ /\ state = "Binding" /\ state' = "Complete" /\ event' = "Accept"
   \/ /\ state = "Source" /\ state' = "Refused" /\ event' = "Reject"
   \/ /\ state = "Pending" /\ state' = "Refused" /\ event' = "Reject"
   \/ /\ state = "PendingCount" /\ state' = "Refused" /\ event' = "Reject"
   \/ /\ state = "Describe" /\ state' = "Refused" /\ event' = "Reject"
   \/ /\ state = "Submit" /\ state' = "Refused" /\ event' = "Reject"
   \/ /\ state = "Successor" /\ state' = "Refused" /\ event' = "Reject"
+  \/ /\ state = "Binding" /\ state' = "Refused" /\ event' = "Reject"
 
 TypeOK == state \in States /\ event \in (Events \cup {"NONE"})
 

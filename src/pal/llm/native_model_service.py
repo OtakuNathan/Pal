@@ -62,6 +62,15 @@ class NativeCountMode(IntEnum):
     COMPACT_SOURCE_PRICE = 2  # Host query over the shape's compact-source count.
 
 
+class CompactCountStage(IntEnum):
+    SOURCE = 0
+    PENDING = 1
+    SUCCESSOR = 2
+
+
+CompactCountQuery = tuple[int, CompactCountStage]
+
+
 class BudgetCode(IntEnum):
     OK = 0
     INVALID = 1
@@ -230,6 +239,12 @@ class NativeSourceTier:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeCompactCount:
+    step: tuple[int, int, str]
+    input_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
 class NativeBudgetCounted(NativeCounted):
     target: int
     premium: bool
@@ -345,7 +360,7 @@ def read_native_preview(pin: NativeIRPin) -> tuple[ContentPartIR, ...]:
 
 
 
-NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeSourceTier | NativeCompactionProposal
+NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal
 
 CompactSlot = tuple[int, str, object]
 InlineEnvelope = str | tuple[str, tuple[CompactSlot, ...]] | tuple[str, tuple[CompactSlot, ...], object]
@@ -381,6 +396,10 @@ class NativeModelBinding(Protocol):
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
     def describe_retained_input(self, value: OpeningValue) -> Tagged: ...
+    def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
+    def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
+    def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
+    def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
     def generate_retained(self, value: tuple[OpeningValue, str, bool]) -> Tagged: ...
@@ -430,6 +449,13 @@ class CompactAction(IntEnum):
     SUBMIT = 4
     VERIFY_SUCCESSOR = 5
     COMPLETE = 6
+    CHECK_BINDING = 7
+
+
+class CompactControl(IntEnum):
+    DESCRIBED = 0
+    SUBMITTED = 1
+    CHECK_BINDING = 2
 
 
 CompactStep = tuple[int, int, str]
@@ -451,6 +477,7 @@ class NativeModelModule(Protocol):
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
     def select_compact_prefix(self, source: object, successor: object) -> bool: ...
     def read_compact_prefix(self, pin: object) -> str: ...
+    MODEL_COMPACT_OWNER_ENABLED: int
     MODEL_SOURCE_PRICE_ENABLED: int
     MODEL_AUX_INPUT_ENABLED: int
     MODEL_COMPACT_SLOTS_ENABLED: int
@@ -510,6 +537,10 @@ class NativeModelHost:
             self.retains_generate_input = binding_module.MODEL_GENERATE_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_generate_input = False
+        try:
+            self.owns_compact = binding_module.MODEL_COMPACT_OWNER_ENABLED == 1
+        except AttributeError:
+            self.owns_compact = False
         try:
             self.prices_compact_source = binding_module.MODEL_SOURCE_PRICE_ENABLED == 1
         except AttributeError:
@@ -829,20 +860,38 @@ class NativeModelHost:
             raise LLMTransportError("invalid native count mount refusal")
         return self._stream_receipt(_tagged(tagged), poll)
 
+    def begin_compact(self, seed: NativeGenerationInput, *, pending: bool, tail: bool) -> int:
+        value = _tagged(self._require().begin_compact((seed.handle, pending, tail)))
+        if type(value) is not int or value <= 0:
+            raise LLMTransportError("invalid native compact attempt")
+        return value
+
+    def control_compact(self, attempt: int, action: CompactControl, *, same_adapter: bool = False) -> CompactStep:
+        return self._require().control_compact((attempt, int(action), same_adapter))
+
+    def finish_compact(self, attempt: int, possibly_submitted: bool) -> bool:
+        return self._require().finish_compact((attempt, possibly_submitted))
+
     def prepare_auxiliary(self, endpoint: str, request: LLMRequestIR, *, kind: NativeAuxKind,
                           mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
                           timeout_ms: int, config: NativeEndpointConfig | None = None, poll: bool = False,
                           left: NativeLeftToken | None = None, budget_plan: NativeBudgetPlan | None = None,
                           measured_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
-                          ) -> NativeStreamReceipt | NativeCounted | NativeSourceTier | NativeCompactionEvidence:
+                          compact_count: CompactCountQuery | None = None,
+                          ) -> NativeStreamReceipt | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionEvidence:
         price_query = mode is NativeCountMode.COMPACT_SOURCE_PRICE
+        if compact_count is not None and (not self.owns_compact or measured_input is None or kind is not NativeAuxKind.COUNT or target
+                or budget_plan is not None or mode is not (NativeCountMode.COMPACT_SOURCE if compact_count[1] is CompactCountStage.SOURCE else NativeCountMode.GENERATION)):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid retained compact count query")
         if price_query and (not self.prices_compact_source or measured_input is None or kind is not NativeAuxKind.COUNT or target):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid retained compact source price query")
         if measured_input is not None:
             if budget_plan is not None:
                 raise NativeBudgetError(BudgetCode.INVALID, "conflicting count plans")
             opening = self._measured_opening(endpoint, request, measured_input, config, timeout_ms, poll, left, layout)
-            if price_query:
+            if compact_count is not None:
+                tagged = self._require().open_compact_count((opening, compact_count[0], int(compact_count[1])))
+            elif price_query:
                 tagged = self._require().open_source_price(opening)
             elif kind is NativeAuxKind.DESCRIBE_COMPACT and mode is NativeCountMode.GENERATION and not target and self._select_compact_prefix is not None:
                 tagged = self._require().describe_retained_input(opening)
@@ -865,12 +914,16 @@ class NativeModelHost:
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native auxiliary mount refusal")
+        if tagged[0] == 8:
+            if compact_count is None:
+                raise LLMTransportError("unexpected cached compact count receipt")
+            return NativeCompactCount(*tagged[1])
         if tagged[0] == 7:
             if not price_query or type(tagged[1]) is not bool:
                 raise LLMTransportError("invalid cached source price receipt")
             return NativeSourceTier(tagged[1])
         if tagged[0] == 3:
-            if kind is not NativeAuxKind.COUNT or price_query:
+            if kind is not NativeAuxKind.COUNT or price_query or compact_count is not None:
                 raise LLMTransportError("unexpected cached auxiliary receipt")
             return NativeCounted(int(tagged[1]))
         if tagged[0] == 6:
@@ -969,6 +1022,8 @@ class NativeModelHost:
             return NativeCancelled()
         if kind == 7:
             return _failure(payload)
+        if kind == 19:
+            return NativeCompactCount(*payload)
         if kind == 18:
             if type(payload) is not bool:
                 raise LLMTransportError("invalid joined source price receipt")

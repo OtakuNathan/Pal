@@ -879,6 +879,18 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(plan_count_request)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::CountPlan, ::pal::native_v1::model::budget::PlanningInput)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(begin_compact)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CompactStarted, ::pal::native_v1::model::CompactStart)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(open_compact_count)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostBudgetOpening, ::pal::native_v1::model::CompactCountOpening)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(control_compact)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::Step, ::pal::native_v1::model::compact::Control)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish_compact)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::FailureDisposition, ::pal::native_v1::model::compact::Finish)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(open_source_price)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostBudgetOpening, ::pal::native_v1::model::GenerateOpening)
     END_MEMBER_CALLABLE_GROUP

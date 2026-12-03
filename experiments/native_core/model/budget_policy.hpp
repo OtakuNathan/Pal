@@ -60,11 +60,6 @@ inline ProviderCount settle_provider_count(CountTerms terms, Tokens count) noexc
   auto decision = priced(count, terms.target, terms.premium_threshold, terms.physical);
   return {count, decision.target, decision.premium};
 }
-template <class Receipt> Receipt settle_count_policy(CountPolicy const& policy, Tokens count) noexcept {
-  if(auto* terms = std::get_if<CountTerms>(&policy)) return settle_provider_count(*terms, count);
-  auto price = std::get<SourcePrice>(policy);
-  return SourceTier{count, price.standard && count > price.standard};
-}
 inline Decision settle_budget(CountResult result) noexcept {
   auto t = result.terms;
   if(result.provider) return priced(*result.provider, t.target, t.premium_threshold, t.physical);

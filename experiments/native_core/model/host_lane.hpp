@@ -18,6 +18,7 @@
 #include "left_table.hpp"
 #include "budget_book.hpp"
 #include "budget_policy.hpp"
+#include "compact_attempts.hpp"
 #include "count_projection.hpp"
 #define SM_DEF "host_stream_phase.inc"
 #include "jacquard/machine.hpp"
@@ -70,22 +71,37 @@ class HostStreams {
     HostStreamMachine phase;
     StreamId lower{0};
     bool poll = false;
-    std::variant<AssistantStream, budget::CountPolicy> payload{std::in_place_index<0>};
+    std::variant<AssistantStream, HostCountPolicy> payload{std::in_place_index<0>};
   };
   std::map<std::uint64_t, Entry> entries_;
   std::uint64_t next_ = 1;
   std::size_t capacity_;
 
 public:
-  explicit HostStreams(std::size_t capacity) : capacity_(capacity) {}
-  std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<budget::CountPolicy> terms = {}) {
+  compact::Attempts compacts;
+  explicit HostStreams(std::size_t capacity) : capacity_(capacity), compacts(capacity) {}
+  template <class Receipt> Receipt settle_count(HostCountPolicy terms, budget::Tokens count, Extent extent) noexcept {
+    return std::visit(
+        [this, count, extent](auto value) -> Receipt {
+          using T = decltype(value);
+          if constexpr(std::is_same_v<T, budget::CountTerms>) return budget::settle_provider_count(value, count);
+          else if constexpr(std::is_same_v<T, budget::SourcePrice>) return budget::SourceTier{count, value.standard && count > value.standard};
+          else {
+            auto result = compacts.settle(value, count, extent);
+            if(auto* receipt = std::get_if<compact::CountReceipt>(&result)) return *receipt;
+            return std::move(std::get<Failure>(result));
+          }
+        },
+        terms);
+  }
+  std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto [where, inserted] = entries_.try_emplace(number);
     if(!inserted) host_invariant("native model stream identity reused");
     where->second.service = std::move(service);
     where->second.poll = poll;
-    if(terms) where->second.payload.emplace<budget::CountPolicy>(*terms);
+    if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
     return HostNumber{number};
   }
   void publish(HostNumber number, StreamId lower) noexcept {
@@ -119,8 +135,8 @@ public:
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>()) host_invariant("native model pull join invariant");
     auto invalid = [](std::string_view reason) { return HostObservation(host_failure(FailureKind::protocol, Extent::submitted, std::string(reason))); };
-    if(auto* terms = std::get_if<budget::CountPolicy>(&found->second.payload)) {
-      if(auto* count = std::get_if<Counted>(&value)) return budget::settle_count_policy<Observed>(*terms, count->input_tokens);
+    if(auto* terms = std::get_if<HostCountPolicy>(&found->second.payload)) {
+      if(auto* count = std::get_if<Counted>(&value)) return settle_count<Observed>(*terms, count->input_tokens, Extent::submitted);
       if(std::holds_alternative<Activity>(value) || std::holds_alternative<Failure>(value) || std::holds_alternative<Cancelled>(value))
         return HostObservation(std::move(value));
       return invalid("unexpected observation for budget count");
@@ -382,6 +398,7 @@ public:
       mounts_.write([](MountIndex& index) { index.clear(); });
       lefts_.write([](LeftTable& table) { table.clear(); });
       budgets_.write([](budget::Book& table) { table.clear(); });
+      streams_.write([](HostStreams& streams) { streams.compacts.clear(); });
     }
     return status;
   }
@@ -518,7 +535,52 @@ public:
       }
     });
   }
-  template <class Done> void prepare_aux(HostAux input, Done done, std::optional<budget::CountPolicy> terms = {}, ir::RequestRef retained = {}) {
+  CompactStarted begin_compact(CompactStart input) {
+    return streams_.write([input = std::move(input)](HostStreams& streams) mutable { return streams.compacts.begin(std::move(input)); });
+  }
+  compact::Step control_compact(compact::Control input) {
+    return streams_.write([input](HostStreams& streams) { return streams.compacts.control(input); });
+  }
+  compact::FailureDisposition finish_compact(compact::Finish input) {
+    return streams_.write([input](HostStreams& streams) { return streams.compacts.finish(input); });
+  }
+  template <class Done>
+  void prepare_compact_count(HostAux input, compact::AttemptId attempt, compact::CountStage stage, budget::GenerateSeed seed, CountProjection projection,
+                             Done done) {
+    auto prepared = streams_.write([attempt, stage, &seed](HostStreams& streams) { return streams.compacts.prepare(attempt, stage, seed); });
+    if(auto* value = std::get_if<compact::CountReceipt>(&prepared)) {
+      done(HostBudgetOpening(*value));
+      return;
+    }
+    if(auto* failure = std::get_if<Failure>(&prepared)) {
+      done(HostBudgetOpening(std::move(*failure)));
+      return;
+    }
+    auto wire = project_measured_input(std::move(seed.right), std::move(projection));
+    if(auto* failure = std::get_if<Failure>(&wire)) {
+      done(HostBudgetOpening(std::move(*failure)));
+      return;
+    }
+    auto terms = std::get<compact::CountTerms>(prepared);
+    prepare_scored_count(std::move(input), terms, std::move(std::get<ir::RequestRef>(wire)), std::move(done));
+  }
+  template <class Done> void prepare_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, Done done) {
+    prepare_aux(
+        std::move(input),
+        [this, terms, done = std::move(done)](HostAuxResult value) mutable noexcept {
+          if(auto* count = std::get_if<Counted>(&value)) {
+            auto receipt = streams_.write([terms, tokens = count->input_tokens](HostStreams& streams) {
+              return streams.settle_count<HostBudgetOpening>(terms, tokens, Extent::not_submitted);
+            });
+            done(std::move(receipt));
+          } else if(auto* stream = std::get_if<HostOpened>(&value)) done(HostBudgetOpening(*stream));
+          else if(auto* failure = std::get_if<Failure>(&value)) done(HostBudgetOpening(std::move(*failure)));
+          else if(auto* mount = std::get_if<MountReply>(&value)) done(HostBudgetOpening(std::move(*mount)));
+          else host_invariant("budget count returned unexpected evidence");
+        },
+        terms, std::move(retained));
+  }
+  template <class Done> void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms = {}, ir::RequestRef retained = {}) {
     if(input.mount) {
       if(input.mount->endpoint_id != input.input.endpoint) {
         done(HostAuxResult(host_failure(FailureKind::invalid_request)));
@@ -825,9 +887,13 @@ private:
         [input = std::move(input), retain_usage, retain_input](ModelHostState& state, auto done) mutable {
           auto measured = state.measure_request(std::move(input.request), retain_usage);
           // The constexpr policy runs to completion in this stack frame.
-          budget::plan_budget(measured.reply, input.limits, [&measured, &done, retain_input, standard = input.limits.standard](budget::Planned plan) noexcept {
+          budget::plan_budget(measured.reply, input.limits, [&measured, &done, retain_input, limits = input.limits](budget::Planned plan) noexcept {
             std::optional<budget::GenerateSeed> generation;
-            if(retain_input && plan.measured) generation.emplace(budget::GenerateSeed{measured.endpoint, measured.right, {standard}});
+            if(retain_input && plan.measured)
+              generation.emplace(budget::GenerateSeed{measured.endpoint,
+                                                      measured.right,
+                                                      {limits.standard},
+                                                      {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target}});
             std::optional<budget::CountSeed> seed;
             if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms});
             done(budget::PreparedGeneration{{{std::move(plan), std::move(seed)}, std::move(measured.usage)}, std::move(generation)});
@@ -963,13 +1029,41 @@ public:
     auto terms = input.seed.terms;
     return open_measured_count(std::move(input), CountMode::generation, terms);
   }
+  CompactStarted begin_compact(CompactStart input) noexcept {
+    return wait<CompactStarted>([input = std::move(input)](ModelHostState& state, auto done) mutable { done(state.begin_compact(std::move(input))); },
+                                host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+  }
+  compact::Step control_compact(compact::Control input) noexcept {
+    compact::Step refused{compact::Action::refused, 0, "native compact owner unavailable"};
+    return wait<compact::Step>([input](ModelHostState& state, auto done) { done(state.control_compact(input)); }, refused, refused);
+  }
+  compact::FailureDisposition finish_compact(compact::Finish input) noexcept {
+    return wait<compact::FailureDisposition>([input](ModelHostState& state, auto done) { done(state.finish_compact(input)); },
+                                             compact::FailureDisposition::invalid, compact::FailureDisposition::invalid);
+  }
+  HostBudgetOpening open_compact_count(CompactCountOpening input) noexcept {
+    auto stage = input.stage;
+    auto& opening = input.opening;
+    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint_id || !opening.timeout_ms)
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained request binding mismatch");
+    if(!valid_measured_prefix(opening.projection, opening.left))
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained request prefix");
+    auto mode = stage == compact::CountStage::source ? CountMode::compact_source : CountMode::generation;
+    auto facts = opening.seed.compact_facts;
+    bool poll = opening.poll && (stage != compact::CountStage::pending || compact::needs_pending_count(facts.estimate, facts.target));
+    HostAux args{{opening.seed.endpoint, {}, opening.timeout_ms}, AuxKind::count, mode, 0, std::move(opening.mount), poll, std::move(opening.left)};
+    return open_stream<HostBudgetOpening>(std::move(args), [seed = std::move(opening.seed), projection = std::move(opening.projection), attempt = input.attempt,
+                                                            stage](ModelHostState& state, HostAux args, auto done) mutable {
+      state.prepare_compact_count(std::move(args), attempt, stage, std::move(seed), std::move(projection), std::move(done));
+    });
+  }
   HostBudgetOpening open_source_price(GenerateOpening input) noexcept {
     auto price = input.seed.source_price;
     return open_measured_count(std::move(input), CountMode::compact_source, price);
   }
 
 private:
-  template <class Opening> HostBudgetOpening open_measured_count(Opening input, CountMode mode, budget::CountPolicy terms) noexcept {
+  template <class Opening> HostBudgetOpening open_measured_count(Opening input, CountMode mode, HostCountPolicy terms) noexcept {
     if(!input.seed.right || input.seed.endpoint != input.mount.endpoint_id || !input.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained count binding mismatch");
     if(!valid_measured_prefix(input.projection, input.left))
@@ -978,7 +1072,7 @@ private:
     return open_count(std::move(args), terms, std::move(input.seed.right), std::move(input.projection));
   }
 
-  HostBudgetOpening open_count(HostAux request, budget::CountPolicy terms, ir::RequestRef retained = {}, CountProjection projection = {}) noexcept {
+  HostBudgetOpening open_count(HostAux request, HostCountPolicy terms, ir::RequestRef retained = {}, CountProjection projection = {}) noexcept {
     return open_stream<HostBudgetOpening>(std::move(request), [terms, retained = std::move(retained),
                                                                projection = std::move(projection)](ModelHostState& state, HostAux args, auto done) mutable {
       if(retained) {
@@ -989,16 +1083,7 @@ private:
         }
         retained = std::move(std::get<ir::RequestRef>(wire));
       }
-      state.prepare_aux(
-          std::move(args),
-          [terms, done = std::move(done)](HostAuxResult value) mutable noexcept {
-            if(auto* count = std::get_if<Counted>(&value)) done(budget::settle_count_policy<HostBudgetOpening>(terms, count->input_tokens));
-            else if(auto* stream = std::get_if<HostOpened>(&value)) done(HostBudgetOpening(*stream));
-            else if(auto* failure = std::get_if<Failure>(&value)) done(HostBudgetOpening(std::move(*failure)));
-            else if(auto* mount = std::get_if<MountReply>(&value)) done(HostBudgetOpening(std::move(*mount)));
-            else host_invariant("budget count returned unexpected evidence");
-          },
-          terms, std::move(retained));
+      state.prepare_scored_count(std::move(args), terms, std::move(retained), std::move(done));
     });
   }
 

@@ -15,6 +15,8 @@ template <Admission::Event E> Step Admission::advance() noexcept {
     return {Action::submit, target_};
   case State::Successor:
     return {Action::verify_successor, target_};
+  case State::Binding:
+    return {Action::check_binding, target_};
   case State::Complete:
     return {Action::complete, target_};
   default:
@@ -41,7 +43,7 @@ Step Admission::source(TokenCount count, TokenCount target) noexcept {
 Step Admission::pending(TokenCount estimate, TokenCount target) noexcept {
   if(machine_.state() != State::Pending) return invalid();
   target_ = target.value;
-  return target.value && estimate.value > target.value ? advance<Event::CountPending>() : allow_describe();
+  return needs_pending_count(estimate.value, target.value) ? advance<Event::CountPending>() : allow_describe();
 }
 Step Admission::pending_count(TokenCount count) noexcept {
   if(machine_.state() != State::PendingCount) return invalid();
@@ -58,11 +60,31 @@ Step Admission::submitted() noexcept {
   if(step.action == Action::verify_successor) spent_ = premium_;
   return step;
 }
-Step Admission::successor(TokenCount count, TokenCount target, bool same_adapter) noexcept {
+bool Admission::awaits(CountStage stage) const noexcept {
+  switch(stage) {
+  case CountStage::source:
+    return machine_.state() == State::Source;
+  case CountStage::pending:
+    return machine_.state() == State::Pending;
+  case CountStage::successor:
+    return machine_.state() == State::Successor;
+  }
+  return false;
+}
+Step Admission::successor_count(TokenCount count, TokenCount target) noexcept {
   if(machine_.state() != State::Successor) return invalid();
   if(target.value && count.value > target.value) return reject("Native compact output exceeds the next request budget");
+  return advance<Event::CheckSuccessor>();
+}
+Step Admission::binding(bool same_adapter) noexcept {
+  if(machine_.state() != State::Binding) return invalid();
   if(!same_adapter) return reject("Endpoint adapter changed during compaction; retry with the current binding");
   return advance<Event::Accept>();
+}
+Step Admission::successor(TokenCount count, TokenCount target, bool same_adapter) noexcept {
+  auto step = successor_count(count, target);
+  if(step.action != Action::check_binding) return step;
+  return binding(same_adapter);
 }
 FailureDisposition Admission::failed(bool possibly_submitted) noexcept {
   auto state = machine_.state();

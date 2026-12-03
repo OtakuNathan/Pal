@@ -21,7 +21,8 @@ SafetyNext ==
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 OneAttempt == descriptions <= 1 /\ submissions <= descriptions
 SubmissionOrdered == state = "Successor" => previous = "Submit" /\ event = "Submitted"
-SuccessorChecked == state = "Complete" => previous = "Successor" /\ event = "Accept"
+BudgetChecked == state = "Binding" => previous = "Successor" /\ event = "CheckSuccessor"
+SuccessorChecked == state = "Complete" => previous = "Binding" /\ event = "Accept"
 CountRequested == state = "PendingCount" => previous = "Pending" /\ event = "CountPending"
 ChargeExact == charged = (premium /\ witnessed)
 ====

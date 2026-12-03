@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_types.hpp"
+#include "pal_native/compact_admission_values.hpp"
 #include "pal_native/compact_request.hpp"
 #include "pal_native/model_registry_status.hpp"
 #include <memory>
@@ -123,7 +124,6 @@ struct SourceTier {
   Tokens input_tokens;
   bool premium;
 };
-using CountPolicy = std::variant<CountTerms, SourcePrice>;
 struct UsageFacts;
 using UsagePrefix = std::shared_ptr<UsageFacts const>;
 struct MeasuredRequest {
@@ -156,6 +156,7 @@ struct GenerateSeed {
   std::string endpoint;
   ir::RequestRef right;
   SourcePrice source_price{};
+  compact::Facts compact_facts{};
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -197,6 +198,7 @@ struct Remember {
   ir::ResponseRef response_pin{};
 };
 }
+using HostCountPolicy = std::variant<budget::CountTerms, budget::SourcePrice, compact::CountTerms>;
 struct HostNumber {
   std::uint64_t value = 0;
 };
@@ -289,14 +291,25 @@ struct RetainedAux {
   CountMode mode;
   std::uint64_t target;
 };
-using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply, budget::SourceTier>;
-struct Observed : std::variant<HostObservation, budget::ProviderCount, budget::SourceTier> {
+struct CompactStart {
+  budget::GenerateSeed seed;
+  bool pending, tail;
+};
+using CompactStarted = std::variant<compact::AttemptId, Failure>;
+struct CompactCountOpening {
+  GenerateOpening opening;
+  compact::AttemptId attempt;
+  compact::CountStage stage;
+};
+using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
+struct Observed : std::variant<HostObservation, budget::ProviderCount, budget::SourceTier, compact::CountReceipt> {
   using variant::variant;
   Observed(Failure failure) : variant(HostObservation(std::move(failure))) {}
   HostObservation raw() && {
     if(auto* observation = std::get_if<HostObservation>(this)) return std::move(*observation);
     if(auto* decision = std::get_if<budget::ProviderCount>(this)) return HostObservation(Counted{decision->input_tokens});
-    return HostObservation(Counted{std::get<budget::SourceTier>(*this).input_tokens});
+    if(auto* tier = std::get_if<budget::SourceTier>(this)) return HostObservation(Counted{tier->input_tokens});
+    return HostObservation(Counted{std::get<compact::CountReceipt>(*this).input_tokens});
   }
 };
 struct ObservedPoll {
