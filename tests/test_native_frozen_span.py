@@ -186,3 +186,119 @@ def test_frozen_source_rejects_summary_before_materialization(native_module, nat
     assert failure.value.detail == {"run_id": "run", "left_turn_count": 1}
     assert root.active_run is None
     assert root.begin_compact("run", reason="test", allow_summary=True).message_ids() == ("s",)
+
+
+@pytest.fixture
+def mixed_root(native_module, native_root):
+    if not getattr(native_module, "HISTORY_MIXED_SOURCE_ENABLED", False):
+        pytest.skip("native mixed compact source required")
+    return native_root()
+
+
+def test_mixed_cut_only_spells_exceptional_messages(mixed_root, monkeypatch):
+    from pal.llm.ir import ReplayEnvelope, WireShape
+    from pal.memory import native_turn_storage
+    from pal.memory.turn_ir import left_span_stamp
+    from pal.shared.tool_protocol import ToolResultIR, new_tool_call
+
+    def records():
+        marker = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "endpoint", "model", {"_pal_compaction": []})
+        return (
+            L1TurnIR("plain", (msg(MessageRole.USER, "x" * 4096, "u"),), L1TurnState.SETTLED),
+            L1TurnIR("unicode", (msg(MessageRole.USER, "'双引号\"\x00\u0085\u200b🐔\U000e0001", "中\n文",
+                metadata={"有序": [None, False, {"x\u00a0": [2**63]}], "x": -7}),), L1TurnState.SETTLED),
+            L1TurnIR("calls", (LLMMessageIR(MessageRole.ASSISTANT, (new_tool_call("c", "lookup", {"key": "值"}),), message_id="call"),
+                LLMMessageIR(MessageRole.TOOL, (ToolResultIR("c", "lookup", "ok"),), message_id="result")), L1TurnState.SETTLED),
+            L1TurnIR("tail", (msg(MessageRole.USER, "1", "f", metadata={"float": -0.0}),
+                msg(MessageRole.ASSISTANT, "answer", "replay", replay=marker)), L1TurnState.ACTIVE))
+    root = mixed_root
+    for record in records():
+        root.store.append(record)
+    del record
+    root.promote(include_active=True)
+    portable = records()
+    assert root.cut.intra_messages == 2
+    calls = []
+    digest = native_turn_storage.left_message_digest
+    def observe(message):
+        calls.append(message.message_id)
+        return digest(message)
+    with monkeypatch.context() as patch:
+        patch.setattr(native_turn_storage, "left_message_digest", observe)
+        patch.setattr(native_turn_storage, "_decode", lambda *_: pytest.fail("decoded an unrelated full turn"))
+        left = root.begin_compact("mix", reason="mixed")
+        assert calls == ["call", "result", "f", "replay"]
+        assert left.stamp == left_span_stamp(portable) + f"@{root.cut.revision}:{root.cut.cut_id}"
+        assert left.message_ids() == tuple(m.message_id for t in portable for m in t.messages)
+        assert left.replay_facts() == (True, (("openai_response", "endpoint", "model"),))
+        assert root._snapshot_unchanged(left)
+    new_tail = portable[-1].append(msg(MessageRole.USER, "after cut", "r"))
+    root.store.replace(new_tail)
+    assert root._snapshot_unchanged(left)
+    root.reset()
+    assert left.turns == portable
+    assert left.replay_messages() == (portable[-1].messages[-1],)
+
+
+def test_sparse_borrow_reuses_only_selected_alias(mixed_root, monkeypatch):
+    from pal.memory import native_turn_storage
+    from pal.memory.turn_ir import left_span_stamp
+
+    root = mixed_root
+    def plain():
+        return L1TurnIR("plain", (msg(MessageRole.USER, "x" * 4096, "u"),), L1TurnState.SETTLED)
+    root.store.append(plain())
+    alias = L1TurnIR("held-借", (msg(MessageRole.ASSISTANT, "held", "a"),), L1TurnState.SETTLED)
+    root.store.append(alias)
+    root.promote()
+    with monkeypatch.context() as patch:
+        patch.setattr(native_turn_storage, "_decode", lambda *_: pytest.fail("unrelated turn decoded"))
+        source = root.begin_compact("held", reason="test")
+        assert source.stamp == left_span_stamp((plain(), alias)) + f"@{root.cut.revision}:{root.cut.cut_id}"
+        assert source.message_ids() == ("u", "a")
+    root.reset()
+    assert source.turns[1] is alias
+
+
+def test_sparse_failure_is_retryable_without_opening_lane(mixed_root, monkeypatch):
+    from pal.memory import native_turn_storage
+    from pal.memory.native_turn_storage import TableCode
+
+    root = mixed_root
+    root.store.append(L1TurnIR("one", (msg(MessageRole.USER, "float", "u", metadata={"d": 2.5}),), L1TurnState.SETTLED))
+    root.promote()
+    table = root.store._records
+    with monkeypatch.context() as patch:
+        patch.setattr(native_turn_storage, "left_message_digest", lambda *_: "wrong")
+        with pytest.raises(native_turn_storage.NativeTurnTableError) as error:
+            root.begin_compact("same", reason="test")
+        assert error.value.code is TableCode.INVALID
+        assert root.active_run is None
+    source = root.begin_compact("same", reason="test")
+    assert table.validate_frozen_span(source.native_span)
+    assert not table.validate_frozen_span(replace(source.native_span, stamp="forged"))
+
+
+def test_detached_stamp_draft_rejects_wrong_count_and_foreign_owner(mixed_root, native_module):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+    from pal.llm.serde import message_from_payload
+    from pal.memory.native_turn_storage import TableCode
+    from pal.memory.turn_ir import left_message_digest, left_span_stamp
+
+    root = mixed_root
+    def record():
+        return L1TurnIR("t", (msg(MessageRole.USER, "x", "u", metadata={"f": 1.25}),), L1TurnState.SETTLED)
+    root.store.append(record())
+    table = root.store._records._native
+    receipt, draft, spellings, window, bindings = table.capture_mixed_source(1, 0, "@suffix", ())
+    assert receipt[0] == TableCode.OK and receipt[4] is None
+    assert not window and bindings == ()
+    digests = tuple(left_message_digest(message_from_payload(json.loads(w))) for w in spellings)
+    assert native_module.complete_frozen_source(draft, ())[0] == TableCode.INVALID
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        assert executor.submit(native_module.complete_frozen_source, draft, digests).result()[0] == TableCode.WRONG_OWNER
+    root.reset()
+    code, _, stamp, _, sealed = native_module.complete_frozen_source(draft, digests)
+    assert code == TableCode.OK and stamp == left_span_stamp((record(),)) + "@suffix"
+    assert table.validate_frozen_span(sealed, 1, 0, stamp)[2] is False

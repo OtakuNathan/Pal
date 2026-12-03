@@ -20,6 +20,9 @@
 #include "../history/compact_checkpoint.hpp"
 #endif
 #include <Python.h>
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+bool portal::pal_live::stamp_printable(std::uint32_t scalar) noexcept { return Py_UNICODE_ISPRINTABLE(scalar); }
+#endif
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
 #include "tool_value.hpp"
 #endif
@@ -529,6 +532,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_interjection_body(*state->context, module, portal::pal_live::read_interjection_body);
     portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
     portal::export_read_tool_references(*state->context, module, portal::pal_live::read_tool_references);
+    portal::export_complete_frozen_source(*state->context, module, portal::pal_live::complete_frozen_source);
     portal::export_read_frozen_turn(*state->context, module, portal::pal_live::read_frozen_turn);
     portal::export_read_frozen_ids(*state->context, module, portal::pal_live::read_frozen_ids);
     portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
@@ -569,6 +573,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_CONTEXT_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SELECTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SUBMISSION_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_MIXED_SOURCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SPAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_BOUNDARY_READ_ENABLED", payload_enabled) != 0 ||

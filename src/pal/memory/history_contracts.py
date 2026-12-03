@@ -6,8 +6,9 @@ from enum import StrEnum
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Protocol, TYPE_CHECKING
 from uuid import uuid4
 
+from pal.llm.compaction import is_native_window
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
-from pal.memory.native_submission import NativeFrozenTextSource, NativeFrozenSpan, NativeSubmissionMessages
+from pal.memory.native_submission import FrozenReplayFacts, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages
 from pal.shared.tool_protocol import ToolResultIR
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 
@@ -108,14 +109,14 @@ class _SnapshotTurns:
         if snapshot is None:
             raise AttributeError("turns")  # Required constructor argument.
         records = snapshot._frozen_records
-        return records.materialize() if isinstance(records, NativeFrozenTextSource) else records
+        return records.materialize() if isinstance(records, NativeFrozenSource) else records
 
-    def __set__(self, snapshot: LeftSnapshot, records: tuple[L1TurnIR, ...] | NativeFrozenTextSource) -> None:
+    def __set__(self, snapshot: LeftSnapshot, records: tuple[L1TurnIR, ...] | NativeFrozenSource) -> None:
         object.__setattr__(snapshot, "_frozen_records", records)
 
 
 class _SnapshotFields:
-    _frozen_records: tuple[L1TurnIR, ...] | NativeFrozenTextSource
+    _frozen_records: tuple[L1TurnIR, ...] | NativeFrozenSource
 
 
 @dataclass(frozen=True)
@@ -132,13 +133,24 @@ class LeftSnapshot(_SnapshotFields):
 
     def replay_messages(self) -> tuple[LLMMessageIR, ...]:
         records = self._frozen_records
-        if isinstance(records, NativeFrozenTextSource):
-            return ()  # This source contract admits only text without replay envelopes.
+        if isinstance(records, NativeFrozenSource):
+            if not records.replay_facts.bindings:
+                return ()
+            records = records.materialize()
         return tuple(message for turn in records for message in turn.messages if message.replay is not None)
+
+    def replay_facts(self) -> FrozenReplayFacts:
+        records = self._frozen_records
+        if isinstance(records, NativeFrozenSource):
+            return records.replay_facts
+        messages = self.replay_messages()
+        bindings = {(m.replay.wire_shape.value, m.replay.endpoint_id, m.replay.model_id)
+                    for m in messages if m.replay is not None}
+        return FrozenReplayFacts(any(is_native_window(m) for m in messages), tuple(sorted(bindings)))
 
     def message_ids(self) -> tuple[str, ...]:
         records = self._frozen_records
-        if isinstance(records, NativeFrozenTextSource):
+        if isinstance(records, NativeFrozenSource):
             return records.message_ids()
         return tuple(message.message_id for turn in records for message in turn.messages)
 

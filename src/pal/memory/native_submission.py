@@ -1,9 +1,9 @@
 """Detached native submission proof; full IR is an explicit compatibility read."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, overload
+from typing import NamedTuple, TYPE_CHECKING, overload
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
@@ -73,24 +73,37 @@ class NativeFrozenSpan:
     _pin: object = field(repr=False)
 
 
+class FrozenReplayFacts(NamedTuple):
+    native_window: bool = False
+    bindings: tuple[tuple[str, str, str], ...] = ()
+
+
 @dataclass(frozen=True, slots=True, eq=False)
-class NativeFrozenTextSource:
+class NativeFrozenSource:
     proof: NativeFrozenSpan
     summary_only: bool
     _read_turn: Callable[[object, int], L1TurnIR] = field(repr=False)
     _read_ids: Callable[[object], tuple[str, ...]] = field(repr=False)
+    replay_facts: FrozenReplayFacts
+    _borrowed: Mapping[int, L1TurnIR] = field(repr=False)
     _turns: tuple[L1TurnIR, ...] | None = field(default=None, init=False, repr=False)
+    _ids: tuple[str, ...] | None = field(default=None, init=False, repr=False)
 
     def materialize(self) -> tuple[L1TurnIR, ...]:
         if self._turns is None:
             count = self.proof.whole + bool(self.proof.intra)
-            turns = tuple(self._read_turn(self.proof._pin, index) for index in range(count))
+            turns = tuple(self._borrowed[index] if index in self._borrowed else self._read_turn(self.proof._pin, index)
+                          for index in range(count))
             object.__setattr__(self, "_turns", turns)
             return turns
         return self._turns
 
     def message_ids(self) -> tuple[str, ...]:
-        return self._read_ids(self.proof._pin)
+        if self._ids is None:
+            ids = self._read_ids(self.proof._pin)
+            object.__setattr__(self, "_ids", ids)
+            return ids
+        return self._ids
 
 
 @dataclass(frozen=True, slots=True)

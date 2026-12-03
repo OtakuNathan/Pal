@@ -107,6 +107,11 @@ struct TableRead {
 struct ProjectionFacts {
   bool image = false, native_window = false, unbound_reasoning = false, effort_update = false;
   std::set<std::array<std::string, 3>> replay_bindings;
+  void observe_replay(ir::Message const& message) {
+    if(!message.replay) return;
+    replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});
+    native_window |= message.replay->payload.contains("_pal_compaction");
+  }
 };
 struct TableProjectionBatch {
   TableOutcome outcome{};
@@ -326,6 +331,54 @@ struct TableFrozenSource {
   FrozenSpanPin pin{};
   bool summary_only = true;
 };
+// Pending spellings have no authority to validate or install. The frozen
+// body is shared unchanged with the completed receipt.
+struct FrozenStampDraft {
+  std::shared_ptr<FrozenSpanProof const> body;
+  std::thread::id owner;
+  bool summary_only;
+  std::string suffix, lines;
+  std::vector<std::size_t> offsets;
+};
+struct FrozenDraftPin {
+  std::shared_ptr<FrozenStampDraft const> value;
+};
+struct BorrowedFrozenTurn {
+  std::size_t position;
+  std::string id;
+  std::uint64_t token;
+  std::size_t count;
+};
+using FrozenSpelling = std::variant<std::string, BorrowedFrozenTurn>;
+struct TableMixedSource {
+  TableFrozenSource source{};
+  FrozenDraftPin draft{};
+  std::vector<FrozenSpelling> spellings{};
+  ProjectionFacts facts{};
+};
+struct MessageDigests {
+  std::vector<std::string> values;
+};
+inline TableFrozenSource seal_frozen_stamp(std::shared_ptr<FrozenSpanProof const> body, std::thread::id owner, bool summary, std::string const& suffix,
+                                           std::string const& lines) {
+  auto hashed = prompt_context::digest(lines);
+  if(auto* e = std::get_if<prompt_context::Failure>(&hashed)) return {{TableCode::plan, e->diagnostic}};
+  return {{}, {std::move(body), owner, std::move(std::get<std::string>(hashed)) + suffix}, summary};
+}
+inline TableFrozenSource complete_frozen_source(FrozenDraftPin pin, MessageDigests digests) {
+  if(!pin.value) return {{TableCode::invalid, "missing compact stamp draft"}};
+  auto const& draft = *pin.value;
+  if(draft.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign compact stamp draft"}};
+  if(digests.values.size() != draft.offsets.size()) return {{TableCode::invalid, "compact message digest count mismatch"}};
+  auto lines = draft.lines;
+  for(std::size_t i = 0; i < digests.values.size(); ++i) {
+    auto const& digest = digests.values[i];
+    if(digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos)
+      return {{TableCode::invalid, "invalid compact message digest"}};
+    lines.replace(draft.offsets[i], digest.size(), digest);
+  }
+  return seal_frozen_stamp(draft.body, draft.owner, draft.summary_only, draft.suffix, lines);
+}
 struct TableSelection {
   TableOutcome outcome{};
   TableNumber token{};
@@ -1307,10 +1360,7 @@ public:
       facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
     }
     facts.effort_update |= message.metadata.contains("pal_effort_update");
-    if(message.replay) {
-      facts.replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});
-      facts.native_window |= message.replay->payload.contains("_pal_compaction");
-    }
+    facts.observe_replay(message);
     ir::Json metadata = ir::Json::object();
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
       if(it.key() == "committed_items" || it.key() == "pal_effort_update") metadata[it.key()] = it.value();
@@ -1654,25 +1704,26 @@ public:
 
 private:
   using FrozenCapture = std::variant<TableOutcome, FrozenSpanProof>;
-  [[nodiscard]] FrozenCapture freeze_prefix(SubmissionPosition cut, std::string stamp, BorrowedTurnTokens const* borrowed) const {
+  [[nodiscard]] FrozenCapture freeze_prefix(SubmissionPosition cut, std::string const& stamp, BorrowedTurnTokens const* borrowed,
+                                            bool keep_borrows = false) const {
     if(!on_owner()) return TableOutcome{TableCode::wrong_owner, "foreign frozen span owner"};
     if(!table_id_) return TableOutcome{TableCode::exhausted, "history table identity exhausted"};
     if(cut.whole > current_.records.size() || (cut.intra && cut.whole == current_.records.size()))
       return TableOutcome{TableCode::invalid, "frozen span cut outside history"};
     if(stamp.empty()) return TableOutcome{TableCode::invalid, "frozen span stamp missing"};
-    FrozenSpanProof proof{table_id_, cut, std::move(stamp), {}};
+    FrozenSpanProof proof{table_id_, cut, {}};
     auto count = static_cast<std::size_t>(cut.whole) + bool(cut.intra);
     proof.turns.reserve(count);
     auto it = current_.records.cbegin();
     for(std::size_t i = 0; i < count; ++i, ++it) {
-      if(borrowed && (borrowed->values.contains(it->token) || (it->draft && borrowed->values.contains(it->draft->base_token))))
-        return TableOutcome{TableCode::unsupported, "portable compact view is borrowed"};
+      bool live_view = borrowed && (borrowed->values.contains(it->token) || (it->draft && borrowed->values.contains(it->draft->base_token)));
+      if(live_view && !keep_borrows) return TableOutcome{TableCode::unsupported, "portable compact view is borrowed"};
       auto extent = visible_extent(*it);
       if(i >= cut.whole && cut.intra > extent) return TableOutcome{TableCode::invalid, "frozen span cut outside record"};
       auto end = i < cut.whole ? extent : static_cast<std::size_t>(cut.intra);
       if(end > extent || !closed_at(*it, end)) return TableOutcome{TableCode::schema, "frozen span contains open protocol"};
       FrozenTurnSpan frozen{it->turn.id, pin_span(*it, 0, end), {}};
-      if(borrowed) frozen.header.emplace(it->turn.state, it->draft ? it->draft->revision : it->turn.revision, it->turn.metadata);
+      if(borrowed) frozen.header.emplace(it->turn.state, it->draft ? it->draft->revision : it->turn.revision, it->turn.metadata, live_view ? it->token : 0);
       proof.turns.push_back(std::move(frozen));
     }
     return proof;
@@ -1680,35 +1731,56 @@ private:
 
 public:
   [[nodiscard]] TableFrozenSpan capture_frozen_span(SubmissionPosition cut, std::string stamp) const {
-    auto captured = freeze_prefix(cut, std::move(stamp), nullptr);
+    auto captured = freeze_prefix(cut, stamp, nullptr);
     if(auto* failure = std::get_if<TableOutcome>(&captured)) return {*failure};
-    return {{}, {std::make_shared<FrozenSpanProof const>(std::move(std::get<FrozenSpanProof>(captured))), owner_}};
+    return {{}, {std::make_shared<FrozenSpanProof const>(std::move(std::get<FrozenSpanProof>(captured))), owner_, std::move(stamp)}};
   }
-  [[nodiscard]] TableFrozenSource capture_frozen_source(SubmissionPosition cut, std::string suffix, BorrowedTurnTokens const& borrowed) const {
-    auto captured = freeze_prefix(cut, std::move(suffix), &borrowed);
-    if(auto* failure = std::get_if<TableOutcome>(&captured)) return {*failure};
-    auto& proof = std::get<FrozenSpanProof>(captured);
+  [[nodiscard]] TableMixedSource capture_mixed_source(SubmissionPosition cut, std::string suffix, BorrowedTurnTokens const& borrowed,
+                                                      StampPrintable printable) const {
+    auto captured = freeze_prefix(cut, suffix, &borrowed, printable != nullptr);
+    if(auto* failure = std::get_if<TableOutcome>(&captured)) return {{*failure}};
+    auto body = std::make_shared<FrozenSpanProof const>(std::move(std::get<FrozenSpanProof>(captured)));
     std::string lines, scratch;
+    std::vector<std::size_t> offsets;
+    std::vector<FrozenSpelling> spellings;
+    ProjectionFacts facts;
     bool summary_only = true;
-    for(auto const& turn : proof.turns) {
+    for(std::size_t position = 0; position < body->turns.size(); ++position) {
+      auto const& turn = body->turns[position];
+      auto token = turn.header->borrowed_token;
+      if(token) spellings.emplace_back(BorrowedFrozenTurn{position, turn.turn_id, token, turn.messages.size()});
       if(!lines.empty()) lines += '\n';
       lines += turn.turn_id;
       if(!turn.messages.size()) summary_only = false;
       for(std::size_t i = 0; i < turn.messages.size(); ++i) {
         auto const& message = turn.messages.at(i);
-        auto outcome = append_text_stamp(lines, scratch, message);
-        if(!outcome) return {outcome};
         if(message.semantic_kind != "runtime_context_summary") summary_only = false;
+        facts.observe_replay(message);
+        if(!token) {
+          auto outcome = append_text_stamp(lines, scratch, message, printable);
+          if(outcome) continue;
+          if(!printable || outcome.code != TableCode::unsupported) return {{outcome}};
+          auto encoded = ir::encode_message(message);
+          if(auto* error = std::get_if<ir::Error>(&encoded)) return {{table_error(*error)}};
+          spellings.emplace_back(std::get<ir::Json>(encoded).dump());
+        }
+        lines += '\n';
+        lines += message.message_id;
+        lines += ':';
+        offsets.push_back(lines.size());
+        lines.append(64, '0');
       }
     }
-    auto hashed = prompt_context::digest(lines);
-    if(auto* e = std::get_if<prompt_context::Failure>(&hashed)) return {{TableCode::plan, e->diagnostic}};
-    proof.stamp = std::move(std::get<std::string>(hashed)) + proof.stamp;
-    return {{}, {std::make_shared<FrozenSpanProof const>(std::move(proof)), owner_}, summary_only};
+    if(spellings.empty()) return {seal_frozen_stamp(std::move(body), owner_, summary_only, suffix, lines), {}, {}, std::move(facts)};
+    FrozenStampDraft draft{std::move(body), owner_, summary_only, std::move(suffix), std::move(lines), std::move(offsets)};
+    return {{}, {std::make_shared<FrozenStampDraft const>(std::move(draft))}, std::move(spellings), std::move(facts)};
+  }
+  [[nodiscard]] TableFrozenSource capture_frozen_source(SubmissionPosition cut, std::string suffix, BorrowedTurnTokens const& borrowed) const {
+    return capture_mixed_source(cut, std::move(suffix), borrowed, nullptr).source;
   }
   [[nodiscard]] TableSuccess validate_frozen_span(FrozenSpanPin pin, SubmissionPosition expected, std::string const& stamp) const {
     if(!on_owner() || pin.owner != owner_) return {{TableCode::wrong_owner, "foreign frozen span owner"}};
-    if(!pin.value || pin.value->table != table_id_ || pin.value->cut != expected || pin.value->stamp != stamp) return {{}, false};
+    if(!pin.value || pin.value->table != table_id_ || pin.value->cut != expected || pin.stamp != stamp) return {{}, false};
     auto const& proof = *pin.value;
     auto cut = proof.cut;
     if(cut.whole > current_.records.size() || (cut.intra && cut.whole == current_.records.size())) return {{}, false};
@@ -1807,7 +1879,7 @@ public:
   [[nodiscard]] TablePosition restrict_compact_cut(FrozenSpanPin pin, SubmissionPosition floor) const {
     if(!pin.value) return {{TableCode::invalid, "missing frozen compact span"}};
     auto const& proof = *pin.value;
-    auto fence = validate_frozen_span(pin, proof.cut, proof.stamp);
+    auto fence = validate_frozen_span(pin, proof.cut, pin.stamp);
     if(!fence.outcome) return {fence.outcome};
     if(!fence.seen) return {{TableCode::stale, "frozen compact span changed"}};
     if(floor > proof.cut || (floor.intra && (floor.whole >= proof.turns.size() || floor.intra > proof.turns[floor.whole].messages.size())))

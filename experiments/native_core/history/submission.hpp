@@ -46,6 +46,7 @@ struct FrozenTurnHeader {
   TurnState state;
   std::uint64_t revision;
   ir::Json metadata;
+  std::uint64_t borrowed_token{};
 };
 struct FrozenTurnSpan {
   std::string turn_id;
@@ -55,12 +56,12 @@ struct FrozenTurnSpan {
 struct FrozenSpanProof {
   std::uint64_t table = 0;
   SubmissionPosition cut;
-  std::string stamp;
   std::vector<FrozenTurnSpan> turns;
 };
 struct FrozenSpanPin {
   std::shared_ptr<FrozenSpanProof const> value;
   std::thread::id owner;
+  std::string stamp;
 };
 
 // Canonical IR equality without JSON serialization. JSON mappings are

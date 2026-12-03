@@ -5,12 +5,16 @@
 #include <utility>
 
 namespace pal::native_v1::utf8 {
-// The input is admitted UTF-8. Match the Unicode whitespace recognized by Python str.strip().
-inline bool consume_whitespace(std::string_view value, std::size_t& pos) noexcept {
+// All callers supply admitted UTF-8. Advance to the next scalar boundary.
+inline std::uint32_t consume_scalar(std::string_view value, std::size_t& pos) noexcept {
   auto cp = static_cast<std::uint32_t>(static_cast<unsigned char>(value[pos++]));
   unsigned continuation = cp < 0x80 ? 0 : cp < 0xe0 ? 1 : cp < 0xf0 ? 2 : 3;
   if(continuation) cp &= (1u << (6 - continuation)) - 1;
   for(unsigned n = 0; n < continuation && pos < value.size(); ++n) cp = (cp << 6) | (static_cast<unsigned char>(value[pos++]) & 0x3f);
+  return cp;
+}
+inline bool consume_whitespace(std::string_view value, std::size_t& pos) noexcept {
+  auto cp = consume_scalar(value, pos);
   return (cp >= 9 && cp <= 13) || (cp >= 0x1c && cp <= 0x20) || cp == 0x85 || cp == 0xa0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 ||
          cp == 0x2029 || cp == 0x202f || cp == 0x205f || cp == 0x3000;
 }

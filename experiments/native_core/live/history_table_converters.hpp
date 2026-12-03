@@ -13,6 +13,17 @@ inline optional<std::vector<std::string>> route_strings(py_backend::context_t& c
   }
   return strings;
 }
+inline PyObject* replay_bindings(py_backend::context_t& ctx, ProjectionFacts const& facts) {
+  py_backend::object_ref bindings(history_py_detail::checked(PyTuple_New(facts.replay_bindings.size())), py_backend::ref_policy::owned);
+  std::size_t index = 0;
+  for(auto const& item : facts.replay_bindings) {
+    py_backend::object_ref identity(history_py_detail::checked(PyTuple_New(item.size())), py_backend::ref_policy::owned);
+    for(std::size_t j = 0; j < item.size(); ++j)
+      PyTuple_SET_ITEM(identity.get(), j, history_py_detail::checked(py_backend::converter<std::string>::to(ctx, item[j])));
+    PyTuple_SET_ITEM(bindings.get(), index++, identity.release());
+  }
+  return bindings.release();
+}
 inline PyObject* number(std::uint64_t n) { return history_py_detail::checked(PyLong_FromUnsignedLongLong(n)); }
 inline PyObject* diagnostic(py_backend::context_t& ctx, TableOutcome const& o) {
   return py_backend::converter<std::string>::to(ctx, std::string(o.diagnostic));
@@ -88,14 +99,7 @@ inline PyObject* projection(py_backend::context_t& ctx, TableProjectionBatch con
     return history_py_detail::checked(Py_BuildValue("(iNNNNN)", static_cast<int>(value.outcome.code), diagnostic(ctx, value.outcome), number(value.table),
                                                     number(value.token.value), ids.release(), batch));
   }
-  py_backend::object_ref bindings(history_py_detail::checked(PyTuple_New(value.facts.replay_bindings.size())), py_backend::ref_policy::owned);
-  std::size_t index = 0;
-  for(auto const& item : value.facts.replay_bindings) {
-    py_backend::object_ref identity(history_py_detail::checked(PyTuple_New(item.size())), py_backend::ref_policy::owned);
-    for(std::size_t j = 0; j < item.size(); ++j)
-      PyTuple_SET_ITEM(identity.get(), j, history_py_detail::checked(py_backend::converter<std::string>::to(ctx, item[j])));
-    PyTuple_SET_ITEM(bindings.get(), index++, identity.release());
-  }
+  py_backend::object_ref bindings(replay_bindings(ctx, value.facts), py_backend::ref_policy::owned);
   auto const& f = value.facts;
   py_backend::object_ref facts(
       history_py_detail::checked(Py_BuildValue("(NNNNN)", PyBool_FromLong(f.image), PyBool_FromLong(f.native_window), PyBool_FromLong(f.unbound_reasoning),
@@ -413,30 +417,42 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSubmiss
   }
 };
 namespace frozen_span_py_detail {
-using Pin = ::pal::native_v1::history::FrozenSpanPin;
-inline constexpr char capsule_name[] = "pal.native.frozen_span.v1";
-inline void destroy(PyObject* value) noexcept {
-  auto* pin = static_cast<Pin*>(PyCapsule_GetPointer(value, capsule_name));
-  if(pin) delete pin;
-  else PyErr_Clear();
-}
-}
-template <> struct py_backend::converter<::pal::native_v1::history::FrozenSpanPin> {
-  static optional<::pal::native_v1::history::FrozenSpanPin> from(context_t&, PyObject* value) {
-    using namespace frozen_span_py_detail;
-    if(!PyCapsule_IsValid(value, capsule_name)) return {};
-    auto* pin = static_cast<Pin*>(PyCapsule_GetPointer(value, capsule_name));
+inline constexpr char span_name[] = "pal.native.frozen_span.v2";
+inline constexpr char draft_name[] = "pal.native.frozen_stamp_draft.v1";
+template <class Pin, const char* Name> struct Capsule {
+  static void destroy(PyObject* value) noexcept {
+    auto* pin = static_cast<Pin*>(PyCapsule_GetPointer(value, Name));
+    if(pin) delete pin;
+    else PyErr_Clear();
+  }
+  static optional<Pin> from(py_backend::context_t&, PyObject* value) {
+    if(!PyCapsule_IsValid(value, Name)) return {};
+    auto* pin = static_cast<Pin*>(PyCapsule_GetPointer(value, Name));
     if(!pin || !pin->value) return {};
     return *pin;
   }
-  static PyObject* to(context_t&, ::pal::native_v1::history::FrozenSpanPin value) {
-    using namespace frozen_span_py_detail;
+  static PyObject* to(py_backend::context_t&, Pin value) {
     if(!value.value) return Py_NewRef(Py_None);
     auto pin = std::unique_ptr<Pin>(new(std::nothrow) Pin(std::move(value)));
     if(!pin) return PyErr_NoMemory();
-    auto* capsule = PyCapsule_New(pin.get(), capsule_name, destroy);
+    auto* capsule = PyCapsule_New(pin.get(), Name, destroy);
     if(capsule) (void)pin.release();
     return capsule;
+  }
+};
+}
+template <>
+struct py_backend::converter<::pal::native_v1::history::FrozenSpanPin>
+    : frozen_span_py_detail::Capsule<::pal::native_v1::history::FrozenSpanPin, frozen_span_py_detail::span_name> {};
+template <>
+struct py_backend::converter<::pal::native_v1::history::FrozenDraftPin>
+    : frozen_span_py_detail::Capsule<::pal::native_v1::history::FrozenDraftPin, frozen_span_py_detail::draft_name> {};
+template <> struct py_backend::converter<::pal::native_v1::history::MessageDigests> {
+  static optional<::pal::native_v1::history::MessageDigests> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    auto values = table_py_detail::route_strings(ctx, value);
+    if(!values) return {};
+    return optional<MessageDigests>({std::move(*values)});
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::BorrowedTurnTokens> {
@@ -455,10 +471,38 @@ template <> struct py_backend::converter<::pal::native_v1::history::BorrowedTurn
 template <> struct py_backend::converter<::pal::native_v1::history::TableFrozenSource> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableFrozenSource value) {
     using namespace ::pal::native_v1::history;
-    auto stamp = value.pin.value ? value.pin.value->stamp : std::string{};
-    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
-                                                    history_py_detail::checked(converter<std::string>::to(ctx, stamp)), PyBool_FromLong(value.summary_only),
-                                                    history_py_detail::checked(converter<FrozenSpanPin>::to(ctx, std::move(value.pin)))));
+    py_backend::object_ref row(history_py_detail::checked(PyTuple_New(5)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(row.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(value.outcome.code))));
+    PyTuple_SET_ITEM(row.get(), 1, history_py_detail::checked(table_py_detail::diagnostic(ctx, value.outcome)));
+    PyTuple_SET_ITEM(row.get(), 2, history_py_detail::checked(converter<std::string>::to(ctx, value.pin.stamp)));
+    PyTuple_SET_ITEM(row.get(), 3, PyBool_FromLong(value.summary_only));
+    PyTuple_SET_ITEM(row.get(), 4, history_py_detail::checked(converter<FrozenSpanPin>::to(ctx, std::move(value.pin))));
+    return row.release();
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableMixedSource> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableMixedSource value) {
+    using namespace ::pal::native_v1::history;
+    // Each successfully constructed child immediately has an owning tuple slot.
+    py_backend::object_ref row(history_py_detail::checked(PyTuple_New(5)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(row.get(), 0, history_py_detail::checked(converter<TableFrozenSource>::to(ctx, std::move(value.source))));
+    PyTuple_SET_ITEM(row.get(), 1, history_py_detail::checked(converter<FrozenDraftPin>::to(ctx, std::move(value.draft))));
+    py_backend::object_ref spellings(history_py_detail::checked(PyTuple_New(value.spellings.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.spellings.size(); ++i) {
+      auto const& item = value.spellings[i];
+      PyObject* wire;
+      if(auto* payload = std::get_if<std::string>(&item)) wire = converter<std::string>::to(ctx, *payload);
+      else {
+        auto const& turn = std::get<BorrowedFrozenTurn>(item);
+        wire = Py_BuildValue("(KNKK)", static_cast<unsigned long long>(turn.position), history_py_detail::checked(converter<std::string>::to(ctx, turn.id)),
+                             static_cast<unsigned long long>(turn.token), static_cast<unsigned long long>(turn.count));
+      }
+      PyTuple_SET_ITEM(spellings.get(), i, history_py_detail::checked(wire));
+    }
+    PyTuple_SET_ITEM(row.get(), 2, spellings.release());
+    PyTuple_SET_ITEM(row.get(), 3, PyBool_FromLong(value.facts.native_window));
+    PyTuple_SET_ITEM(row.get(), 4, table_py_detail::replay_bindings(ctx, value.facts));
+    return row.release();
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableFrozenSpan> {

@@ -641,13 +641,12 @@ class HistoryProjection:
         response_continuation: bool = False,
     ) -> CompactionSource:
         """Derive native and cached request material from Memory's frozen cut."""
-        from pal.llm.compaction import is_native_window
         from pal.llm.ir import MessageRole
         from pal.llm.serde import message_from_payload
         from pal.memory.continuity import Continuity
 
         source_ids = left_snapshot.message_ids()
-        replay_messages = left_snapshot.replay_messages()
+        replay_facts = left_snapshot.replay_facts()
         try:
             replay, dialect, wire_shape = self.compaction_replay(
                 memory_service, llm_runtime=llm_runtime, logical_scope_id=logical_scope_id,
@@ -663,15 +662,12 @@ class HistoryProjection:
             self.diagnostics.append({"kind": "two_segment_warm_replay_engaged",
                 "scope": logical_scope_id, "run_id": left_snapshot.run_id,
                 "dialect": dialect, "wire_shape": wire_shape})
-        native_source = any(is_native_window(message) for message in replay_messages)
         next_request = None
-        native_window = strategy == "openai_responses" or native_source
+        native_window = strategy == "openai_responses" or replay_facts.native_window
         reference_binding = None
         if response_continuation and replay is None and not native_window:
-            bindings = {(m.replay.wire_shape.value, m.replay.endpoint_id, m.replay.model_id)
-                        for m in replay_messages if m.replay}
-            if len(bindings) == 1:
-                shape, endpoint_id, model_id = bindings.pop()
+            if len(replay_facts.bindings) == 1:
+                shape, endpoint_id, model_id = replay_facts.bindings[0]
                 if (shape in {"gemini_interactions", "openai_response"}
                         and preferred_endpoint_id in {None, endpoint_id}
                         and preferred_model_id in {None, model_id}):

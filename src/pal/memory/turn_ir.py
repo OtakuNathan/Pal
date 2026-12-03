@@ -11,7 +11,7 @@ from pal.memory.history_contracts import SnapshotReferenceSource, CompactReferen
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, PreamblePin, RoundSafetyEvidence
-from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenTextSource, NativeFrozenSpan
+from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.contracts import InterjectionPublishedError
 from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
@@ -386,7 +386,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def restrict_compact_cut(self, proof: NativeFrozenSpan, whole: int, intra: int) -> NativeCompactRestriction | None:
         return self._records.restrict_compact_cut(proof, whole, intra)
 
-    def capture_frozen_source(self, whole: int, intra: int, suffix: str) -> NativeFrozenTextSource | None:
+    def capture_frozen_source(self, whole: int, intra: int, suffix: str) -> NativeFrozenSource | None:
         return self._records.capture_frozen_source(whole, intra, suffix)
 
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
@@ -889,6 +889,17 @@ def source_stamp_for_turns(turns: Iterable["L1TurnIR"]) -> str:
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
+def left_message_digest(message: LLMMessageIR) -> str:
+    import hashlib
+
+    return hashlib.sha256(
+        f"{message.role}|{message.state}|{message.parts!r}"
+        f"|{message.semantic_kind}"
+        f"|{message.prompt_region}|{message.replay!r}"
+        f"|{message.metadata!r}|{message.instruction_scope}".encode("utf-8")
+    ).hexdigest()
+
+
 def left_span_stamp(turns: Iterable["L1TurnIR"]) -> str:
     """Owner-issued digest over immutable left-span message identity (F2).
 
@@ -906,13 +917,7 @@ def left_span_stamp(turns: Iterable["L1TurnIR"]) -> str:
     for turn in turns:
         lines.append(turn.turn_id)
         for message in turn.messages:
-            content = hashlib.sha256(
-                f"{message.role}|{message.state}|{message.parts!r}"
-                f"|{message.semantic_kind}"
-                f"|{message.prompt_region}|{message.replay!r}"
-                f"|{message.metadata!r}|{message.instruction_scope}".encode("utf-8")
-            ).hexdigest()
-            lines.append(f"{message.message_id}:{content}")
+            lines.append(f"{message.message_id}:{left_message_digest(message)}")
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
