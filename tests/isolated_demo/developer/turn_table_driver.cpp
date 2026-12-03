@@ -1,4 +1,5 @@
-#include "turn_table.hpp"
+#include "frozen_compact_input.hpp"
+#include "../../../experiments/native_core/model/replay_guard.hpp"
 #include "compact_checkpoint.hpp"
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include <cstdlib>
@@ -236,6 +237,8 @@ void frozen_span_contract() {
     auto opened = direct.prepare(TableChange::append, {{value}});
     check(bool(opened.outcome) && bool(direct.publish(opened.ticket)));
   }
+  auto captured = direct.capture_frozen_source({1, 0}, "@1:cut", {});
+  check(bool(captured.outcome));
   auto proof = direct.capture_frozen_span({1, 2}, "stamp");
   check(bool(proof.outcome) && proof.pin.value && direct.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
   check(!direct.validate_frozen_span(proof.pin, {1, 1}, "stamp").seen);
@@ -259,6 +262,10 @@ void frozen_span_contract() {
   auto reset = direct.prepare(TableChange::replace_all, {});
   check(bool(reset.outcome) && bool(direct.publish(reset.ticket)));
   check(!direct.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
+  auto compact = project_frozen_compact(captured.pin, "[]", true, pal::native_v1::model::replay::window_schema);
+  check(bool(compact.outcome) && compact.ids == std::vector<std::string>{"m", "L-a"});
+  check(compact.wire && compact.wire == compact.raw && std::get<ir::Text>(compact.wire->front().parts.front()).text == "left");
+  check(project_frozen_compact({}, "[]", true, pal::native_v1::model::replay::window_schema).outcome.code == TableCode::invalid);
 }
 
 void compact_install_contract() {
