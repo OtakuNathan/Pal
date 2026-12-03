@@ -458,6 +458,50 @@ class NativeReplayPayload(Mapping[str, Any]):
         return f"NativeReplayPayload(shape={self.receipt.wire_shape.value!r}, source={self.source}, materialized={self.materialized})"
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeCompactOutput:
+    pin: NativeIRPin
+    _items: tuple[Mapping[str, Any], ...] | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if type(self.pin) is not NativeIRPin or self.pin.kind is not NativeIRPinKind.COMPACT_OUTPUT:
+            raise ValueError("invalid native compact proposal")
+
+    def materialize(self) -> tuple[Mapping[str, Any], ...]:
+        if self._items is None:
+            items = json.loads(self.pin.read_compact_output())
+            object.__setattr__(self, "_items", tuple(freeze_json_mapping(item) for item in items))
+        assert self._items is not None
+        return self._items
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeCompactPayload(Mapping[str, Any]):
+    body: NativeCompactOutput
+    marker: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        if type(self.body) is not NativeCompactOutput:
+            raise ValueError("missing compact output")
+        object.__setattr__(self, "marker", freeze_json_mapping(self.marker))
+
+    def __getitem__(self, key: str) -> Any:
+        if key == "output":
+            return self.body.materialize()
+        if key == "_pal_compaction":
+            return self.marker
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(("output", "_pal_compaction"))
+
+    def __contains__(self, key: object) -> bool:
+        return key in ("output", "_pal_compaction")
+
+    def __len__(self) -> int:
+        return 2
+
+
 @dataclass(frozen=True)
 class ReplayEnvelope:
     wire_shape: WireShape
@@ -474,6 +518,8 @@ class ReplayEnvelope:
             raise ValueError("replay model_id must be non-empty")
         if not isinstance(self.payload, Mapping):
             raise TypeError("replay payload must be an object")
+        if type(self.payload) is NativeCompactPayload and self.wire_shape is WireShape.OPENAI_RESPONSE and self.source_payload is None:
+            return
         if type(self.payload) is NativeReplayPayload:
             receipt = self.payload.receipt
             exact = (not self.payload.source and receipt.wire_shape == self.wire_shape

@@ -78,17 +78,24 @@ inline bool has_opaque(ir::MessageView message) {
     if(auto* reasoning = std::get_if<ir::Reasoning>(&part); reasoning && !reasoning->text.empty()) return true;
   return message.replay && contains_opaque(message.replay->payload);
 }
-inline bool window_schema(ir::Replay const& replay) {
-  auto marker = replay.payload.find("_pal_compaction"), output = replay.payload.find("output");
-  if(replay.shape.value != "openai_response" || marker == replay.payload.end() || !marker->is_object() || !marker->contains("version") ||
-     marker->at("version") != 1 || !has_text(*marker, "origin") || output == replay.payload.end() || !output->is_array() || output->empty())
-    return false;
+// Detached output from a joined Compact operation. The resident owns its
+// control block and can keep it after retiring the producing shape image.
+struct CompactOutputPin {
+  std::shared_ptr<const ir::Json> value;
+};
+inline bool window_output(ir::Json const& output) {
+  if(!output.is_array() || output.empty()) return false;
   bool encrypted = false;
-  for(auto const& item : *output) {
+  for(auto const& item : output) {
     if(!item.is_object()) return false;
     if(item.contains("type") && item.at("type") == "compaction" && has_text(item, "encrypted_content")) encrypted = true;
   }
   return encrypted;
+}
+inline bool window_schema(ir::Replay const& replay) {
+  auto marker = replay.payload.find("_pal_compaction"), output = replay.payload.find("output");
+  return replay.shape.value == "openai_response" && marker != replay.payload.end() && marker->is_object() && marker->contains("version") &&
+         marker->at("version") == 1 && has_text(*marker, "origin") && output != replay.payload.end() && window_output(*output);
 }
 // The shape payload is accepted solely as replay evidence. No historical
 // raw call gets execution authority. Compare its ordered semantic inventory.

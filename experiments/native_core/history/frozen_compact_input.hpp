@@ -173,13 +173,23 @@ inline TableCompactSuccessor project_compact_successor(TurnTable const& table, F
   if(!input.outcome) return {input.outcome};
   return {{}, {std::make_shared<const FrozenCompactInput>(std::move(input))}};
 }
-template <class CheckWindow> inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::string payload, CheckWindow check_window) {
+template <class CheckWindow>
+inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::string payload, CheckWindow check_window,
+                                              std::optional<std::reference_wrapper<const ir::Json>> output = {}) {
   if(!pin.value) return {{TableCode::invalid, "missing compact successor"}};
   auto parsed = ir::parse_json(payload);
   if(auto* e = std::get_if<ir::Error>(&parsed)) return {table_error(*e)};
   auto decoded = ir::decode_message(std::move(std::get<ir::Json>(parsed)));
   if(auto* e = std::get_if<ir::Error>(&decoded)) return {table_error(*e)};
   auto message = std::get<ir::Message>(std::move(decoded));
+  if(output) {
+    if(!message.replay || message.replay->payload.size() != 1 || !message.replay->payload.contains("_pal_compaction"))
+      return {{TableCode::schema, "invalid pinned compact seed envelope"}};
+    auto full = ir::Json::object();
+    full["output"] = output->get();
+    full["_pal_compaction"] = std::move(message.replay->payload.at("_pal_compaction"));
+    message.replay->payload = std::move(full);
+  }
   if(message.role != ir::Role::assistant || message.semantic_kind != "conversation_continuity" || !message.replay ||
      message.instruction_scope != ir::Scope::persistent || !message.parts.empty() || !check_window(*message.replay))
     return {{TableCode::schema, "invalid compact successor seed"}};

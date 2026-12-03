@@ -48,6 +48,8 @@ from pal.llm.ir import (
     MessageState,
     NativeRightMessages,
     NativeCompactBatch,
+    NativeCompactOutput,
+    NativeCompactPayload,
     TextPartIR,
     ThinkingLevel,
     WireShape,
@@ -420,7 +422,7 @@ class LLMRuntime:
                 premium_submitted = above_tier
                 if not isinstance(proposal, NativeCompactionProposal):
                     raise LLMRequestPreparationError("Native compact proposal receipt is invalid")
-                output, usage = proposal.output, thaw_json(proposal.usage)
+                output, usage = proposal.body, thaw_json(proposal.usage)
             else:
                 # Explicit compatibility route. Never a fallback from a
                 # refused or submitted native effect.
@@ -461,7 +463,7 @@ class LLMRuntime:
                                      "route_origin": native_origin(endpoint),
                     "wire_shape": endpoint.wire_shape, "base": base.value, "effective": effective_effort}
             replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id,
-                {"output": output, NATIVE_WINDOW_KEY: window})
+                NativeCompactPayload(output, window) if isinstance(output, NativeCompactOutput) else {"output": output, NATIVE_WINDOW_KEY: window})
             validate_native_window(replay)
             seed = LLMMessageIR(role=MessageRole.ASSISTANT, replay=replay,
                                 semantic_kind="conversation_continuity")
@@ -485,8 +487,9 @@ class LLMRuntime:
                 raise LLMRequestPreparationError("Native compact output exceeds the next request budget")
             if self.model_adapters.get(endpoint.endpoint_id) is not adapter:
                 raise LLMRequestPreparationError("Endpoint adapter changed during compaction; retry with the current binding")
-            replay = replace(replay, payload={**replay.payload, NATIVE_WINDOW_KEY: {
-                **replay.payload[NATIVE_WINDOW_KEY], "input_token_upper_bound": tokens}})
+            window["input_token_upper_bound"] = tokens
+            replay = replace(replay, payload=NativeCompactPayload(output, window)
+                             if isinstance(output, NativeCompactOutput) else {"output": output, NATIVE_WINDOW_KEY: window})
             return replay, tokens, usage
 
         try:

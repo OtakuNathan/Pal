@@ -5,6 +5,7 @@ from pal.memory.contracts import OpeningInput
 from pal.memory.history_contracts import InitialSnapshotReferences, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, EffortRoute, GenerationEffort, OpeningEffortPolicy
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from uuid import uuid4
@@ -13,7 +14,7 @@ from functools import partial
 from typing import Any, Mapping, Callable, NamedTuple, Protocol, TypeVar, cast
 from weakref import WeakValueDictionary, ref
 
-from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts
+from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, left_message_digest
 from pal.memory.turn_storage import ConversationKeys, portable_conversation_membership, ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
@@ -83,6 +84,7 @@ CompactInputFacts = tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ..
 CompactInputWire = tuple[int, str, tuple[str, ...], object | None, object | None, CompactInputFacts]
 ProjectCompactInput = Callable[[object, str, bool], CompactInputWire]
 InsertCompactSeed = Callable[[object, str], CompactInputWire]
+InsertPinnedCompactSeed = Callable[[object, str, object], CompactInputWire]
 ReadCompactInput = Callable[[object], tuple[int, str, str]]
 
 
@@ -181,6 +183,7 @@ class NativeTableModule(Protocol):
     HISTORY_MIXED_SOURCE_ENABLED: int
     HISTORY_COMPACT_SUCCESSOR_ENABLED: int
     insert_compact_seed: InsertCompactSeed
+    insert_pinned_compact_seed: InsertPinnedCompactSeed
     HISTORY_FROZEN_COMPACT_INPUT_ENABLED: int
     project_frozen_compact: ProjectCompactInput
     read_compact_input: ReadCompactInput
@@ -340,6 +343,7 @@ class FrozenSourceReaders(NamedTuple):
     refs: Callable[[object, bool], tuple[int, str, str]] | None
     compact_input: tuple[ProjectCompactInput, ReadCompactInput] | None
     insert_seed: InsertCompactSeed | None = None
+    insert_pinned: InsertPinnedCompactSeed | None = None
 
 
 def _project_compact_input(readers: tuple[ProjectCompactInput, ReadCompactInput],
@@ -683,7 +687,13 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         if successor is None:
             raise L1TurnProtocolError("missing compact successor receipt")
         read, insert, conversation_ids = readers.compact_input[1], readers.insert_seed, self._compact_id_reader
+        insert_pinned = readers.insert_pinned
         def with_seed(seed: LLMMessageIR) -> NativeRightMessages:
+            replay = seed.replay
+            if insert_pinned is not None and replay is not None and type(replay.payload) is NativeCompactPayload:
+                shell = replace(seed, replay=replace(replay, payload={"_pal_compaction": replay.payload.marker}))
+                envelope = json.dumps(message_to_payload(shell), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                return _compact_messages(insert_pinned(successor, envelope, replay.payload.body.pin.handle), read, conversation_ids)
             value = json.dumps(message_to_payload(seed), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             return _compact_messages(insert(successor, value), read, conversation_ids)
         return _compact_messages(result, read, conversation_ids, with_seed)
@@ -1441,9 +1451,13 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         has_successor = binding.HISTORY_COMPACT_SUCCESSOR_ENABLED == 1
     except AttributeError:
         has_successor = False
+    try:
+        insert_pinned = binding.insert_pinned_compact_seed
+    except AttributeError:
+        insert_pinned = None
     frozen_readers = FrozenSourceReaders(binding.read_frozen_turn, binding.read_frozen_ids,
                       binding.read_frozen_compact_refs if has_compact_refs else None, compact_input,
-                      binding.insert_compact_seed if has_successor else None) if has_frozen_source else None
+                      binding.insert_compact_seed if has_successor else None, insert_pinned) if has_frozen_source else None
     try:
         frozen_span = binding.HISTORY_FROZEN_SPAN_ENABLED == 1
     except AttributeError:

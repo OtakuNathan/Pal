@@ -209,6 +209,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(insert_compact_seed)
     DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::CompactSuccessorPin, std::string)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(insert_pinned_compact_seed)
+    DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::CompactSuccessorPin, std::string, ::pal::native_v1::model::replay::CompactOutputPin)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_compact_input)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::CompactInputView)
 END_CALLABLE_GROUP
@@ -775,6 +778,9 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
 END_CLASS
 
 #ifdef PAL_NATIVE_MODEL_SERVICE
+BEGIN_CALLABLE_GROUP(read_compact_output)
+    DECL_CALLABLE(std::string, ::pal::native_v1::model::replay::CompactOutputPin)
+END_CALLABLE_GROUP
 BEGIN_CLASS(pal_live, ModelHost)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(status)

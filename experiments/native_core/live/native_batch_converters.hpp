@@ -2,6 +2,33 @@
 // A typed immutable batch pin crossing the CPython ABI. The capsule is an
 // owning value, not a borrowed table address or a mutable Python object.
 namespace portal {
+namespace compact_output_py_detail {
+using Pin = ::pal::native_v1::model::replay::CompactOutputPin;
+inline constexpr char name[] = "pal.native.compact_output.v1";
+inline Pin* get(PyObject* value) noexcept {
+  if(!PyCapsule_IsValid(value, name)) return nullptr;
+  auto* pin = static_cast<Pin*>(PyCapsule_GetPointer(value, name));
+  return pin && pin->value ? pin : nullptr;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::model::replay::CompactOutputPin> {
+  using Pin = compact_output_py_detail::Pin;
+  static optional<Pin> from(context_t&, PyObject* value) {
+    if(auto* pin = compact_output_py_detail::get(value)) return *pin;
+    return {};
+  }
+  static PyObject* to(context_t&, Pin value) {
+    if(!value.value) {
+      PyErr_SetString(PyExc_ValueError, "missing compact output");
+      return nullptr;
+    }
+    auto pin = std::unique_ptr<Pin>(new(std::nothrow) Pin(std::move(value)));
+    if(!pin) return PyErr_NoMemory();
+    auto* capsule = PyCapsule_New(pin.get(), compact_output_py_detail::name, [](PyObject* object) { delete compact_output_py_detail::get(object); });
+    if(capsule) (void)pin.release();
+    return capsule;
+  }
+};
 namespace native_batch_py_detail {
 using Batch = ::pal::native_v1::ir::MessageBatch;
 inline constexpr char capsule_name[] = "pal.native.message_batch.v1";

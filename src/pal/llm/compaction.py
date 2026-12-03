@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Mapping
 
-from pal.llm.ir import LLMMessageIR, LLMRequestIR, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, NativeRightMessages, NativeCompactPayload, ReplayEnvelope, WireShape
 from pal.shared.json_values import thaw_json
 
 NATIVE_WINDOW_KEY = "_pal_compaction"
@@ -67,10 +67,13 @@ def native_origin(endpoint: Any) -> str:
 
 def validate_native_window(replay: ReplayEnvelope) -> None:
     marker = replay.payload.get(NATIVE_WINDOW_KEY)
-    output = replay.payload.get("output")
     if (replay.wire_shape != WireShape.OPENAI_RESPONSE or not isinstance(marker, Mapping)
-            or marker.get("version") != 1 or not marker.get("origin")
-            or not isinstance(output, (list, tuple)) or not output
+            or marker.get("version") != 1 or not marker.get("origin")):
+        raise ValueError("invalid native compaction window")
+    if type(replay.payload) is NativeCompactPayload:
+        return  # Its native pin already certifies the output.
+    output = replay.payload.get("output")
+    if (not isinstance(output, (list, tuple)) or not output
             or any(not isinstance(item, Mapping) for item in output)
             or not any(item.get("type") == "compaction" and item.get("encrypted_content") for item in output)):
         raise ValueError("invalid native compaction window")

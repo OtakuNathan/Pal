@@ -49,6 +49,12 @@ inline auto project_frozen_compact(::pal::native_v1::history::FrozenSpanPin pin,
 inline auto insert_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin, std::string payload) {
   return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(payload), ::pal::native_v1::model::replay::window_schema);
 }
+inline auto insert_pinned_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin, std::string envelope,
+                                       ::pal::native_v1::model::replay::CompactOutputPin output) {
+  if(!output.value) return ::pal::native_v1::history::FrozenCompactInput{{::pal::native_v1::history::TableCode::invalid, "missing compact output pin"}};
+  return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(envelope), ::pal::native_v1::model::replay::window_schema,
+                                                        std::cref(*output.value));
+}
 using ::pal::native_v1::history::read_compact_input;
 using ::pal::native_v1::history::read_frozen_compact_refs;
 using ::pal::native_v1::history::compact_input_conversation_ids;

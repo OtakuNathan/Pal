@@ -25,6 +25,7 @@ bool portal::pal_live::stamp_printable(std::uint32_t scalar) noexcept { return P
 #endif
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
 #include "tool_value.hpp"
+#include "../model/replay_guard.hpp"
 #endif
 
 // Portal's generated native class namespace is nested in portal. Keep that
@@ -32,6 +33,9 @@ bool portal::pal_live::stamp_printable(std::uint32_t scalar) noexcept { return P
 namespace portal::pal_live {
 using ::pal::native_v1::history::InterjectionMember;
 using ::pal::native_v1::history::RegisteredBody;
+#ifdef PAL_NATIVE_MODEL_SERVICE
+inline std::string read_compact_output(::pal::native_v1::model::replay::CompactOutputPin pin) { return pin.value->dump(); }
+#endif
 struct PinnedBody {
   RegisteredBody value;
 };
@@ -276,6 +280,7 @@ PyObject* verify_ir_pin(PyObject*, PyObject* args) {
     auto* pin = static_cast<Preview*>(PyCapsule_GetPointer(value, capsule_name));
     return PyBool_FromLong(pin && bool(*pin));
   }
+  if(kind == 4) return PyBool_FromLong(portal::compact_output_py_detail::get(value) != nullptr);
 #endif
   return PyBool_FromLong(0);
 }
@@ -520,6 +525,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ResidentJournal::register_all(*state->context, module);
     portal::exports::AsyncResidentJournal::register_all(*state->context, module);
 #ifdef PAL_NATIVE_MODEL_SERVICE
+    portal::export_read_compact_output(*state->context, module, portal::pal_live::read_compact_output);
     portal::exports::ModelHost::register_all(*state->context, module);
     constexpr int model_enabled = 1;
 #else
@@ -536,6 +542,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_frozen_turn(*state->context, module, portal::pal_live::read_frozen_turn);
     portal::export_read_frozen_ids(*state->context, module, portal::pal_live::read_frozen_ids);
     portal::export_project_frozen_compact(*state->context, module, portal::pal_live::project_frozen_compact);
+    portal::export_insert_pinned_compact_seed(*state->context, module, portal::pal_live::insert_pinned_compact_seed);
     portal::export_insert_compact_seed(*state->context, module, portal::pal_live::insert_compact_seed);
     portal::export_read_compact_input(*state->context, module, portal::pal_live::read_compact_input);
     portal::export_read_frozen_compact_refs(*state->context, module, portal::pal_live::read_frozen_compact_refs);

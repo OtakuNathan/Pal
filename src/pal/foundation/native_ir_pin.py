@@ -18,6 +18,7 @@ class NativeIRPinKind(IntEnum):
     RESPONSE = 1
     ASSISTANT_DELTA = 2
     ASSISTANT_PREVIEW = 3
+    COMPACT_OUTPUT = 4
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -39,6 +40,12 @@ class NativeIRPin:
     def is_detached(self) -> bool:
         import _pal_native_resident
         return _pal_native_resident.verify_ir_pin(self.handle, int(self.kind)) is True
+
+    def read_compact_output(self) -> str:
+        import _pal_native_resident
+        if self.kind is not NativeIRPinKind.COMPACT_OUTPUT:
+            raise ValueError("invalid native compact output read")
+        return _pal_native_resident.read_compact_output(self.handle)
 
     def read_response_replay(self, source: bool) -> str:
         """Read only the requested immutable replay member on a cold compatibility path."""

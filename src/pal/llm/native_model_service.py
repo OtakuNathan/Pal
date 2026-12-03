@@ -15,7 +15,7 @@ import re
 from typing import Any, Mapping, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
@@ -184,11 +184,21 @@ class NativeCounted:
     input_tokens: int
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class NativeCompactionProposal:
-    output: tuple[Mapping[str, Any], ...]
+    body: tuple[Mapping[str, Any], ...] | NativeCompactOutput
     usage: Mapping[str, Any]
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
+
+    def __init__(self, output: tuple[Mapping[str, Any], ...] | NativeCompactOutput, usage: Mapping[str, Any],
+                 diagnostics: Mapping[str, Any] | None = None) -> None:
+        object.__setattr__(self, "body", output)
+        object.__setattr__(self, "usage", usage)
+        object.__setattr__(self, "diagnostics", {} if diagnostics is None else diagnostics)
+
+    @property
+    def output(self) -> tuple[Mapping[str, Any], ...]:
+        return self.body.materialize() if isinstance(self.body, NativeCompactOutput) else self.body
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,8 +547,13 @@ class NativeModelHost:
         return self._stream_receipt(_tagged(tagged), poll)
 
     @staticmethod
-    def _compact_proposal(value: str) -> NativeCompactionProposal:
+    def _compact_proposal(value: str | tuple[object, str]) -> NativeCompactionProposal:
         from pal.shared.json_values import freeze_json_mapping
+        if isinstance(value, tuple):
+            handle, meta = value
+            body = NativeCompactOutput(NativeIRPin(NativeIRPinKind.COMPACT_OUTPUT, handle))
+            fields = json.loads(meta)
+            return NativeCompactionProposal(body, freeze_json_mapping(fields["usage"]), freeze_json_mapping(fields["diagnostics"]))
         payload = json.loads(value)
         return NativeCompactionProposal(tuple(freeze_json_mapping(item) for item in payload["output"]),
                                         freeze_json_mapping(payload["usage"]), freeze_json_mapping(payload["diagnostics"]))
@@ -611,7 +626,7 @@ class NativeModelHost:
             return _failure(payload)
         if kind == 8:
             return NativeCounted(int(payload))
-        if kind == 9:
+        if kind in (9, 16):
             return NativeModelHost._compact_proposal(payload)
         raise LLMTransportError("invalid native model observation tag")
 

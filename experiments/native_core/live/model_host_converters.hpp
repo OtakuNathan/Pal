@@ -19,6 +19,16 @@ inline m::Failure encode_failure(ir::Error error) {
   result.ir_error = error.kind;
   return result;
 }
+inline PyObject* compact_proposal(py_backend::context_t& ctx, m::CompactionProposal proposal, int accepted, int refused) {
+  if(!m::replay::window_output(proposal.output))
+    return tagged(refused, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "invalid compact output")));
+  m::replay::CompactOutputPin pin{std::make_shared<const ir::Json>(std::move(proposal.output))};
+  py_backend::object_ref handle(history_py_detail::checked(py_backend::converter<m::replay::CompactOutputPin>::to(ctx, std::move(pin))),
+                                py_backend::ref_policy::owned);
+  auto meta = ir::Json{{"usage", std::move(proposal.usage)}, {"diagnostics", std::move(proposal.diagnostics)}};
+  py_backend::object_ref details(history_py_detail::checked(text(ctx, meta.dump())), py_backend::ref_policy::owned);
+  return tagged(accepted, history_py_detail::checked(Py_BuildValue("(NN)", handle.release(), details.release())));
+}
 inline PyObject* acknowledgement(py_backend::context_t& ctx, auto const& value) {
   if(auto* error = std::get_if<m::Failure>(&value)) return tagged(1, failure(ctx, *error));
   return tagged(0, Py_NewRef(Py_None));
@@ -336,10 +346,10 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
                                                                 converter<ir::AssistantPreviewRef>::to(ctx, value.preview), number(value.preview->sequence),
                                                                 number(value.preview->part_count), value.preview->has_tool_calls ? Py_True : Py_False)));
   }
-  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostObservation const& value) {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostObservation value) {
     using namespace model_host_py_detail;
     return std::visit(
-        [&](auto const& item) -> PyObject* {
+        [&](auto& item) -> PyObject* {
           using T = std::decay_t<decltype(item)>;
           if constexpr(std::is_same_v<T, m::Activity>) {
             if(!item.http_status) return tagged(0, Py_NewRef(Py_None));
@@ -392,8 +402,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
             return tagged(15, history_py_detail::checked(Py_BuildValue("(NNNN)", payload.release(), pin.release(), identity.release(), parts.release())));
           } else if constexpr(std::is_same_v<T, m::Cancelled>) return tagged(6, Py_NewRef(Py_None));
           else if constexpr(std::is_same_v<T, m::Counted>) return tagged(8, number(item.input_tokens));
-          else if constexpr(std::is_same_v<T, m::CompactionProposal>)
-            return tagged(9, text(ctx, ir::Json{{"output", item.output}, {"usage", item.usage}, {"diagnostics", item.diagnostics}}.dump()));
+          else if constexpr(std::is_same_v<T, m::CompactionProposal>) return compact_proposal(ctx, std::move(item), 16, 7);
           else return tagged(7, failure(ctx, item));
         },
         value.value);
@@ -421,9 +430,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::PollAdmission>
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::PollTaken> {
-  static PyObject* to(context_t& ctx, ::pal::native_v1::model::PollTaken const& value) {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::PollTaken value) {
     using namespace model_host_py_detail;
-    auto* item = value.value ? converter<m::HostObservation>::to(ctx, *value.value) : Py_NewRef(Py_None);
+    auto* item = value.value ? converter<m::HostObservation>::to(ctx, std::move(*value.value)) : Py_NewRef(Py_None);
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<m::PollStatus>::to(ctx, value.status), item));
   }
 };
@@ -441,12 +450,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::CountResult> {
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::CompactResult> {
-  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CompactResult const& value) {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CompactResult value) {
     using namespace model_host_py_detail;
-    if(auto* proposal = std::get_if<m::CompactionProposal>(&value)) {
-      ir::Json encoded = {{"output", proposal->output}, {"usage", proposal->usage}, {"diagnostics", proposal->diagnostics}};
-      return tagged(0, text(ctx, encoded.dump()));
-    }
+    if(auto* proposal = std::get_if<m::CompactionProposal>(&value)) return compact_proposal(ctx, std::move(*proposal), 0, 1);
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };

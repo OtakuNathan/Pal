@@ -143,7 +143,18 @@ def test_portal_native_compact_proposal_is_opaque_value(native_module):
         assert host.count("endpoint", req, timeout_ms=3000) == 12
         assert host.count("endpoint", req, timeout_ms=3000) == 12
         proposal = host.compact("endpoint", req, target=2000, timeout_ms=3000)
+        if hasattr(native_module, "read_compact_output"):
+            from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+            from pal.llm.ir import NativeCompactOutput
+            assert isinstance(proposal.body, NativeCompactOutput) and proposal.body._items is None
+            with pytest.raises(ValueError, match="invalid detached"):
+                NativeIRPin(NativeIRPinKind.RESPONSE, proposal.body.pin.handle)
+            with pytest.raises(ValueError, match="invalid detached"):
+                NativeIRPin(NativeIRPinKind.COMPACT_OUTPUT, object())
+            host.retire("endpoint")
+            host.close()
         assert thaw_json(proposal.output) == output and thaw_json(proposal.usage) == usage
+        assert proposal.output is proposal.output
         assert len(seen) == 2 and set(seen[-1][1]) == {"model", "input"}
     finally:
         host.close()
@@ -670,7 +681,20 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                                          "retained_result_call_ids": []})
             assert runtime._native_direct_for(ep, src)
             monkeypatch.setattr(NativeRightMessages, "_materialize", forbidden)
-        actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
+        with monkeypatch.context() as during_count:
+            if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
+                from pal.llm.ir import NativeCompactOutput, NativeCompactPayload
+                during_count.setattr(NativeCompactOutput, "materialize", forbidden)
+            actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
+            if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
+                assert type(actual[0].payload) is NativeCompactPayload
+                assert actual[0].payload.body._items is None
+                assert actual[0].payload[NATIVE_WINDOW_KEY]["version"] == 1
+        if frozen and hasattr(native_module, "insert_pinned_compact_seed"):
+            from pal.memory.compaction_candidate import CompactionCandidate
+            stored = CompactionCandidate(native_window=actual[0]).as_entry().payload["native_window"]["payload"]
+            assert list(stored) == ["output", NATIVE_WINDOW_KEY] and stored["output"] == compact_output
+            stored["output"].clear()
         assert actual == expected
         assert seen == expected_wire
         assert effects
