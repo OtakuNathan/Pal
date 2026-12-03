@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <span>
+#include <ranges>
 #include <variant>
 #include <vector>
 
@@ -96,6 +97,77 @@ struct Message {
   Json metadata = Json::object();
   Scope instruction_scope = Scope::persistent;
 };
+enum class MetadataSelection { all, model };
+inline bool history_local_field(std::string_view key) noexcept {
+  return key == "conversation_origin" || key == "conversation_timestamp" || key == "result_snapshots" || key == "continuity_part_index" ||
+         key == "continuity_id" || key == "interjection_sources";
+}
+// Borrows only while the enclosing immutable batch is pinned. Unknown fields
+// remain visible so a shape can apply its own contract or return a refusal.
+class MetadataView {
+  Json const& fields_;
+  MetadataSelection selection_;
+  bool visible(std::string_view key) const noexcept { return selection_ == MetadataSelection::all || !history_local_field(key); }
+
+public:
+  MetadataView(Json const& fields, MetadataSelection selection) noexcept : fields_(fields), selection_(selection) {}
+  MetadataView(Json&&, MetadataSelection) = delete;
+  bool is_object() const noexcept { return fields_.is_object(); }
+  std::size_t size() const {
+    if(selection_ == MetadataSelection::all) return fields_.size();
+    std::size_t count = 0;
+    for(auto it = fields_.begin(); it != fields_.end(); ++it) count += visible(it.key());
+    return count;
+  }
+  [[nodiscard]] Json const* lookup(std::string_view key) const {
+    if(!visible(key)) return nullptr;
+    auto it = fields_.find(key);
+    return it == fields_.end() ? nullptr : &*it;
+  }
+  Json materialize() const {
+    if(selection_ == MetadataSelection::all) return fields_;
+    Json out = Json::object();
+    for(auto it = fields_.begin(); it != fields_.end(); ++it)
+      if(visible(it.key())) out[it.key()] = it.value();
+    return out;
+  }
+};
+struct MessageView {
+  Role role;
+  std::vector<Part> const& parts;
+  std::string const& message_id;
+  State state;
+  std::string const& semantic_kind;
+  Region prompt_region;
+  std::optional<Replay> const& replay;
+  MetadataView metadata;
+  Scope instruction_scope;
+  MessageView(Message const& m, MetadataSelection selection = MetadataSelection::all) noexcept
+      : role(m.role), parts(m.parts), message_id(m.message_id), state(m.state), semantic_kind(m.semantic_kind), prompt_region(m.prompt_region),
+        replay(m.replay), metadata(m.metadata, selection), instruction_scope(m.instruction_scope) {}
+  MessageView(Message&&, MetadataSelection = MetadataSelection::all) = delete;
+};
+struct ReadMessage {
+  MetadataSelection selection;
+  MessageView operator()(Message const& m) const noexcept { return {m, selection}; }
+};
+class MessageRange : private std::ranges::transform_view<std::span<Message const>, ReadMessage> {
+  using View = std::ranges::transform_view<std::span<Message const>, ReadMessage>;
+
+public:
+  MessageRange(std::span<Message const> values, MetadataSelection selection = MetadataSelection::all) noexcept : View(values, ReadMessage{selection}) {}
+  MessageRange(std::vector<Message> const& values) noexcept : MessageRange(std::span<Message const>(values)) {}
+  MessageRange(std::vector<Message>&&) = delete;
+  // Transform iterators borrow the range as well as its pinned messages.
+  auto begin() const& { return View::begin(); }
+  auto end() const& { return View::end(); }
+  auto begin() const&& = delete;
+  auto end() const&& = delete;
+  using View::size;
+  using View::operator[];
+  using View::front;
+  using View::empty;
+};
 struct ToolDefinition {
   std::string name, description;
   Json input_schema = Json::object();
@@ -119,18 +191,33 @@ class MessageSlice {
   MessageSlice(MessageBatch batch, std::size_t first, std::size_t count) noexcept : batch_(std::move(batch)), first_(first), count_(count) {}
 
 public:
+  class View;
   class Identity {
     MessageBatch::Identity batch_;
     std::size_t first_, count_;
-    explicit Identity(MessageSlice const& slice) noexcept : batch_(slice.batch_.identity()), first_(slice.first_), count_(slice.count_) {}
-    friend class MessageSlice;
+    MetadataSelection selection_;
+    friend class View;
+    Identity(MessageSlice const& s, MetadataSelection selection) noexcept
+        : batch_(s.batch_.identity()), first_(s.first_), count_(s.count_), selection_(selection) {}
 
   public:
-    [[nodiscard]] bool matches(MessageSlice const& slice) const noexcept {
-      return first_ == slice.first_ && count_ == slice.count_ && batch_.matches(slice.batch_);
+    [[nodiscard]] bool matches(View) const noexcept;
+  };
+  class View {
+    MessageSlice const& slice_;
+    MetadataSelection selection_;
+    friend class Identity;
+    friend class MessageSlice;
+    View(MessageSlice const& s, MetadataSelection selection) noexcept : slice_(s), selection_(selection) {}
+
+  public:
+    [[nodiscard]] Identity identity() const noexcept { return {slice_, selection_}; }
+    [[nodiscard]] MessageRange messages() const noexcept {
+      return {slice_.batch_ ? std::span<Message const>(*slice_.batch_).subspan(slice_.first_, slice_.count_) : std::span<Message const>(), selection_};
     }
   };
-  [[nodiscard]] Identity identity() const noexcept { return Identity(*this); }
+  [[nodiscard]] View view(MetadataSelection selection = MetadataSelection::all) const& noexcept { return {*this, selection}; }
+  View view(MetadataSelection = MetadataSelection::all) const&& = delete;
   [[nodiscard]] static Result<MessageSlice> select(MessageBatch const& batch, std::size_t first, std::size_t count) {
     if(!batch || first > batch->size() || count > batch->size() - first) return Error{ErrorKind::schema, "invalid frozen input range"};
     return MessageSlice(batch, first, count);
@@ -141,14 +228,24 @@ public:
     return true;
   }
   [[nodiscard]] explicit operator bool() const noexcept { return bool(batch_); }
-  [[nodiscard]] std::span<Message const> messages() const noexcept {
-    return batch_ ? std::span<Message const>(*batch_).subspan(first_, count_) : std::span<Message const>();
-  }
-  bool operator==(MessageSlice const&) const = default;
 };
-struct MessageSlices {
-  std::vector<MessageSlice> slices;
-  std::size_t count;
+inline bool MessageSlice::Identity::matches(View view) const noexcept {
+  return selection_ == view.selection_ && first_ == view.slice_.first_ && count_ == view.slice_.count_ && batch_.matches(view.slice_.batch_);
+}
+class MessageSlices {
+  using Inventory = Ref<std::vector<MessageSlice>>;
+  Inventory inventory_;
+  MetadataSelection selection_;
+  friend class NativeValues;
+  MessageSlices(Inventory ranges, std::size_t count, MetadataSelection selection) noexcept
+      : inventory_(std::move(ranges)), selection_(selection), count(count) {}
+
+public:
+  std::size_t const count;
+  [[nodiscard]] auto slices() const& noexcept {
+    return *inventory_ | std::views::transform([selection = selection_](MessageSlice const& s) { return s.view(selection); });
+  }
+  auto slices() const&& = delete;
 };
 using FrozenInput = Ref<MessageSlices>;
 // Provider-neutral semantic assistant fragments. These are immutable
@@ -263,6 +360,7 @@ public:
   [[nodiscard]] static Result<ToolBatch> seal_provider_tools(std::vector<std::string>);
   [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
   [[nodiscard]] static Result<FrozenInput> seal_input(std::vector<MessageSlice>);
+  [[nodiscard]] static Result<FrozenInput> model_input(FrozenInput const&);
   [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
   [[nodiscard]] static Result<RequestRef> seal_request(Request);
   [[nodiscard]] static Result<ResponseRef> seal_response(Response);
@@ -278,6 +376,7 @@ public:
 [[nodiscard]] Result<SnapshotRef> decode_snapshot_reference(Json);
 [[nodiscard]] Result<Message> decode_message(Json);
 [[nodiscard]] Result<Json> encode_message(Message const&);
+[[nodiscard]] Result<Json> encode_message(MessageView);
 [[nodiscard]] Result<MessageBatch> decode_messages(Json, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<Json> encode_messages(MessageBatch const&);
 [[nodiscard]] Result<RequestRef> decode_request(Json, std::size_t reserve_hint = 0);

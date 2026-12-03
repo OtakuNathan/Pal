@@ -18,7 +18,7 @@ inline Reply reply_error(ir::Error error) noexcept {
 // the existing Python boundary fields; IDs, state, source replay and other
 // local metadata do not grant prefix equality.
 using Fingerprint = std::array<unsigned char, SHA256_DIGEST_LENGTH>;
-inline ir::Result<Fingerprint> fingerprint(ir::Message const& message) {
+inline ir::Result<Fingerprint> fingerprint(ir::MessageView message) {
   auto encoded = ir::encode_message(message);
   if(auto* error = std::get_if<ir::Error>(&encoded)) return *error;
   auto value = std::move(std::get<0>(encoded));
@@ -56,7 +56,7 @@ struct SegmentFacts {
 // facts after the current recipe has been replaced. It never retains a
 // mutable reference or the original message payload.
 using Segment = std::shared_ptr<const SegmentFacts>;
-inline ir::Result<Segment> segment_facts(std::span<ir::Message const> messages) {
+inline ir::Result<Segment> segment_facts(ir::MessageRange messages) {
   SegmentFacts candidate;
   candidate.facts.reserve(messages.size());
   for(std::size_t i = 0; i < messages.size(); ++i) {
@@ -292,8 +292,8 @@ class Book {
       value.stable_prepared = source->size();
     }
     if(auto error = value.sequence.append(recipe.preamble)) return *error;
-    recipe.stable.reserve(input.stable.size() + (input.frozen_input ? input.frozen_input->slices.size() : 0));
-    auto add_stable = [&](ir::MessageSlice const& slice) -> ir::Status {
+    recipe.stable.reserve(input.stable.size() + (input.frozen_input ? input.frozen_input->slices().size() : 0));
+    auto add_stable = [&](ir::MessageSlice::View slice) -> ir::Status {
       auto i = recipe.stable.size();
       Segment facts;
       if(previous != recipes_.end() && i < previous->second.stable.size() && previous->second.stable[i].first.matches(slice))
@@ -313,11 +313,11 @@ class Book {
       if(!source) return schema("missing native budget stable pin");
       auto range = ir::MessageSlice::select(source, 0, source->size());
       if(auto* error = std::get_if<ir::Error>(&range)) return *error;
-      if(auto error = add_stable(std::get<ir::MessageSlice>(range))) return *error;
+      if(auto error = add_stable(std::get<ir::MessageSlice>(range).view())) return *error;
     }
     if(input.frozen_input) {
       if(input.right_batch || !input.stable.empty()) return schema("conflicting detached budget prefix");
-      for(auto const& slice : input.frozen_input->slices)
+      for(auto const& slice : input.frozen_input->slices())
         if(auto error = add_stable(slice)) return *error;
     }
     // The owner-issued active value is already a sealed native segment.

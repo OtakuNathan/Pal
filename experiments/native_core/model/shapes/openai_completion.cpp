@@ -15,7 +15,7 @@ struct CompletionConverter {
     WireArray messages;
     bool leading = true;
   };
-  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, std::span<ir::Message const> batch) {
+  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, ir::MessageRange batch) {
     auto& messages = state.messages.tail;
     auto& leading = state.leading;
     for(auto const& m : batch) {

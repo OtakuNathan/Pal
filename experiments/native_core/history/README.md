@@ -458,8 +458,10 @@ A canonical Responses compact projects a detached cut into pinned ranges of
 immutable history batches. Each range exposes only the selected messages. The source uses the last captured stable preamble. The next
 request uses the current preamble and the live suffix after the physical cut.
 The logical input retains local metadata for budgeting and explicit reads.
-The wire input borrows intact ranges, and owns individual replacement messages
-where metadata filtering or continuity conversion changes the value. Count,
+The wire and logical inputs share one sealed index of immutable message ranges.
+A read-only metadata view omits local fields during model reads. Explicit
+logical reads retain all fields. Both read the original parts and replay.
+Continuity conversion and detached draft tails can still own separate messages. Count,
 evidence and submit reuse the same projection without flattening the cut.
 
 Without an anchor, semantic compaction on an admitted direct endpoint can

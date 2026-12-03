@@ -65,29 +65,21 @@ inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string 
   auto preamble = std::get<ir::MessageBatch>(std::move(decoded));
   count += preamble->size();
   FrozenCompactInput out;
-  std::vector<ir::MessageSlice> wire, raw;
+  std::vector<ir::MessageSlice> ranges;
+  bool filter_metadata = false;
   out.ids.reserve(count);
-  auto retain = [](auto& slices, ir::MessageBatch const& owner, std::size_t index) -> TableOutcome {
-    if(!slices.empty() && slices.back().extend(owner, index)) return {};
-    auto range = ir::MessageSlice::select(owner, index, 1);
-    if(auto* error = std::get_if<ir::Error>(&range)) return table_error(*error);
-    slices.push_back(std::get<ir::MessageSlice>(std::move(range)));
-    return {};
-  };
   auto append = [&](ir::MessageBatch const& owner, std::size_t index) -> TableOutcome {
     if(!owner || index >= owner->size()) return {TableCode::invalid, "invalid compact source range"};
     auto const& message = (*owner)[index];
     if(message.instruction_scope != ir::Scope::persistent) return {TableCode::unsupported, "scoped compact preamble"};
     auto normalized = TurnTable::wire_needs_normalization(message, out.facts);
     if(auto* error = std::get_if<TableOutcome>(&normalized)) return *error;
-    if(auto status = retain(raw, owner, index); !status) return status;
-    if(std::get<bool>(normalized)) {
-      std::vector<ir::Message> single;
-      single.emplace_back(TurnTable::normalized_message(message));
-      auto sealed = ir::NativeValues::seal_messages(std::move(single));
-      if(auto* error = std::get_if<ir::Error>(&sealed)) return table_error(*error);
-      if(auto status = retain(wire, std::get<ir::MessageBatch>(sealed), 0); !status) return status;
-    } else if(auto status = retain(wire, owner, index); !status) return status;
+    filter_metadata |= std::get<bool>(normalized);
+    if(ranges.empty() || !ranges.back().extend(owner, index)) {
+      auto range = ir::MessageSlice::select(owner, index, 1);
+      if(auto* error = std::get_if<ir::Error>(&range)) return table_error(*error);
+      ranges.push_back(std::get<ir::MessageSlice>(std::move(range)));
+    }
     out.ids.push_back(message.message_id);
     return {};
   };
@@ -130,23 +122,21 @@ inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string 
     }
   }
   if(require_full_cut && out.ids.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
-  bool same = wire == raw;
-  auto projected = ir::NativeValues::seal_input(std::move(wire));
-  if(auto* error = std::get_if<ir::Error>(&projected)) return {table_error(*error)};
-  out.wire = std::get<ir::FrozenInput>(std::move(projected));
-  if(same) out.raw = out.wire;
-  else {
-    auto logical = ir::NativeValues::seal_input(std::move(raw));
-    if(auto* error = std::get_if<ir::Error>(&logical)) return {table_error(*error)};
-    out.raw = std::get<ir::FrozenInput>(std::move(logical));
-  }
+  auto sealed = ir::NativeValues::seal_input(std::move(ranges));
+  if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+  out.raw = std::get<ir::FrozenInput>(std::move(sealed));
+  if(filter_metadata) {
+    auto projected = ir::NativeValues::model_input(out.raw);
+    if(auto* error = std::get_if<ir::Error>(&projected)) return {table_error(*error)};
+    out.wire = std::get<ir::FrozenInput>(std::move(projected));
+  } else out.wire = out.raw;
   return out;
 }
 using CompactInputView = std::variant<ir::MessageBatch, ir::FrozenInput>;
 template <class Visit> inline TableOutcome visit_compact_input(CompactInputView const& view, Visit visit) {
   if(auto* batch = std::get_if<ir::MessageBatch>(&view); batch && *batch) return visit(std::span<ir::Message const>(**batch));
   if(auto* input = std::get_if<ir::FrozenInput>(&view); input && *input) {
-    for(auto const& slice : (*input)->slices)
+    for(auto const& slice : (*input)->slices())
       if(auto status = visit(slice.messages()); !status) return status;
     return {};
   }

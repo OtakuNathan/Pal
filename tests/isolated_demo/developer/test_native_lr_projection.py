@@ -295,3 +295,21 @@ def test_detached_prefix_cache_matches_ordered_native_ranges(build, shape):
     assert bodies[0] == bodies[1]
     assert metrics[1]["reused"] >= 200_000 and metrics[1]["sealed"] < 10_000
     assert all(metrics[i]["reused"] == 0 for i in (0, 2, 3, 4, 5))
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_detached_wire_cache_respects_metadata_selection(build, shape):
+    user = text(MessageRole.USER, "x" * 100_000, "same-id")
+    tagged = replace(user, metadata={"conversation_timestamp": "local only"})
+    unknown = replace(tagged, metadata={**tagged.metadata, "future_policy": True})
+    request = replace(tool_request(), messages=(text(MessageRole.USER, "next", "right"),))
+    def step(segment=None, *, model=True, refused=False):
+        return dict(entry("detached", request, segment=segment), ranges=[(0, 1)],
+                    model_metadata=model, expect_unsupported=refused)
+    rows, bodies = exchange(build, shape, [
+        step((tagged,)), step(model=False, refused=True), step(), step((unknown,), refused=True),
+    ])
+    assert [row["admissions"] for row in rows] == [1, 0, 1, 0]
+    assert rows[2]["reused"] >= 100_000 and rows[2]["sealed"] < 10_000
+    assert bodies[0] == bodies[1]
+    assert json.loads(bodies[0]) == expected(shape, replace(request, messages=(user, *request.messages)))

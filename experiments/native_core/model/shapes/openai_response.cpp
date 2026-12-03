@@ -196,7 +196,7 @@ struct ResponsesConverter {
     if(has_content && marker.at("effort") != "off") update(config, state, marker.at("effort"));
     return {};
   }
-  static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, std::span<ir::Message const> batch) {
+  static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
     auto& input = state.input.tail;
     for(auto const& message : batch) {
       if(message.replay) {
@@ -250,8 +250,8 @@ struct ResponsesConverter {
           auto const& text = std::get<ir::Text>(part).text;
           if(!text.empty()) content.push_back({{"type", "input_text"}, {"text", text}});
         }
-        if(message.metadata.contains("pal_effort_update"))
-          if(auto error = append_user_effort(config, state, message.metadata.at("pal_effort_update"), !content.empty())) return error;
+        if(auto marker = message.metadata.lookup("pal_effort_update"))
+          if(auto error = append_user_effort(config, state, *marker, !content.empty())) return error;
         if(!content.empty()) push(config, state, {{"role", "user"}, {"content", std::move(content)}});
       }
     }
@@ -416,7 +416,7 @@ struct ResponsesConverter {
     if(effort.invalid) return invalid_shape_request("invalid compact effort evidence");
     CompactionEvidence evidence;
     bool has_preamble = false, leading = true;
-    auto visit = [&](std::span<ir::Message const> segment) {
+    auto visit = [&](ir::MessageRange segment) {
       for(auto const& message : segment) {
         if(message.role != ir::Role::system && message.role != ir::Role::developer) {
           leading = false;
@@ -436,7 +436,7 @@ struct ResponsesConverter {
       visit(*batch);
     }
     if(request.frozen_input)
-      for(auto const& slice : request.frozen_input->slices) {
+      for(auto const& slice : request.frozen_input->slices()) {
         if(!leading) break;
         visit(slice.messages());
       }

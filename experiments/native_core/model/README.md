@@ -665,8 +665,10 @@ the portable/reference path, not a fallback after a typed refusal.
 Model image ABI 14 adds a detached, range-checked history input to the request
 IR. All four shapes feed its slices through a single projection state before
 appending the authored suffix. A shape can reuse its frozen wire projection
-for the same immutable input and encoding policy. A new detached input can
-reuse wire chunks when its ordered batch identities, offsets and counts match.
+for the same immutable input and encoding policy. In ABI 15 a new detached input can
+reuse wire chunks when its ordered batch identities, offsets, counts and
+metadata selection match. Rebuild the resident host and shape images together.
+The frozen input capsule uses v2 of its native type.
 A cache entry owns the wire chunks and the shape-specific data needed to
 append R. Its weak source identities let history release the original cut.
 In-flight uploads hold their own immutable chunk handles. The generation anchor and a detached compact

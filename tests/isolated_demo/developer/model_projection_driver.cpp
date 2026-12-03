@@ -216,6 +216,7 @@ int main(int argc, char** argv) {
         for(auto const& range : step.at("ranges"))
           slices.push_back(ir_test::take(ir::MessageSlice::select(backing, range.at(0).get<std::size_t>(), range.at(1).get<std::size_t>())));
         request.frozen_input = ir_test::take(ir::NativeValues::seal_input(std::move(slices)));
+        if(step.value("model_metadata", false)) request.frozen_input = ir_test::take(ir::NativeValues::model_input(request.frozen_input));
         previous_input = request.frozen_input.identity();
       }
       auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
@@ -232,7 +233,7 @@ int main(int argc, char** argv) {
         auto cpu_end = std::clock();
         if(cpu_start != std::clock_t(-1) && cpu_end >= cpu_start)
           prepare_cpu_ns = static_cast<std::uint64_t>(double(cpu_end - cpu_start) * 1e9 / CLOCKS_PER_SEC);
-        if(action == "bad_projection" || action == "no_storage" || action == "storage_refused") {
+        if(action == "bad_projection" || action == "no_storage" || action == "storage_refused" || step.value("expect_unsupported", false)) {
           auto* failure = std::get_if<m::Failure>(&generated);
           check(failure && failure->extent == m::Extent::not_submitted);
           if(action == "storage_refused") check(failure->kind == m::FailureKind::unavailable && !failure->diagnostic.empty());

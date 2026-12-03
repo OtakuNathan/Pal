@@ -152,3 +152,10 @@ compares canonical DOM values and serialized order across all scanner modes.
 Run the CPU benchmarks with
 `native_shape_validation_noexcept_driver --benchmark-json-scanners` and
 `native_shape_validation_noexcept_driver --benchmark-dom-scanners`.
+
+A frozen operation input seals its ordered message ranges once. The model
+metadata view shares that inventory, including immutable message parts and
+replay. It hides the enumerated history-local fields. Unknown fields remain
+visible to the shape validator. The caller pins the frozen input for the
+duration of synchronous reads. Explicit compatibility serialization applies
+the same selection when materializing metadata.

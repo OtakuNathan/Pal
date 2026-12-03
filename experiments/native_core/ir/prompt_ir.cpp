@@ -356,9 +356,9 @@ Json encode_part(Part const& p) {
       },
       p);
 }
-Status validate_message(Message const& m) {
+Status validate_message(MessageView m) {
   IR_STATUS(identifier(m.message_id));
-  IR_STATUS(object(m.metadata));
+  IR_REQUIRE(m.metadata.is_object(), "expected IR object");
   IR_STATUS(valid_enum(m.role, Role_names));
   IR_STATUS(valid_enum(m.state, State_names));
   IR_STATUS(valid_enum(m.instruction_scope, Scope_names));
@@ -513,7 +513,7 @@ enum class ReplayEncoding { full, omitted };
 enum class PartsEncoding { full, omitted };
 // Private encoder for a value that was just checked, or belongs to an
 // immutable native seal. Public authored encoders still validate first.
-Json encode_validated_message(Message const& m, ReplayEncoding replay_encoding, PartsEncoding parts_encoding = PartsEncoding::full) {
+Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding, PartsEncoding parts_encoding = PartsEncoding::full) {
   Json parts = Json::array();
   if(parts_encoding == PartsEncoding::full)
     for(auto const& p : m.parts) parts.push_back(encode_part(p));
@@ -527,12 +527,14 @@ Json encode_validated_message(Message const& m, ReplayEncoding replay_encoding, 
   Json v = {{"role", *name(m.role, Role_names)}, {"parts", std::move(parts)},
             {"message_id", m.message_id},        {"state", *name(m.state, State_names)},
             {"semantic_kind", m.semantic_kind},  {"prompt_region", *name(m.prompt_region, Region_names)},
-            {"replay", std::move(replay)},       {"metadata", m.metadata}};
+            {"replay", std::move(replay)},       {"metadata", nullptr}};
+  v["metadata"] = m.metadata.materialize();
   if(m.instruction_scope != Scope::persistent) v["instruction_scope"] = *name(m.instruction_scope, Scope_names);
   return v;
 }
 }
-Result<Json> encode_message(Message const& m) {
+Result<Json> encode_message(Message const& m) { return encode_message(MessageView(m)); }
+Result<Json> encode_message(MessageView m) {
   IR_STATUS(validate_message(m));
   return encode_validated_message(m, ReplayEncoding::full);
 }
@@ -674,13 +676,19 @@ Result<FrozenInput> NativeValues::seal_input(std::vector<MessageSlice> slices) {
   std::size_t count = 0;
   for(auto const& slice : slices) {
     IR_REQUIRE(bool(slice), "missing frozen input range");
-    auto messages = slice.messages();
+    auto messages = slice.view().messages();
     if(messages.size() > std::numeric_limits<std::size_t>::max() - count) return Error{ErrorKind::limit, "frozen input size overflow"};
     for(auto const& message : messages)
       for(auto const& part : message.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(part), "unresolved artifact at request boundary");
     count += messages.size();
   }
-  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(slices), count}));
+  auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(slices)));
+  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(inventory), count, MetadataSelection::all}));
+}
+Result<FrozenInput> NativeValues::model_input(FrozenInput const& source) {
+  IR_REQUIRE(bool(source), "missing frozen model input");
+  if(source->selection_ == MetadataSelection::model) return source;
+  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{source->inventory_, source->count, MetadataSelection::model}));
 }
 Result<FrozenLeftRef> NativeValues::seal_left(LeftStamp stamp, MessageBatch segment, FrozenLeftRef parent) {
   IR_STATUS(identifier(stamp.incarnation));
@@ -835,7 +843,7 @@ Result<Json> encode_request(Request const& request) {
   }
   messages.get_ref<Json::array_t&>().reserve(count);
   if(request.frozen_input)
-    for(auto const& slice : request.frozen_input->slices)
+    for(auto const& slice : request.frozen_input->slices())
       for(auto const& m : slice.messages()) {
         IR_TRY(value, encode_message(m));
         messages.push_back(std::move(value));

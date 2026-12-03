@@ -31,7 +31,7 @@ template <> struct py_backend::converter<::pal::native_v1::ir::MessageBatch> {
 };
 namespace frozen_input_py_detail {
 using Batch = ::pal::native_v1::ir::FrozenInput;
-inline constexpr char capsule_name[] = "pal.native.frozen_input.v1";
+inline constexpr char capsule_name[] = "pal.native.frozen_input.v2";
 inline void destroy(PyObject* object) noexcept {
   auto* value = static_cast<Batch*>(PyCapsule_GetPointer(object, capsule_name));
   if(value) delete value;

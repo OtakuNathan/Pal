@@ -544,7 +544,11 @@ def test_detached_compact_ranges_match_python_wire(native_module, native_root, s
         whole = request()
         messages = whole.messages
         history = native_root()
-        for message in messages[2:4]:
+        logical = (
+            replace(messages[2], metadata={"conversation_timestamp": "before cut", "interjection_sources": ["source"]}),
+            replace(messages[3], metadata={"result_snapshots": ["local receipt"], "committed_items": []}),
+        )
+        for message in logical:
             history.store.append(L1TurnIR(message.message_id, (message,), L1TurnState.SETTLED))
         history.promote()
         captured = history.begin_compact("cut", reason="test").native_source
@@ -562,6 +566,7 @@ def test_detached_compact_ranges_match_python_wire(native_module, native_root, s
                 host.close_stream(staged.stream_id)
             assert json.loads(seen[-1]) == expected(shape, whole)
         assert not detached.messages.materialized
+        assert tuple(pinned)[2:4] == logical
     finally:
         host.close()
 

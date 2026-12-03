@@ -264,14 +264,37 @@ void frozen_span_contract() {
   check(!direct.validate_frozen_span(proof.pin, {1, 2}, "stamp").seen);
   auto compact = project_frozen_compact(captured.pin, "[]", true, pal::native_v1::model::replay::window_schema);
   check(bool(compact.outcome) && compact.ids == std::vector<std::string>{"m", "L-a"});
-  check(compact.wire && compact.wire == compact.raw && std::get<ir::Text>(compact.wire->slices.front().messages().front().parts.front()).text == "left");
+  check(compact.wire && compact.wire == compact.raw && std::get<ir::Text>(compact.wire->slices().front().messages().front().parts.front()).text == "left");
   auto const& base = captured.pin.value->turns.front().messages.base;
-  check(compact.wire->count == 2 && compact.wire->slices.size() == 1 && compact.wire->slices.front().messages().data() == base->data());
+  check(compact.wire->count == 2 && compact.wire->slices().size() == 1 && &compact.wire->slices().front().messages().front().parts == &base->front().parts);
   check(std::holds_alternative<ir::Error>(ir::MessageSlice::select(base, base->size(), 1)));
   check(std::holds_alternative<ir::Error>(ir::MessageSlice::select(base, 1, std::numeric_limits<std::size_t>::max())));
   check(std::holds_alternative<ir::Error>(ir::MessageSlice::select({}, 0, 0)));
   auto end = std::get<ir::MessageSlice>(ir::MessageSlice::select(base, base->size(), 0));
-  check(end.messages().empty() && !end.extend(base, base->size()));
+  check(end.view().messages().empty() && !end.extend(base, base->size()));
+  // Raw and model reads of this same cut borrow the exact parts and replay.
+  // A selection change on the same range cannot hit the other wire cache.
+  left["messages"][0]["metadata"] = {{"result_snapshots", ir::Json::array({"satellite"})}, {"conversation_timestamp", "old"}};
+  left["messages"][1]["metadata"] = {{"conversation_origin", "archive"}, {"committed_items", ir::Json::array()}};
+  auto tagged = direct.prepare(TableChange::append, {{left.dump()}});
+  check(bool(tagged.outcome) && bool(direct.publish(tagged.ticket)));
+  auto marked = direct.capture_frozen_source({1, 0}, "@1:tagged", {});
+  auto split = project_frozen_compact(marked.pin, "[]", true, pal::native_v1::model::replay::window_schema);
+  check(bool(split.outcome) && split.raw != split.wire && split.wire->slices().size() == 1 && split.raw->slices().size() == 1);
+  auto const& model_range = split.wire->slices().front();
+  auto const& raw_range = split.raw->slices().front();
+  check(!model_range.identity().matches(raw_range));
+  auto selected = model_range.messages(), logical = raw_range.messages();
+  check(selected.size() == 2 && selected[0].metadata.size() == 0 && logical[0].metadata.size() == 2);
+  for(std::size_t i = 0; i < selected.size(); ++i) check(&selected[i].parts == &logical[i].parts && &selected[i].replay == &logical[i].replay);
+  check(selected[1].metadata.lookup("committed_items") == logical[1].metadata.lookup("committed_items"));
+  check(!selected[1].metadata.lookup("conversation_origin") && logical[1].metadata.lookup("conversation_origin"));
+  auto wire_json = ir::encode_message(selected[1]);
+  check(std::get<ir::Json>(wire_json).at("metadata") == ir::Json{{"committed_items", ir::Json::array()}});
+  auto rebuilt = project_frozen_compact(marked.pin, "[]", true, pal::native_v1::model::replay::window_schema);
+  check(bool(rebuilt.outcome) && model_range.identity().matches(rebuilt.wire->slices().front()));
+  auto unknown = ir::Json{{"future_policy", true}, {"conversation_timestamp", 1}};
+  check(ir::MetadataView(unknown, ir::MetadataSelection::model).materialize() == ir::Json{{"future_policy", true}});
   check(project_frozen_compact({}, "[]", true, pal::native_v1::model::replay::window_schema).outcome.code == TableCode::invalid);
 }
 

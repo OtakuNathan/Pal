@@ -308,7 +308,7 @@ template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConf
     if(auto error = Converter::append_projection(config, state, *batch)) return std::move(*error);
   }
   if(request.frozen_input)
-    for(auto const& slice : request.frozen_input->slices) {
+    for(auto const& slice : request.frozen_input->slices()) {
       if(auto error = validate_messages(config, slice.messages(), Converter::features)) return std::move(*error);
       if(auto error = Converter::append_projection(config, state, slice.messages())) return std::move(*error);
     }
@@ -321,12 +321,12 @@ template <class Converter> class ProjectionCache {
     ir::FrozenInput::Identity receipt;
     std::vector<ir::MessageSlice::Identity> ranges;
     explicit DetachedKey(ir::FrozenInput const& input) : receipt(input.identity()) {
-      ranges.reserve(input->slices.size());
-      for(auto const& slice : input->slices) ranges.push_back(slice.identity());
+      ranges.reserve(input->slices().size());
+      for(auto const& slice : input->slices()) ranges.push_back(slice.identity());
     }
     bool matches(ir::FrozenInput const& input) const noexcept {
       return input &&
-             (receipt.matches(input) || std::ranges::equal(ranges, input->slices, [](auto const& range, auto const& slice) { return range.matches(slice); }));
+             (receipt.matches(input) || std::ranges::equal(ranges, input->slices(), [](auto const& range, auto const& slice) { return range.matches(slice); }));
     }
   };
   struct Entry {
@@ -365,7 +365,7 @@ public:
         if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
       }
       if(request.frozen_input) {
-        for(auto const& slice : request.frozen_input->slices) {
+        for(auto const& slice : request.frozen_input->slices()) {
           if(auto error = validate(slice.messages())) return std::move(*error);
           if(auto error = Converter::append_projection(config, candidate, slice.messages())) return std::move(*error);
         }

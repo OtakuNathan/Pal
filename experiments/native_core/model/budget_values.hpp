@@ -112,7 +112,7 @@ inline ir::Result<std::uint64_t> json_bytes(ir::Json const& value, std::size_t d
   }
   return n;
 }
-inline ir::Result<Size> measure_message(ir::Message const& message) noexcept {
+inline ir::Result<Size> measure_message(ir::MessageView message) noexcept {
   Size result;
   result.image = std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::Image>(part); });
   if(message.replay) {
@@ -169,7 +169,7 @@ inline ir::Result<Size> measure_tools(std::vector<ir::ToolDefinition> const& too
   }
   return result;
 }
-inline bool user_boundary(ir::Message const& message) noexcept { return message.role == ir::Role::user || message.role == ir::Role::tool; }
+inline bool user_boundary(ir::MessageView message) noexcept { return message.role == ir::Role::user || message.role == ir::Role::tool; }
 inline ir::Result<Size> measure_messages(ir::MessageBatch const& messages) noexcept {
   if(!messages) return schema("missing native budget batch");
   std::size_t last_user = 0;

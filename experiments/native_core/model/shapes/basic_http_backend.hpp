@@ -168,7 +168,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(!wire_storage)
           return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection requires resident wire storage"));
         prepared = projection.encode(config, *cmd.request, cmd.streaming, *wire_storage,
-                                     [&](std::span<ir::Message const> segment) { return validate_messages(config, segment, features); });
+                                     [&](ir::MessageRange segment) { return validate_messages(config, segment, features); });
       } else prepared = Converter::encode(config, *cmd.request, cmd.streaming);
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto request = std::move(std::get<http::Request>(prepared));
@@ -413,7 +413,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         ShapeResult<http::Request> prepared;
         if(cmd.request->has_prefix() && wire_storage)
           prepared = compact_projection.encode_with(
-              config, *cmd.request, *wire_storage, [&](std::span<ir::Message const> segment) { return validate_messages(config, segment, features); },
+              config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
               Converter::prepare_compact_http, true);
         else prepared = Converter::encode_compact(config, *cmd.request);
         if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
@@ -437,12 +437,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         ShapeResult<http::Request> prepared;
         if constexpr(requires(EndpointConfig const& c, ir::Json& root) { Converter::prepare_count_http(c, root, cmd.mode); }) {
           if(cmd.request->has_prefix() && wire_storage)
-            prepared =
-                (cmd.mode == CountMode::compact_source ? compact_projection : projection)
-                    .encode_with(
-                        config, *cmd.request, *wire_storage, [&](std::span<ir::Message const> segment) { return validate_messages(config, segment, features); },
-                        [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); },
-                        cmd.mode == CountMode::compact_source);
+            prepared = (cmd.mode == CountMode::compact_source ? compact_projection : projection)
+                           .encode_with(
+                               config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                               [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); },
+                               cmd.mode == CountMode::compact_source);
           else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
         } else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
         if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
@@ -491,8 +490,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             if constexpr(requires(typename Converter::ProjectionState const& s) { Converter::describe_projection(*cmd.request, s); }) {
               if(cmd.request->has_prefix() && wire_storage)
                 return compact_projection.template project<CompactionEvidence>(
-                    config, *cmd.request, *wire_storage, [&](std::span<ir::Message const> segment) { return validate_messages(config, segment, features); },
-                    true,
+                    config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, true,
                     [&](typename Converter::ProjectionState const& state, ir::Json const&) { return Converter::describe_projection(*cmd.request, state); });
             }
             return Converter::describe_compact(config, *cmd.request);

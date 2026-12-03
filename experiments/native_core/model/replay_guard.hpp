@@ -73,7 +73,7 @@ inline bool contains_opaque(ir::Json const& value) {
   } else if(!value.is_array()) return false;
   return std::any_of(value.begin(), value.end(), contains_opaque);
 }
-inline bool has_opaque(ir::Message const& message) {
+inline bool has_opaque(ir::MessageView message) {
   for(auto const& part : message.parts)
     if(auto* reasoning = std::get_if<ir::Reasoning>(&part); reasoning && !reasoning->text.empty()) return true;
   return message.replay && contains_opaque(message.replay->payload);
@@ -92,7 +92,7 @@ inline bool window_schema(ir::Replay const& replay) {
 }
 // The shape payload is accepted solely as replay evidence. No historical
 // raw call gets execution authority. Compare its ordered semantic inventory.
-template <class Equal> bool payload_valid(ir::Message const& message, Equal equal) {
+template <class Equal> bool payload_valid(ir::MessageView message, Equal equal) {
   auto const& replay = *message.replay;
   auto const& value = replay.payload;
   auto shape = replay.shape.value;
@@ -172,8 +172,8 @@ struct Summary {
   // not one copy of every opaque item in settled history.
   std::vector<RouteFact> routes;
   bool valid_payload = true, invalid_payload_window = false;
-  template <class Equal> void add(ir::Message const& message, Equal equal) {
-    if(auto effort = message.metadata.find("pal_effort_update"); effort != message.metadata.end() && effort->is_object())
+  template <class Equal> void add(ir::MessageView message, Equal equal) {
+    if(auto effort = message.metadata.lookup("pal_effort_update"); effort && effort->is_object())
       efforts.insert(
           {{text(*effort, "wire_shape"), text(*effort, "endpoint_id"), text(*effort, "model_id")}, text(*effort, "route_origin"), text(*effort, "effort")});
     if(!message.replay) return;

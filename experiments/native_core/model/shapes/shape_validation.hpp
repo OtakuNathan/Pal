@@ -63,7 +63,7 @@ inline Failure invalid_shape_response(std::string diagnostic) {
 struct SemanticFeatures {
   bool tools = false, reasoning = false, effort_updates = false, instructions = false, reasoning_context = false;
 };
-inline std::optional<Failure> validate_messages(EndpointConfig const& config, std::span<ir::Message const> messages, SemanticFeatures features) {
+inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir::MessageRange messages, SemanticFeatures features) {
   for(auto const& m : messages) {
     switch(m.role) {
     case ir::Role::system:
@@ -78,12 +78,14 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, st
     if((m.role == ir::Role::tool && !features.tools) || m.state != ir::State::complete || m.instruction_scope != ir::Scope::persistent)
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter message feature not yet implemented");
     // Committed item evidence is local metadata, not wire authority.
-    bool committed =
-        m.role == ir::Role::assistant && m.metadata.size() == 1 && m.metadata.contains("committed_items") && m.metadata.at("committed_items").is_array();
-    bool effort = features.effort_updates && m.role == ir::Role::user && m.metadata.size() == 1 && m.metadata.contains("pal_effort_update") &&
-                  m.metadata.at("pal_effort_update").is_object();
-    if(!m.metadata.empty() && !committed && !effort)
-      return failure(FailureKind::unsupported, Extent::not_submitted, "native converter metadata feature not yet implemented");
+    auto fields = m.metadata.size();
+    if(fields) {
+      auto committed = m.metadata.lookup("committed_items");
+      auto effort = m.metadata.lookup("pal_effort_update");
+      if(fields != 1 || !((m.role == ir::Role::assistant && committed && committed->is_array()) ||
+                          (features.effort_updates && m.role == ir::Role::user && effort && effort->is_object())))
+        return failure(FailureKind::unsupported, Extent::not_submitted, "native converter metadata feature not yet implemented");
+    }
     if(m.replay && (m.role != ir::Role::assistant || !replay_identity(*m.replay, config)))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter replay lineage not supported");
     std::set<std::string_view> calls;

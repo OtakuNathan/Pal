@@ -1381,10 +1381,6 @@ public:
     if(r.draft) return VisibleMessages{r.turn.messages, r.draft->prefix_count, r.draft->message, r.draft->revision};
     return VisibleMessages{r.turn.messages, r.turn.messages->size(), {}, r.turn.revision};
   }
-  static bool local_message_field(std::string_view key) noexcept {
-    return key == "conversation_origin" || key == "conversation_timestamp" || key == "result_snapshots" || key == "continuity_part_index" ||
-           key == "continuity_id" || key == "interjection_sources";
-  }
   static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const& message, ProjectionFacts& facts) {
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
     // HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: a published batch contains no
@@ -1401,17 +1397,21 @@ public:
     bool normalize = false;
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
       if(it.key() == "committed_items" || it.key() == "pal_effort_update") continue;
-      if(!local_message_field(it.key())) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
+      if(!ir::history_local_field(it.key())) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       normalize = true;
     }
     return normalize;
   }
   static ir::Message normalized_message(ir::Message const& source) {
-    ir::Message value{source.role,   source.parts,       source.message_id,       source.state, source.semantic_kind, source.prompt_region,
-                      source.replay, ir::Json::object(), source.instruction_scope};
-    for(auto item = source.metadata.begin(); item != source.metadata.end(); ++item)
-      if(item.key() == "committed_items" || item.key() == "pal_effort_update") value.metadata[item.key()] = item.value();
-    return value;
+    return {source.role,
+            source.parts,
+            source.message_id,
+            source.state,
+            source.semantic_kind,
+            source.prompt_region,
+            source.replay,
+            ir::MetadataView(source.metadata, ir::MetadataSelection::model).materialize(),
+            source.instruction_scope};
   }
   static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts) {
     auto normalization = wire_needs_normalization(message, facts);
@@ -2087,8 +2087,8 @@ private:
   static bool same_model_fields(ir::Json const& a, ir::Json const& b) {
     auto left = a.begin(), right = b.begin();
     for(;;) {
-      while(left != a.end() && local_message_field(left.key())) ++left;
-      while(right != b.end() && local_message_field(right.key())) ++right;
+      while(left != a.end() && ir::history_local_field(left.key())) ++left;
+      while(right != b.end() && ir::history_local_field(right.key())) ++right;
       if(left == a.end() || right == b.end()) return left == a.end() && right == b.end();
       if(left.key() != right.key() || !submission_detail::frozen_json_equal(left.value(), right.value())) return false;
       ++left;

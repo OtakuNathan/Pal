@@ -84,7 +84,7 @@ inline std::string merge_name(std::string current, std::string_view fragment) {
   if(!current.ends_with(fragment)) current.append(fragment);
   return current;
 }
-inline std::string message_text(ir::Message const& m) {
+inline std::string message_text(ir::MessageView m) {
   std::string out;
   for(auto const& part : m.parts)
     if(auto* text = std::get_if<ir::Text>(&part)) out += text->text;
