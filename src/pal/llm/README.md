@@ -161,6 +161,14 @@ refresh errors propagate instead of silently selecting empty settings.
 `resolve_output_budget()` owns endpoint limits and the configured default,
 including a caller's explicit requested budget.
 
+Preflight resolves the selected endpoint once after refreshing settings. On an
+admitted native route the model lane measures the request and applies a static
+FF budget policy in one dispatch. Its receipt either settles the local budget
+or carries the exact terms for a provider count. The async caller observes
+Count on the existing native poll descriptor. Cancellation closes the observation
+through the same lease as generation. An SDK endpoint with a synchronous counter
+uses a worker. Endpoint hooks and the public advice object remain Python-owned.
+
 Cache keep-alive retains one process-local resident wire request after a
 successful explicit-cache generation. The bound codec constructs an isolated
 bounded-output request without changing effort or marker positions. Provider

@@ -3493,3 +3493,52 @@ fit the platform's Unix socket pathname limit.
 All eight local pytest batches passed on production revision `1c3094e6`.
 Native CPython 3.13 passed 9,394 cases with 99 skips. Portable CPython
 3.12 passed 8,619 with 874 skips.
+
+## Native request budget and asynchronous preflight
+
+Production revisions `11226180` and `287c3160` share one native budget
+measurement and policy decision on the model owner's FF lane. The static FF
+blueprint binds limits and chooses local settlement, an optional count, or a
+required count. Its synchronous runner borrows the constant blueprint. A
+failed measurement reaches the receiver with its original code and diagnostic.
+If counting is required, an owning receipt preserves the exact limits and
+estimate of that request across concurrent measurements and host shutdown.
+Provider settlement takes this receipt and the count outcome, with no second
+IR submission. Optional count failure stays visible in advice. An opaque
+native window without a baseline requires a count and preserves its failure.
+
+The public asynchronous preflight resolves its endpoint once after refreshing
+settings. A direct native count uses the model host's existing FF/libuv poll
+descriptor. A repeat of the same request in the localhost test reuses the count.
+The SDK counter keeps its worker path. The endpoint hooks, prepared request,
+count-effect dispatch and public advice still cross the Python runtime. The
+outer turn program retains its existing Jacquard transitions.
+
+Fifteen differential cases compare the complete prepared request, count attempts
+and failure outcomes against the portable implementation. An additional test
+covers out-of-order settlement, use after model-host closure and conservative
+estimates above the uint64 range. Local CTest passed 41 cases, the architecture
+checks passed 22, mypy passed 102 files, and all 252 native sources passed the
+compact format check. The existing HistoryCut, CompactRun and ModelRegistry
+suites verified 34 positive cases and detected all 93 expected mutants.
+The exception-disabled model host also passed through the installed CPython 3.12
+wheel (141 focused tests, 8 skips). The current facade with the previous complete
+native image passed 140, with 9 skips.
+
+Standalone Memcheck for budget measurement, host destruction and late settlement
+reported zero errors and all 6,003 allocations freed. Three integrated Memcheck
+tests exercised public HTTP preflight, retained settlement and resident
+HTTP/restore/shutdown. All passed. Memcheck reported 2,600 bytes definitely lost
+(240 in pydantic_core and 2,360 in cryptography), zero indirectly lost and 1,264
+possibly lost. It reported no invalid reads or writes.
+
+All eight local pytest batches passed on `287c3160`. Native CPython 3.13
+passed 9,410 with 99 skips. Portable CPython 3.12 passed 8,619 with 890 skips.
+
+After CI finished, alternating the previous and current installed CPython 3.12
+wheels on the same two logical CPUs measured warm local budget preparation for
+a 64 KiB frozen prefix and a small new user message. Three fresh processes per
+image took seven samples of 300 requests each. The medians of the process medians
+were 151.09 µs previously and 100.77 µs now (33% less elapsed time). Both kept
+the prefix unmaterialized and returned estimate 16,393 and target 94,872.
+This measures the local preparation slice without provider I/O.
