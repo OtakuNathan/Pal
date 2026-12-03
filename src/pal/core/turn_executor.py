@@ -16,7 +16,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from dataclasses import dataclass, replace
-from functools import singledispatchmethod
+from functools import partial, singledispatchmethod
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Sequence
 
 from pal.execution.contracts import ToolCallBudget
@@ -1568,7 +1568,8 @@ class TurnExecutor:
         native_batches: list[NativeHistoryBatch] = []
         native_source = bool(
             memory_service is not None and facts.get("capabilities", {}).get("_pal_native_direct_projection")
-            and not (memory_pack.metadata.get("continuity_id") if memory_pack is not None else "")
+            and (memory_pack is None or not memory_pack.metadata.get("continuity_id")
+                 or (not turn_scoped and isinstance(memory_pack.l1_turns, NativeSettledHistory)))
         )
         context_view = None
         if memory_service is not None and "active_turn" not in metadata.get("memory_context_errors", {}):
@@ -1694,9 +1695,21 @@ class TurnExecutor:
         right = (*active_messages, *contextual_messages, *tail_messages, *((scoped_message,) if scoped_message is not None else ()))
         continuity_id = memory_pack.metadata.get("continuity_id", "") if memory_pack is not None else ""
         if selected_history is not None:
-            source_messages = NativeProjectedMessages(stable_messages, tuple(native_batches),
-                NativeRightMessages(selected_active.batch, right, selected_active.projected_right) if selected_active is not None else right,
-                selected_history.projected_left)
+            projected_right = (NativeRightMessages(selected_active.batch, right, selected_active.projected_right)
+                               if selected_active is not None else right)
+            read_left = selected_history.projected_left
+            seed = (memory_service.standalone_request_seed(continuity_id, selected_history, stable_messages, projected_right)
+                    if continuity_id else None)
+            if seed is not None:
+                seed_batch, seed_message = seed
+                native_batches.insert(0, seed_batch)
+                read_left = partial(selected_history.projected_left, seed_message)
+            if continuity_id and seed is None:
+                native_source = False
+                source_messages = tuple(memory_service.project_continuity(
+                    [*stable_messages, *read_left(), *projected_right]))
+            else:
+                source_messages = NativeProjectedMessages(stable_messages, tuple(native_batches), projected_right, read_left)
         else:
             source_messages = (*stable_messages, *settled_messages, *right)
             if memory_service is not None and continuity_id:

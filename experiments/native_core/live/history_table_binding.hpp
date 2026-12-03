@@ -119,6 +119,9 @@ public:
   auto is_active(std::string const& id) const {
     return read_owner([&id](Table const& table) { return table.is_active(id); });
   }
+  auto prefix_contains_turn(std::string const& id, TableNumber whole, TableNumber intra) const {
+    return read_owner([&id, whole, intra](Table const& table) { return table.prefix_contains_turn(id, {whole.value, intra.value}); });
+  }
   auto contains_message(std::string const& id, std::string const& identity) const {
     return read_owner([&id, &identity](Table const& table) { return table.contains_message(id, identity); });
   }
@@ -142,6 +145,17 @@ public:
   }
   auto lookup(std::string const& id) const {
     return read_owner([&id](Table const& table) { return table.lookup(id); });
+  }
+  auto project_request_seed(std::string const& id, TableNumber token, ::pal::native_v1::ir::MessageBatch head) {
+    using Result = ::pal::native_v1::history::TableSeedProjection;
+    if(owner_ != std::this_thread::get_id()) return Result{{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}}};
+    auto cached = table_.read([&id, token, &head](Table const& table) { return table.cached_request_seed(id, token, head); });
+    if(cached) return std::move(*cached);
+    return write_owner([&id, token, &head](Table& table) {
+      return table.project_request_seed(id, token, head, [](auto const& seed) {
+        return ::pal::native_v1::history::compact_continuity(seed, ::pal::native_v1::model::replay::window_schema);
+      });
+    });
   }
   auto project_settled(std::string const& id, TableNumber token) {
     using Result = ::pal::native_v1::history::TableProjectionBatch;

@@ -13,7 +13,8 @@ from enum import IntEnum, StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 if False:  # pragma: no cover - typing-only names without runtime import cycles
-    from pal.llm.ir import LLMMessageIR, NativeAssistantDelta, LLMRequestIR
+    from pal.llm.ir import LLMMessageIR, NativeAssistantDelta, LLMRequestIR, NativeHistoryBatch, NativeRightMessages
+    from pal.memory.native_selection import NativeSettledHistory
     from pal.foundation.native_ir_pin import NativeIRPin
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
     from pal.memory.history_contracts import LeftSnapshot
@@ -503,6 +504,10 @@ class MemoryServicePort(Protocol):
 
     def l1_context_view(self, active_turn_id: str, settled_turns: Sequence[L1TurnIR] | None = None) -> "L1ContextView":
         ...
+
+    def standalone_request_seed(self, source_id: str, settled: NativeSettledHistory,
+                                stable: Sequence[LLMMessageIR], right: tuple[LLMMessageIR, ...] | NativeRightMessages
+                                ) -> tuple[NativeHistoryBatch, LLMMessageIR] | None: ...
 
     def project_continuity(self, messages: list["LLMMessageIR"]) -> list["LLMMessageIR"]:
         ...

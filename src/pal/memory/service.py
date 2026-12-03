@@ -71,7 +71,7 @@ from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftS
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
 from pal.memory.turn_storage import ContextAppend, InterjectionAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
-from pal.memory.native_selection import NativeActiveTurn
+from pal.memory.native_selection import NativeActiveTurn, NativeSettledHistory
 from pal.memory.turn_ir import (
     L1TurnIR,
     L1TurnProtocolError,
@@ -83,7 +83,7 @@ from pal.llm.effort_updates import EFFORT_UPDATE
 from pal.llm.ir import (
     ArtifactRefPartIR,
     InstructionScopeIR,
-    LLMMessageIR, NativeAssistantDelta,
+    LLMMessageIR, NativeAssistantDelta, NativeHistoryBatch, NativeRightMessages,
     LLMRequestIR,
     MessageRole,
     TextPartIR,
@@ -901,6 +901,42 @@ class MemoryService(RegisteredOpeningOwner):
             settled_turns = tuple(t for t in self.l1_store.turns.turns if t.state != L1TurnState.ACTIVE)
         return self.l1_store.turns.context_view(active_turn_id, settled_turns)
 
+    def standalone_request_seed(self, source_id: str, settled: NativeSettledHistory,
+                                stable: Sequence[LLMMessageIR], right: tuple[LLMMessageIR, ...] | NativeRightMessages
+                                ) -> tuple[NativeHistoryBatch, LLMMessageIR] | None:
+        """Use the installed seed when it precedes the visible model history."""
+        from pal.memory.continuity import is_summary_projection
+
+        store = self.l1_store.turns
+        continuity = store.continuity
+        if continuity is None or continuity.source_id != source_id:
+            raise L1TurnProtocolError("request continuity changed during assembly")
+        if continuity.native_window is None and not store.prefix_contains_turn(store.summary_turn_id, self.history_root.cut):
+            return None  # A full-source text summary may bind to a user message.
+        seed = next((r for r in settled.records if r.turn_id == store.summary_turn_id), None)
+        if seed is None:
+            return None
+        tail = right.tail if isinstance(right, NativeRightMessages) else right
+        headers = {MessageRole.SYSTEM, MessageRole.DEVELOPER}
+        if any(m.role not in headers for m in stable):
+            return None
+        batches = (*settled.batches, right.batch) if isinstance(right, NativeRightMessages) else settled.batches
+        standalone = continuity.standalone_id
+        if (any(standalone in batch.message_ids for batch in batches)
+                or any(m.message_id == standalone or is_summary_projection(m) for m in (*stable, *tail))):
+            return None
+        head = next((batch for batch in batches if batch.message_ids), None)
+        if head is None and tail and tail[0].role in headers:
+            return None
+        if head is not None and not isinstance(head, NativeHistoryBatch):
+            return None
+        batch = store.project_request_seed(seed.turn_id, seed.batch, head if head is not None else seed.batch)
+        if batch is None:
+            return None
+        if batch.message_ids != (standalone,):
+            raise L1TurnProtocolError("continuity projection changed its source identity")
+        return batch, continuity.standalone_message()
+
     def project_continuity(self, messages: list[LLMMessageIR]) -> list[LLMMessageIR]:
         # v3 N11 (review NEXT_STEPS §3.2): when the cut already owns the
         # summary seed — the two-segment state after an install — project
@@ -911,10 +947,7 @@ class MemoryService(RegisteredOpeningOwner):
         summary_turn_id = self.l1_store.turns.summary_turn_id
         if summary_turn_id:
             root = self.history_root
-            if any(
-                turn.turn_id == summary_turn_id
-                for turn in root.left_turns()
-            ):
+            if self.l1_store.turns.prefix_contains_turn(summary_turn_id, root.cut):
                 continuity = self.l1_store.turns.continuity
                 if continuity is not None:
                     return continuity.project_standalone(messages)
@@ -1290,7 +1323,7 @@ class MemoryService(RegisteredOpeningOwner):
         current_summary = continuity.entry if continuity is not None else None
         active_input_id = str(request.active_input_id or "").strip()
         selected = (self.l1_store.turns.select_native_history(active_input_id)
-                    if request.native_history_projection and not request.include_l1_recent_context and continuity is None
+                    if request.native_history_projection and not request.include_l1_recent_context
                     else None)
         if selected is not None:
             valid_l1_items = []

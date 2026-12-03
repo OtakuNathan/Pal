@@ -10,7 +10,7 @@ from pal.foundation.native_ir_pin import NativeIRPin
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.contracts import L1CloseKind, OpeningInput, RegisteredInterjectionPrefix
-from pal.memory.history_contracts import OpeningEffortPolicy
+from pal.memory.history_contracts import CutPosition, OpeningEffortPolicy
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
@@ -189,10 +189,12 @@ def portable_conversation_membership(keys: ConversationKeys, read: Callable[[str
 
 
 class TurnTable(Protocol):
+    def prefix_contains_turn(self, turn_id: str, cut: CutPosition) -> bool: ...
     def conversation_membership(self, keys: ConversationKeys) -> bytes: ...
     def active_record(self, turn_id: str) -> NativeActiveRead | None: ...
     def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None: ...
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None: ...
+    def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None: ...
     def select_native_history(self, input_id: str) -> NativeSettledHistory | None: ...
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None: ...
     @property
@@ -397,6 +399,9 @@ class PythonTurnTable:
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
         return None  # Python history has no native batch authority.
 
+    def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None:
+        return None
+
     def select_native_history(self, input_id: str) -> NativeSettledHistory | None:
         return None  # explicitly not a native record owner
 
@@ -443,6 +448,16 @@ class PythonTurnTable:
 
     def read_boundary(self, turn_id: str, count: int, *, prefix: bool) -> L1TurnIR | None:
         return boundary_slice(self.get(turn_id), count, prefix=prefix)
+
+    def prefix_contains_turn(self, turn_id: str, cut: CutPosition) -> bool:
+        if cut.intra_messages and cut.turn_count >= len(self._records):
+            raise L1TurnProtocolError("intra-turn cut outside history")
+        position = self._positions.get(turn_id)
+        if position is None or position > cut.turn_count:
+            return False
+        if position < cut.turn_count:
+            return True
+        return bool(cut.intra_messages and self.read_boundary(turn_id, cut.intra_messages, prefix=True) is not None)
 
     def identity_at(self, position: int) -> str | None:
         return self._records[position].turn_id if 0 <= position < len(self._records) else None

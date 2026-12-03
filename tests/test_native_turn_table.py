@@ -2186,3 +2186,121 @@ def test_restore_conversation_tracking_keeps_right_records_cold(native_module, t
         port.install_prepared_state(prepared)
     assert memory._conversation_turns == {"right", "empty"}
     assert memory._conversation_times == {}
+
+
+@pytest.mark.parametrize("window", [False, True])
+def test_postcompact_ordinary_prompt_uses_native_continuity_pin(native_module, table_factory, monkeypatch, window):
+    from contextlib import closing
+
+    from pal.core.turns import TurnContinuation
+    from pal.llm.compaction import native_origin
+    from pal.llm.contracts import LLMMetadata
+    from pal.llm.ir import LLMMessageIR, MessageRole, NativeProjectedMessages, NativeRightMessages, ReplayEnvelope, TextPartIR, WireShape
+    from pal.llm.native_model_invocation import NativeProjectionBridge, _admit
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import endpoint
+    from pal.llm.native_model_service import NativeEndpointConfig, NativeModelHost
+    from pal.memory.capabilities import register_with_core as register_memory
+    from pal.memory.native_selection import NativeSelectedTurn
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    from pal.shared import PromptAssemblyContext
+    from tests.core_factory import build_core
+    from tests.llm_fakes import scripted_llm
+    from tests.isolated_demo.developer.test_native_lr_projection import expected
+
+    store = L1TurnStore(table_factory=table_factory)
+    if store._records._project_request_seed is None:
+        pytest.skip("request seed projection requires the current native table")
+    binding = DirectEndpointTransport(credential_resolver=lambda _: "offline").bind(
+        endpoint("endpoint", "offline", provider="test", transport="http", base_url="http://127.0.0.1:1/v1",
+                 capabilities_blob={}, supports_response_continuation=False))
+    origin = native_origin(binding.spec)
+    shape = WireShape.OPENAI_RESPONSE
+    seed = LLMMessageIR(MessageRole.ASSISTANT, message_id="summary", semantic_kind="runtime_context_summary",
+        parts=() if window else (TextPartIR("  保留原意  "),),
+        replay=ReplayEnvelope(shape, "endpoint", "offline", {"_pal_compaction": {"version": 1, "origin": origin},
+            "output": [{"type": "compaction", "encrypted_content": "retained-opaque"}]}) if window else None)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    store.append(L1TurnIR("seed-turn", (seed,), L1TurnState.SETTLED))
+    store.append(L1TurnIR("settled", (LLMMessageIR(MessageRole.USER, (TextPartIR("later"),), message_id="later"),),
+        L1TurnState.SETTLED))
+    memory.history_root.promote()
+    memory.begin_l1_turn("active", user_text="next")
+    core = build_core()
+    register_memory(core.context, memory)
+    facts = LLMMetadata(endpoint_id="endpoint", model_id="offline", capabilities={"_pal_native_direct_projection": True})
+    core.context.port_registry["llm:llm"] = scripted_llm(metadata=lambda **_: facts)
+    continuation = TurnContinuation("active", iter(()), "next")
+    def build():
+        return core.turn_executor.build_turn_prompt(continuation, PromptAssemblyContext(), max_output_tokens=128)
+    def forbid(*args, **kwargs):
+        pytest.fail("ordinary request decoded settled history")
+    def admit(request):
+        return _admit(binding, request, None, stream=False, chain=False, split=True)[1]
+    with closing(NativeModelHost(native_module)) as host:
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeSelectedTurn, "materialize", forbid)
+            patch.setattr(memory.history_root, "left_turns", forbid)
+            patch.setattr(NativeProjectedMessages, "_settled", forbid)
+            request = build()
+            assert isinstance(request.messages, NativeProjectedMessages)
+            assert request.message_ids().count("continuity:summary") == 1
+            assert request.message_ids().index("continuity:summary") < request.message_ids().index("later")
+            assert not request.messages.materialized
+            assert request.native_history_projection.prefix_has_native_window == window
+            host.mount(NativeEndpointConfig("endpoint", "offline", "http://127.0.0.1:1/v1",
+                                           "openai_response", "test", options={"native_origin": origin}, direct=True))
+            bridge = NativeProjectionBridge(host, direct=True)
+            right, token = bridge.prepare("endpoint", admit(request))
+            assert token is not None
+            assert bridge.prepare("endpoint", admit(build()))[1] == token
+            assert isinstance(right.messages, NativeRightMessages)
+            measured = host.measure_budget("endpoint", "native", "comparison", request)
+        portable = MemoryService()
+        restored = MemoryRuntimeStatePort(portable)
+        checkpoint = MemoryRuntimeStatePort(memory).snapshot_state()
+        restored.install_prepared_state(restored.prepare_restore_state(checkpoint))
+        portable_core = build_core()
+        register_memory(portable_core.context, portable)
+        portable_core.context.port_registry["llm:llm"] = scripted_llm(metadata=lambda **_: replace(facts, capabilities={}))
+        oracle = portable_core.turn_executor.build_turn_prompt(continuation, PromptAssemblyContext(), max_output_tokens=128)
+        assert not isinstance(oracle.messages, NativeProjectedMessages)
+        assert tuple(request.messages) == tuple(oracle.messages)
+        assert host.measure_budget("endpoint", "portable", "comparison", oracle).estimate == measured.estimate
+        stream = host.generate("endpoint", right, "comparison", stream=False, timeout_ms=3000,
+                               left=token, expected_wire=expected(shape, oracle))
+        host.close_stream(stream.stream_id)
+
+
+def test_request_seed_pins_preserve_header_order_and_source_token(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.contracts import MemoryPackRequest
+    from pal.memory.history_contracts import CutPosition
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+
+    store = L1TurnStore(table_factory=table_factory)
+    if store._records._project_request_seed is None:
+        pytest.skip("request seed projection requires the current native table")
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    def message(id, role, kind="message"):
+        return LLMMessageIR(role, (TextPartIR(id),), message_id=id, semantic_kind=kind)
+    seed = message("summary", MessageRole.USER, "runtime_context_summary")
+    dev = message("preserve instruction", MessageRole.DEVELOPER)
+    user = message("question", MessageRole.USER)
+    store.append(L1TurnIR("summary", (seed,), L1TurnState.SETTLED))
+    store.append(L1TurnIR("next", (dev, user), L1TurnState.SETTLED))
+    memory.history_root.promote()
+    selected = memory.build_pack(MemoryPackRequest(native_history_projection=True, include_l1_recent_context=False)).l1_turns
+    source, head = selected.batches
+    assert store.project_request_seed("summary", source, source) is not None
+    assert memory.standalone_request_seed("summary", selected, (), ()) is None
+    assert memory.project_continuity([dev, user]) == [dev, store.continuity.standalone_message(), user]
+    for whole, intra, expected in [(0, 0, False), (0, 1, True), (0, 2, False), (1, 0, True)]:
+        assert store.prefix_contains_turn("summary", CutPosition(whole, intra)) is expected
+    store.replace(replace(store.get("summary"), revision=1))
+    with pytest.raises(NativeTurnTableError) as stale:
+        store.project_request_seed("summary", source, head)
+    assert stale.value.code == TableCode.STALE

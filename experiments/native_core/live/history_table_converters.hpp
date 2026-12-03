@@ -114,6 +114,15 @@ inline PyObject* projection(py_backend::context_t& ctx, TableProjectionBatch con
 template <> struct py_backend::converter<::pal::native_v1::history::TableProjectionBatch> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableProjectionBatch const& value) { return table_py_detail::projection(ctx, value, false); }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableSeedProjection> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSeedProjection const& value) {
+    py_backend::object_ref wire(table_py_detail::projection(ctx, value.wire, true), py_backend::ref_policy::owned);
+    if(!wire.get()) return nullptr;
+    auto* raw = converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value.raw);
+    if(!raw) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(NN)", wire.release(), raw));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableProjectionWithFacts> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableProjectionWithFacts const& value) {
     return table_py_detail::projection(ctx, value.batch, true);

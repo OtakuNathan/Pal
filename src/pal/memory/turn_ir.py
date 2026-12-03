@@ -7,7 +7,7 @@ from types import MappingProxyType
 
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResultIR
 from pal.shared.json_values import freeze_json_mapping, thaw_json
-from pal.memory.history_contracts import SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
+from pal.memory.history_contracts import CutPosition, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, PreamblePin, RoundSafetyEvidence
@@ -377,6 +377,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
         return self._records.native_projection_batch(turn)
 
+    def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None:
+        return self._records.project_request_seed(turn_id, source, head)
+
     def select_native_history(self, input_id: str) -> "NativeSettledHistory | None":
         return self._records.select_native_history(input_id)
 
@@ -479,6 +482,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         if identity is None:
             raise L1TurnProtocolError("intra-turn cut outside history")
         return self._records.read_boundary(identity, count, prefix=prefix)
+
+    def prefix_contains_turn(self, turn_id: str, cut: CutPosition) -> bool:
+        return self._records.prefix_contains_turn(turn_id, cut)
 
     def turn_identity_at(self, position: int) -> str | None:
         """Read the physical identity index, not the frozen record payload."""

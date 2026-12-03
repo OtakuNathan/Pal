@@ -456,7 +456,7 @@ class NativeModelHost:
             if recipe.source_messages is not request.messages:
                 raise NativeBudgetError(BudgetCode.INVALID, "native budget source identity changed")
             preamble = () if recipe.frozen_preamble is not None else request.messages[:recipe.preamble_count]
-            pins = tuple(batch.handle for batch in recipe.batches)
+            pins = tuple(batch.raw_handle if batch.raw_handle is not None else batch.handle for batch in recipe.batches)
             right = replace(request, messages=recipe.right_messages(), native_history_projection=None)
         if recipe is not None and recipe.frozen_preamble is not None:
             payload = "[]"

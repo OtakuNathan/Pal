@@ -125,6 +125,10 @@ struct TableProjectionBatch {
 struct TableProjectionWithFacts {
   TableProjectionBatch batch;
 };
+struct TableSeedProjection {
+  TableProjectionBatch wire{};
+  ir::MessageBatch raw{};
+};
 struct VisibleMessages {
   ir::MessageBatch base;
   std::size_t prefix_count;
@@ -661,6 +665,7 @@ class TurnTable final {
     };
     std::vector<PartPosition> settled_references{};
     bool has_retained_results = false, has_snapshot_references = false;
+    std::unique_ptr<TableSeedProjection> seed_projection{};
     bool legacy_candidate = false, legacy_canonical = false;
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
@@ -1249,6 +1254,17 @@ public:
     auto found = current_.index.find(id);
     return {{}, found != current_.index.end() && found->second->turn.state == TurnState::active};
   }
+  [[nodiscard]] TableSuccess prefix_contains_turn(std::string const& id, SubmissionPosition cut) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto size = current_.records.size();
+    if(cut.intra && cut.whole >= size) return {{TableCode::invalid, "intra-turn cut outside history"}};
+    auto found = current_.index.find(id);
+    if(found == current_.index.end()) return {{}, false};
+    auto it = current_.records.cbegin();
+    for(std::size_t i = 0; i < cut.whole && it != current_.records.cend(); ++i, ++it)
+      if(it == found->second) return {{}, true};
+    return {{}, cut.intra && it == found->second && cut.intra <= visible_extent(*it)};
+  }
   [[nodiscard]] TableSuccess contains_message(std::string const& id, std::string const& identity) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     auto found = current_.index.find(id);
@@ -1437,6 +1453,41 @@ public:
     if(record.projection_token == record.token && record.projection)
       return TableProjectionBatch{{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
     return {};
+  }
+  [[nodiscard]] std::optional<TableSeedProjection> cached_request_seed(std::string const& id, TableNumber token, ir::MessageBatch const& head) const {
+    auto key = lookup(id);
+    if(!key.outcome) return TableSeedProjection{{key.outcome}};
+    if(key.token.value != token.value) return TableSeedProjection{{{TableCode::stale, "continuity record changed"}}};
+    if(!head) return TableSeedProjection{{{TableCode::invalid, "missing leading projection"}}};
+    if(!head->empty() && (head->front().role == ir::Role::system || head->front().role == ir::Role::developer))
+      return TableSeedProjection{{{TableCode::unsupported, "continuity follows leading instructions"}}};
+    auto const& record = *current_.index.find(id)->second;
+    if(record.draft || record.turn.state == TurnState::active || record.turn.messages->size() != 1 ||
+       record.turn.messages->front().semantic_kind != "runtime_context_summary")
+      return TableSeedProjection{{{TableCode::unsupported, "continuity requires a standalone seed record"}}};
+    if(record.seed_projection && record.seed_projection->wire.token.value == token.value) return *record.seed_projection;
+    return {};
+  }
+  template <class Project> TableSeedProjection project_request_seed(std::string const& id, TableNumber token, ir::MessageBatch const& head, Project project) {
+    if(auto cached = cached_request_seed(id, token, head)) return std::move(*cached);
+    auto& record = *current_.index.find(id)->second;
+    auto message = project(record.turn.messages->front());
+    if(auto* error = std::get_if<TableOutcome>(&message)) return {{*error}};
+    std::vector<ir::Message> single;
+    single.push_back(std::get<ir::Message>(std::move(message)));
+    auto raw = ir::NativeValues::seal_messages(std::move(single));
+    if(auto* error = std::get_if<ir::Error>(&raw)) return {{table_error(*error)}};
+    auto value = std::get<ir::MessageBatch>(std::move(raw));
+    ProjectionFacts facts;
+    auto projected = wire_projection(value->front(), ir::Region::settled_history, facts);
+    if(auto* error = std::get_if<TableOutcome>(&projected)) return {{*error}};
+    std::vector<ir::Message> normalized;
+    normalized.push_back(std::get<ir::Message>(std::move(projected)));
+    auto wire = ir::NativeValues::seal_messages(std::move(normalized));
+    if(auto* error = std::get_if<ir::Error>(&wire)) return {{table_error(*error)}};
+    TableSeedProjection result{{{}, table_id_, token, {value->front().message_id}, std::get<ir::MessageBatch>(std::move(wire)), std::move(facts)}, value};
+    record.seed_projection = std::make_unique<TableSeedProjection>(result);
+    return result;
   }
   [[nodiscard]] TableProjectionBatch project_settled(std::string const& id, TableNumber token) {
     auto key = lookup(id);

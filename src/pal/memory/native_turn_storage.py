@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pal.memory.contracts import OpeningInput
-from pal.memory.history_contracts import InitialSnapshotReferences, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, EffortRoute, GenerationEffort, OpeningEffortPolicy
+from pal.memory.history_contracts import CutPosition, InitialSnapshotReferences, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, EffortRoute, GenerationEffort, OpeningEffortPolicy
 
 import json
 from dataclasses import replace
@@ -109,6 +109,8 @@ class NativeTableBinding(Protocol):
     def generation_effort(self, turn_id: str, token: int, policy: GenerationEffort) -> tuple[int, str, str | None]: ...
     def project_active(self, turn_id: str, token: int) -> tuple[
         tuple[int, str, int, int, tuple[str, ...], object | None, tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]], object | None]: ...
+    def project_request_seed(self, turn_id: str, token: int, head: object) -> tuple[
+        tuple[int, str, int, int, tuple[str, ...], object | None, tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]], object | None]: ...
     def project_settled_with_facts(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None,
         tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]]: ...
     def promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, str, int, int]: ...
@@ -122,6 +124,7 @@ class NativeTableBinding(Protocol):
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def is_active(self, turn_id: str) -> tuple[int, str, bool]: ...
     def contains_message(self, turn_id: str, identity: str) -> tuple[int, str, bool]: ...
+    def prefix_contains_turn(self, turn_id: str, whole: int, intra: int) -> tuple[int, str, bool]: ...
     def identity_at(self, position: int) -> tuple[int, str, str]: ...
     def restrict_compact_cut(self, pin: object, whole: int, intra: int) -> tuple[int, str, int, int]: ...
     def lookup(self, turn_id: str) -> tuple[int, str, int]: ...
@@ -430,6 +433,14 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             self._prepare_pinned_install = None
         self._frozen_readers = frozen_readers
         self._complete_source = complete_source
+        try:
+            self._prefix_contains = self._native.prefix_contains_turn
+        except AttributeError:  # Earlier table images expose the individual index reads.
+            self._prefix_contains = None
+        try:
+            self._project_request_seed = self._native.project_request_seed
+        except AttributeError:
+            self._project_request_seed = None
         self._boundary_read = boundary_read
         self._compact_restriction = compact_restriction
         self._compact_install = compact_install
@@ -801,6 +812,21 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         _check("validate submission", code, diagnostic)
         return valid
 
+    def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None:
+        if self._project_request_seed is None:
+            return None
+        if source.table_id != head.table_id:
+            raise L1TurnProtocolError("continuity projections belong to different tables")
+        receipt, raw = self._project_request_seed(turn_id, source.record_token, head.handle)
+        code, detail, table, token, ids, wire, facts = receipt
+        if code == TableCode.UNSUPPORTED:
+            return None
+        _check("project request seed", code, detail)
+        if table != source.table_id or token != source.record_token or wire is None or raw is None or len(ids) != 1:
+            raise L1TurnProtocolError("invalid native continuity projection receipt")
+        return NativeHistoryBatch(table, token, ids, wire, NativeHistoryFacts(*facts,
+            compact_scope_clean=self._compact_id_reader is not None), self._compact_id_reader, raw)
+
     def select_native_history(self, input_id: str) -> NativeSettledHistory | None:
         if self._selection is None:
             return None
@@ -846,6 +872,20 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             ref = ResultSnapshotRef.from_dict(item)
             references[ref.snapshot_id] = ref
         return NativeHistoryCapture((table, keys), payload, tuple(references.values()))
+
+    def prefix_contains_turn(self, turn_id: str, cut: CutPosition) -> bool:
+        if self._prefix_contains is None:
+            total, whole = self.id_range(0, cut.turn_count)
+            if cut.intra_messages and cut.turn_count >= total:
+                raise L1TurnProtocolError("intra-turn cut outside history")
+            if turn_id in whole:
+                return True
+            if not cut.intra_messages or self.identity_at(cut.turn_count) != turn_id:
+                return False
+            return self.read_boundary(turn_id, cut.intra_messages, prefix=True) is not None
+        code, diagnostic, covered = self._prefix_contains(turn_id, cut.turn_count, cut.intra_messages)
+        _check("prefix contains turn", code, diagnostic)
+        return covered
 
     def identity_at(self, position: int) -> str | None:
         if not 0 <= position < 2**64:

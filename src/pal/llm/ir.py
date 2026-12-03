@@ -727,6 +727,7 @@ class NativeHistoryBatch:
     handle: object = field(compare=False, repr=False)
     facts: NativeHistoryFacts | None = None
     read_conversation_ids: Callable[[object], tuple[str, ...]] | None = field(default=None, compare=False, repr=False)
+    raw_handle: object | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.table_id <= 0 or self.record_token <= 0 or self.handle is None:

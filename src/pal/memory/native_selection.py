@@ -243,9 +243,9 @@ class NativeSettledHistory(Sequence["L1TurnIR"]):
     def evidence_messages(self, tools: frozenset[str], fact_kind: str) -> tuple[LLMMessageIR, ...]:
         return tuple(message for record in self.records for message in record.evidence_messages(tools, fact_kind))
 
-    def projected_left(self) -> tuple[LLMMessageIR, ...]:
+    def projected_left(self, seed: LLMMessageIR | None = None) -> tuple[LLMMessageIR, ...]:
         """Compatibility materialization, never authority for the native pin."""
-        messages = []
+        messages = [seed] if seed is not None else []
         for record in self.records:
             projected = tuple(replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY)
                 for message in projected_messages(record.materialize(), settled=True)

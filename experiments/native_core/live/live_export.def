@@ -250,6 +250,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(is_active)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, const std::string&)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prefix_contains_turn)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, const std::string&, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(contains_message)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP
@@ -297,6 +300,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(has_successful_tool)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, const std::string&)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_request_seed)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSeedProjection, const std::string&, ::pal::native_v1::history::TableNumber, ::pal::native_v1::ir::MessageBatch)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_settled)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionBatch, const std::string&, ::pal::native_v1::history::TableNumber)
