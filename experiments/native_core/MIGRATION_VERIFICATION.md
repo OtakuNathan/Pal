@@ -2753,3 +2753,69 @@ Twelve private loopback SSE turns again produced identical ordered history.
 The Python/native resident used 195,819/171,348 KiB settled PSS and
 0.66/0.31 seconds of CPU. Client median latency was 55.86/64.04 ms and
 p95 was 75.36/72.19 ms. These single-run metrics exclude the sidecars.
+
+## Frozen text source at compact admission
+
+The regression opens a run at an intra-turn cut, extends R, resets the
+session and reads the original message IDs, revision, metadata and body
+on an archive thread. Other cases compare the public digest with the
+portable implementation across quotes, backslashes, ASCII controls and
+Unicode identifiers. They exercise a held Python view, rich metadata,
+summary refusal and successful retry. The compact and turn publication
+TLC suites checked six positive models and produced ten expected mutant
+counterexamples. No state transition changed in this slice.
+
+With 256 settled turns, 4 KiB of user text and one short assistant reply
+per turn, the previous installed native image decoded 256 Python records
+and transferred 1,155,766 serialized characters at admission. The frozen
+text source decoded zero records while opening the run and reading its
+512 ordered IDs. Reading a full semantic transcript subsequently requests
+the bodies. Both installed restart sequences recovered all three turns
+in separate private runtime roots.
+
+The exact wheel built from `ae893161` passed 186 installed integration and
+architecture tests. The C++ suite passed all 41 CTests. The new Python
+facade with the previous extension passed 14 shared tests and skipped ten
+cases requiring the new feature. The previous facade with the new image
+passed all 14 shared tests. Both standalone native drivers freed every
+heap block under unsuppressed Valgrind. The installed loopback HTTP,
+restore and frozen-source tests passed 15 cases under Memcheck. The
+process exited 99 with 2,664 bytes definitely lost in 23 blocks and
+zero bytes indirectly lost, matching the prior process total.
+
+The installed resident extension's ELF text section grew from 3,088,568
+to 3,105,848 bytes. Single-threaded Callgrind collected only opening one
+compact run and reading the ordered message IDs on the plain text workload.
+
+| Implementation | Executed instructions | Simulated L1 instruction misses |
+| --- | ---: | ---: |
+| Previous native image | 199,974,257 | 1,514,949 |
+| Python history | 65,224,389 | 440,481 |
+| Native frozen text receipt | 53,541,252 | 45,701 |
+
+A local benchmark measured opening the run and reading its message IDs.
+Each configuration used five warmups and 21 timed opens. The mixed case
+changed one of the 256 turns to contain Chinese text and assistant message
+metadata. All three implementations returned the same digest and ordered
+IDs for each workload.
+
+| Workload | Previous native median | Python median | Current native median |
+| --- | ---: | ---: | ---: |
+| Plain text | 10.70 ms | 2.25 ms | 1.81 ms |
+| One mixed turn | 10.62 ms | 2.25 ms | 11.49 ms |
+
+On the plain sample, the first open increased Linux process PSS by 1,776 KiB
+with the previous native image, 60 KiB with Python history and 276 KiB with
+the native text receipt. These single-process deltas measure the admission
+step on this host. The mixed sample still decoded all 256 records and its
+native median increased by 0.87 ms. The current selection attempts the
+native spelling before requesting the portable view. The reference
+transcript probe measured another 256 decoded records and 1,155,766
+characters when semantic capture requested the plain source bodies.
+
+The history cut and turn program suites separately checked six positive
+models and produced eleven expected mutant counterexamples.
+
+On the final development build, the four full pytest batches completed
+with 9,358 passes and 109 skips. The contract type check covered 102
+source files and the compact format check covered 250 native files.
