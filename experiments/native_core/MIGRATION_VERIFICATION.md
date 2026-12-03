@@ -5329,3 +5329,79 @@ read-only model-switch advice, not end-to-end generation latency or
 cold selection/replacement. Resident .text increases from 3,436,408 to
 3,441,208 bytes; IR remains 256,629 and model host 790,312 bytes.
 No hardware I-cache counter evidence was available.
+
+## Authored tool stagnation digest stream
+
+Business commit `c38485c3` adds `TURN_STAGNATION_AUTHORED_ENABLED`.
+The native guard takes the fixed signature fields and the fixed default
+result fields directly through Portal. Python only canonicalizes the
+open argument and structured fragments, preserving the portable
+normalization of noisy keys, tuple/list distinction and Python numeric
+lexemes. Arbitrary extension payloads retain their exact canonical
+bytes (the native consumer treats these as authored fragments, not a
+JSON schema decoder). The common payload never constructs a complete
+Python serialized result. The native writer streams exact ASCII JSON
+escapes into a reused EVP SHA-256 context and bounded stack buffer.
+SSE2 classifies long ordinary ASCII spans without reading beyond the
+input; scalar tails and non-SSE2 builds use the same escaping contract.
+UTF-8 and Python surrogatepass strings retain the exact prior digest.
+Digest failure returns an explicit refusal before publishing a stamp;
+no legacy retry is allowed. Earlier images and the portable guard
+retain their explicit prehashed path. Existing ring policy, matched
+signature window, immediate-repeat advisory and turn lifecycle are
+unchanged; no new state machine was introduced.
+
+The native C++ driver compares known Python digest pairs, embedded NUL,
+Unicode/surrogate, nonfinite numeric spelling supplied by the facade,
+long direct spans, extension bytes and rejection followed by exact
+reuse. Python parity exercises hundreds of deterministic Unicode and
+SIMD boundary cases, mixed prehashed/typed observations, open-value
+noise and numeric rules and arbitrary extension shapes. The actual
+native HTTP -> accepted IR -> decorated tool -> history result fixture
+forbids both Python whole-digest helpers and requires one native
+observation. The exception-disabled build passed 41 CTest targets;
+focused source tests passed 45 and the final guard test group passed
+14. The non-SSE2 scalar driver passed. Domain mypy checked 102 sources;
+formal inventory passed. The preceding installed image passed 21
+focused cases with two expected feature skips.
+
+Standalone unsuppressed Memcheck freed all 611,004 guard allocations
+and all 336,989 history-driver allocations, with zero errors. The
+former includes 90,000 generated observation batches over 30 policies;
+the latter exercises the exact native publication limits.
+
+The ASan/UBSan standalone guard also exited successfully. Actual TLC
+checking for turn program, publication, history round, history cut,
+compact run and model registry passed 51 safe configurations and
+rejected 145 expected mutants. All eight local CI batches completed:
+9,443 native and 8,620 portable tests passed, with 99 and 922 expected
+skips respectively and no failures. The exact CPython 3.12 wheel
+installation passed 171 targeted tests. Six integrated HTTP, restore,
+guard and model-switch cases under Memcheck passed with no invalid
+access reports; the process still reports 2,664 definitely lost bytes,
+zero indirectly lost, and 1,264 possibly lost in CPython/extension and
+loader stacks. This is not a claim that the entire process is leak-free.
+
+Packaged CPython 3.12 local digest observation benchmark, from authored
+values through the decoded verdict: four pinned cores (2–5), reversed
+mode order on alternating cores, eight warmups, five groups of 200
+samples per core, fresh text constructed outside the timed interval.
+Each cell is the median across four runs of the grouped mean median /
+sample p95, in microseconds. Previous is the prior packaged resident;
+legacy uses the prehashed path of the new resident; native uses the
+new authored path. These are local observation costs, not end-to-end
+turn latency.
+
+| Payload | Previous | Legacy | Native |
+| --- | ---: | ---: | ---: |
+| Scalar | 8.96 / 10.42 | 9.16 / 9.90 | 5.14 / 6.36 |
+| 8 KiB ASCII | 27.72 / 29.52 | 27.78 / 29.25 | 9.74 / 10.31 |
+| Unicode | 45.76 / 47.73 | 45.85 / 48.35 | 48.22 / 48.90 |
+| Structured | 26.12 / 27.54 | 19.57 / 26.46 | 24.30 / 25.65 |
+| Extension | 14.32 / 15.32 | 14.37 / 15.37 | 13.93 / 14.68 |
+
+The ordinary ASCII path improves substantially; the Unicode workload
+is slightly slower and structured/extension tail changes are modest.
+The resident ELF `.text` grows from 3,441,208 to 3,458,680 bytes
+(+17,472); model host (790,312) and IR (256,629) are unchanged.
+No hardware I-cache counters were collected.
