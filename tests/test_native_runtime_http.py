@@ -18,6 +18,10 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
 
 
+def _inline_payload(envelope):
+    return json.loads(envelope[0] if isinstance(envelope, tuple) else envelope)
+
+
 @pytest.mark.parametrize("history_mode,execution_pilot,gate_pilot,registry_pilot,worker_pilot,result_pilot,output_pilot,catalog_pilot,rank_pilot,logical_pilot,snapshot_pilot", [
     ("legacy", False, False, False, False, False, False, False, False, False, False), ("cut", False, False, False, False, False, False, False, False, False, False),
     ("payload", False, False, False, False, False, False, False, False, False, False),
@@ -696,8 +700,15 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             if pinned_tools:
                 frozen = right_budgets[0][0].native_tools
                 assert frozen is not None and frozen.definitions
-                assert all(request.native_tools is frozen and value[8] is frozen.handle and json.loads(value[5])["tools"] == []
+                assert all(request.native_tools is frozen and value[8] is frozen.handle and _inline_payload(value[5])["tools"] == []
                            for request, value in right_budgets)
+            if hasattr(native_module, "compile_retained_request_policy"):
+                retained = [(request, value[5]) for request, value in right_budgets if request.policy.native_policy_pin is not None]
+                assert retained
+                for request, envelope in retained:
+                    assert isinstance(envelope, tuple) and len(envelope) == 3
+                    assert envelope[2] is request.policy.native_policy_pin
+                    assert set(_inline_payload(envelope)["policy"]) == {"temperature", "tool_choice"}
             if getattr(native_module, "HISTORY_PREAMBLE_BATCH_ENABLED", False):
                 receipts = [(request.native_history_projection.frozen_preamble, value) for request, value in right_budgets
                             if request.native_history_projection is not None]
@@ -714,12 +725,12 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             else:
                 assert len(right_sends) == 2 and all(len(value) == (5 if pinned_tools else 4) for _, value in right_sends)
                 if pinned_tools:
-                    assert all(request.native_tools is frozen and value[4] is frozen.handle and json.loads(value[1])["tools"] == []
+                    assert all(request.native_tools is frozen and value[4] is frozen.handle and _inline_payload(value[1])["tools"] == []
                                for request, value in right_sends)
                 for request, value in right_sends:
                     assert isinstance(request.messages, NativeRightMessages)
                     assert value[3] is request.messages.batch.handle
-                    assert tuple(m["message_id"] for m in json.loads(value[1])["messages"]) == tuple(
+                    assert tuple(m["message_id"] for m in _inline_payload(value[1])["messages"]) == tuple(
                         m.message_id for m in request.messages.tail)
             assert not right_reads, "\n".join(right_reads)
         if expected_native:
@@ -1221,7 +1232,7 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         assert all(body["tools"] == reference for body in wire)
         for request, value in sends:
             assert request.native_tools is frozen and value[4] is frozen.handle
-            assert json.loads(value[1])["tools"] == []
+            assert _inline_payload(value[1])["tools"] == []
     expected = "first interjection\n\nsecond interjection"
     messages = wire[1]["messages"]
     assert any(m["role"] == "user" and expected in "".join(p.get("text", "") for p in m["content"])
