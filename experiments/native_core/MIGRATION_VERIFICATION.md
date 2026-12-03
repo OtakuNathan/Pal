@@ -3218,3 +3218,77 @@ the corrected stamp fixture in `1c113851`. The additional resident HTTP
 tool, portable restore and cancellation cases all passed under Memcheck.
 That process reported the existing 2,664 bytes of definite loss and zero
 indirect loss.
+
+## Native compact successor and source wire reuse
+
+Development revisions `d9bd027b`, `46dac8d7` and `22ee4e00` pin FF to
+`eedb15cf081ad10570c7ae20da86d9d848deaf67`, project R from the physical
+history cut and retain the source wire chunks across successor inspection.
+The model ABI remains 15. The shape, resident extension and IR library were
+rebuilt together from this checkout on Linux x86-64. A Linux link-time
+allocation fault made the FF controller refuse a snapshot operation. The
+caller received an allocation failure with no file submission, then used
+the same lane successfully.
+
+The successor pins the current preamble and the visible right suffix.
+Seeding after all leading system/developer messages can split one existing
+range. Tests cover empty, front, middle and end insertion, duplicate IDs,
+scoped/excluded messages, table retirement, a foreign cut and a malformed
+window. A plugin artifact on either side opens only that side for exposure.
+The Responses loopback forbids Python turn reads and lazy body
+materialization while checking the old runtime's request payloads, billing
+evidence, opaque output and final count. A standalone driver measured bytes
+sealed by the shape after source Count, a different successor inspection and
+a second source inspection. The old shape resealed the source. The new
+shape sealed zero additional bytes in the second source inspection.
+
+Two CPython 3.12 installed wheels were compared using eight settled R turns
+and the same synthetic seed. The measurement covers request preparation and
+seed insertion. CPU is the median of 17 warm samples. PSS is the extra
+memory retained by the first live pending and seeded pair on this host.
+
+| User text in R | Old hybrid CPU / extra PSS | New native CPU / extra PSS | Python turn reads, old → new |
+| --- | --- | --- | --- |
+| 512 KiB | 1.673 ms / 744 KiB | 0.035 ms / 160 KiB | 8 → 0 |
+| 16 MiB | 51.759 ms / 14,720 KiB | 0.036 ms / 96 KiB | 8 → 0 |
+
+With a portable history owner already holding Python message objects, this
+same local operation took 0.035 ms and 0.024 ms respectively. The hybrid
+comparison measures the cost of crossing the owner boundary. A separate
+loopback with 512 KiB in R verified all four HTTP payloads against the
+portable reference on each run. Median elapsed time across three fresh
+processes was 33.7 ms on the previous wheel and 22.8 ms on the new wheel.
+The loopback includes local HTTP and a fixture server returning fixed token
+counts. It excludes model inference and external network latency.
+
+The CPython 3.12 wheel's resident extension, IR library and Responses image
+have 3,179,640, 247,349 and 368,581 bytes of ELF `.text` respectively.
+The previous sizes were 3,163,128, 242,165 and 367,397. The changes include
+the FF update. No hardware I-cache counter was measured.
+
+The old ABI-15 wheel with the new Python facade passed 49 focused cases
+with 12 skips, including four cases requiring the new successor capability.
+The final installed wheel passed 55 focused cases with eight shape-specific
+skips. Both mixed native/plugin ownership cases passed. All 41 CTests passed with the normal short test
+socket directory. A long temporary directory on the first clean build
+exceeded the Unix socket path limit in the bootstrap test. The 102-file
+contract check, 21 architecture cases and formal inventory passed. The
+history-cut, compact-run and model-registry suites verified 34 positive
+models and detected 93 expected mutants. All eight isolated local pytest
+batches passed on the production revision `22ee4e00`. Native CPython 3.13
+passed 9,386 with 99 skips. Portable CPython 3.12 passed 8,616 with 869 skips.
+The two additional artifact cases in `17f54fb4` passed against the same
+binaries from both the checkout and the installed wheel.
+
+Memcheck reported all allocations freed and zero errors in the native
+history, injected snapshot and real Responses Count/Compact drivers. Five
+Python-integrated successor and loopback cases passed with 240 bytes of
+definite loss in pydantic_core. Three resident tool, portable restore and
+cancellation cases passed with 2,600 bytes of definite loss in pydantic_core
+and cryptography. Both processes had zero indirect loss.
+
+A JSON-boundary trace on the direct loopback still finds one Python parse of
+the provider's compact output in `NativeModelHost._compact_proposal` and
+one serialization of the opaque output when inserting the new seed.
+`CompactionCandidate.as_entry` also requests the full replay mapping when
+preparing an L2 entry. These are independent of R materialization.
