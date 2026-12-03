@@ -4534,3 +4534,82 @@ latency or a fixed whole-resident speedup. Model-host .text rose from
 770,472 to 773,288 bytes, resident extension .text from 3,379,512 to
 3,381,752 bytes. Hardware I-cache counters remain unavailable (perf
 not installed; perf_event_paranoid is 3).
+
+## Keep committed assistant previews on the native owner
+
+At `7d735d03`, a joined host observation carries the exact commit count
+and, for a tool commitment, the owning immutable delta of the matching
+tool call. The existing FF owner remains the only call/item index and
+duplicate-validation authority on this path. The Python compatibility
+adapter no longer retains a second call/item index or reconstructs the
+whole committed-item metadata list for every text, reasoning or tool
+preview. The detached immutable preview prefix supplies an ordered
+commit list only on an explicit compatibility read; zero commitments
+need no read. Metadata is paired with the exact preview receipt;
+authored conversion to ordinary parts materializes immutable metadata.
+The prior observation format remains accepted on older resident images.
+The shape ABI and preview tree layout are unchanged; the host SONAME
+is 10 and the IR library adds a read-only symbol without a layout change.
+
+A real SSE Anthropic response with text, a tool call and later text
+was compared observation-by-observation with the portable Python codec.
+The two streams agree on the ordered committed prefix, linked tool
+call, visible parts and finish reason, modulo their independently
+allocated message IDs. No compatibility commit read occurred during
+native generation. After joining the host, each retained prefix remains
+readable and independent of later observations; repeat reads reuse
+the immutable compatibility value. The standalone driver also reads
+both an early and a later preview. The ModelPreviewCommitSafety payload
+model extends the generated host stream relation, explored 121 distinct
+states, and detected missing tool linkage, duplicate commit and live
+instead of captured-prefix reads. Across actual TLC registry/compact
+runs, 38 safe models passed and 114 expected mutants were detected.
+No new handwritten lifecycle transition was introduced.
+
+The exception-disabled native build, 176 focused tests (8 skips),
+41 CTest cases, 22 architecture checks, 102-file mypy check, formatter
+and formal inventory passed. Both complete local CI configurations
+passed: 9,426 native passes (99 skipped), 8,620 portable passes
+(905 skipped). The new CPython 3.12 wheel passed 83 HTTP and auxiliary
+cases (21 skipped); the current facade against the previous host ABI 9
+wheel passed 82 cases (22 skipped).
+
+Standalone Memcheck exercised the long preview tree, commit prefix reads,
+exact L1 publication and detached history lifecycle. All 334,096
+allocations were freed with zero errors. Seven integrated Memcheck
+cases covered the private resident generation, tool round, tool context
+publication, exact commitment parity and joined cancellation. No
+invalid memory access was observed. The unsuppressed process-wide losses
+were the previously isolated cryptography/pydantic_core initialization
+stacks (2,600 definitely lost bytes, zero indirectly lost, 1,264
+possibly lost).
+
+After CI, the prior and new complete CPython 3.12 packages were compared
+using the same four physical CPU cores, four processes per version,
+reversing the ordering every other pair. Each process warmed five
+requests and measured five groups of real local HTTP/SSE generations.
+The consumer counted semantic observations without materializing the
+preview metadata. Each block contained four text fragments and a
+commit (5 observations). Reported units are microseconds; p95 is the
+median of the four process p95 measurements.
+
+| SSE blocks | Previous median / p95 | Native prefix median / p95 |
+| --- | ---: | ---: |
+| 1 | 1073.08 / 1325.02 | 1080.49 / 1410.09 |
+| 16 | 4422.34 / 4954.27 | 3582.48 / 4153.85 |
+| 64 | 23623.91 / 24232.19 | 11226.68 / 12353.71 |
+
+For 16 and 64 blocks p95 fell 16.2 and 49.0 percent respectively.
+The single-block p95 increased in this run; another balanced single-block
+comparison yielded 1245.33 vs 1454.19 µs with overlapping per-process
+ranges. A one-block/128-text-fragment workload gave median 4599.51
+vs 4556.04 µs and p95 4986.54 vs 5115.39 µs. No short-stream latency
+improvement is claimed. The preliminary single-CPU streaming comparison
+was stopped because it serialized the competing FF, transport and
+consumer threads (both versions exceeded 600 ms for 64 blocks); it is not
+used for the comparison. Model-host .text grew from 773,288 to 775,272
+bytes, IR .text from 248,245 to 251,765, resident .text from 3,381,752
+to 3,385,656. Hardware I-cache counters remain unavailable.
+The remaining resident-only presentation path still constructs public
+Python preview updates before consuming just the text/reasoning delta;
+that is a separate boundary-reduction target.

@@ -636,7 +636,17 @@ the core-owned response pin alongside the compatibility result; the exact
 untransformed accepted response can enter L1 and the budget book without
 another JSON encode/decode. The FD boundary permits only these specifically
 verified detached IR capsule kinds, not generic capsules or borrowable
-stream state. Old explicit portable observations and authored
+stream state. Host ABI 10 adds the exact committed-item count to the
+joined preview receipt and binds a tool commitment to the already-sealed
+call on the owner lane. The Python facade no longer reconstructs the
+commit index or revalidates duplicate call semantics on this path. The
+observable metadata mapping reads the immutable preview prefix only when
+an explicit consumer asks for its commit list; text/reasoning previews
+do not rebuild it. A zero count needs no read. In-progress metadata and
+parts must refer to the same exact receipt; authored replacement outside
+that boundary materializes the compatibility metadata instead.
+The immutable preview tree and shape module ABI are unchanged. Old
+explicit portable observations, older resident images and authored
 transformations keep their compatibility paths.
 
 ### Compiled streaming envelopes for the remaining three shapes
