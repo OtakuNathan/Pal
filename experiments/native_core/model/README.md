@@ -649,6 +649,21 @@ The immutable preview tree and shape module ABI are unchanged. Old
 explicit portable observations, older resident images and authored
 transformations keep their compatibility paths.
 
+Resident-only deferred presentation has a second Portal projection of the
+same joined poll receipt. It calls the same FF take command, so full and
+presentation takes cannot consume one ticket twice. The presentation
+converter carries only the fragment, semantic kind and exact detached
+preview facts; it does not emit a delta capsule or materialize linked
+tool arguments, item metadata or a public response update. The runtime
+retains the latest preview for failure and timeout evidence and creates
+a compatibility partial response only on those cold paths. The joined
+terminal, accepted L1 contribution, usage/replay facts and tool authority
+use the original typed terminal path. Public generation and authored
+or older-image routes retain the full update contract. After a resident
+receives the first semantic receipt, further preview pulls use the
+owning task directly when waiting-status polling is no longer needed.
+No new poll authority or lifecycle transition is introduced.
+
 ### Compiled streaming envelopes for the remaining three shapes
 
 The other three native images now have their own envelope header:

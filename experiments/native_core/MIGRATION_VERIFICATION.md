@@ -4613,3 +4613,91 @@ to 3,385,656. Hardware I-cache counters remain unavailable.
 The remaining resident-only presentation path still constructs public
 Python preview updates before consuming just the text/reasoning delta;
 that is a separate boundary-reduction target.
+
+## Native resident presentation projection of joined poll receipts
+
+At `2f5c6af3`, the resident's deferred stream accepts a dedicated typed
+presentation receipt rather than public assistant preview updates.
+The Portal operation `take_presentation_poll` calls the existing
+`take_observed_poll` FF owner command. Its converter projects the already
+joined observation to a fragment, semantic kind and detached preview
+facts. Tool and item observations do not serialize tool arguments or
+item metadata, and no assistant delta capsule is sent to the resident.
+Nonsemantic activity, typed failure, cancellation and the authoritative
+terminal retain their prior receipt forms. The immutable preview pin
+remains available for exact partial-response failure/timeout evidence.
+Public generation retains the full IR update and native delta contract.
+The private stream is selected before admission only for the exact
+built-in runtime/invoker and declared native capability; older images
+and authored routes keep the ordinary stream. `7a248110` reads that
+declared module capability through the existing explicit old-image
+contract rather than dynamic attribute probing.
+
+The deferred resident consumes presentation receipts without constructing
+public preview messages or responses. After the first semantic receipt,
+if the waiting-status schedule is no longer needed, subsequent
+observations await the same owner task directly instead of spawning a
+task per delta. That still consumes the exact FdLease receipt before
+returning on cancellation. There is no additional poll authority or
+new native lifecycle transition, and neither host nor shape ABI changes.
+
+Real local SSE tests compared the full public and narrow resident streams
+for success, protocol failure after partial output, and wall timeout after
+partial output. Text and semantic observation order, terminal tool
+content and failure evidence match; each retained preview can reconstruct
+the exact partial prefix after shutdown. Successful resident streaming
+does not invoke that materialization. Both poll projections reject the
+same ticket after the other consumes it. The actual resident two-round
+test observes lean receipts, no preview reads and the same owner task for
+the subsequent delta and terminal. The public native-delta L1 projection
+is independently compared with portable L1 for text and tool/commit
+observations. Full and presentation cancellation/timeout join tests
+exercise the same native pending-pull authority.
+
+The exception-disabled build and 41 CTest cases passed. The existing
+generated observation-slot relation and guarded model verify the shared
+receipt credit, exact take, wake and joined abandonment; no topology
+was added. Actual registry and compact TLC runs passed all 38 safe models
+and rejected all 114 expected mutants. The 115 focused tests (8 skips)
+and the two direct final parity cases passed. The architecture check
+initially caught the capability probe at `2f5c6af3`; after replacing it,
+all 22 architecture checks, formal inventory, compact formatting and
+102-file mypy check passed. Both local full CI configurations covered
+all four batches: 9,431 native passes (99 skipped), 8,620 portable passes
+(910 skipped). Six batches ran on `2f5c6af3`; the two original core-a
+runs were stopped after identifying the architecture failure and rerun
+successfully on `7a248110`. The final CPython 3.12 package passed 88
+HTTP and auxiliary cases (21 skipped); the preceding resident image with
+the new facade passed 83 cases (26 skipped).
+
+Standalone Memcheck freed all 334,096 allocations with zero errors.
+Eleven integrated cases covered private resident generation, tool
+round and context publication, complete/full versus presentation
+comparison, timeout and cancellation. No invalid memory access was
+observed. Unsuppressed process-wide losses are the known third-party
+initialization stacks (2,600 definitely lost, zero indirectly lost,
+1,264 possibly lost bytes).
+
+After CI, four processes per version compared the preceding and final
+complete CPython 3.12 packages on four physical CPU cores, reversing
+order every other pair. The benchmark uses the real TurnExecutor
+deferred-stream method, LLMRuntime and local HTTP/SSE native owner; the
+presentation consumer counts updates without channel I/O. Each process
+warms five requests and measures five groups. Units are microseconds;
+p95 is the median of the process p95 measurements.
+
+| SSE workload | Previous median / p95 | Presentation median / p95 |
+| --- | ---: | ---: |
+| 1 block, 4 fragments | 1796.55 / 2291.55 | 1607.53 / 2161.65 |
+| 16 blocks, 4 fragments each | 7224.78 / 8020.10 | 4983.95 / 5676.10 |
+| 64 blocks, 4 fragments each | 22920.78 / 24020.93 | 15171.54 / 16140.34 |
+| 1 block, 128 fragments | 9127.30 / 10057.82 | 6108.85 / 6792.44 |
+
+The measured median per-process p95 is lower by 5.7, 29.2, 32.8 and
+32.5 percent respectively. Short-stream measurements overlap between
+processes; they do not establish a stable small-stream speedup. The
+longer streams improve without relying on a large commitment index.
+This is a local presentation/program benchmark, not live-provider or
+whole-service latency. Model-host and IR .text are unchanged (775,272
+and 251,765 bytes); resident extension .text rises from 3,385,656 to
+3,390,072 bytes. Hardware I-cache counters remain unavailable.
