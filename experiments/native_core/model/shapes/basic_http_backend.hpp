@@ -491,6 +491,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
               if(cmd.request->has_prefix() && wire_storage)
                 return compact_projection.template project<CompactionEvidence>(
                     config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, true,
+                    ProjectionUse::inspect,
                     [&](typename Converter::ProjectionState const& state, ir::Json const&) { return Converter::describe_projection(*cmd.request, state); });
             }
             return Converter::describe_compact(config, *cmd.request);

@@ -403,6 +403,9 @@ while changing only their Count root schema; Gemini's different API
 reprojects the complete native batch chain, not a Python-owned L.
 Successful joined Count evidence is cached by exact native wire bytes within
 one bound converter generation; replacement cannot inherit a cached result.
+Read-only compact evidence may use the cached source chunks. Examining a
+different successor keeps the source entry available for the following
+compact submission.
 The existing JSON exchange phase owns physical join for both operations.
 
 Responses now also implements the standalone model/input-only compact

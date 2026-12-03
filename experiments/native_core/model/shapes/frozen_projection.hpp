@@ -315,6 +315,7 @@ template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConf
   if(auto error = Converter::append_projection(config, state, *request.messages)) return std::move(*error);
   return Converter::projection_payload(config, request, state);
 }
+enum class ProjectionUse { inspect, encode };
 template <class Converter> class ProjectionCache {
   using State = typename Converter::ProjectionState;
   struct DetachedKey {
@@ -342,7 +343,7 @@ template <class Converter> class ProjectionCache {
 public:
   template <class Output, class Validate, class Finish>
   ShapeResult<Output> project(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, bool omit_updates,
-                              Finish finish) {
+                              ProjectionUse use, Finish finish) {
     if(!request.has_prefix()) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     auto key = projection_key<Converter>(request);
@@ -372,15 +373,17 @@ public:
         if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
       }
       std::optional<DetachedKey> detached;
-      if(request.frozen_input) detached.emplace(request.frozen_input);
+      if(use == ProjectionUse::encode && request.frozen_input) detached.emplace(request.frozen_input);
       replacement.emplace(Entry{request.left.identity(), std::move(detached), std::move(candidate), key, omit_updates});
     }
-    State current = replacement ? replacement->state : cached_->state;
+    // Inspection may borrow a hit. A different successor uses a disposable
+    // projection so the source Count's sealed chunks survive until Compact.
+    State current = replacement && use == ProjectionUse::inspect ? std::move(replacement->state) : (replacement ? replacement->state : cached_->state);
     if(auto error = Converter::append_projection(config, current, *request.messages)) return std::move(*error);
     auto payload = Converter::projection_payload(config, request, current);
     if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
     auto result = finish(current, std::get<0>(payload));
-    if(std::holds_alternative<Output>(result)) {
+    if(use == ProjectionUse::encode && std::holds_alternative<Output>(result)) {
       if(replacement) cached_.emplace(std::move(*replacement));
       else if(cached_->input && !cached_->input->receipt.matches(request.frozen_input)) cached_->input->receipt = request.frozen_input.identity();
     }
@@ -389,7 +392,7 @@ public:
   template <class Validate, class Prepare>
   ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, Prepare&& prepare,
                                          bool omit_updates = false) {
-    return project<http::Request>(config, request, storage, std::forward<Validate>(validate), omit_updates,
+    return project<http::Request>(config, request, storage, std::forward<Validate>(validate), omit_updates, ProjectionUse::encode,
                                   [&](State& current, ir::Json& root) -> ShapeResult<http::Request> {
                                     auto prepared = prepare(config, root);
                                     if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);

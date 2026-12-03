@@ -112,6 +112,22 @@ int main(int argc, char** argv) {
       auto source = run(loop, service.count({selected, 3000, m::CountMode::compact_source, true}));
       check(std::holds_alternative<m::Counted>(source));
       out["compact_count"] = std::get<m::Counted>(source).input_tokens;
+      if(mode == "split") {
+        // Describing a different pending input must not evict the source
+        // chunks sealed by Count immediately before the Compact submission.
+        auto pending = *request;
+        auto range = ir_test::take(ir::MessageSlice::select(request->messages, 0, 1));
+        pending.frozen_input = ir_test::take(ir::NativeValues::seal_input({std::move(range)}));
+        pending.messages = ir_test::take(ir::NativeValues::seal_messages({}));
+        auto successor = ir_test::take(ir::NativeValues::seal_request(std::move(pending)));
+        auto describe = [&](auto input) {
+          return run(loop, service.prepare_aux({std::move(input), m::AuxKind::describe_compact, m::CountMode::generation, 0, 3000, true}));
+        };
+        check(std::holds_alternative<m::CompactionEvidence>(describe(successor)));
+        auto before = storage->bytes;
+        check(std::holds_alternative<m::CompactionEvidence>(describe(selected)));
+        check(storage->bytes == before);
+      }
       auto compact = finish_aux(loop, service, run(loop, service.prepare_aux({selected, m::AuxKind::compact, m::CountMode::generation, 2000, 3000, true})));
       if(auto* proposal = std::get_if<m::CompactionProposal>(&compact)) {
         out["output"] = std::move(proposal->output);
