@@ -396,6 +396,7 @@ class NativeItem:
     tool_call_id: str | None
     pin: NativeIRPin | None = field(default=None, compare=False, repr=False)
     preview: NativePreviewReceipt | None = field(default=None, compare=False, repr=False)
+    linked_call: ToolCallIR | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -417,6 +418,22 @@ def read_native_preview(pin: NativeIRPin) -> tuple[ContentPartIR, ...]:
         raise LLMTransportError(f"native preview read refused: {diagnostic}")
     return tuple(part_from_payload(part) for part in json.loads(payload))
 
+
+
+def read_native_preview_commits(pin: NativeIRPin) -> tuple[Mapping[str, Any], ...]:
+    import _pal_native_resident
+    if pin.kind is not NativeIRPinKind.ASSISTANT_PREVIEW:
+        raise LLMTransportError("invalid native preview kind")
+    code, diagnostic, payload = _pal_native_resident.read_preview_commits(pin.handle)
+    if code != 0:
+        raise LLMTransportError(f"native preview commitment read refused: {diagnostic}")
+    items = json.loads(payload)
+    if (type(items) is not list or any(type(item) is not dict or set(item) != {"item_id", "item_kind"}
+            or type(item["item_id"]) is not str or not item["item_id"]
+            or item["item_kind"] not in ("message", "reasoning", "tool_call", "unknown") for item in items)
+            or len({item["item_id"] for item in items}) != len(items)):
+        raise LLMTransportError("invalid native preview commitment list")
+    return tuple(items)
 
 
 NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal
@@ -1222,9 +1239,14 @@ class NativeModelHost:
         if kind == 4:
             return NativeItem(*payload)
         if kind in (10, 11, 12, 13):
-            view, raw_pin, raw_preview, sequence, count, has_tools = payload
+            if type(payload) is not tuple or len(payload) not in (6, 7):
+                raise LLMTransportError("invalid native preview receipt")
+            view, raw_pin, raw_preview, sequence, count, has_tools = payload[:6]
+            commits = payload[6] if len(payload) == 7 else None
+            if len(payload) == 7 and type(commits) is not int:
+                raise LLMTransportError("invalid native preview commitment count")
             pin = NativeIRPin(NativeIRPinKind.ASSISTANT_DELTA, raw_pin)
-            preview = NativePreviewReceipt(NativeIRPin(NativeIRPinKind.ASSISTANT_PREVIEW, raw_preview), sequence, count, has_tools)
+            preview = NativePreviewReceipt(NativeIRPin(NativeIRPinKind.ASSISTANT_PREVIEW, raw_preview), sequence, count, has_tools, commits)
             if kind == 10:
                 return NativeText(view, pin, preview)
             if kind == 11:
@@ -1232,6 +1254,17 @@ class NativeModelHost:
             if kind == 12:
                 call = json.loads(view)
                 return NativeTool(ToolCallIR(call["call_id"], call["name"], call["arguments"]), pin, preview)
+            if commits is not None:
+                if type(view) is not tuple or len(view) != 4:
+                    raise LLMTransportError("invalid native item commitment receipt")
+                item, item_kind, call_id, linked = view
+                call = None
+                if linked is not None:
+                    fields = json.loads(linked)
+                    call = ToolCallIR(fields["call_id"], fields["name"], fields["arguments"])
+                    if call.call_id != call_id:
+                        raise LLMTransportError("native item commitment call identity changed")
+                return NativeItem(item, item_kind, call_id, pin, preview, call)
             return NativeItem(*view, pin, preview)
         if kind in (5, 14, 15):
             if kind in (14, 15) and (type(payload) is not tuple or len(payload) != 4):

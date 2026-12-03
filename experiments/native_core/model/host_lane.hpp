@@ -155,6 +155,7 @@ public:
     }
     auto& entry = std::get<AssistantStream>(found->second.payload);
     std::optional<ir::AssistantDelta> delta;
+    ir::AssistantDeltaRef linked_call;
     if(auto* text = std::get_if<TextDelta>(&value)) delta.emplace(ir::Text{text->text});
     else if(auto* reasoning = std::get_if<ReasoningDelta>(&value)) delta.emplace(ir::Reasoning{reasoning->text, reasoning->redacted});
     else if(auto* tool = std::get_if<ToolDelta>(&value)) {
@@ -172,8 +173,11 @@ public:
         if(existing->second != item->kind) return invalid("native item changed kind");
         return HostObservation(Activity{});
       }
-      if(item->kind == ItemKind::tool_call && (!item->tool_call_id || !entry.calls.contains(*item->tool_call_id)))
-        return invalid("native tool item missing typed call");
+      if(item->tool_call_id) {
+        auto call = entry.calls.find(*item->tool_call_id);
+        if(call != entry.calls.end()) linked_call = call->second;
+      }
+      if(item->kind == ItemKind::tool_call && !linked_call) return invalid("native tool item missing typed call");
       static_assert(static_cast<int>(ItemKind::message) == static_cast<int>(ir::AssistantItemKind::message) &&
                     static_cast<int>(ItemKind::reasoning) == static_cast<int>(ir::AssistantItemKind::reasoning) &&
                     static_cast<int>(ItemKind::tool_call) == static_cast<int>(ir::AssistantItemKind::tool_call) &&
@@ -189,7 +193,7 @@ public:
     if(auto* tool = std::get_if<ToolDelta>(&value)) entry.calls.emplace(tool->call.call_id, pin);
     else if(auto* item = std::get_if<ItemCommitted>(&value)) entry.items.emplace(item->item_id, item->kind);
     entry.preview = std::move(std::get<ir::AssistantPreviewRef>(appended));
-    return HostObservation(std::move(value), std::move(pin), entry.preview);
+    return HostObservation(std::move(value), std::move(pin), entry.preview, entry.items.size(), std::move(linked_call));
   }
   bool pulling(HostNumber number) const noexcept {
     auto found = entries_.find(number.value);

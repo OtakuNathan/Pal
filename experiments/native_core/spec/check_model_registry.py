@@ -137,6 +137,25 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=host)
 
+        preview = SPEC / "ModelPreviewCommitSafety.tla"
+        check(preview, preview.stem, extra_support=host)
+        for name, before, after, invariant in (
+            ("preview_unlinked_tool", r"/\ item#2 \/ callSeen", r"/\ TRUE", "ExactLink"),
+            ("preview_duplicate_commit", r"IF item \in Members(commits) THEN commits ELSE Append(commits,item)",
+             "Append(commits,item)", "UniqueCommit"),
+            ("preview_reads_live_prefix", "observed'=saved", "observed'=commits", "ExactRead"),
+        ):
+            path = work / name
+            path.mkdir()
+            module = path / preview.name
+            original = preview.read_text()
+            if before not in original:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module.write_text(original.replace(before, after, 1))
+            (path / "ModelPreviewCommitSafety.cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=host)
+
         admission = SPEC / "ModelHostAdmissionSafety.tla"
         check(admission, admission.stem, extra_support=host)
         for name, before, after, invariant in (

@@ -134,13 +134,53 @@ class NativePreviewReceipt:
     sequence: int
     part_count: int
     has_tool_calls: bool
+    committed_count: int | None = None  # Absent on legacy native images.
 
     def __post_init__(self) -> None:
         if (self.pin.kind is not NativeIRPinKind.ASSISTANT_PREVIEW
                 or type(self.sequence) is not int or self.sequence <= 0
                 or type(self.part_count) is not int or self.part_count < 0
-                or type(self.has_tool_calls) is not bool):
+                or type(self.has_tool_calls) is not bool
+                or (self.committed_count is not None and
+                    (type(self.committed_count) is not int or not 0 <= self.committed_count <= self.sequence))):
             raise ValueError("invalid native assistant preview receipt")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class NativePreviewMetadata(Mapping[str, Any]):
+    """Cold compatibility projection of an immutable native commit prefix."""
+
+    receipt: NativePreviewReceipt
+    _read: Callable[[NativeIRPin], tuple[Mapping[str, Any], ...]] = field(repr=False)
+    _items: tuple[Mapping[str, Any], ...] | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.receipt.committed_count is None:
+            raise ValueError("native preview has no committed-item facts")
+
+    @property
+    def materialized(self) -> bool:
+        return self._items is not None
+
+    def __getitem__(self, key: str) -> Any:
+        if key != "committed_items":
+            raise KeyError(key)
+        if self.receipt.committed_count == 0:
+            return ()
+        if self._items is None:
+            items = self._read(self.receipt.pin)
+            if len(items) != self.receipt.committed_count:
+                raise RuntimeError("native preview commitment facts changed")
+            frozen = tuple(freeze_json_mapping(item) for item in items)
+            object.__setattr__(self, "_items", frozen)
+            return frozen
+        return self._items
+
+    def __len__(self) -> int:
+        return 1
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(("committed_items",))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -664,10 +704,13 @@ class LLMMessageIR:
             raise ValueError("turn-scoped instructions must be nonempty system/developer text")
         if not str(self.message_id or "").strip():
             raise ValueError("message_id must be non-empty")
-        object.__setattr__(self, "metadata", freeze_json_mapping(self.metadata))
-        if (type(self.parts) is NativePreviewParts and self.role == MessageRole.ASSISTANT
-                and self.state == MessageState.IN_PROGRESS and self.replay is None
-                and self.instruction_scope == InstructionScopeIR.PERSISTENT):
+        native_preview = (type(self.parts) is NativePreviewParts and self.role == MessageRole.ASSISTANT
+                          and self.state == MessageState.IN_PROGRESS and self.replay is None
+                          and self.instruction_scope == InstructionScopeIR.PERSISTENT)
+        if not (native_preview and type(self.metadata) is NativePreviewMetadata
+                and type(self.parts) is NativePreviewParts and self.metadata.receipt is self.parts.receipt):
+            object.__setattr__(self, "metadata", freeze_json_mapping(self.metadata))
+        if native_preview:
             return
         if (type(self.parts) is NativeTerminalParts and self.role == MessageRole.ASSISTANT
                 and self.state == MessageState.COMPLETE and self.instruction_scope == InstructionScopeIR.PERSISTENT):

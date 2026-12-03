@@ -59,8 +59,11 @@ struct HostObservation {
   Observation value;
   ir::AssistantDeltaRef delta{};
   ir::AssistantPreviewRef preview{};
-  HostObservation(Observation v, ir::AssistantDeltaRef d = {}, ir::AssistantPreviewRef p = {}) noexcept
-      : value(std::move(v)), delta(std::move(d)), preview(std::move(p)) {}
+  std::size_t committed_count = 0;
+  ir::AssistantDeltaRef linked_call{};
+  HostObservation(Observation v, ir::AssistantDeltaRef d = {}, ir::AssistantPreviewRef p = {}, std::size_t commits = 0,
+                  ir::AssistantDeltaRef call = {}) noexcept
+      : value(std::move(v)), delta(std::move(d)), preview(std::move(p)), committed_count(commits), linked_call(std::move(call)) {}
 };
 struct PollTaken {
   PollStatus status{};

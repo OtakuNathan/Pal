@@ -19,13 +19,13 @@ from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
     ContentPartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
-    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeCompactBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt,
+    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeCompactBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt, NativePreviewMetadata,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
-    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview,
+    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits,
 )
 from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest
@@ -806,13 +806,20 @@ def iterate_native_model(
     delta_sequence = 0
     def preview(receipt: NativePreviewReceipt | None) -> LLMResponseIR:
         view = NativePreviewParts(receipt, read_native_preview) if receipt is not None else tuple(parts)
-        return LLMResponseIR(LLMMessageIR(
-            MessageRole.ASSISTANT, view, message_id=response_id,
-            state=MessageState.IN_PROGRESS, metadata={"committed_items": [
+        metadata: Mapping[str, Any]
+        if receipt is not None and receipt.committed_count is not None:
+            metadata = NativePreviewMetadata(receipt, read_native_preview_commits)
+            has_calls = receipt.has_tool_calls
+        else:
+            metadata = {"committed_items": [
                 {"item_id": item_id, "item_kind": kind.value}
                 for item_id, kind in committed.items()
-            ]},
-        ), LLMFinishReason.TOOL_CALLS if calls else LLMFinishReason.STOP)
+            ]}
+            has_calls = bool(calls)
+        return LLMResponseIR(LLMMessageIR(
+            MessageRole.ASSISTANT, view, message_id=response_id,
+            state=MessageState.IN_PROGRESS, metadata=metadata,
+        ), LLMFinishReason.TOOL_CALLS if has_calls else LLMFinishReason.STOP)
 
     def preview_update(kind: LLMResponseDeltaKind, value: NativeText | NativeReasoning | NativeTool | NativeItem,
                        **fields: Any) -> LLMResponseUpdate:
@@ -862,26 +869,30 @@ def iterate_native_model(
                         parts.append(ReasoningPartIR(value.text, value.redacted))
                 yield preview_update(LLMResponseDeltaKind.REASONING, value, text_delta=value.text)
             elif isinstance(value, NativeTool):
-                previous = calls.get(value.call.call_id)
-                if previous is not None:
-                    if previous != value.call:
-                        raise LLMProviderStartedError("native tool call changed after observation")
-                    continue
-                calls[value.call.call_id] = value.call
+                if value.preview is None or value.preview.committed_count is None:
+                    previous = calls.get(value.call.call_id)
+                    if previous is not None:
+                        if previous != value.call:
+                            raise LLMProviderStartedError("native tool call changed after observation")
+                        continue
+                    calls[value.call.call_id] = value.call
                 if value.preview is None:
                     parts.append(value.call)
                 yield preview_update(LLMResponseDeltaKind.TOOL_CALL, value, tool_call=value.call)
             elif isinstance(value, NativeItem):
                 kind = _ITEM_KINDS[value.kind]
-                previous_kind = committed.get(value.item_id)
-                if previous_kind is not None:
-                    if previous_kind != kind:
-                        raise LLMProviderStartedError("native item changed kind")
-                    continue
-                call = calls.get(value.tool_call_id) if value.tool_call_id else None
+                if value.preview is not None and value.preview.committed_count is not None:
+                    call = value.linked_call
+                else:
+                    previous_kind = committed.get(value.item_id)
+                    if previous_kind is not None:
+                        if previous_kind != kind:
+                            raise LLMProviderStartedError("native item changed kind")
+                        continue
+                    call = calls.get(value.tool_call_id) if value.tool_call_id else None
+                    committed[value.item_id] = kind
                 if kind == LLMResponseItemKind.TOOL_CALL and call is None:
                     raise LLMProviderStartedError("native tool item missing typed call")
-                committed[value.item_id] = kind
                 yield preview_update(LLMResponseDeltaKind.ITEM_COMMITTED, value,
                                      item_id=value.item_id, item_kind=kind, tool_call=call)
             elif isinstance(value, NativeComplete):

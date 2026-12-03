@@ -663,6 +663,46 @@ Result<Json> encode_assistant_preview_parts(AssistantPreviewRef preview) {
   IR_TRY(encoded, encode_message(message));
   return std::move(encoded.at("parts"));
 }
+// Compatibility reader: walk only when the consumer asks for the commit list.
+Result<Json> encode_assistant_preview_commits(AssistantPreviewRef preview) {
+  if(!preview) return Error{ErrorKind::schema, "missing assistant preview"};
+  Json items = Json::array();
+  for(auto const& root : preview->roots) {
+    std::vector<std::shared_ptr<const AssistantPreviewNode>> stack{root};
+    while(!stack.empty()) {
+      auto node = std::move(stack.back());
+      stack.pop_back();
+      if(!node) return Error{ErrorKind::schema, "invalid assistant preview tree"};
+      if(!node->delta) {
+        if(!node->left || !node->right) return Error{ErrorKind::schema, "invalid assistant preview tree"};
+        stack.push_back(node->right);
+        stack.push_back(node->left);
+        continue;
+      }
+      if(auto* item = std::get_if<AssistantItemCommit>(&*node->delta)) {
+        std::string_view kind;
+        switch(item->kind) {
+        case AssistantItemKind::message:
+          kind = "message";
+          break;
+        case AssistantItemKind::reasoning:
+          kind = "reasoning";
+          break;
+        case AssistantItemKind::tool_call:
+          kind = "tool_call";
+          break;
+        case AssistantItemKind::unknown:
+          kind = "unknown";
+          break;
+        default:
+          return Error{ErrorKind::schema, "invalid assistant commitment kind"};
+        }
+        items.push_back({{"item_id", item->item_id}, {"item_kind", kind}});
+      }
+    }
+  }
+  return items;
+}
 Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
   for(auto const& m : values) IR_STATUS(validate_message(m));
   return MessageBatch(std::make_shared<const std::vector<Message>>(std::move(values)));

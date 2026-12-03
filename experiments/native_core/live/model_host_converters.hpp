@@ -1037,9 +1037,10 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
     py_backend::object_ref owned(history_py_detail::checked(view), py_backend::ref_policy::owned);
     if(!value.delta || !value.preview)
       return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "missing assistant preview receipt")));
-    return tagged(tag, history_py_detail::checked(Py_BuildValue("(NNNNNO)", owned.release(), converter<ir::AssistantDeltaRef>::to(ctx, value.delta),
+    return tagged(tag, history_py_detail::checked(Py_BuildValue("(NNNNNON)", owned.release(), converter<ir::AssistantDeltaRef>::to(ctx, value.delta),
                                                                 converter<ir::AssistantPreviewRef>::to(ctx, value.preview), number(value.preview->sequence),
-                                                                number(value.preview->part_count), value.preview->has_tool_calls ? Py_True : Py_False)));
+                                                                number(value.preview->part_count), value.preview->has_tool_calls ? Py_True : Py_False,
+                                                                number(value.committed_count))));
   }
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostObservation value) {
     using namespace model_host_py_detail;
@@ -1060,7 +1061,18 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
             return delta_tag(ctx, 12, value, text(ctx, call.dump()));
           } else if constexpr(std::is_same_v<T, m::ItemCommitted>) {
             auto* call = item.tool_call_id ? text(ctx, *item.tool_call_id) : Py_NewRef(Py_None);
-            return delta_tag(ctx, 13, value, history_py_detail::checked(Py_BuildValue("(NiN)", text(ctx, item.item_id), static_cast<int>(item.kind), call)));
+            py_backend::object_ref identity(history_py_detail::checked(call), py_backend::ref_policy::owned);
+            py_backend::object_ref linked(Py_NewRef(Py_None), py_backend::ref_policy::owned);
+            if(value.linked_call) {
+              auto* prior = std::get_if<ir::ToolCall>(&*value.linked_call);
+              if(!prior || !item.tool_call_id || prior->call_id != *item.tool_call_id)
+                return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "invalid linked preview call")));
+              ir::Json encoded = {{"call_id", prior->call_id}, {"name", prior->name}, {"arguments", prior->arguments}};
+              linked = py_backend::object_ref(history_py_detail::checked(text(ctx, encoded.dump())), py_backend::ref_policy::owned);
+            }
+            return delta_tag(ctx, 13, value,
+                             history_py_detail::checked(
+                                 Py_BuildValue("(NiNN)", text(ctx, item.item_id), static_cast<int>(item.kind), identity.release(), linked.release())));
           } else if constexpr(std::is_same_v<T, m::Completed>) {
             if(!item.response) return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted)));
             if(item.replay != m::ReplayProof::exact || !item.response->message.replay) {

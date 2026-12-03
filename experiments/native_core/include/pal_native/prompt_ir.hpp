@@ -509,4 +509,5 @@ template <class Consume>
 [[nodiscard]] Result<Json> read_response_tool_call(ResponseRef, std::size_t part_index, std::string call_id);
 
 [[nodiscard]] Result<Json> encode_assistant_preview_parts(AssistantPreviewRef);
+[[nodiscard]] Result<Json> encode_assistant_preview_commits(AssistantPreviewRef);
 } // namespace pal::native_v1::ir

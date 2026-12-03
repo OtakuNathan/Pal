@@ -285,14 +285,14 @@ PyObject* verify_ir_pin(PyObject*, PyObject* args) {
 #endif
   return PyBool_FromLong(0);
 }
-PyObject* read_preview_parts(PyObject*, PyObject* value) {
+template <bool Commits> PyObject* read_preview(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
   using namespace portal::native_preview_py_detail;
   using namespace ::pal::native_v1::ir;
   if(PyCapsule_IsValid(value, capsule_name)) {
     auto* pin = static_cast<Preview*>(PyCapsule_GetPointer(value, capsule_name));
     if(pin && *pin) {
-      auto result = encode_assistant_preview_parts(*pin);
+      auto result = Commits ? encode_assistant_preview_commits(*pin) : encode_assistant_preview_parts(*pin);
       if(auto* err = std::get_if<Error>(&result)) {
         auto diagnostic = std::string(err->diagnostic);
         return Py_BuildValue("(iss)", 1, diagnostic.c_str(), "");
@@ -487,7 +487,8 @@ PyMethodDef module_methods[] = {{"make_foreground", make_foreground, METH_NOARGS
                                 {"drive_foreground", foreground_action<true>, METH_O, nullptr},
                                 {"withdraw_foreground", foreground_action<false>, METH_O, nullptr},
                                 {"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
-                                {"read_preview_parts", read_preview_parts, METH_O, nullptr},
+                                {"read_preview_parts", read_preview<false>, METH_O, nullptr},
+                                {"read_preview_commits", read_preview<true>, METH_O, nullptr},
                                 {"response_replay_contains", response_replay_contains, METH_VARARGS, nullptr},
                                 {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},
                                 {"read_accepted_output", read_accepted_output, METH_VARARGS, nullptr},
@@ -583,6 +584,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_PREVIEW_COMMITS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||

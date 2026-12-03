@@ -104,6 +104,8 @@ void delta_round_parity() {
   check(preview->sequence == 7 && preview->part_count == 4 && preview->has_tool_calls);
   check(std::get<ir::Json>(ir::encode_assistant_preview_parts(preview)) == std::get<ir::Json>(ir::encode_message(expected))["parts"]);
   check(std::get<ir::Json>(ir::encode_assistant_preview_parts(first_preview))[0]["text"] == "hello");
+  check(std::get<ir::Json>(ir::encode_assistant_preview_commits(preview)) == expected.metadata["committed_items"]);
+  check(std::get<ir::Json>(ir::encode_assistant_preview_commits(first_preview)).empty());
   check(first_preview->sequence == 1 && std::get<ir::Text>(old->back().parts[0]).text == "hello");
   ir::Response response;
   response.message = expected;

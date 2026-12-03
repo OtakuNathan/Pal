@@ -336,6 +336,116 @@ def test_native_runtime_mount_plan_reuses_config_and_observes_credentials(native
         thread.join(2)
 
 
+def test_native_preview_commit_prefix_and_linked_tool_parity(native_module, monkeypatch):
+    from dataclasses import replace
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import LLMResponseDeltaKind, NativePreviewMetadata, NativePreviewParts, WireShape
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.shapes import codec_for_shape
+    from pal.llm.shapes.base import ShapeContext, _JSONFrame
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.shared.json_values import thaw_json
+    from tests.test_llm_runtime_ir import _endpoint
+
+    if not getattr(native_module, "MODEL_PREVIEW_COMMITS_ENABLED", False):
+        pytest.skip("native preview commitment receipts required")
+    frames = [
+        {"type": "message_start", "message": {"id": "streamed", "model": "offline", "role": "assistant",
+         "content": [], "usage": {"input_tokens": 10, "output_tokens": 0}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "first"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "call-1", "name": "read", "input": {}}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '{"path":"a"}'}},
+        {"type": "content_block_stop", "index": 1},
+        {"type": "content_block_start", "index": 2, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 2, "delta": {"type": "text_delta", "text": "second"}},
+        {"type": "content_block_stop", "index": 2},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 3}},
+        {"type": "message_stop"},
+    ]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = "".join("event: " + row["type"] + "\ndata: " + json.dumps(row) + "\n\n" for row in frames).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    endpoint = _endpoint(model_id="offline")
+    endpoint.wire_shape = "anthropic_messages"
+    endpoint.base_url = f"http://127.0.0.1:{server.server_port}/v1"
+    endpoint.default_thinking_level = "off"
+    endpoint.thinking_levels_blob = ["off"]
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+                                   native_model_host=host)
+    reads = []
+    original = native_module.read_preview_commits
+
+    def read(pin):
+        reads.append(pin)
+        return original(pin)
+
+    monkeypatch.setattr(native_module, "read_preview_commits", read)
+    try:
+        updates = list(invoker.invoke_updates(endpoint, request(), timeout_seconds=5))
+        previews = [u for u in updates if u.delta_kind != LLMResponseDeltaKind.STATE]
+        assert previews and not reads
+        assert all(type(u.response.message.parts) is NativePreviewParts for u in previews)
+        assert all(type(u.response.message.metadata) is NativePreviewMetadata for u in previews)
+        assert all(not u.response.message.metadata.materialized for u in previews)
+        assert [u.native_delta.sequence for u in previews] == list(range(1, len(previews) + 1))
+        assert all(u.response.message.parts.receipt is u.response.message.metadata.receipt for u in previews)
+    finally:
+        invoker.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+    # The native owner is gone. A compatibility reader still sees each
+    # original committed prefix in insertion order, never the final stream.
+    portable = list(codec_for_shape(WireShape.ANTHROPIC_MESSAGES).decode(
+        [_JSONFrame(i, row) for i, row in enumerate(frames)],
+        ShapeContext(WireShape.ANTHROPIC_MESSAGES, endpoint.endpoint_id, endpoint.model_id),
+    ))
+
+    def semantic(update):
+        message = update.response.message
+        def relative(item_id):
+            return item_id.removeprefix(message.message_id + ":")
+        items = thaw_json(message.metadata)["committed_items"]
+        return (update.delta_kind, update.text_delta, relative(update.item_id), update.item_kind, update.tool_call,
+                tuple(message.parts), update.response.finish_reason,
+                [(relative(item["item_id"]), item["item_kind"]) for item in items])
+
+    assert [semantic(u) for u in updates] == [semantic(u) for u in portable]
+    assert reads
+    before = len(reads)
+    assert [semantic(u) for u in updates] == [semantic(u) for u in portable]
+    assert len(reads) == before
+    committed = [u for u in previews if u.delta_kind == LLMResponseDeltaKind.ITEM_COMMITTED]
+    assert [u.response.message.metadata.receipt.committed_count for u in committed] == [1, 2, 3]
+    assert committed[1].tool_call == next(u.tool_call for u in previews if u.delta_kind == LLMResponseDeltaKind.TOOL_CALL)
+    original_message = committed[1].response.message
+    assert replace(original_message).metadata is original_message.metadata
+    authored = replace(original_message, parts=tuple(original_message.parts))
+    assert type(authored.metadata) is not NativePreviewMetadata
+    assert thaw_json(authored.metadata) == thaw_json(original_message.metadata)
+    with pytest.raises(TypeError):
+        authored.metadata["committed_items"][0]["item_id"] = "changed"
+
+
+
 @pytest.mark.parametrize("mode", ["cancel", "wall_timeout"])
 def test_native_runtime_poll_cancellation_joins_receipt(native_module, tmp_path, monkeypatch, mode):
     import asyncio
