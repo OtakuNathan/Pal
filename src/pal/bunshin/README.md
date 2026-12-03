@@ -10,6 +10,12 @@ interrupted registrations at startup and during its existing outbox lifecycle;
 cleanup does not depend on Dreaming. Workflow creation runs in an owned worker
 whose completion is joined through cancellation.
 
+A role with a memory generation records the identities of recalled facts and
+cases for its terminal `memory_refs`. Its checkpoint saves this mapping.
+Older checkpoints recover the identities from saved L2 entries. Lookup at
+delivery excludes forgotten references. Each role keeps its own ledger and
+returns L3 tool results directly.
+
 Workflow progress is reconstructed from the Task binding, workflow aggregates,
 persisted graph generation, nodes and role receipts. The effect dispatcher
 leases and acknowledges durable work. Node acceptance and recovery enter the

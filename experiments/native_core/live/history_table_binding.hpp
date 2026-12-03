@@ -220,7 +220,11 @@ public:
                                       bool references, ::pal::native_v1::model::replay::CompactOutputPin output) {
     return write_owner(
         [pin = std::move(pin), whole, intra, stamp = std::move(stamp), seed = std::move(seed), references, output = std::move(output)](Table& table) mutable {
-          return table.prepare_compact_install(std::move(pin), {whole.value, intra.value}, std::move(stamp), std::move(seed), references, std::move(output));
+          auto decode = [output = std::move(output)](std::string_view shell) -> ::pal::native_v1::history::TurnResult {
+            if(!output.value) return ::pal::native_v1::history::TableOutcome{::pal::native_v1::history::TableCode::invalid, "missing compact output pin"};
+            return ::pal::native_v1::history::decode_pinned_compact_turn(shell, *output.value, ::pal::native_v1::model::replay::window_schema);
+          };
+          return table.prepare_compact_install(std::move(pin), {whole.value, intra.value}, std::move(stamp), std::move(seed), references, std::move(decode));
         });
   }
   auto select_history(std::string const& input, TableNumber known) {

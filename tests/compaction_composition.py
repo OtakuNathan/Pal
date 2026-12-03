@@ -9,7 +9,7 @@ async def execute_compaction(engine, snapshot, *, llm_runtime, memory_service, a
                               commit_hooks=commit_hooks)
     if result.status != "candidate":
         return result
-    installed = await memory_service.install_compaction(snapshot, summary_entry=result.summary_entry,
+    installed = await memory_service.install_compaction(snapshot, summary_entry=result.summary_entry or result.candidate,
         after_commit=after_commit, commit_guard=commit_guard, commit_hooks=commit_hooks)
     if isinstance(installed, Exception):
         return replace(result, status="commit_failed", failures=(*result.failures, exception_report(installed)))

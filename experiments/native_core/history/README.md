@@ -486,3 +486,12 @@ visibility inputs. A change solely to local metadata such as a conversation
 timestamp reaches full history readers while preserving the batch identity
 used by the endpoint. This comparison happens on replacement. The normal
 request path consumes the published batch.
+
+On a native resident, the Responses compact candidate carries its sealed
+output directly into the L1 install transaction. The builtin dialogue
+archive contributes a lookup reference and stages its records before
+publication. The turn table validates the cut and the seed envelope, attaches
+the immutable output and prepares the same replacement ticket used for
+text checkpoints. The installed seed owns its ordered replay JSON. Explicit
+external decorators still receive the public mutable entry that they can
+inspect or change.

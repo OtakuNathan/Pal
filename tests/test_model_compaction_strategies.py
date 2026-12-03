@@ -260,8 +260,8 @@ def test_native_compact_does_not_treat_changed_instructions_as_retired_date():
     assert compact_covered_preamble(source, successor) == source
 
 
-def source_memory():
-    memory = MemoryService()
+def source_memory(**options):
+    memory = MemoryService(**options)
     root = memory.history_root
     root.store.append(L1TurnIR("old", messages=(user(), assistant()), state=L1TurnState.SETTLED))
     root.promote()
@@ -297,16 +297,20 @@ def test_capture_completed_tail_is_prospective_and_cancel_keeps_both_segments():
     assert root.cut == cut and root.all_turns() == turns
 
 
-def test_native_commit_recovery_and_semantic_handoff_share_one_window():
+@pytest.mark.parametrize("direct", [False, True])
+def test_native_commit_recovery_and_semantic_handoff_share_one_window(direct):
     rt, ep, transport = runtime()
-    memory = source_memory()
+    memory = source_memory(l2_store=None) if direct else source_memory()
     left, snap = snapshot(memory)
     pending = memory.history_root.right_messages()[-1]
     engine = CompactionEngine(PalCompactionPolicy(), max_attempts=1)
     result = asyncio.run(execute_compaction(engine, snap, llm_runtime=rt, memory_service=memory))
     assert result.success, result.failures
     assert result.candidate.native_window is not None and result.candidate.checkpoint is None
-    assert not result.summary_entry.payload.get("memory_candidates")
+    if direct:
+        assert result.summary_entry is None and result.memory_result.projected_entries == []
+    else:
+        assert not result.summary_entry.payload.get("memory_candidates")
     assert memory.history_root.right_messages() == (pending,)
     assert memory.history.turns[0].metadata["compact_retained_result_refs"] == ("c1",)
     state = MemoryRuntimeStatePort(memory).snapshot_state()

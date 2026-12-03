@@ -173,6 +173,33 @@ inline TableCompactSuccessor project_compact_successor(TurnTable const& table, F
   if(!input.outcome) return {input.outcome};
   return {{}, {std::make_shared<const FrozenCompactInput>(std::move(input))}};
 }
+inline TableOutcome attach_compact_output(ir::Json& shell, ir::Json const& output) {
+  if(!shell.is_object() || shell.size() != 1 || !shell.contains("_pal_compaction")) return {TableCode::schema, "invalid pinned compact seed envelope"};
+  auto full = ir::Json::object();
+  full["output"] = output;
+  full["_pal_compaction"] = std::move(shell.at("_pal_compaction"));
+  shell = std::move(full);
+  return {};
+}
+template <class CheckWindow> inline TurnResult decode_pinned_compact_turn(std::string_view payload, ir::Json const& output, CheckWindow check_window) {
+  auto parsed = ir::parse_json(payload);
+  if(auto* e = std::get_if<ir::Error>(&parsed)) return table_error(*e);
+  auto turn = std::get<ir::Json>(std::move(parsed));
+  auto items = turn.find("messages");
+  if(items == turn.end() || !items->is_array() || items->size() != 1 || !items->front().contains("replay"))
+    return TableOutcome{TableCode::schema, "invalid compact install message"};
+  auto& replay = items->front().at("replay");
+  if(!replay.contains("payload")) return TableOutcome{TableCode::schema, "missing compact install replay"};
+  if(auto status = attach_compact_output(replay.at("payload"), output); !status) return status;
+  auto decoded = decode_turn_fields(std::move(turn));
+  if(auto* seed = std::get_if<DecodedTurn>(&decoded)) {
+    auto const& msg = seed->value.messages->front();
+    if(seed->value.state != TurnState::settled || msg.role != ir::Role::assistant || msg.semantic_kind != "runtime_context_summary" ||
+       msg.instruction_scope != ir::Scope::persistent || !msg.parts.empty() || !msg.replay || msg.replay->source_payload || !check_window(*msg.replay))
+      return TableOutcome{TableCode::schema, "invalid native compact install window"};
+  }
+  return decoded;
+}
 template <class CheckWindow>
 inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::string payload, CheckWindow check_window,
                                               std::optional<std::reference_wrapper<const ir::Json>> output = {}) {
@@ -183,12 +210,8 @@ inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::stri
   if(auto* e = std::get_if<ir::Error>(&decoded)) return {table_error(*e)};
   auto message = std::get<ir::Message>(std::move(decoded));
   if(output) {
-    if(!message.replay || message.replay->payload.size() != 1 || !message.replay->payload.contains("_pal_compaction"))
-      return {{TableCode::schema, "invalid pinned compact seed envelope"}};
-    auto full = ir::Json::object();
-    full["output"] = output->get();
-    full["_pal_compaction"] = std::move(message.replay->payload.at("_pal_compaction"));
-    message.replay->payload = std::move(full);
+    if(!message.replay) return {{TableCode::schema, "missing compact successor replay"}};
+    if(auto status = attach_compact_output(message.replay->payload, output->get()); !status) return {status};
   }
   if(message.role != ir::Role::assistant || message.semantic_kind != "conversation_continuity" || !message.replay ||
      message.instruction_scope != ir::Scope::persistent || !message.parts.empty() || !check_window(*message.replay))

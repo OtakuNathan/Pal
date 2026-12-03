@@ -5,13 +5,12 @@ Owns:
 - L3 provider publication and selection
 - compact capture, archive staging and candidate installation
 - borrowed closed L1 prefixes with private transient tails
-- `L1/L2/L3` memory semantics
-- runtime-owned `L1` and `L2`, with encrypted resident baseline, incremental
+- runtime-owned L1 history, with an encrypted resident baseline, incremental
   admission/round journal and a full clean-shutdown checkpoint
 - durable `L3` provider contract; the SQLite-vec implementation is a plugin
 - `pal.memory.persistence`: resident recovery and the separate searchable dialogue archive
 - memory pack projection
-- shared recall, L2 heat, and prompt projection for every agent host
+- shared L3 recall and prompt projection, plus L2 heat on the portable Pal core
 - atomic replacement and rollback of an already validated compact summary
 
 Does not own:
@@ -77,8 +76,9 @@ Interaction rule:
 - Pal and Bunshin instantiate the same `MemoryService` behavior and
   `MemoryPromptFragmentProvider`
 - L1 is the complete working-set truth for the current logical process.
-  Recall and L2 heat may be projected into prompts, but compaction never treats
-  those projections as additional source records
+  Explicit L3 recall delivers hits to the caller. The default prompt provider
+  omits duplicate recall text. Only portable Pal supplies an L2 working set
+  to consumers of the memory pack.
 - L1 accepts only closed tool protocol: every assistant tool-call batch must
   contain exactly its matching results in the same transcript. Orphan,
   incomplete, and late unmatched results are rejected before they enter L1
@@ -96,8 +96,10 @@ Interaction rule:
   draft with an explicit empty item-commit ledger. Removing a recovered draft
   from LEFT translates the cut by message identity and advances its generation;
   unchanged prefixes retain their original cut identity.
-- Memory exposes one runtime-state port for L1, L2, top-of-mind, and heat.
-  Core orchestrates snapshot/restore/reset; Memory never reaches into Execution
+- Memory exposes one runtime-state port. Native resident snapshots contain L1
+  and its cut, epoch and receipts. Portable Pal also saves L2, top-of-mind and
+  heat. On native restore, older projection fields are validated and discarded.
+  Explicit writes to L2 are refused on runtimes without the store.
 - Resident recovery saves accepted L submissions and completed rounds through
   an encrypted baseline/journal. SIGINT/SIGTERM quiesces and writes a full atomic
   checkpoint without a model call. Startup restores working state before
@@ -122,11 +124,10 @@ Interaction rule:
   daily JSONL under `data/conversation-history/`, by message date in Pal's timezone.
   Startup, shutdown and midnight do not archive active working dialogue.
   Searchable text excludes reasoning/native replay and does not replace recovery
-- Core runs compaction and host policies render its checkpoint before storage;
-  `MemoryService` performs the L1 replacement, dependent L2 cleanup, and
-  execution-context projection inside one rollback boundary
-- a storage or dependent-projection failure restores the original L1, L2,
-  top-of-mind, and heat state
+- Core runs compaction. Memory stages the archive and publishes the L1 seed
+  against the captured cut. The native Responses path passes a detached output
+  handle straight to history. Text checkpoints and extension decorators can
+  still exchange a summary entry. The native resident owns no L2 cache.
 
 Dreaming enters maintenance silently after idle admission. Failures retain the
 existing run report and private diagnostic log, then request an idempotent silent
