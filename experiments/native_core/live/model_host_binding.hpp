@@ -65,13 +65,17 @@ public:
     Unlock unlock;
     return lane_->prepare_aux(std::move(value));
   }
+  auto prepare_budget_count(::pal::native_v1::model::HostBudgetCount value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_budget_count(std::move(value));
+  }
   auto begin_poll(::pal::native_v1::model::HostNumber number) noexcept {
     Unlock unlock;
     return lane_->begin_poll(number);
   }
   auto take_poll(::pal::native_v1::model::PollKey value) noexcept {
     Unlock unlock;
-    return lane_->take_poll(value);
+    return lane_->take_observed_poll(value);
   }
   auto close_poll(::pal::native_v1::model::HostNumber number) noexcept {
     Unlock unlock;
@@ -79,7 +83,7 @@ public:
   }
   auto next(::pal::native_v1::model::HostNumber value) noexcept {
     Unlock unlock;
-    return lane_->next(value);
+    return lane_->next_observed(value);
   }
   auto cancel(::pal::native_v1::model::HostNumber value) noexcept {
     Unlock unlock;

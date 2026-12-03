@@ -58,14 +58,17 @@ struct HostStreamAccess {
   bool poll = false;
 };
 class HostStreams {
+  struct AssistantStream {
+    ir::AssistantPreviewRef preview{};
+    std::map<std::string, ir::AssistantDeltaRef, std::less<>> calls;
+    std::map<std::string, ItemKind, std::less<>> items;
+  };
   struct Entry {
     BoundService service;
     HostStreamMachine phase;
     StreamId lower{0};
     bool poll = false;
-    ir::AssistantPreviewRef preview{};
-    std::map<std::string, ir::AssistantDeltaRef, std::less<>> calls;
-    std::map<std::string, ItemKind, std::less<>> items;
+    std::variant<AssistantStream, budget::CountTerms> payload{std::in_place_index<0>};
   };
   std::map<std::uint64_t, Entry> entries_;
   std::uint64_t next_ = 1;
@@ -73,13 +76,14 @@ class HostStreams {
 
 public:
   explicit HostStreams(std::size_t capacity) : capacity_(capacity) {}
-  std::optional<HostNumber> prepare(BoundService service, bool poll) {
+  std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<budget::CountTerms> terms = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto [where, inserted] = entries_.try_emplace(number);
     if(!inserted) host_invariant("native model stream identity reused");
     where->second.service = std::move(service);
     where->second.poll = poll;
+    if(terms) where->second.payload.emplace<budget::CountTerms>(*terms);
     return HostNumber{number};
   }
   void publish(HostNumber number, StreamId lower) noexcept {
@@ -109,11 +113,17 @@ public:
       return host_failure(FailureKind::unavailable, Extent::unknown, "native model pull already active");
     return HostStreamAccess{entry.service, entry.lower, entry.poll};
   }
-  HostObservation pull_joined(HostNumber number, Observation value) noexcept {
+  Observed pull_joined(HostNumber number, Observation value) noexcept {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>()) host_invariant("native model pull join invariant");
-    auto& entry = found->second;
     auto invalid = [](std::string_view reason) { return HostObservation(host_failure(FailureKind::protocol, Extent::submitted, std::string(reason))); };
+    if(auto* terms = std::get_if<budget::CountTerms>(&found->second.payload)) {
+      if(auto* count = std::get_if<Counted>(&value)) return budget::settle_provider_count(*terms, count->input_tokens);
+      if(std::holds_alternative<Activity>(value) || std::holds_alternative<Failure>(value) || std::holds_alternative<Cancelled>(value))
+        return HostObservation(std::move(value));
+      return invalid("unexpected observation for budget count");
+    }
+    auto& entry = std::get<AssistantStream>(found->second.payload);
     std::optional<ir::AssistantDelta> delta;
     if(auto* text = std::get_if<TextDelta>(&value)) delta.emplace(ir::Text{text->text});
     else if(auto* reasoning = std::get_if<ReasoningDelta>(&value)) delta.emplace(ir::Reasoning{reasoning->text, reasoning->redacted});
@@ -491,7 +501,7 @@ public:
       }
     });
   }
-  template <class Done> void prepare_aux(HostAux input, Done done) {
+  template <class Done> void prepare_aux(HostAux input, Done done, std::optional<budget::CountTerms> terms = {}) {
     if(input.mount) {
       if(input.mount->endpoint_id != input.input.endpoint) {
         done(HostAuxResult(host_failure(FailureKind::invalid_request)));
@@ -528,7 +538,8 @@ public:
       });
       return;
     }
-    auto number = streams_.write([service, poll = input.poll](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll); });
+    auto number =
+        streams_.write([service, poll = input.poll, terms](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll, terms); });
     if(!number) {
       done(HostAuxResult(host_failure(FailureKind::unavailable)));
       return;
@@ -546,7 +557,7 @@ public:
       }
     });
   }
-  template <class Done> void next(HostNumber number, Done done, bool poll = false) {
+  template <class Done> void next_observed(HostNumber number, Done done, bool poll = false) {
     auto found = streams_.write([number, poll](HostStreams& streams) { return streams.begin_pull(number, poll); });
     if(auto* failure = std::get_if<Failure>(&found)) {
       done(HostObservation(std::move(*failure)));
@@ -744,8 +755,8 @@ public:
     if(!channel->admit(ticket)) host_invariant("native model poll credit changed");
     Task task{[this, channel, number, ticket]() mutable noexcept {
       state_->collect();
-      state_->next(
-          number, [channel = std::move(channel), ticket](HostObservation value) mutable noexcept { channel->complete(ticket, std::move(value)); }, true);
+      state_->next_observed(
+          number, [channel = std::move(channel), ticket](Observed value) mutable noexcept { channel->complete(ticket, std::move(value)); }, true);
     }};
     if(ff_->try_dispatch_batch(&task, 1) != 1) {
       if(!channel->refuse(ticket)) host_invariant("native model poll refusal credit changed");
@@ -753,11 +764,12 @@ public:
     }
     return admitted;
   }
-  PollTaken take_poll(PollKey key) noexcept {
+  PollTaken take_poll(PollKey key) noexcept { return take_observed_poll(key).raw(); }
+  ObservedPoll take_observed_poll(PollKey key) noexcept {
     if(!on_consumer()) return {{PollCode::wrong_owner}};
     auto channel = poll_channel(key.stream);
     if(!channel) return {{PollCode::missing}};
-    return channel->take(key.ticket);
+    return channel->take_observed(key.ticket);
   }
   PollStatus close_poll(HostNumber number) noexcept {
     if(!on_consumer()) return {PollCode::wrong_owner};
@@ -855,7 +867,25 @@ public:
     return open_stream<HostAuxResult>(std::move(value),
                                       [](ModelHostState& state, HostAux input, auto done) { state.prepare_aux(std::move(input), std::move(done)); });
   }
-  HOST_OPERATION(next, HostNumber, HostObservation, unknown)
+  HostBudgetOpening prepare_budget_count(HostBudgetCount input) noexcept {
+    auto& request = input.request;
+    if(request.kind != AuxKind::count || request.mode != CountMode::generation || request.target)
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "budget count requires generation input");
+    return open_stream<HostBudgetOpening>(std::move(request), [terms = input.terms](ModelHostState& state, HostAux args, auto done) mutable {
+      state.prepare_aux(
+          std::move(args),
+          [terms, done = std::move(done)](HostAuxResult value) mutable noexcept {
+            if(auto* count = std::get_if<Counted>(&value)) done(HostBudgetOpening(budget::settle_provider_count(terms, count->input_tokens)));
+            else if(auto* stream = std::get_if<HostOpened>(&value)) done(HostBudgetOpening(*stream));
+            else if(auto* failure = std::get_if<Failure>(&value)) done(HostBudgetOpening(std::move(*failure)));
+            else if(auto* mount = std::get_if<MountReply>(&value)) done(HostBudgetOpening(std::move(*mount)));
+            else host_invariant("budget count returned unexpected evidence");
+          },
+          terms);
+    });
+  }
+  HostObservation next(HostNumber number) noexcept { return next_observed(number).raw(); }
+  HOST_OPERATION(next_observed, HostNumber, Observed, unknown)
   HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)
   HOST_OPERATION(close, HostNumber, CloseResult, unknown)
   HOST_OPERATION(count, HostRequest, CountResult, not_submitted)

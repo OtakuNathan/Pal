@@ -133,7 +133,7 @@ public:
 class AsyncObservation {
   struct Receipt {
     PollTicket ticket;
-    HostObservation value;
+    Observed value;
   };
   static_assert(std::is_nothrow_move_constructible_v<Receipt>);
   const std::thread::id owner_ = std::this_thread::get_id();
@@ -156,11 +156,12 @@ public:
   bool refuse(PollTicket ticket) noexcept {
     return on_owner() && slot_.write([ticket](PollSlot& slot) { return slot.refuse(ticket); });
   }
-  void complete(PollTicket ticket, HostObservation value) noexcept {
+  void complete(PollTicket ticket, Observed value) noexcept {
     if(!receipts_.try_emplace(Receipt{ticket, std::move(value)})) std::terminate();
     wake_.notify();
   }
-  PollTaken take(PollTicket ticket) noexcept {
+  PollTaken take(PollTicket ticket) noexcept { return take_observed(ticket).raw(); }
+  ObservedPoll take_observed(PollTicket ticket) noexcept {
     if(!on_owner()) return {{PollCode::wrong_owner}};
     auto matched = slot_.read([ticket](PollSlot const& slot) { return slot.match(ticket); });
     if(!matched) return {matched};

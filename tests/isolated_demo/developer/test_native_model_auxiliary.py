@@ -251,6 +251,40 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
         assert isinstance(receipt, NativeCompactionProposal)
         assert result.close().is_detached
 
+        if host.joins_budget_count:
+            from pal.llm.native_model_service import NativeBudgetCounted, NativeBudgetLimits
+
+            def budget_count(standard, text, *, poll):
+                from pal.llm.ir import TextPartIR
+                last = replace(req.messages[-1], parts=(TextPartIR(text),))
+                source = replace(req, messages=(*req.messages[:-1], last))
+                limits = NativeBudgetLimits(1000, 0, 100, 0, standard, 1, True, True, True)
+                plan = host.measure_budget("endpoint", "scope", "boundary", source, limits=limits).plan
+                assert plan is not None and plan.terms is not None
+                return host.prepare_auxiliary("endpoint", source, kind=NativeAuxKind.COUNT,
+                    timeout_ms=5000, config=config, poll=poll, budget_plan=plan)
+
+            first = budget_count(20, "first input", poll=False)
+            second = budget_count(100, "second input", poll=True)
+            assert isinstance(first, NativeStreamReceipt) and isinstance(second, NativeStreamReceipt)
+            sync = _Stream(host, first.stream_id, first.poll_fd)
+            asynchronous = _Stream(host, second.stream_id, second.poll_fd)
+            try:
+                value = await asynchronous.pull_async()
+                while isinstance(value, NativeActivity):
+                    value = await asynchronous.pull_async()
+                assert value == NativeBudgetCounted(42, 1, False)
+                value = sync.pull()
+                while isinstance(value, NativeActivity):
+                    value = sync.pull()
+                assert value == NativeBudgetCounted(42, 900, True)
+            finally:
+                assert asynchronous.close().is_detached
+                assert sync.close().is_detached
+            sent = len(seen)
+            assert budget_count(100, "first input", poll=False) == NativeBudgetCounted(42, 1, False)
+            assert len(seen) == sent
+
     try:
         asyncio.run(run())
     finally:
@@ -327,6 +361,8 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
     monkeypatch.setattr(runtime, "_count_native_input_legacy", forbidden)
     if host.plans_budget:
         monkeypatch.setattr(runtime, "_physical_input_budget", forbidden)
+    if host.joins_budget_count:
+        monkeypatch.setattr(host, "settle_budget", forbidden)
     monkeypatch.setattr(asyncio, "to_thread", forbidden)
     budget_receipts = []
     original_budget = runtime._budget_program

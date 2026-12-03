@@ -108,6 +108,10 @@ struct Planned {
   Reply measured;
   Plan policy;
 };
+struct ProviderCount {
+  Tokens input_tokens, target;
+  bool premium;
+};
 struct CountResult {
   CountTerms terms;
   std::optional<Tokens> provider;
@@ -183,6 +187,24 @@ struct HostAux {
   std::optional<LeftAccess> left;
 };
 using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence>;
+struct HostBudgetCount {
+  HostAux request;
+  budget::CountTerms terms;
+};
+using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply>;
+struct Observed : std::variant<HostObservation, budget::ProviderCount> {
+  using variant::variant;
+  Observed(Failure failure) : variant(HostObservation(std::move(failure))) {}
+  HostObservation raw() && {
+    if(auto* observation = std::get_if<HostObservation>(this)) return std::move(*observation);
+    return HostObservation(Counted{std::get<budget::ProviderCount>(*this).input_tokens});
+  }
+};
+struct ObservedPoll {
+  PollStatus status{};
+  std::optional<Observed> value{};
+  PollTaken raw() && { return {status, value ? std::optional{std::move(*value).raw()} : std::nullopt}; }
+};
 struct HostCompact {
   HostRequest input;
   std::uint64_t target = 0;

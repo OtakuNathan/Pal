@@ -56,6 +56,10 @@ template <class Done> void plan_budget(Reply measured, Limits limits, Done done)
   if(!measured) run(InputResult{flux_foundry::error_tag, measured});
   else run(MeasuredBudget{measured, limits});
 }
+inline ProviderCount settle_provider_count(CountTerms terms, Tokens count) noexcept {
+  auto decision = priced(count, terms.target, terms.premium_threshold, terms.physical);
+  return {count, decision.target, decision.premium};
+}
 inline Decision settle_budget(CountResult result) noexcept {
   auto t = result.terms;
   if(result.provider) return priced(*result.provider, t.target, t.premium_threshold, t.physical);

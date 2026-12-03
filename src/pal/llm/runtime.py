@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypeVar, overload
 
 from pal.llm.contracts import (
     LLMGenerationResult,
@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import BudgetCode, BudgetCountAction, NativeBudgetLimits, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -276,18 +276,29 @@ class LLMRuntime:
         return _run_native_sync(self._count_native_program(endpoint, request, control=control,
                                                           compact_source=compact_source, poll_native=False))
 
+    @overload
     def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
-                              poll_native: bool) -> Generator[NativePull, None, int]:
+                              poll_native: bool, budget_plan: None = None) -> Generator[NativePull, None, int]: ...
+    @overload
+    def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
+                              poll_native: bool, budget_plan: NativeBudgetPlan) -> Generator[NativePull, None, NativeBudgetCounted]: ...
+
+    def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
+                              poll_native: bool, budget_plan: NativeBudgetPlan | None = None) -> Generator[NativePull, None, int | NativeBudgetCounted]:
         invoker = self.endpoint_invoker
         if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_for(endpoint, request):
             count_control = control.for_auxiliary_request() if control is not None else None
             result = yield from invoker.native_auxiliary_program(endpoint, request, kind=NativeAuxKind.COUNT,
                 mode=NativeCountMode.COMPACT_SOURCE if compact_source else NativeCountMode.GENERATION,
-                stream_control=count_control, poll_native=poll_native)
+                stream_control=count_control, poll_native=poll_native, budget_plan=budget_plan)
+            if budget_plan is not None:
+                if not isinstance(result, NativeBudgetCounted):
+                    raise LLMRequestPreparationError("Native Count omitted its budget decision")
+                return result
             if not isinstance(result, NativeCounted):
                 raise LLMRequestPreparationError("Native Count returned an invalid receipt")
             return result.input_tokens
-        if poll_native and isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_auto:
+        if budget_plan is not None or (poll_native and isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_auto):
             raise LLMEndpointSpecStaleError("native count route no longer admitted")
         return self._count_native_input_legacy(endpoint, request, control=control, compact_source=compact_source)
 
@@ -2377,7 +2388,10 @@ class LLMRuntime:
                    "budget_source": "usage_delta" if matched else "local"}
         if action is not BudgetCountAction.LOCAL:
             try:
-                count = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native)
+                if plan is not None and host.joins_budget_count:
+                    count = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native, budget_plan=plan)
+                else:
+                    count = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native)
             except Exception as exc:
                 if action is BudgetCountAction.REQUIRED or (control and control.cancelled):
                     raise
@@ -2385,7 +2399,9 @@ class LLMRuntime:
                 details.update(budget_source="local_after_count_failure", count_error=type(exc).__name__)
             else:
                 details["budget_source"] = "provider"
-            if plan is not None:
+            if isinstance(count, NativeBudgetCounted):
+                estimate, target, premium = count.input_tokens, count.target, count.premium
+            elif plan is not None:
                 estimate, target, premium = host.settle_budget(plan, count)
             elif count is not None:
                 estimate = count

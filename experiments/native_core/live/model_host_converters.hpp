@@ -400,6 +400,35 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostAuxResult>
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetCount> {
+  static optional<::pal::native_v1::model::HostBudgetCount> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto* terms = PyTuple_GET_ITEM(value, 1);
+    if(!PyCapsule_IsValid(terms, count_terms_name)) return {};
+    auto request = converter<m::HostAux>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    if(!request) return {};
+    return m::HostBudgetCount{std::move(*request), *static_cast<m::budget::CountTerms const*>(PyCapsule_GetPointer(terms, count_terms_name))};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::ProviderCount> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::budget::ProviderCount value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(Py_BuildValue("(NNO)", number(value.input_tokens), number(value.target), value.premium ? Py_True : Py_False));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetOpening> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostBudgetOpening const& value) {
+    using namespace model_host_py_detail;
+    return std::visit(
+        [&](auto const& item) -> PyObject* {
+          if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::budget::ProviderCount>)
+            return tagged(5, converter<m::budget::ProviderCount>::to(ctx, item));
+          else return converter<m::HostAuxResult>::to(ctx, m::HostAuxResult(item));
+        },
+        value);
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostObservation> {
   static PyObject* delta_tag(context_t& ctx, int tag, ::pal::native_v1::model::HostObservation const& value, PyObject* view) {
     using namespace model_host_py_detail;
@@ -493,10 +522,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::PollAdmission>
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<m::PollStatus>::to(ctx, value.status), number(value.ticket.value)));
   }
 };
-template <> struct py_backend::converter<::pal::native_v1::model::PollTaken> {
-  static PyObject* to(context_t& ctx, ::pal::native_v1::model::PollTaken value) {
+template <> struct py_backend::converter<::pal::native_v1::model::Observed> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::Observed value) {
     using namespace model_host_py_detail;
-    auto* item = value.value ? converter<m::HostObservation>::to(ctx, std::move(*value.value)) : Py_NewRef(Py_None);
+    if(auto* decision = std::get_if<m::budget::ProviderCount>(&value)) return tagged(17, converter<m::budget::ProviderCount>::to(ctx, *decision));
+    return converter<m::HostObservation>::to(ctx, std::move(std::get<m::HostObservation>(value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::ObservedPoll> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::ObservedPoll value) {
+    using namespace model_host_py_detail;
+    auto* item = value.value ? converter<m::Observed>::to(ctx, std::move(*value.value)) : Py_NewRef(Py_None);
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<m::PollStatus>::to(ctx, value.status), item));
   }
 };

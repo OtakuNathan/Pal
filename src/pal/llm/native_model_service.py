@@ -218,6 +218,12 @@ class NativeCounted:
     input_tokens: int
 
 
+@dataclass(frozen=True, slots=True)
+class NativeBudgetCounted(NativeCounted):
+    target: int
+    premium: bool
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class NativeCompactionProposal:
     body: tuple[Mapping[str, Any], ...] | NativeCompactOutput
@@ -317,13 +323,17 @@ BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
 
 
+AuxiliaryValue = tuple[RequestValue, int, int, int, MountValue | None, bool, tuple[str, str, int] | None]
+
+
 class NativeModelBinding(Protocol):
     def status(self) -> tuple[int, int]: ...
     def mount(self, value: MountValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
-    def prepare_aux(self, value: tuple[RequestValue, int, int, int, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
+    def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
+    def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
@@ -342,6 +352,7 @@ class NativeModelBinding(Protocol):
 
 
 class NativeModelModule(Protocol):
+    MODEL_BUDGET_COUNT_ENABLED: int
     MODEL_BUDGET_POLICY_ENABLED: int
     MODEL_SERVICE_ENABLED: int
     __file__: str
@@ -378,6 +389,10 @@ class NativeModelHost:
             self.plans_budget = binding_module.MODEL_BUDGET_POLICY_ENABLED == 1
         except AttributeError:  # Earlier model images expose measurement only.
             self.plans_budget = False
+        try:
+            self.joins_budget_count = binding_module.MODEL_BUDGET_COUNT_ENABLED == 1
+        except AttributeError:  # Earlier images settle counts separately.
+            self.joins_budget_count = False
         self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
         code, system = self._binding.status()
         if code != 0:
@@ -588,10 +603,21 @@ class NativeModelHost:
     def prepare_auxiliary(self, endpoint: str, request: LLMRequestIR, *, kind: NativeAuxKind,
                           mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
                           timeout_ms: int, config: NativeEndpointConfig | None = None, poll: bool = False,
-                          left: NativeLeftToken | None = None) -> NativeStreamReceipt | NativeCounted | NativeCompactionEvidence:
+                          left: NativeLeftToken | None = None, budget_plan: NativeBudgetPlan | None = None,
+                          ) -> NativeStreamReceipt | NativeCounted | NativeCompactionEvidence:
         mount = None if config is None else self._mount_value(config)
-        tagged = self._require().prepare_aux((self._request(endpoint, request, timeout_ms),
-            int(kind), int(mode), target, mount, poll, left.access if left is not None else None))
+        value = (self._request(endpoint, request, timeout_ms), int(kind), int(mode), target, mount, poll,
+                 left.access if left is not None else None)
+        if budget_plan is None:
+            tagged = self._require().prepare_aux(value)
+        else:
+            if not self.joins_budget_count or budget_plan.terms is None or kind is not NativeAuxKind.COUNT:
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid planned native count")
+            tagged = self._require().prepare_budget_count((value, budget_plan.terms))
+        if tagged[0] == 5:
+            if budget_plan is None:
+                raise LLMTransportError("unexpected settled budget receipt")
+            return NativeBudgetCounted(*tagged[1])
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native auxiliary mount refusal")
@@ -688,6 +714,8 @@ class NativeModelHost:
             return NativeCancelled()
         if kind == 7:
             return _failure(payload)
+        if kind == 17:
+            return NativeBudgetCounted(*payload)
         if kind == 8:
             return NativeCounted(int(payload))
         if kind in (9, 16):

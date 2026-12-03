@@ -29,7 +29,7 @@ from pal.llm.decode_diagnostics import DecodeFailureCapture
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeAuxKind, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeModelHost
+from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeModelHost
 from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeUpdate, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
@@ -454,7 +454,7 @@ class ShapeEndpointInvoker:
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, kind: NativeAuxKind,
         mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
         timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None,
-        poll_native: bool,
+        poll_native: bool, budget_plan: NativeBudgetPlan | None = None,
     ) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal | NativeCompactionEvidence]:
         if self.native_model_host is None or not self.native_direct_for(endpoint, request):
             raise RuntimeError("native auxiliary program requires the admitted direct model host")
@@ -462,7 +462,7 @@ class ShapeEndpointInvoker:
         program = iterate_native_auxiliary(
             self.native_model_host, binding, request, kind=kind, mode=mode, target=target,
             timeout_seconds=timeout_seconds, control=stream_control, admission=self._native_admission,
-            poll=poll_native, projection_bridge=self.native_projection_bridge,
+            poll=poll_native, projection_bridge=self.native_projection_bridge, budget_plan=budget_plan,
         )
         if kind is not NativeAuxKind.COMPACT:
             return (yield from program)

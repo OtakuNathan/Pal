@@ -23,7 +23,7 @@ from pal.llm.ir import (
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
-    FailureKind, NativeActivity, NativeAuxKind, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
+    FailureKind, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactionProposal, NativeComplete, NativeCounted, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
     NativeFailure, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview,
 )
@@ -588,7 +588,7 @@ def iterate_native_auxiliary(
     kind: NativeAuxKind, mode: NativeCountMode = NativeCountMode.GENERATION,
     target: int = 0, timeout_seconds: float = 180.0, control: LLMStreamControl | None,
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool,
-    projection_bridge: NativeProjectionBridge | None,
+    projection_bridge: NativeProjectionBridge | None, budget_plan: NativeBudgetPlan | None = None,
 ) -> Generator[NativePull, None, NativeCounted | NativeCompactionProposal | NativeCompactionEvidence]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
@@ -620,7 +620,7 @@ def iterate_native_auxiliary(
                 if isinstance(native_request.messages, NativeRightMessages) else tuple(_sanitize_message(m) for m in native_request.messages),
                                      native_history_projection=None)
         receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
-            timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left)
+            timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left, budget_plan=budget_plan)
     if isinstance(receipt, (NativeCounted, NativeCompactionEvidence)):
         if control is not None:
             control.raise_if_cancelled()
