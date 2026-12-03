@@ -91,6 +91,7 @@ class _PreparedMemoryState:
     entries: dict[str, L2Entry]
     top_of_mind_refs: tuple[str, ...]
     heat: dict[str, HeatState]
+    role_refs: dict[str, str]
     context_epoch: int = 0
     compaction_receipts: dict[str, CompactionReceipt] = field(default_factory=dict)
     background_handoff_ids: frozenset[str] = frozenset()
@@ -145,6 +146,7 @@ class MemoryRuntimeStatePort:
         return {
             "l1_turns": turns,
             **projection,
+            **({"role_recall_refs": dict(self.service.role_recall_refs)} if self.service.role_recall_refs is not None else {}),
             "context_epoch": int(self.service.context_epoch or 0),
             "background_handoff_ids": sorted(self.service.background_handoff_ids),
             "compaction_receipts": {
@@ -165,6 +167,7 @@ class MemoryRuntimeStatePort:
             "l2_entries",
             "l2_top_of_mind_refs",
             "l2_heat",
+            "role_recall_refs",
             "context_epoch",
             "compaction_receipts",
             "background_handoff_ids",
@@ -258,12 +261,21 @@ class MemoryRuntimeStatePort:
                 ghost_ttl=max(0, int(item.get("ghost_ttl") or 0)),
                 renewal_count=max(0, int(item.get("renewal_count") or 0)),
             )
+        role_refs: dict[str, str] = {}
+        if "role_recall_refs" in value:
+            raw_refs = value["role_recall_refs"]
+            if not isinstance(raw_refs, dict) or any(not isinstance(key, str) or not key or
+                    not isinstance(ref, str) or not ref.startswith(("fact:", "case:")) for key, ref in raw_refs.items()):
+                raise ValueError("invalid role recall references")
+            role_refs = dict(raw_refs)
+        elif self.service.role_recall_refs is not None:
+            role_refs = {key: entry.source_ref for key, entry in entries.items() if entry.source_ref.startswith(("fact:", "case:"))}
         return _PreparedMemoryState(
             turns=turns,
             conversation_turns=frozenset(conversation_turns),
             entries=entries,
             top_of_mind_refs=top_of_mind_refs,
-            heat=heat,
+            heat=heat, role_refs=role_refs,
             context_epoch=context_epoch,
             compaction_receipts=receipts,
             background_handoff_ids=frozenset(background_ids),
@@ -283,6 +295,8 @@ class MemoryRuntimeStatePort:
             store.items = prepared.entries
             store.top_of_mind_refs = list(prepared.top_of_mind_refs)
             store.heat_registry = prepared.heat
+        if self.service.role_recall_refs is not None:
+            self.service.role_recall_refs = prepared.role_refs
         self.service.context_epoch = int(prepared.context_epoch)
         self.service.compaction_receipts = dict(prepared.compaction_receipts)
         self.service.background_handoff_ids = set(prepared.background_handoff_ids)

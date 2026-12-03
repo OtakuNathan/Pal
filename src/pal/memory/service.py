@@ -443,7 +443,7 @@ class MemoryService(RegisteredOpeningOwner):
 
     def upsert_l2_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = False) -> list[L2Entry]:
         if self.l2_store is None:
-            return []
+            raise RuntimeError("L2 working memory is unavailable in this runtime")
         return self.l2_store.upsert_entries(entries, touch=touch, top_of_mind=top_of_mind)
 
     @property
@@ -1352,7 +1352,7 @@ class MemoryService(RegisteredOpeningOwner):
 
     def project_l2_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None:
         if self.l2_store is None:
-            return
+            raise RuntimeError("L2 working memory is unavailable in this runtime")
         memory_entries = [entry for entry in entries if _is_memory_projection_entry(entry)]
         provider = self._resolve_l3_provider()
         catalog = getattr(getattr(provider, "repository", None), "catalog", None)

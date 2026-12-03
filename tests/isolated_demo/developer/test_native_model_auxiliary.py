@@ -721,6 +721,12 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     snapshot = memory.capture_compaction(cut, target_input_budget=2048, reserved_output_tokens=128,
                         clock_kind=CompactionClockKind.USER_TURN, clock_value=1, replay_request=src, next_request=pending,
                         metadata={"compaction_strategy": "openai_responses"})
+                    malformed = {"turn_id": "compact-summary", "state": "settled", "revision": 0, "metadata": {},
+                                 "messages": [message_to_payload(message)]}
+                    proof = cut.native_span
+                    refused = table.prepare_pinned_compact_install(proof._pin, proof.whole, proof.intra, proof.stamp,
+                                                                  json.dumps(malformed), False, replay.payload.body.pin.handle)
+                    assert refused[0] == TableCode.SCHEMA and not refused[2]
                     during_count.setattr(CompactionCandidate, "as_entry", forbidden)
                     decision = asyncio.run(CompactionEngine(PalCompactionPolicy()).run(snapshot, llm_runtime=CompletedModel(),
                                                                                       commit_hooks=archive))

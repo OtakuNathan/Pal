@@ -934,6 +934,7 @@ class BunshinProposalCapabilityTests(unittest.IsolatedAsyncioTestCase):
 
 
 def test_role_keeps_only_live_l3_references_and_native_restore_retires_the_old_cache():
+    import pytest
     from pal.memory.contracts import L2Entry, MemoryPackRequest
     from pal.memory.runtime_state import MemoryRuntimeStatePort
     from pal.memory.service import MemoryService
@@ -963,6 +964,18 @@ def test_role_keeps_only_live_l3_references_and_native_restore_retires_the_old_c
     role = MemoryService(l2_store=None, role_recall_refs={})
     role.project_l3_entries([entry, entry], touch=True)
     assert role.result_memory_refs() == ["case:7"] and role.l2_entries() == ()
+    role_port = MemoryRuntimeStatePort(role)
+    role_saved = role_port.snapshot_state()
+    assert role_saved["role_recall_refs"] == {"row": "case:7"} and "l2_entries" not in role_saved
+    for snapshot in (role_saved, prior):
+        role.soft_reset()
+        role_port.install_prepared_state(role_port.prepare_restore_state(snapshot))
+        assert role.result_memory_refs() == ["case:7"]
+    corrupted = {**role_saved, "role_recall_refs": {"row": ["case:7"]}}
+    with pytest.raises(ValueError, match="role recall references"):
+        role_port.prepare_restore_state(corrupted)
+    with pytest.raises(RuntimeError, match="L2 working memory"):
+        native.upsert_l2_entries([entry], touch=True)
     role.remove_projected_entries(["row"])
     assert role.result_memory_refs() == []
     role.project_l3_entries([entry], touch=True)
