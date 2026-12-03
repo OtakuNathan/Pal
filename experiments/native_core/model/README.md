@@ -826,3 +826,21 @@ Portable readers still see the exact legacy replay mapping, materialized
 only when read. This change extends the host's slot layout, not the shape
 image ABI. The attempt's evidence/body retention and successor preparation
 still require consolidation on the model lane.
+
+Host ABI 8 retains the description evidence on the admitted attempt. The
+source and optional pending description seal the marker in the model lane;
+only the ordered admission receipt leaves the lane. The joined Compact
+proposal moves its opaque output into the attempt's native pin. A host-only
+owned proposal observation carries the two pins and reporting metadata
+without changing the normal observation storage extent. Before opening a
+successor Count, the owner checks the projected continuity seed against
+its own marker and output. Completion consumes that attempt's joined
+successor count, rechecks the supplied adapter-binding fact, and returns
+the bound marker while retiring the attempt. No caller-provided count or
+marker can complete an owned replay. The previous standalone seal/bind
+and scalar control operations remain explicit compatibility contracts.
+The interpreter's Unicode decimal ranges are captured once at bootstrap;
+the lane's prefix comparison is entirely native and has no Python call
+or GIL dependency. Python still supplies the external adapter identity
+and compiles the successor request; moving the unchanged prepared
+projection into the owned successor Count is the next ownership boundary.

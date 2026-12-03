@@ -4326,3 +4326,67 @@ change is effectively flat on this workload. The model-host .text grew from
 to 3,360,504 bytes. No latency or instruction-footprint reduction is claimed.
 Joining the evidence and marker directly with its attempt and avoiding
 repeated successor request preparation remain native ownership work.
+
+## Compact replay evidence, proposal and count joined on the attempt
+
+At `1ad54342`, admitted replay attempts retain the source/pending
+description and choose the covered prefix on the model lane. The shape
+provider evidence no longer crosses the direct facade as a prefix
+receipt: only its admission decision does. The host captures the
+interpreter's exact Unicode decimal ranges at bootstrap, not on the FF
+lane. The joined Compact proposal transfers its output into one immutable
+native pin held with the marker by the attempt. A separate owned proposal
+observation carries those pins and reporting metadata. Its size is 64
+bytes on the tested machine; the ordinary host observation remains 120
+bytes and the old and new observed variants are both 128 bytes with
+equal alignment. The new marker capsule is admitted by the existing
+exact-kind detached IR certificate, not a change to the fd capability
+allow-list.
+
+The owner checks the actual projected successor continuity seed against
+its joined output and marker before opening Count. It only records a
+count after the existing Jacquard successor check succeeds. Owned
+completion consumes that retained count and adapter-binding result,
+returns the bound marker and retires the attempt in one command. The
+caller has no count parameter and cannot reuse the old scalar completion
+path for an owned attempt. Incompatible prepared source/model, premature
+or repeated completion, out-of-order evidence, a missing/replaced
+successor proposal or marker, and a changed adapter are explicitly
+refused. The existing submitted/premium failure disposition remains.
+The host ABI is 8; the shape service ABI is unchanged.
+
+Direct parity tests forbid the standalone marker seal/bind and the old
+scalar completion; Unicode decimal dates, frozen/projected successor
+history, final replay and exact observed provider payloads match the
+portable path. Direct owner tests exercise the refusal paths above and
+assert no HTTP count for an unrelated successor. The focused suite
+passed 126 cases with eight skips. The updated CompactEvidenceSafety
+model explored 43 distinct states; the four new expected counterexamples
+cover missing marker retention, missing proposal join, wrong successor
+replay and wrong published count. The full TLC registry and compact runs
+passed 37 safe models and detected 108 expected mutants. All 41 CTest
+cases, 22 architecture tests, the 102-file mypy check and compact
+formatting passed. Both local full CI configurations passed: 9,421 native
+passes with 99 skips and 8,620 portable passes with 900 skips. The new
+CPython 3.12 wheel and current facade with the preceding ABI 7 image
+each passed 60 auxiliary and HTTP tests with 20 skips.
+
+Standalone Memcheck exercised owned source admission, Describe, joined
+Compact output and marker, exact successor Count and owned completion.
+All 10,826 allocations were freed with zero errors. Twelve integrated
+Memcheck tests passed without invalid reads/writes. Definite loss
+remains 2,600 bytes in previously isolated cryptography and pydantic_core
+initialization stacks, zero indirectly lost and 1,264 possibly lost.
+These losses remain unsuppressed.
+
+Post-CI loopback timings used the previous and new complete CPython 3.12
+wheels on the same CPU, alternating three processes per version, each
+with two warmed exact Counts and five groups of 60 real HTTP Compact
+requests. Median group latency was 2,035.39 µs before and 2,030.32 µs
+after. Median per-process p95 was 2,071.22 and 2,075.49 µs. This is
+effectively flat; no p95 improvement is claimed. Model-host .text moved
+from 705,128 to 731,688 bytes, and the resident extension .text from
+3,360,504 to 3,371,576 bytes. Hardware I-cache counters are unavailable:
+perf is not installed and perf_event_paranoid is 3. The repeated
+successor request preparation and remaining repeated configuration
+binding are still native ownership/performance targets.
