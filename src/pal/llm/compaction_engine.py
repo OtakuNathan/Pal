@@ -367,7 +367,7 @@ class CompactionEngine:
 
         def hot_replay_unavailable() -> bool:
             return replay_guard is not None and (
-                snapshot.replay_request is None or not replay_guard()
+                snapshot.replay_request is None or snapshot.replay_dialect == "frozen_history" or not replay_guard()
             )
 
         premium_attempted = False

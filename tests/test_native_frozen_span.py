@@ -166,6 +166,8 @@ def test_unanchored_semantic_compact_appends_instruction_to_full_frozen_cut(nati
     scripted = _ScriptedLLM(_valid_pal_payload("summary"))
     with monkeypatch.context() as patch:
         patch.setattr(NativeRightMessages, "_materialize", forbidden)
+        guarded = asyncio.run(engine.run(snap, llm_runtime=_Transport(scripted), replay_guard=lambda: True))
+        assert guarded.status == "hot_cache_unavailable" and not scripted.requests
         result = asyncio.run(engine.run(snap, llm_runtime=_Transport(scripted)))
         assert result.status == "candidate", result.failures
         sent, = scripted.requests

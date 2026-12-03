@@ -738,13 +738,13 @@ class HistoryProjection:
                              for m in project_turn(turn)) if native_window else ()
                 if reference_binding:
                     history = tuple(applicable_context(history, active_turn_id=""))
-                    replay = replace(shell, messages=history, logical_scope_id=logical_scope_id, request_instructions="")
+                    replay = replace(shell, messages=history, logical_scope_id=logical_scope_id, request_instructions="", native_history_projection=None)
                     dialect, wire_shape = "canonical_lineage", reference_binding[0]
                 else:
                     # Always use the captured visible source for native compact;
                     # a warm generation anchor can still contain expired controls.
-                    replay = replace(shell, messages=history, logical_scope_id=logical_scope_id, request_instructions="")
-                    next_request = replace(shell, messages=(*stable, *tail))
+                    replay = replace(shell, messages=history, logical_scope_id=logical_scope_id, request_instructions="", native_history_projection=None)
+                    next_request = replace(shell, messages=(*stable, *tail), native_history_projection=None)
                     wire_shape, dialect = "openai_response", "canonical_history"
             except Exception as exc:
                 if native_window:
