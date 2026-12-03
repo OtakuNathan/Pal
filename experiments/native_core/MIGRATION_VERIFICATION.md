@@ -3809,3 +3809,54 @@ encoded 1,049,754 bytes in Python in the 1 MiB case. The new opening
 performed zero Python suffix encodes, and its traced Python allocation
 peak fell from 2,366,940 to 3,990 bytes. Network transfer, token generation
 and process RSS are outside this benchmark.
+
+## Opening compact operations from the measured native request
+
+Production revision `c4752897` adds `MODEL_AUX_INPUT_ENABLED`. Source Count,
+DescribeCompact and Compact can reuse the R decoded by budget measurement.
+The pending request and successor use independent receipts. The price-tier
+probe also consumes its measured input. Shape admission and stream ownership
+remain per operation, including close, cached Count and provider errors.
+
+Local Responses HTTP tests compared the native requests, compact replay and
+usage with the portable implementation for authored and frozen history.
+They disabled the Python request encoder at auxiliary opening and checked
+that a foreign endpoint or replacement request failed before submission.
+The price probe returned over-limit at 41 against 30 and within-limit at 41
+against 41, using one HTTP count. Polled tests covered pre-submission cancel,
+repeated cancellation during Compact, release, cached counts and reuse.
+This change adds no state transitions.
+
+The exception-disabled development build and installed CPython 3.12 wheel
+each passed 43 focused cases with eight skips. The current facade with the
+previous complete native image passed six selected cases with two skips.
+All eight local CI batches passed on the production commit. Native CPython
+3.13 passed 9,411 tests with 99 skips and portable CPython 3.12 passed 8,619
+with 891 skips. CTest passed 41 cases, the architecture checks passed 22,
+mypy checked 102 files and the compact formatter checked 253 native files.
+TLC checked 30 model-registry scenarios and found all 90 expected mutants.
+
+Standalone Memcheck ran DescribeCompact, a loopback source Count, a Compact
+and a cached Count from one measured input. It observed both expected HTTP
+submissions with matching inputs, freed all 6,833 allocations and reported
+zero errors. Integrated Memcheck passed three resident restore and compact
+cases with 2,600 bytes definitely lost in third-party initialization (2,360
+in cryptography and 240 in pydantic_core), zero indirectly lost and 1,264
+possibly lost. It reported no invalid reads or writes.
+
+A local benchmark compared the previous and current complete CPython 3.12
+wheels on the same CPU. Three fresh processes per version each measured
+five groups of twenty measure/DescribeCompact pairs. After the builds and
+full CI, the median evidence query for a 64 KiB authored R fell from 231 to
+90 µs and the pair from 645 to 517 µs. At 1 MiB the query fell from 2.998
+to 0.323 ms and the pair from 9.686 to 6.427 ms. Python encoded 1,049,754
+bytes during the previous 1 MiB query and zero during the new one. Traced
+Python peak allocation during the query fell from 2,366,935 to 6,087 bytes.
+These figures measure the local source description and exclude provider IO.
+
+A separate compatibility build used clean Git archives of Flux Foundry
+`2bc9627` and jacquard_atomic `6271410` with the same exception-disabled
+Pal configuration. It passed all 41 CTest cases and 45 selected Python tests
+covering real HTTP, cancellation, compact, restore and the live bridge
+(eight skips). The concurrent Jacquard checkout passed all 68 tests including
+30 TLC checks. The production CI and wheel above used Pal's existing pins.
