@@ -50,11 +50,13 @@ Step Admission::pending_count(TokenCount count) noexcept {
   if(count.value >= target_) return reject("Pending input already fills the next request budget");
   return allow_describe();
 }
+bool Admission::describing() const noexcept { return machine_.state() == State::Describe; }
 Step Admission::described() noexcept {
   if(machine_.state() != State::Describe) return invalid();
   if(!target_) return reject("Native compact target input budget unavailable");
   return advance<Event::Authorize>();
 }
+Step Admission::submission_target() const noexcept { return machine_.state() == State::Submit ? Step{Action::submit, target_} : invalid(); }
 Step Admission::submitted() noexcept {
   auto step = advance<Event::Submitted>();
   if(step.action == Action::verify_successor) spent_ = premium_;

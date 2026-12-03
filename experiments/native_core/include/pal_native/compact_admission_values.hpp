@@ -32,7 +32,8 @@ struct CountReceipt {
   Step step;
   Tokens input_tokens{};
 };
-enum class ControlAction { described, submitted, check_binding };
+enum class OwnedOp { describe_source, describe_pending, submit };
+enum class ControlAction { described, submitted, check_binding, complete_binding };
 struct Control {
   AttemptId attempt;
   ControlAction action;

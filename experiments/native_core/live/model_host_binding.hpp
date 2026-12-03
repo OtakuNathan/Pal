@@ -78,6 +78,10 @@ public:
     Unlock unlock;
     return lane_->begin_compact(std::move(value));
   }
+  CompactEvidenceOpening open_owned_compact(::pal::native_v1::model::OwnedCompactOpening value) noexcept {
+    Unlock unlock;
+    return {lane_->open_owned_compact(std::move(value))};
+  }
   auto open_compact_count(::pal::native_v1::model::CompactCountOpening value) noexcept {
     Unlock unlock;
     return lane_->open_compact_count(std::move(value));

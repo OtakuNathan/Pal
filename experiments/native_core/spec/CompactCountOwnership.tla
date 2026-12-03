@@ -4,7 +4,6 @@ EXTENDS CompactAdmissionPhase, Naturals
 VARIABLES owner, live, active, outstanding, applied, last, duplicate
 vars == <<state,event,owner,live,active,outstanding,applied,last,duplicate>>
 None == <<0,"NONE",0>>
-Stages == {"Source","PendingCount","Successor"}
 
 OwnerInit ==
   /\ Init /\ owner=0 /\ live=FALSE /\ active=None
@@ -17,7 +16,7 @@ Start ==
   /\ UNCHANGED <<outstanding,applied,last,duplicate>>
 
 Reserve ==
-  /\ live /\ active=None /\ state \in {"Source","Successor"}
+  /\ live /\ active=None /\ state \in {"Source","Submit","Successor"}
   /\ \E target \in 1..2:
        /\ active'= <<owner,state,target>>
        /\ outstanding'=outstanding \cup {active'}
@@ -41,6 +40,7 @@ Receive ==
                /\ Next
                /\ event' \in CASE state="Source" -> {"PreparePending","AllowDescribe","Reject"}
                                  [] state="PendingCount" -> {"AllowDescribe","Reject"}
+                                 [] state="Submit" -> {"Submitted"}
                                  [] OTHER -> {"CheckSuccessor","Reject"}
                /\ active'=None
                /\ last'= <<receipt,active>>
@@ -50,9 +50,10 @@ Receive ==
     /\ UNCHANGED <<owner,live>>
 
 Control ==
-  /\ live /\ active=None /\ state \in {"Describe","Submit","Binding"}
-  /\ Next /\ event' \in {"Authorize","Submitted","Accept","Reject"}
-  /\ UNCHANGED <<owner,live,active,outstanding,applied,last,duplicate>>
+  /\ live /\ active=None /\ state \in {"Describe","Binding"}
+  /\ Next /\ event' \in {"Authorize","Accept","Reject"}
+  /\ live'=IF event'="Accept" THEN FALSE ELSE live
+  /\ UNCHANGED <<owner,active,outstanding,applied,last,duplicate>>
 
 Finish ==
   /\ live /\ live'=FALSE /\ active'=None
@@ -68,4 +69,6 @@ SpecOwner == OwnerInit /\ [][Start \/ Reserve \/ PreparePending \/ Receive \/ Co
 ActiveExact == active=None \/ (live /\ active[1]=owner /\ active[2]=state /\ active \in outstanding)
 AppliedExact == last[1]=last[2]
 NoDuplicate == ~duplicate
+CompleteRetired == state="Complete" => ~live
+SubmissionJoined == state="Successor" /\ live => \E target \in 1..2: <<owner,"Submit",target>> \in applied
 ====

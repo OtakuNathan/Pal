@@ -802,3 +802,15 @@ cannot advance a new attempt, and its physical submission extent is
 retained. The host ABI is version 5 for the extended prepared inputs and
 compact count receipts. Older images retain their established scalar
 admission path.
+
+For ABI 6, owned compact source and pending description receipts are
+settled on the attempt lane in their required order. Each matches its
+exact retained request seal. The final description authorizes one
+submission, and the submission opening takes the authorized target
+directly from that attempt. A successful joined proposal advances the
+attempt to successor verification inside the stream owner. The final
+adapter receipt completes and retires the attempt in one command.
+The facade's older scalar describe/submitted control actions are refused
+by this image; prior ABI images retain their original controls. Python
+still runs the model hooks and prepares the replay envelope, and still
+supplies the endpoint adapter identity at publication.

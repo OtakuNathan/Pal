@@ -252,7 +252,7 @@ struct HostAux {
   bool poll = false;
   std::optional<LeftAccess> left;
 };
-using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence>;
+using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence, compact::Step>;
 struct HostBudgetCount {
   HostAux request;
   budget::CountTerms terms;
@@ -290,6 +290,11 @@ struct RetainedAux {
   AuxKind kind;
   CountMode mode;
   std::uint64_t target;
+};
+struct OwnedCompactOpening {
+  GenerateOpening opening;
+  compact::AttemptId attempt;
+  compact::OwnedOp operation;
 };
 struct CompactStart {
   budget::GenerateSeed seed;

@@ -641,6 +641,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateRe
 template <> struct py_backend::converter<::pal::native_v1::model::HostAuxResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostAuxResult const& value) {
     using namespace model_host_py_detail;
+    if(auto* refused = std::get_if<m::compact::Step>(&value)) return tagged(9, converter<m::compact::Step>::to(ctx, *refused));
     if(auto* opened = std::get_if<m::HostOpened>(&value))
       return tagged(0, history_py_detail::checked(Py_BuildValue("(NNi)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd)));
     if(auto* refused = std::get_if<m::MountReply>(&value)) return tagged(2, converter<m::MountReply>::to(ctx, *refused));
@@ -724,6 +725,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::CompactStarted
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::OwnedCompactOpening> {
+  static optional<::pal::native_v1::model::OwnedCompactOpening> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto opening = converter<m::GenerateOpening>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto attempt = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    auto operation = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    if(!opening || !attempt || !*attempt || !operation || *operation > 2) return {};
+    return m::OwnedCompactOpening{std::move(*opening), {*attempt}, static_cast<m::compact::OwnedOp>(*operation)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::CompactCountOpening> {
   static optional<::pal::native_v1::model::CompactCountOpening> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
@@ -742,7 +754,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::compact::Contr
     auto attempt = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
     auto action = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
     auto* same = PyTuple_GET_ITEM(value, 2);
-    if(!attempt || !*attempt || !action || *action > 2 || !PyBool_Check(same)) return {};
+    if(!attempt || !*attempt || !action || *action > 3 || !PyBool_Check(same)) return {};
     return m::compact::Control{{*attempt}, static_cast<m::compact::ControlAction>(*action), same == Py_True};
   }
 };

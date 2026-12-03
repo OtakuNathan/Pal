@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, CompactControl, CompactCountStage, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -404,6 +404,7 @@ class LLMRuntime:
         host = invoker.native_model_host if direct and isinstance(invoker, ShapeEndpointInvoker) else None
         owner = host if host is not None and host.owns_compact else None
         attempt: int | None = None
+        owns_submission = owner is not None and owner.owns_compact_submit
 
         def finish_owner(possible: bool) -> bool:
             nonlocal attempt
@@ -492,17 +493,21 @@ class LLMRuntime:
                 # converter as Count/Compact, never a Python wire re-encode.
                 assert isinstance(invoker, ShapeEndpointInvoker)
                 evidence = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
-                    kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=prepared.generation_input)
+                    kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=prepared.generation_input,
+                    owned_compact=(attempt, OwnedCompactOp.DESCRIBE_SOURCE) if owns_submission and attempt is not None else None)
                 if not isinstance(evidence, NativeCompactionEvidence):
                     raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
                 effective_effort = evidence.effective_effort
                 pending_evidence = None
                 if pending is not None:
                     pending_evidence = yield from invoker.native_auxiliary_program(endpoint, pending.request,
-                        kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input)
+                        kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input,
+                        owned_compact=(attempt, OwnedCompactOp.DESCRIBE_PENDING) if owns_submission and attempt is not None else None)
                     if not isinstance(pending_evidence, NativeCompactionEvidence):
                         raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
-                if owner is not None:
+                if owns_submission:
+                    target = 0
+                elif owner is not None:
                     assert attempt is not None
                     _, target = _compact_step(owner.control_compact(attempt, CompactControl.DESCRIBED), CompactAction.SUBMIT)
                 elif gate is not None:
@@ -517,12 +522,14 @@ class LLMRuntime:
                 try:
                     proposal = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
                         kind=NativeAuxKind.COMPACT, target=target, timeout_seconds=timeout_seconds, measured_input=prepared.generation_input,
-                        stream_control=control, poll_native=poll_native)
+                        stream_control=control, poll_native=poll_native, owned_compact=(attempt, OwnedCompactOp.SUBMIT) if owns_submission and attempt is not None else None)
                 except Exception as exc:
                     if gate is None and owner is None:
                         premium_submitted = above_tier and possibly_submitted(exc)
                     raise
-                if owner is not None:
+                if owns_submission:
+                    assert attempt is not None
+                elif owner is not None:
                     assert attempt is not None
                     _compact_step(owner.control_compact(attempt, CompactControl.SUBMITTED), CompactAction.VERIFY_SUCCESSOR)
                 elif gate is not None:
@@ -599,8 +606,9 @@ class LLMRuntime:
                 _compact_step(receipt.step, CompactAction.CHECK_BINDING)
                 tokens = receipt.input_tokens
                 assert attempt is not None
-                _compact_step(owner.control_compact(attempt, CompactControl.CHECK_BINDING,
-                    same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter), CompactAction.COMPLETE)
+                if not owns_submission:
+                    _compact_step(owner.control_compact(attempt, CompactControl.CHECK_BINDING,
+                        same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter), CompactAction.COMPLETE)
             else:
                 tokens = yield from self._count_native_program(endpoint, next_prepared.request, control=control, measured_input=next_prepared.generation_input,
                                                                poll_native=poll_native)
@@ -614,6 +622,11 @@ class LLMRuntime:
                         raise LLMRequestPreparationError("Endpoint adapter changed during compaction; retry with the current binding")
             window["input_token_upper_bound"] = tokens
             replay = replace(replay, payload=make_payload())
+            if owns_submission:
+                assert owner is not None and attempt is not None
+                _compact_step(owner.control_compact(attempt, CompactControl.COMPLETE_BINDING,
+                    same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter), CompactAction.COMPLETE)
+                attempt = None
             return replay, tokens, usage
 
         try:
@@ -627,6 +640,8 @@ class LLMRuntime:
                 premium_submitted = gate.failed(possibly_submitted(exc))
             if premium_submitted:
                 raise PremiumCompactionError(str(exc)) from exc
+            if isinstance(exc, NativeCompactAdmissionError):
+                raise LLMRequestPreparationError(str(exc)) from exc
             raise
         finally:
             if attempt is not None:

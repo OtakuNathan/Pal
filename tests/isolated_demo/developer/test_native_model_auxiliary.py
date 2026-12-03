@@ -547,6 +547,14 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
                 finally:
                     assert stream.close().is_detached
 
+            if host.owns_compact_submit:
+                from pal.llm.native_model_service import NativeCompactAdmissionError, NativeCompactionEvidence, OwnedCompactOp
+                def owned(attempt, kind, req, seed, operation=None):
+                    if operation is None:
+                        operation = OwnedCompactOp.SUBMIT if kind is NativeAuxKind.COMPACT else OwnedCompactOp.DESCRIBE_SOURCE
+                    return host.prepare_auxiliary("endpoint", req, kind=kind, config=config, timeout_ms=5000,
+                        poll=True, measured_input=seed, owned_compact=(attempt, operation))
+
             first = host.begin_compact(seed, pending=True, tail=False)
             abandoned = host.begin_compact(seed, pending=True, tail=False)
             assert host.control_compact(first, CompactControl.DESCRIBED)[0] == CompactAction.REFUSED
@@ -577,14 +585,63 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
             blocked = await joined(open_count(second, CompactCountStage.PENDING, refused, refused_seed))
             assert blocked.step[0] == CompactAction.REFUSED and blocked.input_tokens == 42
             assert host.finish_compact(second, False) is False
-            assert host.control_compact(first, CompactControl.DESCRIBED)[0] == CompactAction.SUBMIT
-            assert host.control_compact(first, CompactControl.SUBMITTED)[0] == CompactAction.VERIFY_SUCCESSOR
+            if host.owns_compact_submit:
+                assert isinstance(owned(first, NativeAuxKind.DESCRIBE_COMPACT, source, seed), NativeCompactionEvidence)
+                assert isinstance(owned(first, NativeAuxKind.DESCRIBE_COMPACT, local, local_seed, OwnedCompactOp.DESCRIBE_PENDING), NativeCompactionEvidence)
+                assert host.control_compact(first, CompactControl.SUBMITTED)[0] == CompactAction.REFUSED
+                assert isinstance(await joined(owned(first, NativeAuxKind.COMPACT, source, seed)), NativeCompactionProposal)
+            else:
+                assert host.control_compact(first, CompactControl.DESCRIBED)[0] == CompactAction.SUBMIT
+                assert host.control_compact(first, CompactControl.SUBMITTED)[0] == CompactAction.VERIFY_SUCCESSOR
             # The successor budget from this seed is the standard tier (30);
             # the counted value exceeds it. A different adapter cannot mask it.
             blocked = await joined(open_count(first, CompactCountStage.SUCCESSOR, successor, successor_seed))
             assert blocked.step[0] == CompactAction.REFUSED and blocked.input_tokens == 42
             assert "next request budget" in blocked.step[2]
             assert host.finish_compact(first, False) is True
+
+            if host.owns_compact_submit:
+                pending_attempt = host.begin_compact(seed, pending=True, tail=False)
+                assert (await joined(open_count(pending_attempt, CompactCountStage.SOURCE, source, seed))).step[0] == CompactAction.PREPARE_PENDING
+                assert (await joined(open_count(pending_attempt, CompactCountStage.PENDING, local, local_seed))).step[0] == CompactAction.DESCRIBE
+                with pytest.raises(NativeCompactAdmissionError):
+                    owned(pending_attempt, NativeAuxKind.DESCRIBE_COMPACT, local, local_seed, OwnedCompactOp.DESCRIBE_PENDING)
+                assert isinstance(owned(pending_attempt, NativeAuxKind.DESCRIBE_COMPACT, source, seed), NativeCompactionEvidence)
+                with pytest.raises(NativeCompactAdmissionError):
+                    owned(pending_attempt, NativeAuxKind.DESCRIBE_COMPACT, source, seed)
+                with pytest.raises(NativeCompactAdmissionError):
+                    owned(pending_attempt, NativeAuxKind.COMPACT, source, seed)
+                assert isinstance(owned(pending_attempt, NativeAuxKind.DESCRIBE_COMPACT, local, local_seed,
+                                       OwnedCompactOp.DESCRIBE_PENDING), NativeCompactionEvidence)
+                assert host.finish_compact(pending_attempt, False) is False
+
+                attempt = host.begin_compact(seed, pending=False, tail=False)
+                assert (await joined(open_count(attempt, CompactCountStage.SOURCE, source, seed))).step[0] == CompactAction.DESCRIBE
+                with pytest.raises(NativeCompactAdmissionError):
+                    owned(attempt, NativeAuxKind.COMPACT, source, seed)
+                with pytest.raises(NativeCompactAdmissionError):
+                    owned(attempt, NativeAuxKind.DESCRIBE_COMPACT, local, local_seed)
+                assert isinstance(owned(attempt, NativeAuxKind.DESCRIBE_COMPACT, source, seed), NativeCompactionEvidence)
+                sent = len(seen)
+                with pytest.raises(NativeCompactAdmissionError):
+                    owned(attempt, NativeAuxKind.COMPACT, local, local_seed)
+                opened = owned(attempt, NativeAuxKind.COMPACT, source, seed)
+                assert isinstance(opened, NativeStreamReceipt)
+                with pytest.raises(NativeCompactAdmissionError):
+                    owned(attempt, NativeAuxKind.COMPACT, source, seed)
+                assert len(seen) == sent
+                assert host.control_compact(attempt, CompactControl.SUBMITTED)[0] == CompactAction.REFUSED
+                assert isinstance(await joined(opened), NativeCompactionProposal)
+                assert host.control_compact(attempt, CompactControl.SUBMITTED)[0] == CompactAction.REFUSED
+                assert host.finish_compact(attempt, False) is True
+
+                attempt = host.begin_compact(seed, pending=False, tail=False)
+                assert (await joined(open_count(attempt, CompactCountStage.SOURCE, source, seed))).step[0] == CompactAction.DESCRIBE
+                assert isinstance(owned(attempt, NativeAuxKind.DESCRIBE_COMPACT, source, seed), NativeCompactionEvidence)
+                opened = owned(attempt, NativeAuxKind.COMPACT, source, seed)
+                assert host.finish_compact(attempt, False) is False
+                vanished = await joined(opened)
+                assert isinstance(vanished, NativeFailure) and vanished.extent is SubmissionExtent.SUBMITTED
 
             attempts = [host.begin_compact(seed, pending=False, tail=False) for _ in range(16)]
             with pytest.raises(NativeModelError):
@@ -1205,6 +1262,14 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 if host.owns_compact:
                     compact_owner.setattr(host, "compact_admission", forbidden)
                     compact_owner.setattr(runtime, "_count_native_program", forbidden)
+                    if host.owns_compact_submit:
+                        from pal.llm.native_model_service import CompactControl
+                        control = host.control_compact
+                        def binding_only(attempt, action, **kwargs):
+                            assert action is CompactControl.COMPLETE_BINDING
+                            return control(attempt, action, **kwargs)
+                        compact_owner.setattr(host, "control_compact", binding_only)
+                        compact_owner.setattr(host, "finish_compact", forbidden)
                 actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
             if host.compile_policy is not None:
                 assert decisions.count(RequestPolicyCode.OK) >= (3 if with_pending else 2)

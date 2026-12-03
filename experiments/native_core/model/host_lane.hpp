@@ -71,7 +71,7 @@ class HostStreams {
     HostStreamMachine phase;
     StreamId lower{0};
     bool poll = false;
-    std::variant<AssistantStream, HostCountPolicy> payload{std::in_place_index<0>};
+    std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
   };
   std::map<std::uint64_t, Entry> entries_;
   std::uint64_t next_ = 1;
@@ -94,7 +94,8 @@ public:
         },
         terms);
   }
-  std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {}) {
+  std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {},
+                                    std::optional<compact::AttemptId> submission = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto [where, inserted] = entries_.try_emplace(number);
@@ -102,6 +103,7 @@ public:
     where->second.service = std::move(service);
     where->second.poll = poll;
     if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
+    if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
     return HostNumber{number};
   }
   void publish(HostNumber number, StreamId lower) noexcept {
@@ -140,6 +142,14 @@ public:
       if(std::holds_alternative<Activity>(value) || std::holds_alternative<Failure>(value) || std::holds_alternative<Cancelled>(value))
         return HostObservation(std::move(value));
       return invalid("unexpected observation for budget count");
+    }
+    if(auto* attempt = std::get_if<compact::AttemptId>(&found->second.payload)) {
+      if(std::holds_alternative<CompactionProposal>(value)) {
+        auto step = compacts.settle_submission(*attempt);
+        if(step.action != compact::Action::verify_successor) return invalid(step.diagnostic);
+      } else if(!std::holds_alternative<Activity>(value) && !std::holds_alternative<Failure>(value) && !std::holds_alternative<Cancelled>(value))
+        return invalid("unexpected observation for compact submission");
+      return HostObservation(std::move(value));
     }
     auto& entry = std::get<AssistantStream>(found->second.payload);
     std::optional<ir::AssistantDelta> delta;
@@ -564,6 +574,33 @@ public:
     auto terms = std::get<compact::CountTerms>(prepared);
     prepare_scored_count(std::move(input), terms, std::move(std::get<ir::RequestRef>(wire)), std::move(done));
   }
+  template <class Done>
+  void prepare_owned_compact(HostAux input, compact::AttemptId attempt, compact::OwnedOp operation, budget::GenerateSeed seed, ir::RequestRef retained,
+                             Done done) {
+    if(operation != compact::OwnedOp::submit) {
+      prepare_aux(
+          std::move(input),
+          [this, attempt, operation, seed = std::move(seed), done = std::move(done)](HostAuxResult value) mutable {
+            if(std::holds_alternative<CompactionEvidence>(value)) {
+              auto step = streams_.write([attempt, operation, &seed](HostStreams& streams) { return streams.compacts.authorize(attempt, operation, seed); });
+              if(step.action != compact::Action::submit && step.action != compact::Action::describe) {
+                done(HostAuxResult(step));
+                return;
+              }
+            }
+            done(std::move(value));
+          },
+          {}, std::move(retained));
+      return;
+    }
+    auto step = streams_.write([attempt, &seed](HostStreams& streams) { return streams.compacts.reserve_submission(attempt, seed); });
+    if(step.action != compact::Action::submit) {
+      done(HostAuxResult(step));
+      return;
+    }
+    input.target = step.target;
+    prepare_aux(std::move(input), std::move(done), {}, std::move(retained), attempt);
+  }
   template <class Done> void prepare_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, Done done) {
     prepare_aux(
         std::move(input),
@@ -580,7 +617,9 @@ public:
         },
         terms, std::move(retained));
   }
-  template <class Done> void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms = {}, ir::RequestRef retained = {}) {
+  template <class Done>
+  void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms = {}, ir::RequestRef retained = {},
+                   std::optional<compact::AttemptId> submission = {}) {
     if(input.mount) {
       if(input.mount->endpoint_id != input.input.endpoint) {
         done(HostAuxResult(host_failure(FailureKind::invalid_request)));
@@ -619,8 +658,8 @@ public:
       });
       return;
     }
-    auto number =
-        streams_.write([service, poll = input.poll, terms](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll, terms); });
+    auto number = streams_.write(
+        [service, poll = input.poll, terms, submission](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll, terms, submission); });
     if(!number) {
       done(HostAuxResult(host_failure(FailureKind::unavailable)));
       return;
@@ -1040,6 +1079,17 @@ public:
   compact::FailureDisposition finish_compact(compact::Finish input) noexcept {
     return wait<compact::FailureDisposition>([input](ModelHostState& state, auto done) { done(state.finish_compact(input)); },
                                              compact::FailureDisposition::invalid, compact::FailureDisposition::invalid);
+  }
+  HostAuxResult open_owned_compact(OwnedCompactOpening input) noexcept {
+    auto operation = input.operation;
+    auto describe = operation != compact::OwnedOp::submit;
+    auto seed = input.opening.seed;
+    if(describe) input.opening.poll = false;
+    return open_measured<HostAuxResult>(
+        std::move(input.opening), HostAux{{}, describe ? AuxKind::describe_compact : AuxKind::compact, CountMode::generation, 0, {}, false, {}},
+        [attempt = input.attempt, operation, seed = std::move(seed)](ModelHostState& state, HostAux args, auto done, ir::RequestRef right) mutable {
+          state.prepare_owned_compact(std::move(args), attempt, operation, std::move(seed), std::move(right), std::move(done));
+        });
   }
   HostBudgetOpening open_compact_count(CompactCountOpening input) noexcept {
     auto stage = input.stage;

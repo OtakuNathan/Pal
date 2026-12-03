@@ -71,6 +71,15 @@ class CompactCountStage(IntEnum):
 CompactCountQuery = tuple[int, CompactCountStage]
 
 
+class OwnedCompactOp(IntEnum):
+    DESCRIBE_SOURCE = 0
+    DESCRIBE_PENDING = 1
+    SUBMIT = 2
+
+
+OwnedCompactQuery = tuple[int, OwnedCompactOp]
+
+
 class BudgetCode(IntEnum):
     OK = 0
     INVALID = 1
@@ -84,6 +93,10 @@ class BudgetCode(IntEnum):
     WINDOW_ORIGIN = 9
     OPAQUE_BINDING = 10
     REPLAY_PAYLOAD = 11
+
+
+class NativeCompactAdmissionError(LLMTransportError):
+    pass
 
 
 class NativeBudgetError(LLMTransportError):
@@ -397,6 +410,7 @@ class NativeModelBinding(Protocol):
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
     def describe_retained_input(self, value: OpeningValue) -> Tagged: ...
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
+    def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
@@ -456,6 +470,7 @@ class CompactControl(IntEnum):
     DESCRIBED = 0
     SUBMITTED = 1
     CHECK_BINDING = 2
+    COMPLETE_BINDING = 3
 
 
 CompactStep = tuple[int, int, str]
@@ -477,6 +492,7 @@ class NativeModelModule(Protocol):
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
     def select_compact_prefix(self, source: object, successor: object) -> bool: ...
     def read_compact_prefix(self, pin: object) -> str: ...
+    MODEL_COMPACT_SUBMIT_ENABLED: int
     MODEL_COMPACT_OWNER_ENABLED: int
     MODEL_SOURCE_PRICE_ENABLED: int
     MODEL_AUX_INPUT_ENABLED: int
@@ -537,6 +553,10 @@ class NativeModelHost:
             self.retains_generate_input = binding_module.MODEL_GENERATE_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_generate_input = False
+        try:
+            self.owns_compact_submit = binding_module.MODEL_COMPACT_SUBMIT_ENABLED == 1
+        except AttributeError:
+            self.owns_compact_submit = False
         try:
             self.owns_compact = binding_module.MODEL_COMPACT_OWNER_ENABLED == 1
         except AttributeError:
@@ -877,8 +897,12 @@ class NativeModelHost:
                           timeout_ms: int, config: NativeEndpointConfig | None = None, poll: bool = False,
                           left: NativeLeftToken | None = None, budget_plan: NativeBudgetPlan | None = None,
                           measured_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
-                          compact_count: CompactCountQuery | None = None,
+                          compact_count: CompactCountQuery | None = None, owned_compact: OwnedCompactQuery | None = None,
                           ) -> NativeStreamReceipt | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionEvidence:
+        if owned_compact is not None and (not self.owns_compact_submit or measured_input is None
+                or kind is not (NativeAuxKind.COMPACT if owned_compact[1] is OwnedCompactOp.SUBMIT else NativeAuxKind.DESCRIBE_COMPACT) or target or compact_count is not None
+                or budget_plan is not None or mode is not NativeCountMode.GENERATION):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid owned compact operation")
         price_query = mode is NativeCountMode.COMPACT_SOURCE_PRICE
         if compact_count is not None and (not self.owns_compact or measured_input is None or kind is not NativeAuxKind.COUNT or target
                 or budget_plan is not None or mode is not (NativeCountMode.COMPACT_SOURCE if compact_count[1] is CompactCountStage.SOURCE else NativeCountMode.GENERATION)):
@@ -889,7 +913,9 @@ class NativeModelHost:
             if budget_plan is not None:
                 raise NativeBudgetError(BudgetCode.INVALID, "conflicting count plans")
             opening = self._measured_opening(endpoint, request, measured_input, config, timeout_ms, poll, left, layout)
-            if compact_count is not None:
+            if owned_compact is not None:
+                tagged = self._require().open_owned_compact((opening, owned_compact[0], int(owned_compact[1])))
+            elif compact_count is not None:
                 tagged = self._require().open_compact_count((opening, compact_count[0], int(compact_count[1])))
             elif price_query:
                 tagged = self._require().open_source_price(opening)
@@ -914,6 +940,10 @@ class NativeModelHost:
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native auxiliary mount refusal")
+        if tagged[0] == 9:
+            if owned_compact is None or tagged[1][0] != CompactAction.REFUSED:
+                raise LLMTransportError("invalid owned compact admission receipt")
+            raise NativeCompactAdmissionError(tagged[1][2])
         if tagged[0] == 8:
             if compact_count is None:
                 raise LLMTransportError("unexpected cached compact count receipt")

@@ -33,7 +33,9 @@ public:
   Step source(TokenCount count, TokenCount target) noexcept;
   Step pending(TokenCount estimate, TokenCount target) noexcept;
   Step pending_count(TokenCount count) noexcept;
+  bool describing() const noexcept;
   Step described() noexcept;
+  Step submission_target() const noexcept;
   Step submitted() noexcept;
   bool awaits(CountStage stage) const noexcept;
   Step successor_count(TokenCount count, TokenCount target) noexcept;

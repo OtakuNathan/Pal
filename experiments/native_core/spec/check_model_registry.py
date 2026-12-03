@@ -555,11 +555,52 @@ def main() -> int:
             module = path / compact_owner.name
             # Model a corrupt, differently targeted receipt for the target mutant.
             if name == "compact_wrong_target_count":
-                source = source.replace("outstanding'=outstanding \cup {active'}",
-                                        "outstanding'=outstanding \cup {active', <<owner,state,3-target>>}", 1)
+                source = source.replace(r"outstanding'=outstanding \cup {active'}",
+                                        r"outstanding'=outstanding \cup {active', <<owner,state,3-target>>}", 1)
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SpecOwner\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=phase)
+        path = work / "compact_unjoined_submission"
+        path.mkdir()
+        original = compact_owner.read_text()
+        mutant = original.replace('{"Describe","Binding"}', '{"Describe","Submit","Binding"}', 1).replace(
+            '{"Authorize","Accept","Reject"}', '{"Authorize","Submitted","Accept","Reject"}', 1)
+        if mutant == original:
+            raise AssertionError("compact submission mutant did not change the model")
+        module = path / compact_owner.name
+        module.write_text(mutant)
+        module.with_suffix(".cfg").write_text(
+            "SPECIFICATION SpecOwner\nINVARIANT SubmissionJoined\nCHECK_DEADLOCK FALSE\n")
+        check(module, "compact_unjoined_submission", invariant="SubmissionJoined", extra_support=phase)
+        path = work / "compact_unretired_success"
+        path.mkdir()
+        module = path / compact_owner.name
+        source = compact_owner.read_text()
+        before = """live'=IF event'="Accept" THEN FALSE ELSE live"""
+        if before not in source:
+            raise AssertionError("compact retirement mutant did not select one update")
+        module.write_text(source.replace(before, "live'=live", 1))
+        module.with_suffix(".cfg").write_text(
+            "SPECIFICATION SpecOwner\nINVARIANT CompleteRetired\nCHECK_DEADLOCK FALSE\n")
+        check(module, "compact_unretired_success", invariant="CompleteRetired", extra_support=phase)
+        compact_evidence = SPEC / "CompactEvidenceSafety.tla"
+        check(compact_evidence, compact_evidence.stem, extra_support=phase)
+        for name, before, after, invariant in (
+            ("compact_missing_evidence", r"""/\ (event'="Authorize" => sourceReady /\ (~pendingNeeded \/ pendingReady))""",
+             r'/\ TRUE', "EvidenceOrdered"),
+            ("compact_pending_before_source", r'/\ sourceReady /\ pendingNeeded /\ ~pendingReady',
+             r'/\ pendingNeeded /\ ~pendingReady', "PendingOrdered"),
+        ):
+            path = work / name
+            path.mkdir()
+            source = compact_evidence.read_text()
+            if source.count(before) != 1:
+                raise AssertionError(f"mutant {name} did not select one update")
+            module = path / compact_evidence.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION EvidenceSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=phase)
         aux = SPEC / "AuxStreamSafety.tla"
         shape_phase = SPEC / "ShapeStreamPhase.tla"
