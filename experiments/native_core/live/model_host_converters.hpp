@@ -174,7 +174,7 @@ inline constexpr char mount_pin_name[] = "pal.native.model_mount.v1";
 inline m::MountPin* read_mount_pin(PyObject* value) noexcept {
   if(!PyCapsule_IsValid(value, mount_pin_name)) return nullptr;
   auto* pin = static_cast<m::MountPin*>(PyCapsule_GetPointer(value, mount_pin_name));
-  return pin && pin->value ? pin : nullptr;
+  return pin && pin->valid() ? pin : nullptr;
 }
 }
 template <> struct py_backend::converter<::pal::native_v1::model::MountPin> {
@@ -185,7 +185,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::MountPin> {
   }
   static PyObject* to(context_t&, Pin value) {
     using namespace model_host_py_detail;
-    if(!value.value) {
+    if(!value.valid()) {
       PyErr_SetString(PyExc_ValueError, "missing model mount pin");
       return nullptr;
     }

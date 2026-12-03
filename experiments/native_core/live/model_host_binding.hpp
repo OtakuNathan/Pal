@@ -37,7 +37,7 @@ inline CompactMarkerResult bound_compact_marker(CompactMarkerPin marker, ::pal::
 inline std::string read_compact_marker_fields(CompactMarkerPin marker) { return marker.value->fields.dump(); }
 inline std::string read_compact_marker_prefix(CompactMarkerPin marker) { return marker.value->prefix->dump(); }
 inline ::pal::native_v1::model::MountPin prepare_model_mount(::pal::native_v1::model::MountInput value) {
-  return {std::make_shared<const ::pal::native_v1::model::MountInput>(std::move(value))};
+  return ::pal::native_v1::model::MountPin(std::move(value));
 }
 class ModelHost {
   using Lane = ::pal::native_v1::model::ModelHostPort;

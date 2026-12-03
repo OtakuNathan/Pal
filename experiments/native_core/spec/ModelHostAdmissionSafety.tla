@@ -40,6 +40,6 @@ Join ==
   /\ UNCHANGED <<requested,current,selected,wire>>
 SafetyNext == Select \/ Reload \/ Publish \/ Refuse \/ Pull \/ PullJoined \/ BeginClose \/ Join
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
-ExactSelect == selected=0 \/ selected=Config[requested]
-ExactWire == wire=0 \/ wire=Config[requested]
+ExactSelect == (state \in {"Open","Pulling","Closing"} \/ selected#0) => selected=Config[requested]
+ExactWire == (state="Pulling" \/ wire#0) => wire=Config[requested]
 ====

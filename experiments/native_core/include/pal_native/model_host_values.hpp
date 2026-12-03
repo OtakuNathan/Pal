@@ -218,8 +218,15 @@ struct MountInput {
   bool operator==(MountInput const&) const = default;
 };
 // A pin owns configuration values only, not endpoint publication or send authority.
-struct MountPin {
-  std::shared_ptr<const MountInput> value;
+class MountPin {
+  friend class MountRequest;
+  std::shared_ptr<const MountInput> value_;
+
+public:
+  explicit MountPin(MountInput value) : value_(std::make_shared<const MountInput>(std::move(value))) {}
+  bool valid() const noexcept { return bool(value_); }
+  // Synchronous owner-local view, never retained.
+  MountInput const& spec() const noexcept { return *value_; }
 };
 class MountRequest {
   std::variant<MountInput, MountPin> value_;
@@ -230,23 +237,23 @@ public:
   MountRequest(MountPin pin) : value_(std::move(pin)) {}
   bool valid() const noexcept {
     auto* pin = std::get_if<MountPin>(&value_);
-    return !pin || bool(pin->value);
+    return !pin || pin->valid();
   }
   // Local implementation borrow, never returned across the owner boundary.
   MountInput const& spec() const noexcept {
     if(auto* input = std::get_if<MountInput>(&value_)) return *input;
-    return *std::get<MountPin>(value_).value;
+    return std::get<MountPin>(value_).spec();
   }
   std::string_view endpoint() const noexcept { return valid() ? std::string_view(spec().endpoint_id) : std::string_view{}; }
   std::string_view model() const noexcept { return valid() ? std::string_view(spec().model_id) : std::string_view{}; }
   bool matches(MountPin const& old) const noexcept {
-    if(!valid() || !old.value) return false;
-    if(auto* pin = std::get_if<MountPin>(&value_); pin && pin->value == old.value) return true;
-    return spec() == *old.value;
+    if(!valid() || !old.valid()) return false;
+    if(auto* pin = std::get_if<MountPin>(&value_); pin && pin->value_ == old.value_) return true;
+    return spec() == old.spec();
   }
   MountPin retain() && {
     if(auto* pin = std::get_if<MountPin>(&value_)) return std::move(*pin);
-    return {std::make_shared<const MountInput>(std::move(std::get<MountInput>(value_)))};
+    return MountPin(std::move(std::get<MountInput>(value_)));
   }
 };
 struct EndpointIds {

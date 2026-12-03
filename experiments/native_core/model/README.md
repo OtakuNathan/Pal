@@ -153,6 +153,20 @@ compatibility admission fence checks endpoint identity before passing a value
 into the lane. Mount plus generation selection is one command; subsequent
 endpoint replacements cannot change a prepared stream's credentials,
 converter or pool. The generation and pool are pinned by owning values.
+Host ABI 9 also accepts immutable configuration pins. The Python endpoint
+compiler seals the exact configuration once per bound lineage, credential
+value and replay-binding policy; a request transmits the pin, not a
+reconstructed tuple of strings, headers and options JSON. Credentials
+are resolved at each admission. Explicit refresh clears the bounded plan
+index, and retire/retain/shutdown release its entries. The shape path is
+resolved on configuration preparation, not each warm admission; its
+native generation image remains subject to the existing publication and
+retirement rules. The FF owner compares pin identity first and otherwise
+exact configuration values. Equal configurations reuse the active
+generation; changed configurations validate before publication. A pin
+confers no publication, stream or submission authority by itself. Shape
+module ABI is unchanged, and the raw tuple input remains supported for
+older resident images.
 No native Lease is held during an external IO callback, dlopen/dlclose, or
 Portal completion. The host submits only on first pull, after the caller can
 bind the cancellation capability. A prepared cancellation consumes the

@@ -340,7 +340,7 @@ public:
     if(known.same) return {registry_.bind(spec.endpoint_id).status(), {}};
     if(known.full) return {{RegistryCode::capacity}};
     auto stamp = std::move(request).retain();
-    auto const& input = *stamp.value;
+    auto const& input = stamp.spec();
     auto parsed = ir::parse_json(input.options);
     if(auto* error = std::get_if<ir::Error>(&parsed)) {
       (void)error;
