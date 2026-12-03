@@ -116,7 +116,8 @@ def test_native_request_policy_matches_portable_rules(native_module):
     from tests.test_llm_runtime_ir import _Invoker, _Settings
     from tests.test_model_switch import endpoint
 
-    compiler = getattr(native_module, "compile_request_policy", None)
+    retained = getattr(native_module, "compile_retained_request_policy", None)
+    compiler = retained or getattr(native_module, "compile_request_policy", None)
     if compiler is None:
         pytest.skip("image predates request policy")
     raw = endpoint("endpoint", "offline", thinking_levels_blob=["high", "off", "low"], default_thinking_level="high")
@@ -147,7 +148,61 @@ def test_native_request_policy_matches_portable_rules(native_module):
                 actual = str(error)
             assert actual == expected
             assert runtime.settings_repository.values == settings
+            if retained is not None and isinstance(actual, GenerationPolicyIR):
+                assert actual.native_policy_pin is not None
+                assert replace(actual).native_policy_pin is None
     finally:
+        runtime.close()
+
+
+def test_retained_request_policy_envelope_and_refusal(native_module):
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.ir import GenerationPolicyIR
+    from pal.llm.native_model_service import BudgetCode, NativeBudgetError, NativeModelHost
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from tests.test_llm_runtime_ir import _Invoker, _Settings
+    from tests.test_model_switch import endpoint
+
+    compiler = getattr(native_module, "compile_retained_request_policy", None)
+    if compiler is None:
+        pytest.skip("image predates retained request policy")
+    raw = endpoint("endpoint", "offline", thinking_levels_blob=["high", "off"], default_thinking_level="high")
+    spec = LLMEndpointSpec.from_value(raw)
+    runtime = LLMRuntime(EndpointResolver(endpoints=(raw,)), _Settings(), endpoint_invoker=_Invoker())
+    host = NativeModelHost(native_module)
+    source = replace(request(), policy=GenerationPolicyIR(4096, temperature=0.5, thinking_level="high",
+                                                         tool_choice="none", reasoning_context="current_turn"))
+    try:
+        effective = runtime._compile_native_generation_policy(spec, source.policy, source, compiler, check_replay=False)
+        req = replace(source, policy=effective)
+        assert effective.native_policy_pin is not None
+        public = request_to_payload(req)["policy"]
+        assert public["thinking_level"] == "high" and public["reasoning_context"] == "current_turn"
+        value = host._budget_value("endpoint", "", "", req)
+        encoded, slots, pin = value[5]
+        assert pin is effective.native_policy_pin
+        assert slots == ()
+        payload = json.loads(encoded)
+        assert payload["policy"] == {"temperature": 0.5, "tool_choice": "none"}
+        expected = host.measure_budget("endpoint", "", "", replace(req, policy=replace(effective)))
+        assert expected == host.measure_budget("endpoint", "", "", req)
+        for conflicting in (public, {"temperature": 0.5, "tool_choice": "none", "max_output_tokens": 1},
+                            {"temperature": 0.5}, {"temperature": True, "tool_choice": "none"}):
+            invalid = {**payload, "policy": conflicting}
+            with pytest.raises(NativeBudgetError) as error:
+                host._budget_receipt(host._require().measure_budget((*value[:5], (json.dumps(invalid), slots, pin), *value[6:])))
+            assert error.value.code is BudgetCode.SCHEMA
+        with pytest.raises(TypeError):
+            host._require().measure_budget((*value[:5], (encoded, slots, object()), *value[6:]))
+        with pytest.raises(NativeBudgetError) as error:
+            host._budget_receipt(host._require().measure_budget((*value[:5], encoded, *value[6:])))
+        assert error.value.code is BudgetCode.SCHEMA
+        changed = replace(req, policy=replace(effective, max_output_tokens=17))
+        assert changed.policy.native_policy_pin is None
+        assert json.loads(host._budget_value("endpoint", "", "", changed)[5])["policy"]["max_output_tokens"] == 17
+        assert host.measure_budget("endpoint", "", "", req) == expected
+    finally:
+        host.close()
         runtime.close()
 
 
@@ -1029,6 +1084,18 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     decisions.append(result[0])
                     return result
                 during_count.setattr(host, "compile_policy", observe_policy)
+            if host.retains_policy:
+                original_encode = host._encode_right
+                retained_inputs = []
+                def observe_envelope(value):
+                    encoded, right, tools = original_encode(value)
+                    if value.policy.native_policy_pin is not None:
+                        assert isinstance(encoded, tuple) and len(encoded) == 3
+                        assert encoded[2] is value.policy.native_policy_pin
+                        assert set(json.loads(encoded[0])["policy"]) == {"temperature", "tool_choice"}
+                        retained_inputs.append(value.policy.native_policy_pin)
+                    return encoded, right, tools
+                during_count.setattr(host, "_encode_right", observe_envelope)
             if hasattr(native_module, "select_compact_prefix"):
                 from pal.llm import compaction
                 from pal.llm.native_model_service import NativeCompactionEvidence
@@ -1059,6 +1126,8 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
             if host.compile_policy is not None:
                 assert decisions.count(RequestPolicyCode.OK) >= (3 if with_pending else 2)
+            if host.retains_policy:
+                assert len(retained_inputs) >= (3 if with_pending else 2)
             if not frozen and getattr(native_module, "MODEL_COMPACT_SLOTS_ENABLED", False):
                 from pal.llm.native_model_service import BudgetCode, FailureKind, SubmissionExtent
                 replay = actual[0]

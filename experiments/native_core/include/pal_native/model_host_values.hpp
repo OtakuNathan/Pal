@@ -86,6 +86,7 @@ struct Input {
   ir::ToolBatch frozen_tools{};
   ir::FrozenInput frozen_input{};
   std::vector<replay::CompactMessageSlot> compact_slots{};
+  std::optional<ir::ResolvedPolicy> resolved_policy{};
 };
 using Tokens = std::uint64_t;
 struct Limits {
@@ -229,6 +230,7 @@ struct HostRequest {
   ir::ToolBatch frozen_tools{};
   ir::FrozenInput frozen_input{};
   std::vector<replay::CompactMessageSlot> compact_slots{};
+  std::optional<ir::ResolvedPolicy> resolved_policy{};
 };
 struct HostGenerate {
   HostRequest input;

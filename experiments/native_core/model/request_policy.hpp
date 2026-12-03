@@ -32,5 +32,10 @@ struct Decision {
   std::optional<std::uint64_t> budget{};
   std::optional<ir::ReasoningContext> context{};
 };
+struct RetainedDecision {
+  Decision decision;
+  std::optional<ir::ResolvedPolicy> resolved;
+};
 [[gnu::visibility("default")]] Decision compile(Input input) noexcept;
+[[gnu::visibility("default")]] RetainedDecision compile_retained(Input input) noexcept;
 }

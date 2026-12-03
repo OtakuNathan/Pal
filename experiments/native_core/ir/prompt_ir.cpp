@@ -403,17 +403,32 @@ Status validate_message(MessageView m) {
   }
   return {};
 }
-Result<Policy> decode_policy(Json v) {
-  IR_STATUS(
-      fields(v, {"max_output_tokens", "temperature", "thinking_level", "thinking_budget_tokens", "tool_choice", "thinking_selection", "reasoning_context"}));
-  Policy p;
-  IR_ASSIGN(p.max_output_tokens, natural(v, "max_output_tokens", true));
+Status decode_temperature(Json& v, Policy& p) {
   auto& temp = field(v, "temperature");
   if(!temp.is_null()) {
     IR_REQUIRE(temp.is_number(), "invalid temperature");
     p.temperature = temp.get<double>();
     IR_REQUIRE(std::isfinite(*p.temperature), "nonfinite temperature");
   }
+  return {};
+}
+Result<Policy> decode_policy(Json v, std::optional<ResolvedPolicy> resolved = {}) {
+  Policy p;
+  if(resolved) {
+    IR_STATUS(fields(v, {"temperature", "tool_choice"}));
+    p.max_output_tokens = resolved->max_output_tokens;
+    p.thinking_level = resolved->thinking_level;
+    p.thinking_budget_tokens = resolved->thinking_budget_tokens;
+    p.thinking_selection = resolved->thinking_selection;
+    p.reasoning_context = resolved->reasoning_context;
+    IR_STATUS(decode_temperature(v, p));
+    IR_ASSIGN(p.tool_choice, text(v, "tool_choice"));
+    return p;
+  }
+  IR_STATUS(
+      fields(v, {"max_output_tokens", "temperature", "thinking_level", "thinking_budget_tokens", "tool_choice", "thinking_selection", "reasoning_context"}));
+  IR_ASSIGN(p.max_output_tokens, natural(v, "max_output_tokens", true));
+  IR_STATUS(decode_temperature(v, p));
   auto& thinking = field(v, "thinking_level");
   if(!thinking.is_null()) IR_ASSIGN(p.thinking_level, parse_enum(thinking, Thinking_names));
   auto& budget = field(v, "thinking_budget_tokens");
@@ -819,6 +834,10 @@ Result<RequestRef> decode_request_with_tools(Json v, MessageBatch prefix, ToolBa
   return decode_request_with_input(std::move(v), std::move(prefix), std::move(frozen), {}, hint);
 }
 Result<RequestRef> decode_request_with_input(Json v, MessageBatch prefix, ToolBatch frozen, FrozenInput input, std::size_t hint) {
+  return decode_request_with_policy(std::move(v), std::move(prefix), std::move(frozen), std::move(input), {}, hint);
+}
+Result<RequestRef> decode_request_with_policy(Json v, MessageBatch prefix, ToolBatch frozen, FrozenInput input, std::optional<ResolvedPolicy> policy,
+                                              std::size_t hint) {
   IR_REQUIRE(!input || !prefix, "conflicting native input pins");
   IR_STATUS(fields(v, {"messages", "tools", "policy", "model_hint", "logical_scope_id", "metadata", "request_instructions"}));
   Request request;
@@ -852,7 +871,7 @@ Result<RequestRef> decode_request_with_input(Json v, MessageBatch prefix, ToolBa
     }
     IR_ASSIGN(request.tools, NativeValues::seal_tools(std::move(decoded)));
   }
-  IR_ASSIGN(request.policy, decode_policy(std::move(field(v, "policy"))));
+  IR_ASSIGN(request.policy, decode_policy(std::move(field(v, "policy")), policy));
   IR_ASSIGN(request.model_hint, optional_text(v, "model_hint"));
   IR_ASSIGN(request.logical_scope_id, text(v, "logical_scope_id"));
   IR_ASSIGN(request.metadata, take_object(v, "metadata"));

@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -2322,7 +2322,7 @@ class LLMRuntime:
 
     def _compile_native_generation_policy(
         self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
-        compiler: Callable[[RequestPolicyValue], RequestPolicyDecision], *, check_replay: bool,
+        compiler: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision], *, check_replay: bool,
     ) -> GenerationPolicyIR:
         levels, contexts = _POLICY_LEVELS, _POLICY_CONTEXTS
         turn_levels = request.metadata.get("think_levels")
@@ -2350,10 +2350,15 @@ class LLMRuntime:
         if decision[0] == RequestPolicyCode.CONFIGURED_LEVEL_REQUIRED:
             effective = self._effective_thinking_level(endpoint, persist=check_replay)
             decision = compiler((*inputs[:-2], 2, levels.index(effective)))
-        code, output, level, budget, context = decision
+        code, output, level, budget, context = decision[:5]
         if code == RequestPolicyCode.OK:
-            return replace(policy, max_output_tokens=output, thinking_level=levels[level],
-                           thinking_budget_tokens=budget or None, reasoning_context=contexts[context])
+            effective_policy = replace(policy, max_output_tokens=output, thinking_level=levels[level],
+                                       thinking_budget_tokens=budget or None, reasoning_context=contexts[context])
+            if len(decision) == 6:
+                if decision[5] is None:
+                    raise LLMRequestPreparationError("Native policy compiler omitted its effective settings")
+                object.__setattr__(effective_policy, "native_policy_pin", decision[5])
+            return effective_policy
         declared = list(endpoint.thinking_levels_blob)
         if code == RequestPolicyCode.INVALID_SNAPSHOT:
             raise LLMRequestPreparationError(

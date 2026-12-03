@@ -42,17 +42,21 @@ def request_to_payload(request: LLMRequestIR) -> dict[str, Any]:
 
 
 def request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
-                     tools: tuple[ToolDefinitionIR, ...]) -> dict[str, Any]:
+                     tools: tuple[ToolDefinitionIR, ...], *, retained_policy: bool = False) -> dict[str, Any]:
     """Encode the inline portion selected at the model boundary."""
     policy = request.policy
+    if retained_policy:
+        fields = {"temperature": policy.temperature, "tool_choice": policy.tool_choice}
+    else:
+        fields = {"max_output_tokens": policy.max_output_tokens, "temperature": policy.temperature,
+                  "thinking_level": policy.thinking_level.value if policy.thinking_level is not None else None,
+                  "thinking_budget_tokens": policy.thinking_budget_tokens, "tool_choice": policy.tool_choice,
+                  "thinking_selection": policy.thinking_selection, "reasoning_context": policy.reasoning_context}
     return {
         "messages": [message_to_payload(message) for message in messages],
         "tools": [{"name": tool.name, "description": tool.description,
                    "input_schema": thaw_json(tool.input_schema)} for tool in tools],
-        "policy": {"max_output_tokens": policy.max_output_tokens, "temperature": policy.temperature,
-                   "thinking_level": policy.thinking_level.value if policy.thinking_level is not None else None,
-                   "thinking_budget_tokens": policy.thinking_budget_tokens, "tool_choice": policy.tool_choice,
-                   "thinking_selection": policy.thinking_selection, "reasoning_context": policy.reasoning_context},
+        "policy": fields,
         "model_hint": request.model_hint, "logical_scope_id": request.logical_scope_id,
         "metadata": thaw_json(request.metadata), "request_instructions": request.request_instructions,
     }

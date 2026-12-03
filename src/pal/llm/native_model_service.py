@@ -348,7 +348,7 @@ def read_native_preview(pin: NativeIRPin) -> tuple[ContentPartIR, ...]:
 NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeSourceTier | NativeCompactionProposal
 
 CompactSlot = tuple[int, str, object]
-InlineEnvelope = str | tuple[str, tuple[CompactSlot, ...]]
+InlineEnvelope = str | tuple[str, tuple[CompactSlot, ...]] | tuple[str, tuple[CompactSlot, ...], object]
 RequestValue = tuple[str, InlineEnvelope, int] | tuple[str, InlineEnvelope, int, object] | tuple[str, InlineEnvelope, int, object | None, object]
 Tagged = tuple[int, Any]
 BudgetValue = (tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, str]
@@ -419,6 +419,7 @@ class RequestPolicyCode(IntEnum):
 
 RequestPolicyValue = tuple[int, int, bool, bool, int, int, int, int, int, bool, int, int]
 RequestPolicyDecision = tuple[int, int, int, int, int]
+RetainedPolicyDecision = tuple[int, int, int, int, int, object | None]
 
 
 class CompactAction(IntEnum):
@@ -446,6 +447,7 @@ class NativeCompactAdmission(Protocol):
 
 class NativeModelModule(Protocol):
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
+    def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
     def select_compact_prefix(self, source: object, successor: object) -> bool: ...
     def read_compact_prefix(self, pin: object) -> str: ...
@@ -516,10 +518,16 @@ class NativeModelHost:
             self.retains_aux_input = binding_module.MODEL_AUX_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_aux_input = False
+        self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
-            self.compile_policy = binding_module.compile_request_policy
+            self.compile_policy = binding_module.compile_retained_request_policy
+            self.retains_policy = True
         except AttributeError:
-            self.compile_policy = None
+            self.retains_policy = False
+            try:
+                self.compile_policy = binding_module.compile_request_policy
+            except AttributeError:
+                self.compile_policy = None
         try:
             self.compact_admission = binding_module.CompactAdmission
         except AttributeError:
@@ -607,10 +615,14 @@ class NativeModelHost:
                     message = replace(message, replay=replace(replay, payload={"_pal_compaction": marker}))
                 yield message
 
+        policy_pin = request.policy.native_policy_pin if self.retains_policy else None
         envelope = request_envelope(request, inline_messages() if self._compact_slots else messages,
-                                    () if frozen is not None else request.tools)
+                                    () if frozen is not None else request.tools, retained_policy=policy_pin is not None)
         payload = json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        return (payload, tuple(slots)) if slots else payload, right, frozen.handle if frozen is not None else None
+        encoded: InlineEnvelope = (payload, tuple(slots)) if slots else payload
+        if policy_pin is not None:
+            encoded = (payload, tuple(slots), policy_pin)
+        return encoded, right, frozen.handle if frozen is not None else None
 
     def prepare_left(
         self, endpoint: str, scope: str, segment: tuple[LLMMessageIR, ...], *,

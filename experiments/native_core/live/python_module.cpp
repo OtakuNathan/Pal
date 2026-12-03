@@ -525,6 +525,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ResidentJournal::register_all(*state->context, module);
     portal::exports::AsyncResidentJournal::register_all(*state->context, module);
 #ifdef PAL_NATIVE_MODEL_SERVICE
+    portal::export_compile_retained_request_policy(*state->context, module, ::pal::native_v1::model::policy::compile_retained);
     portal::export_compile_request_policy(*state->context, module, ::pal::native_v1::model::policy::compile);
     portal::export_settle_budget_count(*state->context, module, ::pal::native_v1::model::settle_budget_count);
     portal::export_read_compact_prefix(*state->context, module, portal::pal_live::read_compact_prefix);

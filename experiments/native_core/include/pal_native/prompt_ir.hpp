@@ -181,6 +181,14 @@ inline std::span<ToolDefinition const> tool_definitions(ToolBatch const& batch) 
   return batch ? std::span<ToolDefinition const>(batch->definitions) : std::span<ToolDefinition const>{};
 }
 std::span<ToolDefinition const> tool_definitions(ToolBatch const&&) = delete;
+// Detached effective settings, resolved before request assembly.
+struct ResolvedPolicy {
+  std::uint64_t max_output_tokens;
+  std::optional<Thinking> thinking_level;
+  std::optional<std::uint64_t> thinking_budget_tokens;
+  ThinkingSelection thinking_selection;
+  std::optional<ReasoningContext> reasoning_context;
+};
 struct Policy {
   std::uint64_t max_output_tokens = 0;
   std::optional<double> temperature;
@@ -396,6 +404,8 @@ public:
 [[nodiscard]] Result<RequestRef> decode_request_with_prefix(Json, MessageBatch, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<RequestRef> decode_request_with_tools(Json, MessageBatch, ToolBatch, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<RequestRef> decode_request_with_input(Json, MessageBatch, ToolBatch, FrozenInput, std::size_t reserve_hint = 0);
+[[nodiscard]] Result<RequestRef> decode_request_with_policy(Json, MessageBatch, ToolBatch, FrozenInput, std::optional<ResolvedPolicy>,
+                                                            std::size_t reserve_hint = 0);
 [[nodiscard]] Result<Json> encode_request(Request const&);
 [[nodiscard]] Result<ResponseRef> decode_response(Json);
 [[nodiscard]] Result<Json> encode_response(Response const&);

@@ -787,6 +787,9 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
 END_CLASS
 
 #ifdef PAL_NATIVE_MODEL_SERVICE
+BEGIN_CALLABLE_GROUP(compile_retained_request_policy)
+    DECL_CALLABLE(::pal::native_v1::model::policy::RetainedDecision, ::pal::native_v1::model::policy::Input)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_request_policy)
     DECL_CALLABLE(::pal::native_v1::model::policy::Decision, ::pal::native_v1::model::policy::Input)
 END_CALLABLE_GROUP

@@ -776,3 +776,14 @@ and settings receipt, and presents the effective policy as the existing IR
 view. The compiler is a pure value transformation without mutable state
 or allocation. Validated endpoint snapshots freeze the capabilities and
 reuse their identity fingerprint through transport composition and preparation.
+
+The effective policy compiler also returns a detached native value containing
+the five resolved settings. The public Python policy facade keeps an opaque
+handle through an unchanged request. An authored replacement drops that
+handle. The native request envelope carries only the two authored fields
+(temperature and tool choice) beside the resolved value and the message
+slots. The Portal frame copies the resolved value into the owning host
+request or budget input. IR decoding rejects mixed full and retained policy
+fields and still validates the entire sealed request. Public serialization
+and older resident images use the full original policy. Model host ABI 4
+covers the extended request and measurement inputs.

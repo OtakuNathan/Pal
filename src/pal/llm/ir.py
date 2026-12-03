@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import overload
 from enum import StrEnum
 import json
-from typing import Any, Literal, Mapping, TypeAlias, TYPE_CHECKING
+from typing import Any, ClassVar, Literal, Mapping, TypeAlias, TYPE_CHECKING
 from uuid import uuid4
 
 if TYPE_CHECKING:
@@ -721,6 +721,8 @@ class GenerationPolicyIR:
     tool_choice: str = "auto"
     thinking_selection: Literal["configured", "lowest_supported"] = "configured"
     reasoning_context: Literal["auto", "current_turn", "all_turns"] | None = None
+    # Owner-issued effective settings; a new authored policy has no pin.
+    native_policy_pin: ClassVar[object | None] = None
 
     def __post_init__(self) -> None:
         if self.reasoning_context not in {None, "auto", "current_turn", "all_turns"}:

@@ -39,6 +39,32 @@ template <> struct py_backend::converter<::pal::native_v1::model::policy::Decisi
         static_cast<unsigned long long>(value.budget.value_or(0)), value.context ? static_cast<int>(*value.context) + 1 : 0));
   }
 };
+namespace model_host_py_detail {
+inline constexpr char resolved_policy_name[] = "pal.native.model.resolved_policy.v1";
+using ResolvedPolicy = ::pal::native_v1::ir::ResolvedPolicy;
+inline ResolvedPolicy const* read_resolved_policy(PyObject* item) noexcept {
+  if(!PyCapsule_IsValid(item, resolved_policy_name)) return nullptr;
+  return static_cast<ResolvedPolicy const*>(PyCapsule_GetPointer(item, resolved_policy_name));
+}
+inline PyObject* resolved_policy_value(ResolvedPolicy value) {
+  auto owned = std::unique_ptr<ResolvedPolicy>(new(std::nothrow) ResolvedPolicy(value));
+  if(!owned) return PyErr_NoMemory();
+  auto* item = PyCapsule_New(owned.get(), resolved_policy_name, [](PyObject* capsule) { delete read_resolved_policy(capsule); });
+  if(item) (void)owned.release();
+  return item;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::model::policy::RetainedDecision> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::policy::RetainedDecision value) {
+    auto pin = value.resolved ? model_host_py_detail::resolved_policy_value(*value.resolved) : Py_NewRef(Py_None);
+    if(!pin) return nullptr;
+    auto const& decision = value.decision;
+    return history_py_detail::checked(Py_BuildValue("(iKiKiN)", static_cast<int>(decision.code), static_cast<unsigned long long>(decision.output),
+                                                    decision.level ? static_cast<int>(*decision.level) + 1 : 0,
+                                                    static_cast<unsigned long long>(decision.budget.value_or(0)),
+                                                    decision.context ? static_cast<int>(*decision.context) + 1 : 0, pin));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::compact::FailureDisposition> {
   using Disposition = ::pal::native_v1::model::compact::FailureDisposition;
   static PyObject* to(context_t&, Disposition value) {
@@ -151,17 +177,24 @@ namespace model_host_py_detail {
 struct InlineEnvelope {
   std::string bytes;
   std::vector<m::replay::CompactMessageSlot> slots;
+  std::optional<ir::ResolvedPolicy> policy;
 };
 inline optional<InlineEnvelope> inline_envelope(py_backend::context_t& ctx, PyObject* value) {
   PyObject* entries = nullptr;
-  if(tuple(value, 2)) {
+  std::optional<ir::ResolvedPolicy> policy;
+  if(tuple(value, 3)) {
+    auto* resolved = read_resolved_policy(PyTuple_GET_ITEM(value, 2));
+    if(!resolved) return {};
+    policy = *resolved;
+  }
+  if(tuple(value, 2) || policy) {
     entries = PyTuple_GET_ITEM(value, 1);
-    if(!PyTuple_CheckExact(entries) || !PyTuple_GET_SIZE(entries)) return {};
+    if(!PyTuple_CheckExact(entries) || (!policy && !PyTuple_GET_SIZE(entries))) return {};
     value = PyTuple_GET_ITEM(value, 0);
   }
   auto bytes = py_backend::converter<std::string>::from(ctx, value);
   if(!bytes) return {};
-  InlineEnvelope result{std::move(*bytes), {}};
+  InlineEnvelope result{std::move(*bytes), {}, policy};
   if(!entries) return result;
   result.slots.reserve(PyTuple_GET_SIZE(entries));
   for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
@@ -207,8 +240,14 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRequest> {
       else if(auto batch = converter<ir::MessageBatch>::from(ctx, item)) right = std::move(*batch);
       else return {};
     }
-    return m::HostRequest{std::move(*endpoint), std::move(request->bytes), static_cast<std::uint32_t>(*timeout), std::move(right), std::move(tools),
-                          std::move(frozen),    std::move(request->slots)};
+    return m::HostRequest{std::move(*endpoint),
+                          std::move(request->bytes),
+                          static_cast<std::uint32_t>(*timeout),
+                          std::move(right),
+                          std::move(tools),
+                          std::move(frozen),
+                          std::move(request->slots),
+                          request->policy};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::LeftAccess> {
@@ -300,7 +339,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
                             std::move(right_batch),
                             std::move(tools),
                             std::move(frozen),
-                            std::move(right->slots)};
+                            std::move(right->slots),
+                            right->policy};
   }
 };
 namespace model_host_py_detail {
