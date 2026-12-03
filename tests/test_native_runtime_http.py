@@ -1050,12 +1050,12 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     observed = []
     def forbidden(*args, **kwargs):
         raise AssertionError("native tool result used compatibility materialization")
-    def publish(service, turn_id, result, *, rollback, hint=None):
+    def publish(service, turn_id, result, *, rollback):
         with monkeypatch.context() as patch:
             patch.setattr(NativeTurnTable, "get", forbidden)
             patch.setattr(NativeTurnTable, "prepare", forbidden)
             patch.setattr(NativeHistoryReferenceFacts, "materialize", forbidden)
-            receipt = old(service, turn_id, result, rollback=rollback, hint=hint)
+            receipt = old(service, turn_id, result, rollback=rollback)
         observed.append((receipt, result))
         return receipt
     monkeypatch.setattr(MemoryService, "publish_native_l1_tool_result", publish)

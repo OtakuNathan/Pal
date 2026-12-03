@@ -3,7 +3,7 @@ from __future__ import annotations
 from pal.llm.history_projection import HistoryProjection
 from pal.core.compaction_operation import CompactionOperation
 from pal.llm.contracts import LLM_RUNTIME
-from pal.memory.contracts import MEMORY
+from pal.memory.contracts import MEMORY, ToolHintPublicationPort
 
 from pal.shared.tool_protocol import CompleteResult, ToolCallIR, ToolResultIR, ToolDefinitionIR, invoked_tool_alias
 from pal.shared.json_values import thaw_json
@@ -2068,6 +2068,13 @@ class TurnExecutor:
         alias = invoked_tool_alias(call)
         if result.ok and alias:
             hint = execution.registry_generation.success_hint_for_alias(alias)
+        hint_owner = memory_service if hint is not None and isinstance(memory_service, ToolHintPublicationPort) else None
+        if hint is not None and hint_owner is None:
+            # Explicit compatibility port; existing external implementations
+            # retain their original signatures and previous hint semantics.
+            if not memory_service.has_successful_tool(alias):
+                content += "\n\nNext tool hints: " + hint.body
+            hint = None
         turn_id = str(continuation.turn_id)
         delivery = result.context_delivery
         previous = None
@@ -2088,11 +2095,17 @@ class TurnExecutor:
                 effect=result.invocation_result.effect if result.invocation_result is not None else None,
         )
         try:
-            publication = memory_service.publish_native_l1_tool_result(turn_id, tool_result, rollback=delivery is not None, hint=hint)
+            if hint_owner is not None and hint is not None:
+                publication = hint_owner.publish_hinted_l1_tool_result(turn_id, tool_result, hint, rollback=delivery is not None)
+            else:
+                publication = memory_service.publish_native_l1_tool_result(turn_id, tool_result, rollback=delivery is not None)
             if publication is None:
                 if delivery is not None:
                     previous = memory_service.active_l1_turn(turn_id)
-                memory_service.append_l1_tool_result(turn_id, tool_result, hint=hint)
+                if hint_owner is not None and hint is not None:
+                    hint_owner.append_hinted_l1_tool_result(turn_id, tool_result, hint)
+                else:
+                    memory_service.append_l1_tool_result(turn_id, tool_result)
         except Exception:
             self._discard_uncommitted_tool_delivery(
                 turn_id,

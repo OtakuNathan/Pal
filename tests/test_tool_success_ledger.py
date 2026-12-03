@@ -168,7 +168,7 @@ def test_native_hinted_publication_joins_alias_ledger_and_rollback(native_module
         patch.setattr(table, "get", no_query)
         patch.setattr(table, "has_successful_tool", no_query)
         with pytest.raises(NativeTurnTableError) as mismatch:
-            memory.publish_native_l1_tool_result("t", result, rollback=False, hint=ToolSuccessHint("wrong", hint.body))
+            memory.publish_hinted_l1_tool_result("t", result, ToolSuccessHint("wrong", hint.body), rollback=False)
         assert mismatch.value.code is TableCode.SCHEMA
         # Two candidates can prepare independently from the same ledger;
         # publication CAS permits exactly one to consume the success.
@@ -186,7 +186,7 @@ def test_native_hinted_publication_joins_alias_ledger_and_rollback(native_module
 
     memory.rollback_native_l1_tool_result(NativeToolPublication("t", "c", first.rollback))
     assert not table.has_successful_tool("starter")
-    failed = memory.publish_native_l1_tool_result("t", ToolResultIR("c", result.name, "failed", ok=False), rollback=False, hint=hint)
+    failed = memory.publish_hinted_l1_tool_result("t", ToolResultIR("c", result.name, "failed", ok=False), hint, rollback=False)
     assert failed is not None and not table.has_successful_tool("starter")
     assert store.get("t").messages[-1].parts[0].content == "failed"
 
@@ -199,12 +199,12 @@ def test_native_hinted_publication_joins_alias_ledger_and_rollback(native_module
         with monkeypatch.context() as patch:
             patch.setattr(table, "get", no_query)
             patch.setattr(table, "has_successful_tool", no_query)
-            assert memory.publish_native_l1_tool_result("t", call, rollback=False, hint=hint) is not None
+            assert memory.publish_hinted_l1_tool_result("t", call, hint, rollback=False) is not None
         assert store.get("t").messages[-1].parts[0].content == expected
     # Removing the retained successes resets eligibility, not a second flag.
     store.replace_all((pending("fresh", "f"),))
     assert not table.has_successful_tool("starter")
-    assert memory.publish_native_l1_tool_result("fresh", ToolResultIR("f", result.name, "result"), rollback=False, hint=hint) is not None
+    assert memory.publish_hinted_l1_tool_result("fresh", ToolResultIR("f", result.name, "result"), hint, rollback=False) is not None
     assert store.get("fresh").messages[-1].parts[0].content == "result" + suffix
 
     # The real compact installation retires only the covered records. A
@@ -232,5 +232,5 @@ def test_native_hinted_publication_joins_alias_ledger_and_rollback(native_module
             with obsolete.reservation:
                 obsolete.reservation.publish()
         assert stale.value.code is TableCode.STALE
-        assert memory.publish_native_l1_tool_result("active", new_result, rollback=False, hint=hint) is not None
+        assert memory.publish_hinted_l1_tool_result("active", new_result, hint, rollback=False) is not None
         assert store.get("active").messages[-1].parts[0].content == "result" + suffix

@@ -1037,14 +1037,26 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner):
         return updated
 
     def publish_native_l1_tool_result(self, turn_id: str, result: ToolResultIR,
-                                      *, rollback: bool, hint: ToolSuccessHint | None = None) -> NativeToolPublication | None:
+                                      *, rollback: bool) -> NativeToolPublication | None:
+        return self.l1_store.turns.publish_native_tool_result(turn_id, result, utc_now(), rollback=rollback)
+
+    def publish_hinted_l1_tool_result(self, turn_id: str, result: ToolResultIR, hint: ToolSuccessHint,
+                                      *, rollback: bool) -> NativeToolPublication | None:
         return self.l1_store.turns.publish_native_tool_result(turn_id, result, utc_now(), rollback=rollback, hint=hint)
 
     def rollback_native_l1_tool_result(self, publication: NativeToolPublication) -> None:
         self.l1_store.turns.rollback_native_tool_result(publication)
 
-    def append_l1_tool_result(self, turn_id: str, result: ToolResultIR, *, hint: ToolSuccessHint | None = None) -> L1TurnIR:
-        publication = self.publish_native_l1_tool_result(turn_id, result, rollback=False, hint=hint)
+    def append_l1_tool_result(self, turn_id: str, result: ToolResultIR) -> L1TurnIR:
+        publication = self.publish_native_l1_tool_result(turn_id, result, rollback=False)
+        return self._finish_tool_result_append(turn_id, result, publication)
+
+    def append_hinted_l1_tool_result(self, turn_id: str, result: ToolResultIR, hint: ToolSuccessHint) -> L1TurnIR:
+        publication = self.publish_hinted_l1_tool_result(turn_id, result, hint, rollback=False)
+        return self._finish_tool_result_append(turn_id, result, publication, hint=hint)
+
+    def _finish_tool_result_append(self, turn_id: str, result: ToolResultIR, publication: NativeToolPublication | None,
+                                   *, hint: ToolSuccessHint | None = None) -> L1TurnIR:
         if publication is not None:
             # Explicit legacy reader of the newly published native record.
             return self.l1_store.active(turn_id)

@@ -222,6 +222,20 @@ count per tool, and replace/restore/compact/reset retire the exact removed
 record contributions. Draft assistant fragments cannot create tool results.
 The index is reconstructed from durable L1 during cold restore, so no second
 checkpoint authority or separate notebook can diverge.
+With `HISTORY_TOOL_HINT_ENABLED`, the frozen tool registry supplies
+one cold-rendered guidance body and its exact invocation alias. The
+history owner checks the actual paired call, the result's success flag
+and the already published success index while preparing the same tool
+result candidate. It appends the guidance only if that alias has no
+retained successful invocation; publication CAS prevents a stale
+candidate from consuming or duplicating the hint. Failed, abandoned
+and rolled-back candidates cannot establish a separate seen flag.
+Retirement of the last supporting record, including native Compact
+installation, restores eligibility. Older images retain an explicit
+compatibility read and renderer. The optional `ToolHintPublicationPort`
+keeps existing external memory-port signatures unchanged; no new
+tool-dispatch authority is introduced. The generated TurnPublication relation is unchanged;
+ToolHintPublicationSafety checks the guarded ledger effects.
 
 `frozen_preamble` follows the root incarnation/left-generation epoch recorded
 in L1 prompt-context metadata. Exact same-epoch mismatches refuse before a

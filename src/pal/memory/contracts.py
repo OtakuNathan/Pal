@@ -383,6 +383,16 @@ class L1CloseKind(IntEnum):
     ABORT = 3
 
 
+@runtime_checkable
+class ToolHintPublicationPort(Protocol):
+    """Optional owner-side success guidance, independent of legacy memory ports."""
+
+    def publish_hinted_l1_tool_result(self, turn_id: str, result: ToolResultIR, hint: ToolSuccessHint,
+                                      *, rollback: bool) -> "NativeToolPublication | None": ...
+
+    def append_hinted_l1_tool_result(self, turn_id: str, result: ToolResultIR, hint: ToolSuccessHint) -> "L1TurnIR": ...
+
+
 class MemoryServicePort(Protocol):
     def remember_case(self, case: MemoryCase) -> L3MutationResult: ...
 
@@ -548,13 +558,13 @@ class MemoryServicePort(Protocol):
         ...
 
     def publish_native_l1_tool_result(self, turn_id: str, result: "ToolResultIR",
-                                      *, rollback: bool, hint: ToolSuccessHint | None = None) -> "NativeToolPublication | None":
+                                      *, rollback: bool) -> "NativeToolPublication | None":
         ...
 
     def rollback_native_l1_tool_result(self, publication: "NativeToolPublication") -> None:
         ...
 
-    def append_l1_tool_result(self, turn_id: str, result: "ToolResultIR", *, hint: ToolSuccessHint | None = None) -> "L1TurnIR":
+    def append_l1_tool_result(self, turn_id: str, result: "ToolResultIR") -> "L1TurnIR":
         ...
 
     def rollback_l1_tool_result(
