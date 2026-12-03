@@ -4789,3 +4789,89 @@ scaling for cold selection or live-provider latency. Model-host .text
 grew from 775,272 to 793,832 bytes, resident extension .text from
 3,390,072 to 3,404,664; IR .text is unchanged at 251,765. Hardware
 I-cache counters remain unavailable.
+
+## Native replay guard policy pin
+
+At `8e87e350`, host ABI 12 accepts immutable route-policy pins for both
+budget admission and the owned Compact successor path. The typed Portal
+factory consumes the target binding, origin, accepted bindings, endpoint
+aliases, thinking levels and effort-update capability. Native owns those
+facts; a request carries the pin and two independent boolean check modes.
+The bounded facade cache selects a pin only with the same validated
+endpoint snapshot and exact registry binding tuple. A changed snapshot or
+bindings constructs a new policy; endpoint retirement, registry pruning
+and host shutdown release the cache. Already-issued immutable pins can
+finish their own operation without observing a later policy.
+
+The FF budget owner retains the pin for its synchronous check and refuses
+a target endpoint mismatch before preparing the request. Effort checks
+precede route checks, which precede payload checks; the original and
+post-hook projections still have independent modes. The legacy JSON
+decoder forwards the same check contract. There is no JSON policy parse
+or set reconstruction on warm typed admission, and no change to the
+independent shape/IR ABI or native state-machine topology.
+
+The C++ budget driver compares typed and legacy receipts for malformed
+payloads, effort/route incompatibility, aliases, Compact marker origins
+and valid histories, including every route/payload mode and bad endpoint
+or policy inputs. The Portal test checks cache reuse across validated
+snapshots, replacement on registry and credential-reference changes,
+immutable earlier pins, refusal codes and cache invalidation. The
+existing runtime tests still prohibit portable replay scans and compare
+real Compact requests against independent Python codecs, including
+authored hooks and frozen history.
+
+The exception-disabled build and 41 CTest cases passed, as did the 22
+architecture checks, 102-file mypy contract check, compact formatting and
+formal inventory. The actual Jacquard/TLC registry and Compact suites
+passed 38 safe models and rejected 114 mutants. The focused suite passed
+230 cases (8 skipped). The installed CPython 3.12 wheel passed 215 cases
+(23 skipped); the previous ABI 11 image with the new facade passed five
+replay cases and six real Compact parity cases, and skipped the new pin
+test.
+
+Final standalone Memcheck freed all 57,124 budget driver allocations,
+with zero memory-access errors and zero bytes in use at exit. Five
+integrated tests exercised typed policy ownership, private resident
+HTTP/restore and tool rounds, and real Compact parity. All passed with
+no invalid access. The unsuppressed process reported 2,664 definite,
+zero indirect and 1,264 possible loss bytes: 2,600 in previously isolated
+third-party import/initialization stacks, and 64 in glibc dynamic-loader
+`resize_scopes` (also observed on an earlier native revision). This is
+not a whole-process leak-free claim.
+
+All four local CI batches passed on the exact business commit:
+9,433 native passes (99 skipped) and 8,620 portable passes (912 skipped).
+
+Post-CI, actual selected L1 histories and a single active user message
+were admitted by the packaged CPython 3.12 path. Each process warmed
+eight requests, then sampled five groups of 30. It compiled the route
+guard, measured budget, prepared retained Generate, synchronized L and
+opened a stream; the stream closed before any provider submission.
+Four paired processes per variant were bound to separate physical CPU
+cores, reversing variant order on alternate cores. The legacy and typed
+columns use the same new native library with their respective facade
+contracts; the prior library uses the legacy guard. The table reports
+median process group means and median process p95, in microseconds.
+
+| Bindings / settled batches | Guard contract | Budget median / p95 | Complete local opening median / p95 |
+| --- | --- | ---: | ---: |
+| 17 / 1 | Previous ABI 11 | 103.38 / 109.75 | 154.26 / 162.79 |
+| 17 / 1 | ABI 12 legacy JSON | 102.50 / 109.03 | 152.61 / 161.82 |
+| 17 / 1 | ABI 12 pin | 89.23 / 106.59 | 138.73 / 161.06 |
+| 17 / 1024 | Previous ABI 11 | 105.70 / 111.88 | 168.54 / 178.73 |
+| 17 / 1024 | ABI 12 legacy JSON | 103.17 / 109.66 | 164.23 / 173.35 |
+| 17 / 1024 | ABI 12 pin | 88.98 / 98.90 | 154.24 / 164.84 |
+| 1 / 1 | ABI 12 legacy JSON | 89.10 / 116.83 | 136.55 / 175.87 |
+| 1 / 1 | ABI 12 pin | 78.92 / 85.39 | 124.54 / 134.36 |
+| 1 / 1024 | ABI 12 legacy JSON | 90.52 / 97.43 | 149.88 / 160.17 |
+| 1 / 1024 | ABI 12 pin | 81.44 / 89.43 | 139.27 / 153.07 |
+
+For the stable 1,024-batch workload the typed route lowered budget p95
+by about 10% with 17 bindings and 8% with one binding, compared with
+the same library's legacy path. Complete opening p95 improved about 5%
+and 4%, respectively. No claim is made about cold policy changes or
+actual provider latency; the one-batch p95 varies noticeably between
+runs. The model-host .text decreased from 793,832 to 787,560 bytes;
+the resident extension .text grew from 3,404,664 to 3,409,656 bytes;
+the IR remains 251,765. Hardware I-cache counters remain unavailable.

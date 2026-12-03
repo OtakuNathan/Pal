@@ -257,6 +257,17 @@ The aggregate preserves fingerprint order, scoped-instruction measurement
 and the original replay guard error precedence; changed selections reuse
 unchanged individual facts and construct a new aggregate. No model shape
 ABI changes; legacy batch tuples remain supported.
+Host ABI 12 adds a detached immutable replay-policy pin. The facade's
+bounded endpoint cache selects it using a validated configuration snapshot
+and exact registry replay bindings; a changed snapshot or binding list
+requires a new pin. Both budget admission and owned Compact successor
+checks carry the same native route facts and their own explicit route/payload
+check modes. The FF budget owner checks the pin's endpoint before preparing
+the request, checks effort before route before payload, and does not
+reconstruct the policy from JSON on the typed path. The original projection
+and the post-hook projection still receive their independent guard modes.
+The legacy JSON guard remains an explicit compatibility input; the native
+shape and IR ABIs are unchanged.
 The actual two-turn JSON/SSE runtime tests prohibit serialization of settled
 history through Python and still match the independent Python codec.
 Core's recipe is tied to the exact effective message tuple and revoked if
