@@ -5071,3 +5071,88 @@ does not measure cold configuration transitions, provider latency or
 channel delivery. Model-host .text grows from 788,584 to 790,312;
 resident extension .text decreases from 3,414,392 to 3,413,944;
 IR remains 251,765 bytes. Hardware I-cache counters remain unavailable.
+
+## First-success guidance belongs to the L1 publication owner
+
+Business changes `fa8198ce`, `4fd9e6f7` and `ce802b29` preserve the
+existing model-visible hint body and the exact invoked alias. Registry
+compilation freezes each available, unbound signature and its rendered
+body. Ordinary successful results without guidance do not query the
+ledger. A guided result passes the immutable authored hint to the native
+history owner, which checks the paired call and the published alias
+index in the same prepare/publish operation. There is no separate
+consumption flag, Python query or later mutation of the published body.
+The generated turn-publication topology remains the sole transition
+relation. Failed results, abandoned/stale candidates, and rollback leave
+eligibility governed exclusively by retained successful L1 results;
+native Compact removal of the last supporting record restores it.
+Existing external memory implementations retain their exact original
+base-port signatures through a separate optional ToolHintPublicationPort.
+Old native images and portable owners preserve their explicit compatibility
+projection. An initial all-batch run exposed a base-signature regression in
+package completion delivery; the separate port fixed it without changing
+third-party test doubles or weakening publication validation.
+
+The new ToolHintPublicationSafety model explored 730 distinct states.
+All four deliberately unsafe hint-effect variants produced the expected
+counterexamples. The full generated-relation publication, history round,
+cut, Compact run and model registry suites passed 46 positive models and
+131 expected negative models. These are bounded properties of the
+modeled guards and topology; runtime tests exercise the actual alias,
+UTF-8 guidance, stale candidate, failure, rollback and Compact effects.
+
+CTest passed 41/41 on the exception-disabled resident build. The
+standalone table driver freed all 334,618 allocations under Memcheck
+with zero errors. The final CPython 3.12 installed wheel passed 182
+focused tests and the prior installed image passed 21 (one expected
+new-feature skip). Domain mypy checked 102 sources; architecture checks
+passed all 22 cases; formal inventory passed. Six integrated real
+resident HTTP, restore, tool and hint-publication cases passed under
+unsuppressed Memcheck, with no invalid accesses. Loss remains 2,664
+bytes definite, zero indirect, 1,264 possible in the previously
+identified third-party and loader stacks. The integrated process is
+not claimed wholly leak-free.
+
+All four local CI batches are green on the final business commit in
+both configurations: 9,438 native passes (99 skipped) and 8,620
+portable passes (917 skipped). The parallel native bunshin-a pass
+initially observed one abort in the HTTP bridge cancellation fixture
+(which this migration did not modify). The isolated case passed its
+first rerun and 20 consecutive repetitions; the entire native
+bunshin-a batch then passed 1,879 cases (30 skipped). The cause of the
+initial abort was not established. This is not a claim that the
+fixture or the transport is free of timing-sensitive faults.
+
+Post-CI publication-only measurements used the installed CPython 3.12
+images with the final common facade, real native L1 owners, and an
+identical active call. Each sample replaces only R before timing. Four
+processes pinned to different physical cores each warmed eight samples
+and measured five groups of 30, reversing variant order on alternating
+cores. Legacy measures the former success lookup and per-first-result
+rendering on the same library; the prior image uses that same legacy
+path. The typed measurement starts after the caller has supplied the
+immutable catalog hint; this is not a whole-turn or network benchmark.
+Times are microseconds; reported p95 is the median of process p95s.
+
+| Settled batches | Alias | Publication path | Median / p95 |
+| ---: | --- | --- | ---: |
+| 1 | first | Previous image | 29.63 / 32.06 |
+| 1 | first | Current legacy | 29.99 / 32.44 |
+| 1 | first | Native owner hint | 22.59 / 24.52 |
+| 1 | retained | Previous image | 22.82 / 25.65 |
+| 1 | retained | Current legacy | 22.64 / 24.83 |
+| 1 | retained | Native owner hint | 22.30 / 24.43 |
+| 1024 | first | Previous image | 30.15 / 32.06 |
+| 1024 | first | Current legacy | 29.73 / 32.32 |
+| 1024 | first | Native owner hint | 22.28 / 24.72 |
+| 1024 | retained | Previous image | 22.16 / 24.48 |
+| 1024 | retained | Current legacy | 21.96 / 23.71 |
+| 1024 | retained | Native owner hint | 22.11 / 23.91 |
+
+First-success publication p95 falls 24.4% and 23.5% against the
+same library's legacy path; already-retained success is essentially
+neutral. The native index preserves bounded latency independent of
+these L sizes. Resident extension .text grows 8,192 bytes (3,413,944
+to 3,422,136); model host 790,312 and IR 251,765 bytes are unchanged.
+Hardware I-cache counters remain unavailable; no I-cache speedup is
+inferred from this measurement.
