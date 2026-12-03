@@ -44,7 +44,7 @@ from pal.core.turns import (
 )
 from pal.core.core_events import TURN_TOOL_CALL_FAILED, TURN_TOOL_RESULT_COMMITTED
 from pal.failure import FailureSignal
-from pal.llm.contracts import LLMGenerationResult, LLMPreflightRequest
+from pal.llm.contracts import LLMGenerationResult, LLMPreflightRequest, ResidentPresentationPort
 from pal.llm.conversions import tool_definition_ir_from_dict
 from pal.llm.request_contracts import RequestSubmission
 from pal.llm.serde import message_to_payload
@@ -59,6 +59,7 @@ from pal.llm.ir import (
     LLMRequestIR,
     LLMResponseDeltaKind,
     LLMResponseIR,
+    NativePresentationUpdate,
     MessageRole,
     MessageState,
     PromptRegionIR,
@@ -1146,7 +1147,9 @@ class TurnExecutor:
     ) -> LLMGenerationResult:
         final_response: LLMResponseIR | None = None
         completion: LLMGenerationResult | None = None
-        stream = llm_runtime.generate
+        stream = (llm_runtime.generate_presentation
+                  if deferred_round is not None and preview_stream and not publish_stream
+                  and isinstance(llm_runtime, ResidentPresentationPort) else llm_runtime.generate)
         if publish_stream or preview_stream:
             continuation.channel_stream_active = self._channel_supports_stream_delivery(continuation)
             if preview_stream:
@@ -1168,29 +1171,46 @@ class TurnExecutor:
         schedule_index = 0
         started_at = asyncio.get_running_loop().time()
         semantic_seen = False
+        native_presenting = False
         pending: asyncio.Task[Any] | None = None
         try:
             while True:
-                if pending is None:
-                    pending = asyncio.create_task(anext(iterator))
-                if not semantic_seen and schedule_index < len(schedule):
-                    elapsed = asyncio.get_running_loop().time() - started_at
-                    wait_seconds = max(0.0, schedule[schedule_index] - elapsed)
-                    done, _ = await asyncio.wait({pending}, timeout=wait_seconds)
-                    if pending not in done:
-                        await self._queue_llm_waiting_status(
-                            continuation,
-                            elapsed_seconds=schedule[schedule_index],
-                        )
-                        schedule_index += 1
-                        continue
-                try:
-                    update = await pending
-                except StopAsyncIteration:
-                    break
-                finally:
-                    if pending.done():
-                        pending = None
+                # A typed presentation receipt establishes the native owner-loop
+                # program. Once waiting-status polling is over, no task per
+                # delta is needed; a direct await still joins on cancellation.
+                if pending is None and native_presenting and (semantic_seen or schedule_index >= len(schedule)):
+                    try:
+                        update = await anext(iterator)
+                    except StopAsyncIteration:
+                        break
+                else:
+                    if pending is None:
+                        pending = asyncio.create_task(anext(iterator))
+                    if not semantic_seen and schedule_index < len(schedule):
+                        elapsed = asyncio.get_running_loop().time() - started_at
+                        wait_seconds = max(0.0, schedule[schedule_index] - elapsed)
+                        done, _ = await asyncio.wait({pending}, timeout=wait_seconds)
+                        if pending not in done:
+                            await self._queue_llm_waiting_status(
+                                continuation,
+                                elapsed_seconds=schedule[schedule_index],
+                            )
+                            schedule_index += 1
+                            continue
+                    try:
+                        update = await pending
+                    except StopAsyncIteration:
+                        break
+                    finally:
+                        if pending.done():
+                            pending = None
+                if isinstance(update, NativePresentationUpdate):
+                    if publish_stream or deferred_round is None or not preview_stream:
+                        raise RuntimeError("private presentation reached a public stream")
+                    native_presenting = True
+                    semantic_seen = semantic_seen or update.has_semantics
+                    await self._preview_ir_stream_update(continuation, update)
+                    continue
                 final_response = update.response
                 completion = update.completion
                 semantic_seen = semantic_seen or (

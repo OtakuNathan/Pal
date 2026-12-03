@@ -19,6 +19,7 @@ from pal.llm.ir import (
     LLMRequestIR,
     LLMResponseIR,
     LLMResponseUpdate,
+    NativePresentationUpdate,
     MessageState,
     WireShape,
 )
@@ -437,8 +438,8 @@ class ShapeEndpointInvoker:
     @staticmethod
     def _sync_updates(program: Iterator[NativeUpdate]) -> Iterator[LLMResponseUpdate]:
         for value in program:
-            if isinstance(value, NativePull):
-                raise RuntimeError("synchronous native invocation received an async effect")
+            if isinstance(value, (NativePull, NativePresentationUpdate)):
+                raise RuntimeError("synchronous native invocation received a private native effect")
             yield value
 
     def native_update_program(
@@ -448,13 +449,14 @@ class ShapeEndpointInvoker:
         generation_input: NativeGenerationInput | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
+        presentation: bool = False,
     ) -> Iterator[NativeUpdate]:
         if self.native_model_host is None:
             raise RuntimeError("native update program requires the model host")
         yield from self._update_program(
             endpoint, request, timeout_seconds=timeout_seconds, stream_control=stream_control,
             projection=projection, generation_input=generation_input, native_sink=native_sink, submission_sink=submission_sink,
-            poll_native=True,
+            poll_native=True, presentation=presentation,
         )
 
     def native_auxiliary_program(
@@ -554,11 +556,12 @@ class ShapeEndpointInvoker:
         generation_input: NativeGenerationInput | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None,
         submission_sink: Callable[[RequestSubmission], None] | None, poll_native: bool,
+        presentation: bool = False,
     ) -> Iterator[NativeUpdate]:
         updates = self._iterate(endpoint, request, stream=bool(endpoint.supports_streaming),
                                 timeout_seconds=timeout_seconds, stream_control=stream_control,
                                 projection=projection, generation_input=generation_input, native_sink=native_sink,
-                                submission_sink=submission_sink, poll_native=poll_native)
+                                submission_sink=submission_sink, poll_native=poll_native, presentation=presentation and bool(endpoint.supports_streaming))
         with contextlib.closing(updates):
             if endpoint.supports_streaming:
                 yield from updates
@@ -567,6 +570,8 @@ class ShapeEndpointInvoker:
                 for update in updates:
                     if isinstance(update, NativePull):
                         yield update
+                    elif isinstance(update, NativePresentationUpdate):
+                        raise RuntimeError("presentation received on a non-streaming route")
                     else:
                         terminal = update.response
                 if terminal is not None:
@@ -580,6 +585,7 @@ class ShapeEndpointInvoker:
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
         poll_native: bool = False,
+        presentation: bool = False,
     ) -> Iterator[NativeUpdate]:
         binding = self._binding(endpoint)
         if isinstance(binding, LLMEndpoint):
@@ -677,6 +683,7 @@ class ShapeEndpointInvoker:
         )
         status, error_type = "failed", ""
         last: LLMResponseUpdate | None = None
+        last_preview: NativePresentationUpdate | None = None
         frames = None
         decoded = None
         frame_count = 0
@@ -755,6 +762,7 @@ class ShapeEndpointInvoker:
                     control=stream_control, on_head=native_head, on_prepared=native_prepared,
                     admission=self._native_admission, poll=poll_native,
                     projection_bridge=self.native_projection_bridge, generation_input=generation_input if native_direct else None,
+                    presentation=presentation,
                 )
             else:
                 capture = decode_with_capture(
@@ -764,6 +772,12 @@ class ShapeEndpointInvoker:
                 decoded = decode_response_blocks(binding.response_hooks.normalize_blocks(hook_context, capture))
             for update in decoded:
                 if isinstance(update, NativePull):
+                    yield update
+                    continue
+                if isinstance(update, NativePresentationUpdate):
+                    if not presentation:
+                        raise RuntimeError("unexpected native presentation receipt")
+                    last_preview = update
                     yield update
                     continue
                 response = replace(update.response, attempt_ids=(request_id,))
@@ -861,7 +875,8 @@ class ShapeEndpointInvoker:
             diag = dict(
                 diagnostics, request_id=request_id, endpoint_id=attempt.endpoint_id,
                 model_id=attempt.model_id, provider_id=attempt.provider, wire_shape=shape.value,
-                finish_reason=last.response.finish_reason.value if last else "",
+                finish_reason=(last.response.finish_reason.value if last is not None else
+                               last_preview.finish_reason.value if last_preview is not None else ""),
                 elapsed_seconds=attempt.elapsed_seconds, provider_generation_id=attempt.provider_generation_id,
                 returned_model=attempt.returned_model, actual_provider=attempt.actual_provider,
                 service_tier=attempt.service_tier,

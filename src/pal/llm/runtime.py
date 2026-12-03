@@ -30,7 +30,7 @@ from pal.llm.contracts import (
 from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
+from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem, materialize_presentation
 from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -44,6 +44,7 @@ from pal.llm.ir import (
     LLMResponseIR,
     LLMResponseDeltaKind,
     LLMResponseUpdate,
+    NativePresentationUpdate,
     MessageRole,
     MessageState,
     NativeRightMessages,
@@ -1634,6 +1635,7 @@ class LLMRuntime:
         generation_plan: "LLMPreparedPlan | None" = None,
         on_submitted: Callable[[RequestSubmission], None] | None = None,
         poll_native: bool = False,
+        presentation: bool = False,
     ) -> Iterator[NativeProgramItem]:
         self.last_request = request
         # F2: per-generation receipt; cleared so late readers cannot see a
@@ -1699,7 +1701,7 @@ class LLMRuntime:
             semantic_seen = False
             attempt_limit = 1 if effective.metadata.get("single_compaction_attempt") else self.endpoint_retry_attempts
             for attempt in range(attempt_limit):
-                last_update: LLMResponseUpdate | None = None
+                last_update: LLMResponseUpdate | NativePresentationUpdate | None = None
                 attempt_projection = None
                 try:
                     invoke_kwargs: dict[str, Any] = {
@@ -1719,6 +1721,8 @@ class LLMRuntime:
                     if poll_native:
                         if not isinstance(invoker, ShapeEndpointInvoker):
                             raise RuntimeError("native stream program lost its invoker")
+                        if presentation:
+                            invoke_kwargs["presentation"] = True
                         updates = invoker.native_update_program(endpoint, effective, **invoke_kwargs)
                     else:
                         updates = invoker.invoke_updates(endpoint, effective, **invoke_kwargs)
@@ -1728,6 +1732,12 @@ class LLMRuntime:
                                 yield update
                                 continue
                             last_update = update
+                            if isinstance(update, NativePresentationUpdate):
+                                if not presentation:
+                                    raise RuntimeError("unexpected native presentation receipt")
+                                semantic_seen = semantic_seen or update.has_semantics
+                                yield update
+                                continue
                             # A provider error envelope may contain text updates
                             # before its terminal state. Keep that payload private;
                             # only the owner-rendered failure below may be delivered.
@@ -1748,7 +1758,8 @@ class LLMRuntime:
                     finally:
                         if poll_native:
                             updates.close()
-                    completed = last_update.response if last_update is not None else _text_response("", LLMFinishReason.ERROR)
+                    completed = (materialize_presentation(last_update) if isinstance(last_update, NativePresentationUpdate)
+                                 else last_update.response if last_update is not None else _text_response("", LLMFinishReason.ERROR))
                     if completed.finish_reason == LLMFinishReason.LENGTH:
                         recovered = yield from self._recover_length_program(
                             endpoint, effective, completed,
@@ -1806,7 +1817,7 @@ class LLMRuntime:
                             projection_binding=projection_binding,
                             projection_attempt_id=projection_attempt_id,
                             generation_plan=None,
-                            on_submitted=on_submitted, poll_native=poll_native,
+                            on_submitted=on_submitted, poll_native=poll_native, presentation=presentation,
                         )
                         return
                     last_error = exc
@@ -1828,8 +1839,9 @@ class LLMRuntime:
                     )
                     if provider_started:
                         partial = (
-                            last_update.response
-                            if last_update is not None
+                            materialize_presentation(last_update)
+                            if isinstance(last_update, NativePresentationUpdate)
+                            else last_update.response if last_update is not None
                             else _text_response(
                                 _public_failure_text(exc),
                                 LLMFinishReason.ERROR,
@@ -1884,7 +1896,8 @@ class LLMRuntime:
         projection_attempt_id: str, generation_plan: "LLMPreparedPlan | None",
         on_submitted: Callable[[RequestSubmission], None] | None,
         on_event: Callable[[dict[str, Any]], None] | None,
-    ) -> AsyncGenerator[LLMResponseUpdate, None]:
+        presentation: bool = False,
+    ) -> AsyncGenerator[LLMResponseUpdate | NativePresentationUpdate, None]:
         """Drive the existing attempt rules on the owner loop.
 
         Only typed pull effects cross into FF. There is one receipt credit
@@ -1901,10 +1914,10 @@ class LLMRuntime:
             projection_binding=projection_binding, projection_attempt_id=projection_attempt_id,
             generation_plan=generation_plan,
             on_submitted=events.append if on_submitted is not None else None,
-            poll_native=True,
+            poll_native=True, presentation=presentation,
         )
         terminal: LLMResponseUpdate | None = None
-        last_update: LLMResponseUpdate | None = None
+        last_update: LLMResponseUpdate | NativePresentationUpdate | None = None
         timed_out = False
 
         def in_context(operation):
@@ -1960,7 +1973,7 @@ class LLMRuntime:
                 if terminal is not None:
                     last_update = terminal
                     yield terminal
-                if item.delta_kind == LLMResponseDeltaKind.STATE:
+                if isinstance(item, LLMResponseUpdate) and item.delta_kind == LLMResponseDeltaKind.STATE:
                     terminal = item
                 else:
                     terminal = None
@@ -1971,10 +1984,42 @@ class LLMRuntime:
             in_context(program.close)
         if timed_out:
             error = TimeoutError(f"LLM stream exceeded the {wall_timeout:g}s wall-clock limit")
-            response = (_response_with_failure(last_update.response, error,
-                partial_output_chars=len(last_update.response.text)) if last_update is not None
-                else _failure_result(_public_failure_text(error), exc=error).response)
+            partial = (materialize_presentation(last_update) if isinstance(last_update, NativePresentationUpdate)
+                       else last_update.response if last_update is not None else None)
+            response = (_response_with_failure(partial, error, partial_output_chars=len(partial.text))
+                        if partial is not None else _failure_result(_public_failure_text(error), exc=error).response)
             yield LLMResponseUpdate(response, delta_kind=LLMResponseDeltaKind.STATE)
+
+    async def generate_presentation(
+        self, request: LLMRequestIR, *, projection: "EncodedRequest | None" = None,
+        projection_binding: "EndpointBinding | None" = None, projection_attempt_id: str = "",
+        generation_plan: "LLMPreparedPlan | None" = None,
+        on_submitted: Callable[[RequestSubmission], None] | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AsyncGenerator[LLMResponseUpdate | NativePresentationUpdate, None]:
+        invoker = self.endpoint_invoker
+        # Only the exact resident implementation can promise this shape of
+        # update. Authored runtimes/invokers and older images use the public
+        # stream, selected before admission, not after a native failure.
+        native = (type(self) is LLMRuntime and "generate" not in vars(self)
+                  and type(invoker) is ShapeEndpointInvoker and "native_update_program" not in vars(invoker)
+                  and invoker.native_model_host is not None and invoker.native_model_host.presents_native_updates
+                  and self._native_program_for(request, projection=projection, generation_plan=generation_plan))
+        if native:
+            source = self._generate_native(request, projection=projection, projection_binding=projection_binding,
+                projection_attempt_id=projection_attempt_id, generation_plan=generation_plan,
+                on_submitted=on_submitted, on_event=on_event, presentation=True)
+        else:
+            options: dict[str, Any] = {"on_submitted": on_submitted}
+            if projection is not None or projection_binding is not None or projection_attempt_id or generation_plan is not None:
+                options.update(projection=projection, projection_binding=projection_binding,
+                               projection_attempt_id=projection_attempt_id, generation_plan=generation_plan)
+            if on_event is not None:
+                options["on_event"] = on_event
+            source = self.generate(request, **options)
+        async with aclosing(source):
+            async for item in source:
+                yield item
 
     async def generate(
         self, request: LLMRequestIR, *,
@@ -1992,6 +2037,8 @@ class LLMRuntime:
                 on_submitted=on_submitted, on_event=on_event,
             )) as updates:
                 async for item in updates:
+                    if isinstance(item, NativePresentationUpdate):
+                        raise RuntimeError("private presentation leaked into public generation")
                     yield item
             return
         loop = asyncio.get_running_loop()
@@ -2026,6 +2073,8 @@ class LLMRuntime:
                     generation_plan=generation_plan,
                     on_submitted=enqueue if on_submitted is not None else None,
                 ):
+                    if not isinstance(update, LLMResponseUpdate):
+                        raise RuntimeError("private native effect leaked into compatibility worker")
                     if terminal is not None:
                         enqueue(terminal)
                     if update.delta_kind == LLMResponseDeltaKind.STATE:

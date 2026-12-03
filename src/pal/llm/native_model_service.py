@@ -16,7 +16,7 @@ import weakref
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
@@ -499,6 +499,7 @@ class NativeModelBinding(Protocol):
     def next(self, number: int) -> Tagged: ...
     def begin_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
     def take_poll(self, key: tuple[int, int]) -> tuple[tuple[int, int], Tagged | None]: ...
+    def take_presentation_poll(self, key: tuple[int, int]) -> tuple[tuple[int, int], Tagged | None]: ...
     def close_poll(self, number: int) -> tuple[int, int]: ...
     def cancel(self, number: int) -> Tagged: ...
     def close_stream(self, number: int) -> Tagged: ...
@@ -565,6 +566,7 @@ class NativeModelModule(Protocol):
     def read_compact_marker_fields(self, pin: object) -> str: ...
     def read_compact_marker_prefix(self, pin: object) -> str: ...
     def prepare_model_mount(self, value: MountValue) -> MountPinValue: ...
+    MODEL_PRESENTATION_POLL_ENABLED: int
     MODEL_MOUNT_PIN_ENABLED: int
     MODEL_COMPACT_SUCCESSOR_ENABLED: int
     MODEL_COMPACT_REPLAY_OWNER_ENABLED: int
@@ -612,6 +614,7 @@ class NativeModelHost:
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
+        self.presents_native_updates = getattr(binding_module, "MODEL_PRESENTATION_POLL_ENABLED", 0) == 1
         self._endpoint_plan_limit = max(1, capacity)
         try:
             self._prepare_model_mount = binding_module.prepare_model_mount if binding_module.MODEL_MOUNT_PIN_ENABLED == 1 else None
@@ -1339,6 +1342,27 @@ class NativeModelHost:
     def take_poll(self, stream: int, ticket: int) -> tuple[NativeObservation | None, NativePollError | None]:
         status, value = self._require().take_poll((stream, ticket))
         return (self._observation(value) if value is not None else None), self._poll_error(status)
+
+    def take_presentation_poll(self, stream: int, ticket: int, response_id: str) -> tuple[NativeObservation | NativePresentationUpdate | None, NativePollError | None]:
+        if not self.presents_native_updates:
+            raise LLMTransportError("native presentation poll unavailable")
+        status, value = self._require().take_presentation_poll((stream, ticket))
+        error = self._poll_error(status)
+        if value is None:
+            return None, error
+        kind, payload = value
+        if kind != 20:
+            return self._observation(value), error
+        if type(payload) is not tuple or len(payload) != 7:
+            raise LLMTransportError("invalid native presentation receipt")
+        delta, fragment, raw_preview, sequence, count, has_tools, commits = payload
+        kinds = (LLMResponseDeltaKind.TEXT, LLMResponseDeltaKind.REASONING,
+                 LLMResponseDeltaKind.TOOL_CALL, LLMResponseDeltaKind.ITEM_COMMITTED)
+        if type(delta) is not int or not 0 <= delta < len(kinds) or type(commits) is not int:
+            raise LLMTransportError("invalid native presentation facts")
+        preview = NativePreviewReceipt(NativeIRPin(NativeIRPinKind.ASSISTANT_PREVIEW, raw_preview),
+                                       sequence, count, has_tools, commits)
+        return NativePresentationUpdate(kinds[delta], fragment, response_id, preview), error
 
     def close_poll(self, stream: int) -> None:
         if error := self._poll_error(self._require().close_poll(stream)):

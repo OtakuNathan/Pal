@@ -19,7 +19,7 @@ from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
     ContentPartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
-    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeCompactBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt, NativePreviewMetadata,
+    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeCompactBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt, NativePreviewMetadata, NativePresentationUpdate,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
@@ -31,7 +31,7 @@ from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest
 from pal.llm.serde import message_to_payload
 from pal.llm.transport_contracts import (
-    LLMHTTPTransportError, LLMProviderStartedError, LLMStreamCancelledError,
+    LLMHTTPTransportError, LLMProviderStartedError, LLMStreamCancelledError, LLMTransportError,
     LLMStreamControl,
 )
 from pal.shared import LLMFinishReason
@@ -413,11 +413,12 @@ class _Stream:
     host: NativeModelHost
     number: int
     poll_fd: int | None = None
+    presentation_id: str | None = None
 
     def pull(self) -> NativeObservation:
         return self.host.next(self.number)
 
-    async def pull_async(self) -> NativeObservation:
+    async def pull_async(self) -> NativeObservation | NativePresentationUpdate:
         if self.poll_fd is None:
             raise RuntimeError("native poll capability requires a descriptor")
         loop = asyncio.get_running_loop()
@@ -446,7 +447,10 @@ class _Stream:
                     # The FF command owns its receipt until exact take,
                     # including during repeated task cancellation.
                     continue
-                observed, error = self.host.take_poll(self.number, ticket)
+                if self.presentation_id is None:
+                    observed, error = self.host.take_poll(self.number, ticket)
+                else:
+                    observed, error = self.host.take_presentation_poll(self.number, ticket, self.presentation_id)
                 if observed is None and error is None:
                     ready = loop.create_future()
                     continue
@@ -484,7 +488,7 @@ class _Stream:
 class NativePull:
     """One typed observation effect. Its resource authority stays in FdLease."""
     capability: FdCapability[_Stream]
-    _value: NativeObservation | None = None
+    _value: NativeObservation | NativePresentationUpdate | None = None
     _error: BaseException | None = None
 
     async def execute(self) -> None:
@@ -497,7 +501,7 @@ class NativePull:
         except Exception as exc:
             self._error = exc
 
-    def result(self) -> NativeObservation:
+    def result(self) -> NativeObservation | NativePresentationUpdate:
         if self._error is not None:
             raise self._error
         if self._value is None:
@@ -513,8 +517,17 @@ class NativeDelay:
         await asyncio.sleep(self.seconds)
 
 
-NativeUpdate = LLMResponseUpdate | NativePull
+NativeUpdate = LLMResponseUpdate | NativePresentationUpdate | NativePull
 NativeProgramItem = NativeUpdate | NativeDelay
+
+
+def materialize_presentation(update: NativePresentationUpdate) -> LLMResponseIR:
+    """Only failure/recovery compatibility paths reconstruct a partial IR."""
+    receipt = update.preview
+    message = LLMMessageIR(MessageRole.ASSISTANT, NativePreviewParts(receipt, read_native_preview),
+                           message_id=update.response_id, state=MessageState.IN_PROGRESS,
+                           metadata=NativePreviewMetadata(receipt, read_native_preview_commits))
+    return LLMResponseIR(message, update.finish_reason, attempt_ids=(update.response_id,))
 
 
 def _failure(value: NativeFailure) -> BaseException:
@@ -762,7 +775,10 @@ def iterate_native_model(
     on_prepared: Callable[[NativePreparedEvidence], None],
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool = False,
     projection_bridge: NativeProjectionBridge | None = None, generation_input: NativeGenerationInput | None = None,
+    presentation: bool = False,
 ) -> Iterator[NativeUpdate]:
+    if presentation and (not poll or not host.presents_native_updates):
+        raise LLMTransportError("native presentation requires its admitted poll projection")
     bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
                                            split=projection_bridge is not None, retained=generation_input is not None)
     if control is not None:
@@ -789,7 +805,7 @@ def iterate_native_model(
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
                                            right_count, source))
-        resource = _Stream(host, receipt.stream_id, receipt.poll_fd)
+        resource = _Stream(host, receipt.stream_id, receipt.poll_fd, response_id if presentation else None)
         owner = FdLease(resource_kind="llm.native.model", _resource=resource,
                         closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())
         capability = owner.acquire(operation_id="llm.model", interrupt=lambda x, reason: x.cancel())
@@ -854,7 +870,14 @@ def iterate_native_model(
                     on_head(value.http_status, receipt.wire_bytes)
                 elif control is not None and accepted:
                     control.touch_network()
+            elif isinstance(value, NativePresentationUpdate):
+                if not presentation or value.response_id != response_id or value.preview.sequence != delta_sequence + 1:
+                    raise LLMProviderStartedError("native presentation sequence changed")
+                delta_sequence += 1
+                yield value
             elif isinstance(value, NativeText):
+                if presentation:
+                    raise LLMProviderStartedError("native presentation projection changed")
                 if value.preview is None:
                     if parts and isinstance(parts[-1], TextPartIR):
                         parts[-1] = TextPartIR(parts[-1].text + value.text)
@@ -862,6 +885,8 @@ def iterate_native_model(
                         parts.append(TextPartIR(value.text))
                 yield preview_update(LLMResponseDeltaKind.TEXT, value, text_delta=value.text)
             elif isinstance(value, NativeReasoning):
+                if presentation:
+                    raise LLMProviderStartedError("native presentation projection changed")
                 if value.preview is None:
                     if parts and isinstance(parts[-1], ReasoningPartIR) and parts[-1].redacted == value.redacted:
                         parts[-1] = ReasoningPartIR(parts[-1].text + value.text, value.redacted)
@@ -869,6 +894,8 @@ def iterate_native_model(
                         parts.append(ReasoningPartIR(value.text, value.redacted))
                 yield preview_update(LLMResponseDeltaKind.REASONING, value, text_delta=value.text)
             elif isinstance(value, NativeTool):
+                if presentation:
+                    raise LLMProviderStartedError("native presentation projection changed")
                 if value.preview is None or value.preview.committed_count is None:
                     previous = calls.get(value.call.call_id)
                     if previous is not None:
@@ -880,6 +907,8 @@ def iterate_native_model(
                     parts.append(value.call)
                 yield preview_update(LLMResponseDeltaKind.TOOL_CALL, value, tool_call=value.call)
             elif isinstance(value, NativeItem):
+                if presentation:
+                    raise LLMProviderStartedError("native presentation projection changed")
                 kind = _ITEM_KINDS[value.kind]
                 if value.preview is not None and value.preview.committed_count is not None:
                     call = value.linked_call

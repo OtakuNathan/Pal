@@ -1155,6 +1155,44 @@ template <> struct py_backend::converter<::pal::native_v1::model::ObservedPoll> 
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<m::PollStatus>::to(ctx, value.status), item));
   }
 };
+template <> struct py_backend::converter<pal_live::PresentationPoll> {
+  enum class Kind { text, reasoning, tool, committed };
+  static PyObject* observation(context_t& ctx, ::pal::native_v1::model::Observed value) {
+    using namespace model_host_py_detail;
+    auto* host = std::get_if<m::HostObservation>(&value);
+    if(!host) return converter<m::Observed>::to(ctx, std::move(value));
+    std::optional<Kind> kind;
+    std::string fragment;
+    if(auto* item = std::get_if<m::TextDelta>(&host->value)) {
+      kind = Kind::text;
+      fragment = std::move(item->text);
+    } else if(auto* item = std::get_if<m::ReasoningDelta>(&host->value)) {
+      kind = Kind::reasoning;
+      fragment = std::move(item->text);
+    } else if(std::holds_alternative<m::ToolDelta>(host->value)) kind = Kind::tool;
+    else if(auto* item = std::get_if<m::ItemCommitted>(&host->value)) {
+      kind = Kind::committed;
+      if(item->kind == m::ItemKind::tool_call) {
+        auto* call = host->linked_call ? std::get_if<ir::ToolCall>(&*host->linked_call) : nullptr;
+        if(!call || !item->tool_call_id || call->call_id != *item->tool_call_id)
+          return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "invalid linked presentation call")));
+      }
+    }
+    if(!kind) return converter<m::Observed>::to(ctx, std::move(value));
+    if(!host->delta || !host->preview || host->committed_count > host->preview->sequence)
+      return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "missing assistant presentation receipt")));
+    // No delta capsule, tool JSON or item metadata reaches this consumer.
+    return tagged(20, history_py_detail::checked(Py_BuildValue("(iNNNNON)", static_cast<int>(*kind), text(ctx, std::move(fragment)),
+                                                               converter<ir::AssistantPreviewRef>::to(ctx, host->preview), number(host->preview->sequence),
+                                                               number(host->preview->part_count), host->preview->has_tool_calls ? Py_True : Py_False,
+                                                               number(host->committed_count))));
+  }
+  static PyObject* to(context_t& ctx, pal_live::PresentationPoll value) {
+    using namespace model_host_py_detail;
+    auto* item = value.joined.value ? observation(ctx, std::move(*value.joined.value)) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<m::PollStatus>::to(ctx, value.joined.status), item));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::CancelResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::CancelResult const& value) { return model_host_py_detail::acknowledgement(ctx, value); }
 };

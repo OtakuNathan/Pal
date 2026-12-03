@@ -3,10 +3,10 @@ from __future__ import annotations
 from pal.shared.tool_protocol import ToolCallIR as _ToolCallIR
 
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, AsyncIterator, Callable, Protocol, Mapping
+from typing import Any, AsyncGenerator, AsyncIterator, Callable, Protocol, Mapping, runtime_checkable
 
 from pal.llm.ir import ReplayEnvelope
-from pal.llm.ir import LLMRequestIR, LLMResponseIR, LLMResponseUpdate, LLMMessageIR, LLMUsageIR, MessageRole, ReasoningPartIR, TextPartIR
+from pal.llm.ir import LLMRequestIR, LLMResponseIR, LLMResponseUpdate, NativePresentationUpdate, LLMMessageIR, LLMUsageIR, MessageRole, ReasoningPartIR, TextPartIR
 from pal.llm.conversions import request_ir_from_prompt
 from pal.llm.projection_contracts import ProjectionSendReceipt
 from pal.llm.projection_contracts import EndpointBinding, ProjectionSessionPort
@@ -262,6 +262,21 @@ class LLMService(Protocol):
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> AsyncGenerator[LLMResponseUpdate, None]:
         ...
+
+
+@runtime_checkable
+class ResidentPresentationPort(Protocol):
+    """Optional private stream surface for a resident that publishes only joined terminal IR."""
+
+    def generate_presentation(
+        self, request: LLMRequestIR, *,
+        projection: EncodedRequest | None = None,
+        projection_binding: EndpointBinding | None = None,
+        projection_attempt_id: str = "",
+        generation_plan: LLMPreparedPlan | None = None,
+        on_submitted: Callable[[RequestSubmission], None] | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AsyncGenerator[LLMResponseUpdate | NativePresentationUpdate, None]: ...
 
 
 LLM_RUNTIME = PortKey[LLMService]("llm:llm", LLMService)

@@ -349,7 +349,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
 def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch, provider, expected_native):
     from pal.llm.native_model_service import NativeModelHost
     from pal.llm.shapes.openai_completion import OpenAICompletionCodec
-    from pal.llm.ir import NativeProjectedMessages, NativeRightMessages, NativePreviewParts
+    from pal.llm.ir import NativeProjectedMessages, NativeRightMessages, NativePreviewParts, NativePresentationUpdate
     from pal.memory.native_selection import NativeActiveTurn, NativeSelectedTurn
     from pal.memory.native_turn_storage import NativeTurnTable
     from pal.memory.turn_ir import L1TurnState
@@ -385,6 +385,17 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     old_remember = NativeModelHost.remember_budget
     old_preview_read = NativePreviewParts._materialize
     old_preview_update = TurnExecutor._preview_ir_stream_update
+    from pal.llm.native_model_service import NativeComplete
+    presentation_tasks = []
+    old_presentation_poll = NativeModelHost.take_presentation_poll
+
+    def presentation_poll(host, stream, ticket, response_id):
+        value, error = old_presentation_poll(host, stream, ticket, response_id)
+        if isinstance(value, (NativePresentationUpdate, NativeComplete)):
+            presentation_tasks.append((response_id, value, asyncio.current_task()))
+        return value, error
+
+    monkeypatch.setattr(NativeModelHost, "take_presentation_poll", presentation_poll)
 
     def write_native(table, turn_id, message, provisional, timestamp):
         accepted = old_native_write(table, turn_id, message, provisional, timestamp)
@@ -410,7 +421,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     async def preview_update(executor, continuation, update):
         if getattr(native_module, "CHANNEL_PREVIEW_ENABLED", False):
             assert isinstance(continuation.channel_preview, native_module.ChannelPreview)
-        if isinstance(update.response.message.parts, NativePreviewParts):
+        if isinstance(update, NativePresentationUpdate) or isinstance(update.response.message.parts, NativePreviewParts):
             preview_updates.append(update)
         return await old_preview_update(executor, continuation, update)
 
@@ -661,39 +672,58 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             assert not legacy_writes
             assert budget_writes == [pin for _, pin, _ in native_writes]
             assert len(preview_updates) == 4 and not preview_reads
-            assert all(not update.response.message.parts.materialized for update in preview_updates)
-            # The pins are detached immutable values: they remain readable and
-            # usable after both model streams and their runtime have joined.
-            from dataclasses import replace
-            from pal.foundation.fd_lease import FdLeaseInvariantError, _require_detached_value
-            from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-            from pal.llm.serde import message_to_payload
-            from pal.memory.native_turn_storage import native_turn_table_factory
-            from pal.memory.turn_ir import L1TurnStore
-            assert [update.native_delta.sequence for update in preview_updates] == [1, 2, 1, 2]
-            assert [update.response.text for update in preview_updates] == ["native curl ", "native curl response"] * 2
-            for offset in (0, 2):
-                direct = L1TurnStore(table_factory=native_turn_table_factory(native_module))
-                portable = L1TurnStore()
-                portable.append(direct.begin("parity", user_text="fixed"))
-                for update in preview_updates[offset:offset + 2]:
-                    delta = update.native_delta
-                    assert delta is not None
-                    _require_detached_value(delta.pin)
-                    with pytest.raises(FdLeaseInvariantError):
-                        _require_detached_value(delta.pin.handle)
-                    with pytest.raises(ValueError, match="invalid detached"):
-                        NativeIRPin(NativeIRPinKind.RESPONSE, delta.pin.handle)
-                    assert direct.stream_native_delta("parity", delta, "stamp")
-                    msg = replace(update.response.message, parts=tuple(update.response.message.parts),
-                                  semantic_kind="assistant_reply", metadata={
-                                      **update.response.message.metadata, "conversation_timestamp": "stamp"})
-                    portable.stream_assistant("parity", msg)
-                    one, two = direct.get("parity"), portable.get("parity")
-                    assert one.revision == two.revision
-                    assert [message_to_payload(m) for m in one.messages] == [message_to_payload(m) for m in two.messages]
-                    altered = replace(update, response=replace(update.response, message=msg))
-                    assert altered.native_delta is None
+            if getattr(native_module, "MODEL_PRESENTATION_POLL_ENABLED", False):
+                from pal.llm.native_model_invocation import materialize_presentation
+                from pal.foundation.fd_lease import _require_detached_value
+                assert all(type(update) is NativePresentationUpdate for update in preview_updates)
+                assert [update.preview.sequence for update in preview_updates] == [1, 2, 1, 2]
+                for response_id in {update.response_id for update in preview_updates}:
+                    polls = [row for row in presentation_tasks if row[0] == response_id]
+                    assert len(polls) == 3 and isinstance(polls[-1][1], NativeComplete)
+                    # After the first semantic receipt, further deltas and
+                    # terminal are consumed on the same owning task.
+                    assert polls[0][2] is not polls[1][2]
+                    assert polls[1][2] is polls[2][2]
+                for update in preview_updates:
+                    _require_detached_value(update)
+                # Compatibility projection is a cold, explicit read after
+                # both native streams and the resident have joined.
+                assert [materialize_presentation(update).text for update in preview_updates] == [
+                    "native curl ", "native curl response"] * 2
+            else:
+                assert all(not update.response.message.parts.materialized for update in preview_updates)
+                # The pins are detached immutable values: they remain readable and
+                # usable after both model streams and their runtime have joined.
+                from dataclasses import replace
+                from pal.foundation.fd_lease import FdLeaseInvariantError, _require_detached_value
+                from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+                from pal.llm.serde import message_to_payload
+                from pal.memory.native_turn_storage import native_turn_table_factory
+                from pal.memory.turn_ir import L1TurnStore
+                assert [update.native_delta.sequence for update in preview_updates] == [1, 2, 1, 2]
+                assert [update.response.text for update in preview_updates] == ["native curl ", "native curl response"] * 2
+                for offset in (0, 2):
+                    direct = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+                    portable = L1TurnStore()
+                    portable.append(direct.begin("parity", user_text="fixed"))
+                    for update in preview_updates[offset:offset + 2]:
+                        delta = update.native_delta
+                        assert delta is not None
+                        _require_detached_value(delta.pin)
+                        with pytest.raises(FdLeaseInvariantError):
+                            _require_detached_value(delta.pin.handle)
+                        with pytest.raises(ValueError, match="invalid detached"):
+                            NativeIRPin(NativeIRPinKind.RESPONSE, delta.pin.handle)
+                        assert direct.stream_native_delta("parity", delta, "stamp")
+                        msg = replace(update.response.message, parts=tuple(update.response.message.parts),
+                                      semantic_kind="assistant_reply", metadata={
+                                          **update.response.message.metadata, "conversation_timestamp": "stamp"})
+                        portable.stream_assistant("parity", msg)
+                        one, two = direct.get("parity"), portable.get("parity")
+                        assert one.revision == two.revision
+                        assert [message_to_payload(m) for m in one.messages] == [message_to_payload(m) for m in two.messages]
+                        altered = replace(update, response=replace(update.response, message=msg))
+                        assert altered.native_delta is None
         if getattr(native_module, "HISTORY_ACTIVE_PROJECTION_ENABLED", False):
             pinned_tools = getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False)
             assert right_budgets and all(len(value) == (9 if pinned_tools else 8) for _, value in right_budgets)

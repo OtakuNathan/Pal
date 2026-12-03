@@ -146,6 +146,34 @@ class NativePreviewReceipt:
             raise ValueError("invalid native assistant preview receipt")
 
 
+@dataclass(frozen=True, slots=True)
+class NativePresentationUpdate:
+    """Private resident presentation receipt, never a canonical tool grant."""
+
+    delta_kind: LLMResponseDeltaKind
+    text_delta: str
+    response_id: str
+    preview: NativePreviewReceipt
+
+    def __post_init__(self) -> None:
+        if (type(self.delta_kind) is not LLMResponseDeltaKind
+                or self.delta_kind is LLMResponseDeltaKind.STATE
+                or type(self.text_delta) is not str
+                or (self.delta_kind in {LLMResponseDeltaKind.TOOL_CALL, LLMResponseDeltaKind.ITEM_COMMITTED}
+                    and self.text_delta)
+                or type(self.response_id) is not str or not self.response_id
+                or self.preview.committed_count is None):
+            raise ValueError("invalid native presentation receipt")
+
+    @property
+    def has_semantics(self) -> bool:
+        return self.preview.part_count != 0
+
+    @property
+    def finish_reason(self) -> LLMFinishReason:
+        return LLMFinishReason.TOOL_CALLS if self.preview.has_tool_calls else LLMFinishReason.STOP
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class NativePreviewMetadata(Mapping[str, Any]):
     """Cold compatibility projection of an immutable native commit prefix."""

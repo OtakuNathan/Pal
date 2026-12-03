@@ -39,6 +39,10 @@ inline std::string read_compact_marker_prefix(CompactMarkerPin marker) { return 
 inline ::pal::native_v1::model::MountPin prepare_model_mount(::pal::native_v1::model::MountInput value) {
   return ::pal::native_v1::model::MountPin(std::move(value));
 }
+// A projection of an already-joined observation, not a separate poll authority.
+struct PresentationPoll {
+  ::pal::native_v1::model::ObservedPoll joined;
+};
 class ModelHost {
   using Lane = ::pal::native_v1::model::ModelHostPort;
   struct Unlock {
@@ -182,6 +186,10 @@ public:
   auto take_poll(::pal::native_v1::model::PollKey value) noexcept {
     Unlock unlock;
     return lane_->take_observed_poll(value);
+  }
+  PresentationPoll take_presentation_poll(::pal::native_v1::model::PollKey value) noexcept {
+    Unlock unlock;
+    return {lane_->take_observed_poll(value)};
   }
   auto close_poll(::pal::native_v1::model::HostNumber number) noexcept {
     Unlock unlock;

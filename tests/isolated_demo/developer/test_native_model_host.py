@@ -176,9 +176,14 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
                 host.close_poll(polled.stream_id)
             assert host.take_poll(polled.stream_id, ticket + 1)[1].code is PollCode.STALE
             assert select.select([polled.poll_fd], [], [], 3)[0]
-            observed, error = host.take_poll(polled.stream_id, ticket)
+            if host.presents_native_updates:
+                observed, error = host.take_presentation_poll(polled.stream_id, ticket, "poll")
+                assert host.take_poll(polled.stream_id, ticket)[1].code is PollCode.STALE
+                assert host.take_presentation_poll(polled.stream_id, ticket, "poll")[1].code is PollCode.STALE
+            else:
+                observed, error = host.take_poll(polled.stream_id, ticket)
+                assert host.take_poll(polled.stream_id, ticket)[1].code is PollCode.STALE
             assert error is None and observed is not None
-            assert host.take_poll(polled.stream_id, ticket)[1].code is PollCode.STALE
             if isinstance(observed, NativeComplete):
                 assert observed.response.text == "native poll"
                 break
@@ -436,6 +441,34 @@ def test_native_preview_commit_prefix_and_linked_tool_parity(native_module, monk
     committed = [u for u in previews if u.delta_kind == LLMResponseDeltaKind.ITEM_COMMITTED]
     assert [u.response.message.metadata.receipt.committed_count for u in committed] == [1, 2, 3]
     assert committed[1].tool_call == next(u.tool_call for u in previews if u.delta_kind == LLMResponseDeltaKind.TOOL_CALL)
+    if getattr(native_module, "HISTORY_RESPONSE_PIN_ENABLED", False):
+        # The public stream still carries the original delta publication
+        # proof, independently of the private resident presentation path.
+        from pal.foundation.fd_lease import FdLeaseInvariantError, _require_detached_value
+        from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+        from pal.llm.serde import message_to_payload
+        from pal.memory.native_turn_storage import native_turn_table_factory
+        from pal.memory.turn_ir import L1TurnStore
+        direct = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+        portable_table = L1TurnStore()
+        portable_table.append(direct.begin("parity", user_text="fixed"))
+        for update in previews:
+            delta = update.native_delta
+            assert delta is not None
+            _require_detached_value(delta.pin)
+            with pytest.raises(FdLeaseInvariantError):
+                _require_detached_value(delta.pin.handle)
+            with pytest.raises(ValueError, match="invalid detached"):
+                NativeIRPin(NativeIRPinKind.RESPONSE, delta.pin.handle)
+            assert direct.stream_native_delta("parity", delta, "stamp")
+            msg = replace(update.response.message, parts=tuple(update.response.message.parts),
+                          semantic_kind="assistant_tool_call" if update.response.tool_calls else "assistant_reply", metadata={
+                              **update.response.message.metadata, "conversation_timestamp": "stamp"})
+            portable_table.stream_assistant("parity", msg)
+            one, two = direct.get("parity"), portable_table.get("parity")
+            assert one.revision == two.revision
+            assert [message_to_payload(m) for m in one.messages] == [message_to_payload(m) for m in two.messages]
+            assert replace(update, response=replace(update.response, message=msg)).native_delta is None
     original_message = committed[1].response.message
     assert replace(original_message).metadata is original_message.metadata
     authored = replace(original_message, parts=tuple(original_message.parts))
@@ -446,8 +479,131 @@ def test_native_preview_commit_prefix_and_linked_tool_parity(native_module, monk
 
 
 
+@pytest.mark.parametrize("mode", ["success", "protocol", "wall_timeout"])
+def test_native_resident_presentation_matches_public_stream(native_module, tmp_path, monkeypatch, mode):
+    import asyncio
+    from types import SimpleNamespace
+    from pal.llm import EndpointResolver, LLMRuntime
+    from pal.llm import runtime as llm_runtime
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import LLMFinishReason, LLMResponseDeltaKind, LLMResponseUpdate, NativePresentationUpdate
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.shared.json_values import thaw_json
+    from tests.test_llm_runtime_ir import _Settings, _endpoint, _request
+
+    if not getattr(native_module, "MODEL_PRESENTATION_POLL_ENABLED", False):
+        pytest.skip("native presentation poll required")
+    release = threading.Event()
+    requests = []
+    prefix = [
+        {"type": "message_start", "message": {"id": "streamed", "model": "offline", "role": "assistant",
+         "content": [], "usage": {"input_tokens": 10, "output_tokens": 0}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "first"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "call-1", "name": "read", "input": {}}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": '{"path":"a"}'}},
+        {"type": "content_block_stop", "index": 1},
+    ]
+    tail = [{"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 3}},
+            {"type": "message_stop"}]
+
+    def encode(frames):
+        return "".join("event: " + row["type"] + "\ndata: " + json.dumps(row) + "\n\n" for row in frames).encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = encode(prefix + tail) if mode == "success" else encode(prefix)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body) + (1 if mode == "wall_timeout" else 0)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+                self.wfile.flush()
+                if mode == "wall_timeout":
+                    release.wait(5)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    endpoint = _endpoint(model_id="offline")
+    endpoint.wire_shape = "anthropic_messages"
+    endpoint.base_url = f"http://127.0.0.1:{server.server_port}/v1"
+    endpoint.context_window = 200000
+    endpoint.default_thinking_level = "off"
+    endpoint.thinking_levels_blob = ["off"]
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+                                   native_model_host=host)
+    runtime = LLMRuntime(endpoint_resolver=EndpointResolver(endpoints=(endpoint,)),
+                         settings_repository=_Settings(), endpoint_invoker=invoker,
+                         config=SimpleNamespace(runtime_root=tmp_path, llm_endpoint_retry_attempts=1,
+                            llm_stream_wall_timeout_seconds=1 if mode == "wall_timeout" else 10,
+                            llm_request_timeout_seconds=20))
+    materializations = []
+    original = llm_runtime.materialize_presentation
+
+    def materialize(update):
+        materializations.append(update)
+        return original(update)
+
+    monkeypatch.setattr(llm_runtime, "materialize_presentation", materialize)
+
+    async def run():
+        public = [update async for update in runtime.generate(_request())]
+        assert all(type(update) is LLMResponseUpdate for update in public)
+        lean = [update async for update in runtime.generate_presentation(_request())]
+        assert all(type(update) is NativePresentationUpdate for update in lean[:-1])
+        assert type(lean[-1]) is LLMResponseUpdate
+        assert [(u.delta_kind, u.text_delta) for u in lean] == [(u.delta_kind, u.text_delta) for u in public]
+        assert [u.preview.sequence for u in lean[:-1]] == list(range(1, len(lean)))
+        assert [u.has_semantics for u in lean[:-1]] == [bool(u.response.message.parts) for u in public[:-1]]
+        assert any(u.delta_kind == LLMResponseDeltaKind.TOOL_CALL for u in lean[:-1])
+        expected = LLMFinishReason.TOOL_CALLS if mode == "success" else LLMFinishReason.ERROR
+        assert lean[-1].response.finish_reason is public[-1].response.finish_reason is expected
+        assert lean[-1].response.text == public[-1].response.text
+        assert lean[-1].response.tool_calls == public[-1].response.tool_calls
+        assert len(requests) == 2 and requests[0] == requests[1]
+        assert host.shutdown()
+        if mode == "success":
+            assert not materializations
+            assert lean[-1].completion is not None
+        else:
+            assert len(materializations) == 1 and materializations[0] is lean[-2]
+            assert lean[-1].response.message.metadata["partial_output_chars"] == 5
+            assert lean[-1].response.message.metadata["failure_kind"] == public[-1].response.message.metadata["failure_kind"]
+
+        # Explicit cold read from detached preview after the host is joined.
+        for narrow, full in zip(lean[:-1], public[:-1]):
+            snapshot = original(narrow)
+            assert tuple(snapshot.message.parts) == tuple(full.response.message.parts)
+            assert snapshot.finish_reason == full.response.finish_reason
+            one = thaw_json(snapshot.message.metadata)["committed_items"]
+            two = thaw_json(full.response.message.metadata)["committed_items"]
+            assert [(x["item_id"].removeprefix(snapshot.message.message_id + ":"), x["item_kind"]) for x in one] == [
+                (x["item_id"].removeprefix(full.response.message.message_id + ":"), x["item_kind"]) for x in two]
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+        runtime.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
 @pytest.mark.parametrize("mode", ["cancel", "wall_timeout"])
-def test_native_runtime_poll_cancellation_joins_receipt(native_module, tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("presentation", [False, True])
+def test_native_runtime_poll_cancellation_joins_receipt(native_module, tmp_path, monkeypatch, mode, presentation):
     import asyncio
     from dataclasses import replace
     from types import SimpleNamespace
@@ -461,6 +617,8 @@ def test_native_runtime_poll_cancellation_joins_receipt(native_module, tmp_path,
 
     if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
         pytest.skip("model-enabled native extension required")
+    if presentation and not getattr(native_module, "MODEL_PRESENTATION_POLL_ENABLED", False):
+        pytest.skip("native presentation poll required")
     entered = threading.Event()
     release = threading.Event()
     requests: list[dict] = []
@@ -505,7 +663,7 @@ def test_native_runtime_poll_cancellation_joins_receipt(native_module, tmp_path,
         updates = []
 
         async def consume():
-            async for update in runtime.generate(_request()):
+            async for update in (runtime.generate_presentation if presentation else runtime.generate)(_request()):
                 updates.append(update)
 
         task = asyncio.create_task(consume())

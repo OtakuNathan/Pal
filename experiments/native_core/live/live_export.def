@@ -945,6 +945,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(take_poll)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::ObservedPoll, ::pal::native_v1::model::PollKey)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(take_presentation_poll)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::PresentationPoll, ::pal::native_v1::model::PollKey)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(close_poll)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::PollStatus, ::pal::native_v1::model::HostNumber)
     END_MEMBER_CALLABLE_GROUP
