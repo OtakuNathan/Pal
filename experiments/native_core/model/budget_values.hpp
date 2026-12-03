@@ -155,7 +155,7 @@ inline ir::Result<Size> measure_message(ir::MessageView message) noexcept {
   }
   return result;
 }
-inline ir::Result<Size> measure_tools(std::vector<ir::ToolDefinition> const& tools, std::string_view instructions) noexcept {
+inline ir::Result<Size> measure_tools(std::span<ir::ToolDefinition const> tools, std::string_view instructions) noexcept {
   if(!ir::valid_utf8(instructions)) return schema("invalid budget UTF-8");
   Size result{instructions.size(), 0, false, false};
   for(auto const& tool : tools) {
@@ -191,7 +191,7 @@ inline ir::Result<std::uint64_t> estimate(ir::Request const& request) noexcept {
   if(request.has_prefix()) return schema("split budget requires exact recipe");
   auto messages = measure_messages(request.messages);
   if(auto* error = std::get_if<ir::Error>(&messages)) return *error;
-  auto tools = measure_tools(request.tools, request.request_instructions);
+  auto tools = measure_tools(ir::tool_definitions(request.tools), request.request_instructions);
   if(auto* error = std::get_if<ir::Error>(&tools)) return *error;
   auto total = std::get<0>(messages);
   if(auto error = sum(total, std::get<0>(tools))) return *error;

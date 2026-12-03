@@ -71,15 +71,15 @@ struct GeminiConverter {
       generation["thinking_level"] = std::get<0>(effort);
     }
     if(request.policy.temperature && !thinking) generation["temperature"] = *request.policy.temperature;
-    if(!request.tools.empty() && request.policy.tool_choice != "omit")
+    if(!ir::tool_definitions(request.tools).empty() && request.policy.tool_choice != "omit")
       generation["tool_choice"] = request.policy.tool_choice == "required" ? "any" : request.policy.tool_choice;
     // Preserve the existing codec's default store policy; this bounded
     // converter does full replay and does not claim parent-prefix authority.
     ir::Json body = {{"model", config.model_id}, {"input", std::move(state.steps.tail)}, {"generation_config", std::move(generation)}, {"store", true}};
     if(!state.system.empty()) body["system_instruction"] = std::move(state.system.tail);
-    if(!request.tools.empty()) {
+    if(!ir::tool_definitions(request.tools).empty()) {
       body["tools"] = ir::Json::array();
-      for(auto const& tool : request.tools)
+      for(auto const& tool : ir::tool_definitions(request.tools))
         body["tools"].push_back({{"type", "function"}, {"name", tool.name}, {"description", tool.description}, {"parameters", tool.input_schema}});
     }
     return body;

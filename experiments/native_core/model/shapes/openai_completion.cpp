@@ -120,9 +120,9 @@ struct CompletionConverter {
       if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
       body["reasoning_effort"] = std::get<0>(effort);
     }
-    if(!r.tools.empty()) {
+    if(!ir::tool_definitions(r.tools).empty()) {
       body["tools"] = ir::Json::array();
-      for(auto const& tool : r.tools)
+      for(auto const& tool : ir::tool_definitions(r.tools))
         body["tools"].push_back(
             {{"type", "function"}, {"function", {{"name", tool.name}, {"description", tool.description}, {"parameters", tool.input_schema}}}});
       if(r.policy.tool_choice != "omit") body["tool_choice"] = r.policy.tool_choice;

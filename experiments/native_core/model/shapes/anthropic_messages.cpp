@@ -82,9 +82,10 @@ struct AnthropicConverter {
       if(policy.thinking_budget_tokens) body["thinking"] = {{"type", "enabled"}, {"budget_tokens", *policy.thinking_budget_tokens}};
       else body["thinking"] = {{"type", "adaptive"}};
     }
-    if(!r.tools.empty()) {
+    if(!ir::tool_definitions(r.tools).empty()) {
       body["tools"] = ir::Json::array();
-      for(auto const& tool : r.tools) body["tools"].push_back({{"name", tool.name}, {"description", tool.description}, {"input_schema", tool.input_schema}});
+      for(auto const& tool : ir::tool_definitions(r.tools))
+        body["tools"].push_back({{"name", tool.name}, {"description", tool.description}, {"input_schema", tool.input_schema}});
       if(policy.tool_choice != "auto" && policy.tool_choice != "omit") {
         if(thinking && policy.tool_choice == "required") return unsupported_request("required tool choice with thinking");
         body["tool_choice"] = {{"type", policy.tool_choice == "required" ? "any" : policy.tool_choice}};

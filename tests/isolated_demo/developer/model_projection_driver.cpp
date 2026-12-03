@@ -130,7 +130,8 @@ int main(int argc, char** argv) {
       ir::Request request;
       request.messages = ir_test::take(ir::NativeValues::seal_messages({std::move(message)}));
       request.policy.max_output_tokens = 1;
-      if(bad_schema) request.tools.push_back({"tool", "description", {{"bad", std::numeric_limits<double>::quiet_NaN()}}});
+      if(bad_schema)
+        request.tools = ir_test::take(ir::NativeValues::seal_tools({{"tool", "description", {{"bad", std::numeric_limits<double>::quiet_NaN()}}}}));
       auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
       auto result = run(loop, service.generate({bound, "malformed", false, 3000}));
       auto* failed = std::get_if<m::Failure>(&result);

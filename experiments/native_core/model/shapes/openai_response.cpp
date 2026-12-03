@@ -322,9 +322,9 @@ struct ResponsesConverter {
         return invalid_shape_request("invalid reasoning context");
       }
     }
-    if(!request.tools.empty()) {
+    if(!ir::tool_definitions(request.tools).empty()) {
       body["tools"] = ir::Json::array();
-      for(auto const& tool : request.tools) {
+      for(auto const& tool : ir::tool_definitions(request.tools)) {
         ir::Json definition = {{"type", "function"}, {"name", tool.name}, {"description", tool.description}, {"parameters", tool.input_schema}};
         if(conditional_schema(tool.input_schema)) definition["strict"] = false;
         body["tools"].push_back(std::move(definition));

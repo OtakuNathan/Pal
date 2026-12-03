@@ -771,10 +771,6 @@ Status validate_request(Request const& request) {
   IR_STATUS(object(request.metadata));
   for(auto const& m : *request.messages)
     for(auto const& p : m.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(p), "unresolved artifact at request boundary");
-  for(auto const& t : request.tools) {
-    IR_STATUS(identifier(t.name));
-    IR_STATUS(object(t.input_schema));
-  }
   return validate_policy(request.policy);
 }
 }
@@ -788,6 +784,16 @@ Result<ToolDefinition> decode_tool_definition(Json& t) {
   return tool;
 }
 }
+Result<ToolBatch> NativeValues::seal_tools(std::vector<ToolDefinition> tools) {
+  std::set<std::string_view> names;
+  for(auto const& tool : tools) {
+    IR_STATUS(identifier(tool.name));
+    names.insert(tool.name);
+    IR_STATUS(object(tool.input_schema));
+  }
+  bool unique_names = names.size() == tools.size();
+  return ToolBatch(std::make_shared<const ToolSurface>(ToolSurface{std::move(tools), unique_names}));
+}
 Result<ToolBatch> NativeValues::seal_provider_tools(std::vector<std::string> contracts) {
   std::vector<ToolDefinition> tools;
   tools.reserve(contracts.size());
@@ -799,7 +805,7 @@ Result<ToolBatch> NativeValues::seal_provider_tools(std::vector<std::string> con
     IR_REQUIRE(tools.empty() || tools.back().name < tool.name, "unordered frozen tool names");
     tools.push_back(std::move(tool));
   }
-  return ToolBatch(std::make_shared<const std::vector<ToolDefinition>>(std::move(tools)));
+  return ToolBatch(std::make_shared<const ToolSurface>(ToolSurface{std::move(tools), true}));
 }
 Result<RequestRef> NativeValues::seal_request(Request request) {
   IR_STATUS(validate_request(request));
@@ -836,11 +842,15 @@ Result<RequestRef> decode_request_with_input(Json v, MessageBatch prefix, ToolBa
   IR_STATUS(array(tools));
   if(frozen) {
     IR_REQUIRE(tools.empty(), "conflicting frozen and inline tools");
-    request.tools = *frozen;
-  } else request.tools.reserve(tools.size());
-  for(auto& t : tools) {
-    IR_TRY(tool, decode_tool_definition(t));
-    request.tools.push_back(std::move(tool));
+    request.tools = std::move(frozen);
+  } else if(!tools.empty()) {
+    std::vector<ToolDefinition> decoded;
+    decoded.reserve(tools.size());
+    for(auto& t : tools) {
+      IR_TRY(tool, decode_tool_definition(t));
+      decoded.push_back(std::move(tool));
+    }
+    IR_ASSIGN(request.tools, NativeValues::seal_tools(std::move(decoded)));
   }
   IR_ASSIGN(request.policy, decode_policy(std::move(field(v, "policy"))));
   IR_ASSIGN(request.model_hint, optional_text(v, "model_hint"));
@@ -852,7 +862,7 @@ Result<RequestRef> decode_request_with_input(Json v, MessageBatch prefix, ToolBa
 Result<Json> encode_request(Request const& request) {
   IR_STATUS(validate_request(request));
   Json tools = Json::array();
-  for(auto const& t : request.tools) tools.push_back({{"name", t.name}, {"description", t.description}, {"input_schema", t.input_schema}});
+  for(auto const& t : tool_definitions(request.tools)) tools.push_back({{"name", t.name}, {"description", t.description}, {"input_schema", t.input_schema}});
   // Explicit compatibility/debug boundary: flattening here is deliberate.
   // Native generation does not call this function for L/R requests.
   Json messages = Json::array();

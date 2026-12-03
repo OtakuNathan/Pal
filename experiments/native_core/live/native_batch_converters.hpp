@@ -85,7 +85,7 @@ template <> struct py_backend::converter<::pal::native_v1::ir::FrozenInput> {
 };
 namespace native_tools_py_detail {
 using Batch = ::pal::native_v1::ir::ToolBatch;
-inline constexpr char capsule_name[] = "pal.native.tool_batch.v1";
+inline constexpr char capsule_name[] = "pal.native.tool_batch.v2";
 inline void destroy(PyObject* object) noexcept {
   auto* value = static_cast<Batch*>(PyCapsule_GetPointer(object, capsule_name));
   if(value) delete value;

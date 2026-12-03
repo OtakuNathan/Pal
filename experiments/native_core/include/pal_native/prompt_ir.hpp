@@ -172,7 +172,15 @@ struct ToolDefinition {
   std::string name, description;
   Json input_schema = Json::object();
 };
-using ToolBatch = Ref<std::vector<ToolDefinition>>;
+struct ToolSurface {
+  std::vector<ToolDefinition> definitions;
+  bool unique_names;
+};
+using ToolBatch = Ref<ToolSurface>;
+inline std::span<ToolDefinition const> tool_definitions(ToolBatch const& batch) noexcept {
+  return batch ? std::span<ToolDefinition const>(batch->definitions) : std::span<ToolDefinition const>{};
+}
+std::span<ToolDefinition const> tool_definitions(ToolBatch const&&) = delete;
 struct Policy {
   std::uint64_t max_output_tokens = 0;
   std::optional<double> temperature;
@@ -313,7 +321,7 @@ public:
 };
 struct Request {
   MessageBatch messages;
-  std::vector<ToolDefinition> tools;
+  ToolBatch tools;
   Policy policy;
   std::optional<std::string> model_hint;
   std::string logical_scope_id;
@@ -358,6 +366,7 @@ struct Response {
 // response may remain in history after its converter image has unloaded.
 class NativeValues final {
 public:
+  [[nodiscard]] static Result<ToolBatch> seal_tools(std::vector<ToolDefinition>);
   [[nodiscard]] static Result<ToolBatch> seal_provider_tools(std::vector<std::string>);
   [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
   [[nodiscard]] static Result<FrozenInput> seal_input(std::vector<MessageSlice>);

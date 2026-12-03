@@ -23,7 +23,7 @@ ir::MessageBatch batch(std::vector<ir::Message> values) { return ir_test::take(i
 ir::Request request(std::vector<ir::Message> values, std::vector<ir::ToolDefinition> tools = {}) {
   ir::Request r;
   r.messages = batch(std::move(values));
-  r.tools = std::move(tools);
+  r.tools = ir_test::take(ir::NativeValues::seal_tools(std::move(tools)));
   r.policy.max_output_tokens = 100;
   return r;
 }
@@ -41,6 +41,21 @@ int main() {
   ir::ToolDefinition tool{"read", "工具", {{"x", 1}, {"y", true}}};
   auto first = request({user}, {tool});
   first.request_instructions = "once";
+  {
+    auto envelope = ir_test::take(ir::encode_request(first));
+    check(std::holds_alternative<ir::Error>(ir::decode_request_with_tools(envelope, {}, first.tools)));
+    auto inline_copy = ir_test::take(ir::decode_request(envelope));
+    check(inline_copy->tools != first.tools && b::tools_equal(ir::tool_definitions(inline_copy->tools), ir::tool_definitions(first.tools)));
+    envelope["tools"] = ir::Json::array();
+    auto held = ir_test::take(ir::decode_request_with_tools(std::move(envelope), {}, first.tools));
+    check(held->tools == first.tools && held->tools->unique_names);
+    check(ir_test::take(ir::encode_request(*held)) == ir_test::take(ir::encode_request(first)));
+    auto duplicates = ir_test::take(ir::NativeValues::seal_tools({tool, tool}));
+    check(!duplicates->unique_names && duplicates->definitions.size() == 2);
+    auto invalid = tool;
+    invalid.input_schema = nullptr;
+    check(std::holds_alternative<ir::Error>(ir::NativeValues::seal_tools({std::move(invalid)})));
+  }
   b::Book book;
   auto input = [&](ir::Request const& r, std::vector<ir::MessageBatch> pins = {}) {
     if(pins.empty()) pins = {stable};
@@ -99,7 +114,8 @@ int main() {
   check(measured && !measured.matched && measured.prepared_stable == 4);
   // Empty delta stays zero rather than the estimator's minimum of one.
   check(bool(book.remember({input(first), encode(reply), 123})));
-  auto empty = request({}, first.tools);
+  auto empty = request({});
+  empty.tools = first.tools;
   empty.request_instructions = first.request_instructions;
   measured = book.measure(input(empty, {stable, promoted}));
   check(measured && measured.matched && measured.growth == 0 && measured.estimate == 123);
@@ -119,7 +135,8 @@ int main() {
     return value;
   };
   auto active_pin = batch({user});
-  auto header = request({}, first.tools);
+  auto header = request({});
+  header.tools = first.tools;
   header.request_instructions = first.request_instructions;
   auto active_measure = active_book.measure(pinned_input(active_pin, header));
   check(active_measure && active_measure.estimate == expected(full));

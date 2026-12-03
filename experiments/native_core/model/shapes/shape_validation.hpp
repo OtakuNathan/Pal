@@ -113,16 +113,14 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::R
   auto const& r = *request;
   auto const& p = r.policy;
   if(!r.messages || !p.max_output_tokens) return invalid_shape_request("invalid prompt");
-  if((!features.tools && !r.tools.empty()) || (!features.instructions && !r.request_instructions.empty()) || !r.metadata.empty() ||
+  if((!features.tools && !ir::tool_definitions(r.tools).empty()) || (!features.instructions && !r.request_instructions.empty()) || !r.metadata.empty() ||
      (!features.reasoning && p.thinking_level && *p.thinking_level != ir::Thinking::off) || (!features.reasoning && p.thinking_budget_tokens) ||
      (!features.reasoning_context && p.reasoning_context) || p.thinking_selection != ir::ThinkingSelection::configured ||
      (p.tool_choice != "auto" && p.tool_choice != "omit" && (!features.tools || (p.tool_choice != "required" && p.tool_choice != "none"))))
     return failure(FailureKind::unsupported, Extent::not_submitted, "native converter feature not yet implemented");
-  if(r.tools.empty() && p.tool_choice == "required")
+  if(ir::tool_definitions(r.tools).empty() && p.tool_choice == "required")
     return failure(FailureKind::unsupported, Extent::not_submitted, "required tool choice without definitions");
-  std::set<std::string_view> names;
-  for(auto const& tool : r.tools)
-    if(blank(tool.name) || !tool.input_schema.is_object() || !names.insert(tool.name).second) return invalid_shape_request("invalid tool definition");
+  if(r.tools && !r.tools->unique_names) return invalid_shape_request("invalid tool definition");
   return validate_messages(config, *r.messages, features);
 }
 inline ir::Result<std::int64_t> counter_value(ir::Json const& value) {

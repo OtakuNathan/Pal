@@ -435,12 +435,14 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
     if completion:
         wire += b"data: [DONE]\n\n"
 
+    received = []
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def do_POST(self):
-            assert json.loads(self.rfile.read(int(self.headers["Content-Length"])))["stream"]
+            received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(wire)))
@@ -456,7 +458,18 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
         config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
                                       shape.value, "preview", direct=True)
         host.mount(config)
-        receipt = host.generate("endpoint", tool_request(), "tool-message", stream=True, timeout_ms=3000)
+        req = tool_request()
+        if getattr(native_module, "FROZEN_MODEL_TOOLS_ENABLED", False):
+            from pal.shared.json_values import thaw_json
+            from pal.shared.tool_protocol import NativeFrozenTools
+            tools = tuple(sorted(req.tools, key=lambda tool: tool.name))
+            rows = tuple((tool.name, "schema", json.dumps({"type": "function", "function": {
+                "name": tool.name, "description": tool.description, "input_schema": thaw_json(tool.input_schema),
+            }})) for tool in tools)
+            status, diagnostic, pin = native_module.FrozenToolSurface(rows).model_tools()
+            assert status == 0 and pin is not None, diagnostic
+            req = replace(req, tools=tools, native_tools=NativeFrozenTools(tools, pin))
+        receipt = host.generate("endpoint", req, "tool-message", stream=True, timeout_ms=3000)
         for _ in range(200):
             observation = host.next(receipt.stream_id)
             if isinstance(observation, NativeActivity):
@@ -497,6 +510,11 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
             snapshots.append((preview, tuple(expected)))
         else:
             raise AssertionError("native tool stream did not complete")
+        wanted = codec_for_shape(shape).encode(req, ShapeContext(shape, "endpoint", "offline")).payload
+        wanted["stream"] = True
+        if completion:
+            wanted["stream_options"] = {"include_usage": True}
+        assert received == [wanted]
     finally:
         host.close()
         server.shutdown()
