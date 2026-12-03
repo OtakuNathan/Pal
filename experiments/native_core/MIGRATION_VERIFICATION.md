@@ -3860,3 +3860,45 @@ Pal configuration. It passed all 41 CTest cases and 45 selected Python tests
 covering real HTTP, cancellation, compact, restore and the live bridge
 (eight skips). The concurrent Jacquard checkout passed all 68 tests including
 30 TLC checks. The production CI and wheel above used Pal's existing pins.
+
+## Compact preamble selection and native history installation
+
+At `9fda5255`, the measured Responses description returns a detached
+preamble and its effective effort. Frozen successor Count and history
+installation borrow the chosen preamble alongside the opaque output. The
+loopback regression forbids Python expansion of both values through install
+and compares the stored window, usage, HTTP bodies and result with Python.
+It also checks schema refusal for a populated prefix slot and rejection of
+swapped handle kinds. Separate comparisons after host shutdown cover
+Unicode decimal digits, final newlines, multiple dated messages and
+substantive instruction edits.
+
+On Linux, the four local CI batches passed in each mode. The CPython 3.13
+native run recorded 9,412 passes and 99 skips. The portable CPython 3.12
+run recorded 8,619 passes and 892 skips. All 41 native CTest cases passed,
+as did 22 architecture tests and the 102-file mypy gate. A complete native
+CPython 3.12 wheel passed 52 auxiliary and HTTP cases with 20 skips. The
+new facade against the previous wheel passed 51 with 21 skips. The
+history-only build imported successfully and handled a table query.
+Production builds here used the configured FF and Jacquard revisions.
+
+The model registry, history cut and compact run checks verified 35 safety
+models with TLC and detected all 96 specified mutants. Standalone Memcheck
+on selection, Count, Compact and shutdown freed all 6,960 allocations and
+reported zero errors. Four integrated cases passed under Memcheck, including
+the actual history installation and detached reads. There were no invalid
+reads or writes. The process recorded 2,280 definitely lost bytes, with
+2,040 in cryptography and 240 in pydantic_core initialization, zero
+indirectly lost and 1,584 possibly lost.
+
+A local CPython 3.12 benchmark described two already measured requests
+and selected coverage after dropping a trailing developer date. Three
+fresh processes per wheel each timed five groups of ten pairs on the same
+CPU. Median elapsed time for a 64 KiB instruction was 1,085 µs on the
+previous wheel and 175 µs on this revision. At 1 MiB it was 15.48 ms
+and 1.27 ms respectively. The traced Python allocation peak at 1 MiB
+was 4,200,864 bytes and 4,338 bytes respectively. This measures local
+description and selection. It excludes provider IO, initial measurement,
+history installation and explicit public reads. Authored successor
+messages still pass through the Python request serializer, and the
+outer compact count and submission sequence still runs in Python.
