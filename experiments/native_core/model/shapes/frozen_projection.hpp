@@ -328,9 +328,9 @@ template <class Converter> class ProjectionCache {
   std::optional<Entry> cached_;
 
 public:
-  template <class Validate, class Prepare>
-  ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, Prepare&& prepare,
-                                         bool omit_updates = false) {
+  template <class Output, class Validate, class Finish>
+  ShapeResult<Output> project(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, bool omit_updates,
+                              Finish finish) {
     if(!request.has_prefix()) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     auto key = projection_key<Converter>(request);
@@ -364,17 +364,24 @@ public:
     if(auto error = Converter::append_projection(config, current, *request.messages)) return std::move(*error);
     auto payload = Converter::projection_payload(config, request, current);
     if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
-    auto root = std::move(std::get<0>(payload));
-    auto prepared = prepare(config, root);
-    if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
-    auto lower = std::move(std::get<0>(prepared));
-    auto splices = Converter::projection_splices(std::move(current));
-    auto manifest = assemble_wire(root, splices, storage);
-    if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
-    lower.chunk_body = std::move(std::get<0>(manifest));
-    // Commit only after all validation and storage sealing have succeeded.
-    if(replacement) cached_.emplace(std::move(*replacement));
-    return lower;
+    auto result = finish(current, std::get<0>(payload));
+    if(std::holds_alternative<Output>(result) && replacement) cached_.emplace(std::move(*replacement));
+    return result;
+  }
+  template <class Validate, class Prepare>
+  ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, Prepare&& prepare,
+                                         bool omit_updates = false) {
+    return project<http::Request>(config, request, storage, std::forward<Validate>(validate), omit_updates,
+                                  [&](State& current, ir::Json& root) -> ShapeResult<http::Request> {
+                                    auto prepared = prepare(config, root);
+                                    if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
+                                    auto lower = std::move(std::get<0>(prepared));
+                                    auto splices = Converter::projection_splices(std::move(current));
+                                    auto manifest = assemble_wire(root, splices, storage);
+                                    if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
+                                    lower.chunk_body = std::move(std::get<0>(manifest));
+                                    return lower;
+                                  });
   }
   template <class Validate>
   ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate) {

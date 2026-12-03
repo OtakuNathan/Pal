@@ -353,6 +353,7 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("preamble_matches", [False, True])
 def test_responses_native_window_and_effort_wire_parity(native_module, split, preamble_matches):
+    from pal.shared.json_values import thaw_json
     from pal.llm.ir import LLMMessageIR, MessageRole, ReplayEnvelope, TextPartIR, ThinkingLevel
     from pal.llm.native_model_service import (
         NativeActivity, NativeAuxKind, NativeComplete, NativeCompactionProposal, NativeCounted,
@@ -469,6 +470,9 @@ def test_responses_native_window_and_effort_wire_parity(native_module, split, pr
             current = replace(whole, policy=replace(whole.policy, thinking_level=effort))
             right = replace(current, messages=current.messages[3:]) if split else current
             wire = codec_for_shape(shape).encode(current, ctx).payload
+            evidence = host.prepare_auxiliary("endpoint", right, kind=NativeAuxKind.DESCRIBE_COMPACT, timeout_ms=3000, left=left)
+            prefix = codec_for_shape(shape).encode(replace(current, messages=(system, developer)), ctx).payload["input"]
+            assert thaw_json(evidence.covered_prefix) == prefix and evidence.effective_effort == "high"
             generation = host.generate("endpoint", right, "generated", stream=False,
                                        timeout_ms=3000, left=left, expected_wire=wire)
             finish(generation, NativeComplete)
@@ -490,6 +494,19 @@ def test_responses_native_window_and_effort_wire_parity(native_module, split, pr
             proposal = host.prepare_auxiliary("endpoint", right, kind=NativeAuxKind.COMPACT, target=1000, timeout_ms=3000, left=left)
             assert finish(proposal, NativeCompactionProposal).output[0]["encrypted_content"] == "new"
             assert seen[-1][1] == expected_compact
+
+        # An invalid effort in opaque output remains a refusal even when
+        # followed by a valid update and even after caching a prior success.
+        invalid = window("invalid", [], [{"type": "compaction", "encrypted_content": "opaque"},
+            {"type": "configuration_update", "reasoning": {"effort": "unknown"}}])
+        bad = replace(whole, messages=(*whole.messages[:3], invalid, user))
+        right = replace(bad, messages=bad.messages[3:]) if split else bad
+        before = len(seen)
+        with pytest.raises(NativeModelError) as rejected:
+            host.prepare_auxiliary("endpoint", right, kind=NativeAuxKind.DESCRIBE_COMPACT, timeout_ms=3000, left=left)
+        assert rejected.value.failure.kind is FailureKind.INVALID_REQUEST
+        assert rejected.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        assert len(seen) == before
 
         # A foreign origin or effort binding cannot get as far as submission.
         wrong = replace(user, metadata={"pal_effort_update": {**user.metadata["pal_effort_update"], "route_origin": "b"*64}})

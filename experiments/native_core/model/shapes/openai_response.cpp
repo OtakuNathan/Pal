@@ -82,10 +82,23 @@ struct ResponsesConverter {
     return encrypted;
   }
   static bool configuration_update(ir::Json const& item) { return item.is_object() && item.contains("type") && item.at("type") == "configuration_update"; }
+  struct EffortEvidence {
+    std::optional<std::string> last;
+    bool invalid = false;
+    void observe(EndpointConfig const& config, ir::Json const& item) {
+      auto reasoning = item.find("reasoning");
+      if(reasoning == item.end() || !reasoning->is_object()) return;
+      auto effort = reasoning->find("effort");
+      if(effort == reasoning->end() || effort->is_null() || *effort == "") return;
+      if(!declared(config, *effort)) invalid = true;
+      else last = effort->get<std::string>();
+    }
+  };
   struct ProjectionState {
     WireArray input;
     std::optional<ir::Thinking> thinking;
     bool omit_updates = false;
+    EffortEvidence effort;
     std::size_t suppressible = 0;
     // These are immutable semantic comparison pins shared by the cached
     // L and its request-local derived projection. The corresponding sealed
@@ -94,9 +107,9 @@ struct ResponsesConverter {
   };
   static auto projection_key(ir::Request const& request) { return request.policy.thinking_level; }
   static ProjectionState projection_state(ir::Request const& request, bool omit_updates) {
-    return {WireArray{}, request.policy.thinking_level, omit_updates, 0, {}};
+    return {WireArray{}, request.policy.thinking_level, omit_updates, {}, 0, {}};
   }
-  static void push(ProjectionState& state, ir::Json item) {
+  static void push(EndpointConfig const& config, ProjectionState& state, ir::Json item) {
     // Preserve barriers in the original logical sequence even when the
     // compact schema omits a configuration_update from transmitted bytes.
     if(logical_preamble(item)) ++state.suppressible;
@@ -104,10 +117,14 @@ struct ResponsesConverter {
       state.suppressible = 0;
       state.frozen_preamble.clear();
     }
-    if(!state.omit_updates || !configuration_update(item)) state.input.tail.push_back(std::move(item));
+    if(state.omit_updates && configuration_update(item)) {
+      if(state.thinking) state.effort.observe(config, item);
+      return;
+    }
+    state.input.tail.push_back(std::move(item));
   }
-  static void update(ProjectionState& state, ir::Json effort) {
-    push(state, {{"type", "configuration_update"}, {"reasoning", {{"effort", std::move(effort)}}}});
+  static void update(EndpointConfig const& config, ProjectionState& state, ir::Json effort) {
+    push(config, state, {{"type", "configuration_update"}, {"reasoning", {{"effort", std::move(effort)}}}});
   }
   static ShapeStatus append_native_window(EndpointConfig const& config, ProjectionState& state, ir::Json const& payload) {
     auto marker = payload.find("_pal_compaction"), output = payload.find("output");
@@ -164,8 +181,8 @@ struct ResponsesConverter {
     }
     // Opaque provider output is carried verbatim. It is not decoded into
     // executable semantic items or treated as a new response.
-    for(auto const& item : *output) push(state, item);
-    if(emit_pin) update(state, pin->at("effective"));
+    for(auto const& item : *output) push(config, state, item);
+    if(emit_pin) update(config, state, pin->at("effective"));
     return {};
   }
   static ShapeStatus append_user_effort(EndpointConfig const& config, ProjectionState& state, ir::Json const& marker, bool has_content) {
@@ -176,13 +193,12 @@ struct ResponsesConverter {
       auto actual = config.model_options.find("native_origin");
       if(actual == config.model_options.end() || *actual != *origin) return unsupported_request("responses effort update lineage");
     }
-    if(has_content && marker.at("effort") != "off") update(state, marker.at("effort"));
+    if(has_content && marker.at("effort") != "off") update(config, state, marker.at("effort"));
     return {};
   }
   static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, std::span<ir::Message const> batch) {
     auto& input = state.input.tail;
     for(auto const& message : batch) {
-      auto text = message_text(message);
       if(message.replay) {
         auto const& payload = message.replay->payload;
         if(payload.is_object() && payload.contains("_pal_compaction")) {
@@ -195,7 +211,7 @@ struct ResponsesConverter {
         for(auto const& item : payload.at("output")) {
           auto decoded = read_response_item(replay, item, input.size(), false);
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-          push(state, item);
+          push(config, state, item);
         }
         auto matched = replay.matches_result(message.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
@@ -203,25 +219,31 @@ struct ResponsesConverter {
         continue;
       }
       if(message.role == ir::Role::assistant) {
+        auto text = message_text(message);
         if(!text.empty())
-          push(state, {{"type", "message"}, {"role", "assistant"}, {"content", ir::Json::array({{{"type", "output_text"}, {"text", std::move(text)}}})}});
+          push(config, state,
+               {{"type", "message"}, {"role", "assistant"}, {"content", ir::Json::array({{{"type", "output_text"}, {"text", std::move(text)}}})}});
         for(auto const& part : message.parts)
           if(auto* call = std::get_if<ir::ToolCall>(&part)) {
             auto arguments = argument_string(call->arguments);
             if(auto* error = std::get_if<Failure>(&arguments)) return std::move(*error);
-            push(state, {{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", std::move(std::get<0>(arguments))}});
+            push(config, state,
+                 {{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", std::move(std::get<0>(arguments))}});
           }
       } else if(message.role == ir::Role::tool) {
         for(auto const& part : message.parts) {
           auto const& result = std::get<ir::ToolResult>(part);
-          push(state, {{"type", "function_call_output"},
-                       {"call_id", result.call_id},
-                       {"output", ir::Json::array({{{"type", "input_text"}, {"text", result.content}}})}});
+          push(config, state,
+               {{"type", "function_call_output"},
+                {"call_id", result.call_id},
+                {"output", ir::Json::array({{{"type", "input_text"}, {"text", result.content}}})}});
         }
       } else if(message.role == ir::Role::system || message.role == ir::Role::developer) {
+        auto text = message_text(message);
         if(!text.empty())
-          push(state, {{"role", message.role == ir::Role::system ? "system" : "developer"},
-                       {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(text)}}})}});
+          push(config, state,
+               {{"role", message.role == ir::Role::system ? "system" : "developer"},
+                {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(text)}}})}});
       } else {
         ir::Json content = ir::Json::array();
         for(auto const& part : message.parts) {
@@ -230,7 +252,7 @@ struct ResponsesConverter {
         }
         if(message.metadata.contains("pal_effort_update"))
           if(auto error = append_user_effort(config, state, message.metadata.at("pal_effort_update"), !content.empty())) return error;
-        if(!content.empty()) push(state, {{"role", "user"}, {"content", std::move(content)}});
+        if(!content.empty()) push(config, state, {{"role", "user"}, {"content", std::move(content)}});
       }
     }
     return {};
@@ -382,11 +404,16 @@ struct ResponsesConverter {
     return encode_auxiliary(config, request, prepare_compact_http, true);
   }
   static DescribeCompactResult describe_compact(EndpointConfig const& config, ir::Request const& request) {
-    // This is a rare compaction admission operation, not a second encoder
-    // for generation. The native converter owns the projection and effort
-    // interpretation; retained batch pins are read without Python serde.
     auto projected = payload(config, request);
     if(auto* error = std::get_if<Failure>(&projected)) return std::move(*error);
+    EffortEvidence effort;
+    if(request.policy.thinking_level)
+      for(auto const& item : std::get<0>(projected).at("input"))
+        if(configuration_update(item)) effort.observe(config, item);
+    return compact_evidence(request, effort);
+  }
+  static DescribeCompactResult compact_evidence(ir::Request const& request, EffortEvidence const& effort) {
+    if(effort.invalid) return invalid_shape_request("invalid compact effort evidence");
     CompactionEvidence evidence;
     bool has_preamble = false, leading = true;
     auto visit = [&](std::span<ir::Message const> segment) {
@@ -416,18 +443,10 @@ struct ResponsesConverter {
     if(leading) visit(*request.messages);
     if(has_preamble && evidence.covered_prefix.empty()) evidence.covered_prefix.push_back({{"role", "user"}, {"content", "Continue."}});
     if(auto error = validate_wire_json(evidence.covered_prefix)) return request_ir_failure(*error);
-    if(request.policy.thinking_level)
-      for(auto const& item : std::get<0>(projected).at("input")) {
-        if(!configuration_update(item)) continue;
-        auto reasoning = item.find("reasoning");
-        if(reasoning == item.end() || !reasoning->is_object()) continue;
-        auto effort = reasoning->find("effort");
-        if(effort == reasoning->end() || effort->is_null() || *effort == "") continue;
-        if(!declared(config, *effort)) return invalid_shape_request("invalid compact effort evidence");
-        evidence.effective_effort = effort->get<std::string>();
-      }
+    evidence.effective_effort = effort.last;
     return evidence;
   }
+  static DescribeCompactResult describe_projection(ir::Request const& request, ProjectionState const& state) { return compact_evidence(request, state.effort); }
   static CompactResult decode_compact(ir::Json value) noexcept {
     if(!value.is_object()) return invalid_shape_response("invalid compact response object");
     if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) return provider_failure(std::move(value));

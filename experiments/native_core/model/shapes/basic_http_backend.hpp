@@ -487,7 +487,16 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           if(auto error = validate_basic(config, cmd.request, features)) return complete<AuxPrepareResult>(done, std::move(*error));
           if(cmd.request->has_prefix() && !cmd.full_projection)
             return complete<AuxPrepareResult>(done, unsupported_request("compact evidence requires exact projection"));
-          auto evidence = Converter::describe_compact(config, *cmd.request);
+          auto evidence = [&]() -> DescribeCompactResult {
+            if constexpr(requires(typename Converter::ProjectionState const& s) { Converter::describe_projection(*cmd.request, s); }) {
+              if(cmd.request->has_prefix() && wire_storage)
+                return compact_projection.template project<CompactionEvidence>(
+                    config, *cmd.request, *wire_storage, [&](std::span<ir::Message const> segment) { return validate_messages(config, segment, features); },
+                    true,
+                    [&](typename Converter::ProjectionState const& state, ir::Json const&) { return Converter::describe_projection(*cmd.request, state); });
+            }
+            return Converter::describe_compact(config, *cmd.request);
+          }();
           if(auto* error = std::get_if<Failure>(&evidence)) return complete<AuxPrepareResult>(done, std::move(*error));
           return complete<AuxPrepareResult>(done, std::move(std::get<CompactionEvidence>(evidence)));
         } else return complete<AuxPrepareResult>(done, failure(FailureKind::unsupported));
