@@ -2943,3 +2943,55 @@ native CTests passed. Core and memory TLC checked 13 positive models,
 cut, publication, compact-run and turn-program suites checked 12 positive
 models and 21 expected mutant counterexamples. The macOS matrix was not
 run locally.
+
+## Frozen input for canonical and semantic compact
+
+The history owner projects a detached cut for Responses count, evidence and
+compact operations. A fully bound Responses request skips the generation
+anchor lookup. Tests cover a partial-turn cut followed by a live replacement,
+a right-side message reusing a left identity, frozen and current preambles,
+scope expiration, semantic and opaque continuity seeds, and raw metadata
+after the original owner retires. An unanchored semantic request appends its
+policy instruction only when the direct route admits the full cut. A
+guarded hot-only request still needs its anchor.
+
+On the local Debian x86-64 build, a loopback Responses service received the
+same requests as the portable codec and produced the same window, usage
+and successor evidence. Both full-turn reads and native batch compatibility
+reads were forbidden during the native attempt. A separate real HTTP
+Completion run accepted a semantic checkpoint with both readers forbidden.
+The complete POST payload matched the independent Python encoder.
+
+On 256 turns with one 4 KiB user body and one short assistant answer per
+turn, median process CPU for request preparation after capture was 7.883 ms for
+the Python projector and 0.202 ms for the native projector. Both operated
+on the same native storage configuration. Each result used 17 interleaved
+timed samples after warm-up, with a fresh cut for each sample. One isolated
+Callgrind sample per projector recorded 135,063,148 vs 2,054,011 instructions
+and 931,107 vs 11,047 simulated L1 instruction-cache misses.
+
+With 256 user bodies of 64 KiB each, median additional retained process PSS
+across three fresh Linux processes was 16,725 KiB for Python and 16,541 KiB
+for native. Each process already held the frozen source before the sample.
+The native shape input still owns a contiguous batch. These measurements
+cover local preparation and its retained memory only.
+
+Unsuppressed Memcheck reported zero errors and all blocks freed for both
+the exception-disabled turn-table driver (including projection after owner
+reset) and the resident driver. Frozen-history and loopback compact tests
+had 240 bytes definitely lost in three blocks, reproduced by importing
+pydantic_core alone. The separate real HTTP and portable-restore test had
+2,544 bytes definitely lost in 22 blocks, with allocation stacks in
+pydantic_core, cryptography and the dynamic loader. All of these integration
+runs reported zero indirectly lost bytes.
+
+Both local Debian matrices used the final production code at `72fdb916`.
+Python 3.13 with native drivers and shape modules passed 9,370 cases
+and skipped 99. Portable Python 3.12 passed 8,616 and skipped 853.
+The Python 3.12 native wheel passed 129 focused cases. An older 3.12
+image with the new facade passed 75 cases and skipped the three that
+require the new capability. All 41 CTests passed after adding the native
+driver check at `0d406c55`. The 102-file contract type check, 21
+architecture checks and formal inventory passed. TLC verified five compact
+and cut models and produced all six expected mutant counterexamples.
+These runs covered Linux x86-64. macOS was not exercised locally.
