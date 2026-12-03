@@ -920,23 +920,49 @@ public:
     return plan_request(std::move(input.budget), input.retain_usage, true);
   }
 
+  PreparedCompact prepare_compact_generation(PrepareCompactGeneration input) noexcept {
+    if(input.budget.limits.verify) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact source preparation cannot count");
+    return wait<PreparedCompact>(
+        [input = std::move(input)](ModelHostState& state, auto done) mutable {
+          auto pending = input.pending;
+          auto tail = input.tail;
+          measure_planned(state, std::move(input.budget), false, true,
+                          [&state, pending, tail, done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+                            if(!prepared.input) {
+                              done(PreparedCompact(PreparedCompactGeneration{std::move(prepared)}));
+                              return;
+                            }
+                            auto started = state.begin_compact({*prepared.input, pending, tail});
+                            if(auto* failure = std::get_if<Failure>(&started)) {
+                              done(PreparedCompact(std::move(*failure)));
+                              return;
+                            }
+                            done(PreparedCompact(PreparedCompactGeneration{std::move(prepared), std::get<compact::AttemptId>(started)}));
+                          });
+        },
+        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+  }
+
 private:
+  template <class Done> static void measure_planned(ModelHostState& state, budget::PlanningInput input, bool retain_usage, bool retain_input, Done done) {
+    auto measured = state.measure_request(std::move(input.request), retain_usage);
+    // The constexpr policy runs to completion in this stack frame.
+    budget::plan_budget(measured.reply, input.limits, [&measured, &done, retain_input, limits = input.limits](budget::Planned plan) noexcept {
+      std::optional<budget::GenerateSeed> generation;
+      if(retain_input && plan.measured)
+        generation.emplace(budget::GenerateSeed{measured.endpoint,
+                                                measured.right,
+                                                {limits.standard},
+                                                {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target}});
+      std::optional<budget::CountSeed> seed;
+      if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms});
+      done(budget::PreparedGeneration{{{std::move(plan), std::move(seed)}, std::move(measured.usage)}, std::move(generation)});
+    });
+  }
   budget::PreparedGeneration plan_request(budget::PlanningInput input, bool retain_usage, bool retain_input) noexcept {
     return wait<budget::PreparedGeneration>(
         [input = std::move(input), retain_usage, retain_input](ModelHostState& state, auto done) mutable {
-          auto measured = state.measure_request(std::move(input.request), retain_usage);
-          // The constexpr policy runs to completion in this stack frame.
-          budget::plan_budget(measured.reply, input.limits, [&measured, &done, retain_input, limits = input.limits](budget::Planned plan) noexcept {
-            std::optional<budget::GenerateSeed> generation;
-            if(retain_input && plan.measured)
-              generation.emplace(budget::GenerateSeed{measured.endpoint,
-                                                      measured.right,
-                                                      {limits.standard},
-                                                      {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target}});
-            std::optional<budget::CountSeed> seed;
-            if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms});
-            done(budget::PreparedGeneration{{{std::move(plan), std::move(seed)}, std::move(measured.usage)}, std::move(generation)});
-          });
+          measure_planned(state, std::move(input), retain_usage, retain_input, std::move(done));
         },
         {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }

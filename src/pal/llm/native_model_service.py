@@ -71,6 +71,13 @@ class CompactCountStage(IntEnum):
 CompactCountQuery = tuple[int, CompactCountStage]
 
 
+@dataclass(frozen=True, slots=True)
+class NativeCompactPreparation:
+    pending: bool
+    tail: bool
+    started: Callable[[int], None]
+
+
 class OwnedCompactOp(IntEnum):
     DESCRIBE_SOURCE = 0
     DESCRIBE_PENDING = 1
@@ -408,6 +415,7 @@ class NativeModelBinding(Protocol):
     def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
+    def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool]) -> Tagged: ...
     def describe_retained_input(self, value: OpeningValue) -> Tagged: ...
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
@@ -492,6 +500,7 @@ class NativeModelModule(Protocol):
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
     def select_compact_prefix(self, source: object, successor: object) -> bool: ...
     def read_compact_prefix(self, pin: object) -> str: ...
+    MODEL_COMPACT_PREPARE_ENABLED: int
     MODEL_COMPACT_SUBMIT_ENABLED: int
     MODEL_COMPACT_OWNER_ENABLED: int
     MODEL_SOURCE_PRICE_ENABLED: int
@@ -553,6 +562,10 @@ class NativeModelHost:
             self.retains_generate_input = binding_module.MODEL_GENERATE_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_generate_input = False
+        try:
+            self.prepares_compact = binding_module.MODEL_COMPACT_PREPARE_ENABLED == 1
+        except AttributeError:
+            self.prepares_compact = False
         try:
             self.owns_compact_submit = binding_module.MODEL_COMPACT_SUBMIT_ENABLED == 1
         except AttributeError:
@@ -757,13 +770,19 @@ class NativeModelHost:
 
     def measure_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
                        *, replay_policy: Mapping[str, Any] | None = None, limits: NativeBudgetLimits | None = None,
-                       retain_usage: bool = False, retain_generate: bool = False) -> NativeBudgetReceipt:
+                       retain_usage: bool = False, retain_generate: bool = False,
+                       compact_preparation: NativeCompactPreparation | None = None) -> NativeBudgetReceipt:
         binding = self._require()
         if limits is not None:
             if not self.plans_budget:
                 raise NativeBudgetError(BudgetCode.INVALID, "model image does not provide budget planning")
             if any(type(n) is not int or not 0 <= n < 2**64 for n in limits[:6]):
                 raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
+        if compact_preparation is not None and (
+            not self.prepares_compact or not self.retains_generate_input or limits is None
+            or limits.verify or not retain_generate or retain_usage
+        ):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native compact source preparation")
         value = self._budget_value(endpoint, scope, boundary, request, replay_policy)
         if limits is None:
             return self._budget_receipt(binding.measure_budget(value))
@@ -772,7 +791,19 @@ class NativeModelHost:
         handle = None
         need_usage = bool(retain_usage and self.retains_usage_prefix and boundary)
         if retain_generate and self.retains_generate_input:
-            (planned, handle), seed = binding.prepare_generation(((value, limits), need_usage))
+            if compact_preparation is not None:
+                attempt, prepared = _tagged(binding.prepare_compact_generation(
+                    ((value, limits), compact_preparation.pending, compact_preparation.tail)))
+                if type(attempt) is not int or attempt < 0:
+                    raise NativeBudgetError(BudgetCode.INVALID, "invalid native compact attempt")
+                if attempt:
+                    # Transfer cleanup responsibility before decoding the budget receipt.
+                    compact_preparation.started(attempt)
+                (planned, handle), seed = prepared
+                if not attempt and planned[0][0] == BudgetCode.OK:
+                    raise NativeBudgetError(BudgetCode.INVALID, "native compact preparation omitted its attempt")
+            else:
+                (planned, handle), seed = binding.prepare_generation(((value, limits), need_usage))
             if planned[0][0] == BudgetCode.OK:
                 if seed is None:
                     raise NativeBudgetError(BudgetCode.INVALID, "native budget omitted its generation input")

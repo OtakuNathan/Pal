@@ -296,6 +296,15 @@ struct OwnedCompactOpening {
   compact::AttemptId attempt;
   compact::OwnedOp operation;
 };
+struct PrepareCompactGeneration {
+  budget::PlanningInput budget;
+  bool pending, tail;
+};
+struct PreparedCompactGeneration {
+  budget::PreparedGeneration prepared;
+  compact::AttemptId attempt{0};
+};
+using PreparedCompact = std::variant<PreparedCompactGeneration, Failure>;
 struct CompactStart {
   budget::GenerateSeed seed;
   bool pending, tail;

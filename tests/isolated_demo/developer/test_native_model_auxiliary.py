@@ -555,6 +555,24 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
                     return host.prepare_auxiliary("endpoint", req, kind=kind, config=config, timeout_ms=5000,
                         poll=True, measured_input=seed, owned_compact=(attempt, operation))
 
+            if host.prepares_compact:
+                from pal.llm.native_model_service import NativeCompactPreparation, NativeBudgetError
+                observed = []
+                combined_source, _ = seed_for("combined compact preparation")
+                limits = NativeBudgetLimits(1000, 0, 100, 0, 30, 0, False, True, False)
+                preparation = NativeCompactPreparation(False, False, observed.append)
+                with pytest.raises(NativeBudgetError):
+                    host.measure_budget("endpoint", "", "", combined_source, limits=limits._replace(verify=True),
+                                        retain_generate=True, compact_preparation=preparation)
+                assert not observed
+                combined = host.measure_budget("endpoint", "", "", combined_source, limits=limits,
+                                               retain_generate=True, compact_preparation=preparation)
+                assert len(observed) == 1 and combined.generation_input is not None
+                assert host.control_compact(observed[0], CompactControl.DESCRIBED)[0] == CompactAction.REFUSED
+                assert (await joined(open_count(observed[0], CompactCountStage.SOURCE, combined_source,
+                                                combined.generation_input))).step[0] == CompactAction.DESCRIBE
+                assert host.finish_compact(observed[0], False) is False
+
             first = host.begin_compact(seed, pending=True, tail=False)
             abandoned = host.begin_compact(seed, pending=True, tail=False)
             assert host.control_compact(first, CompactControl.DESCRIBED)[0] == CompactAction.REFUSED
@@ -646,6 +664,12 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
             attempts = [host.begin_compact(seed, pending=False, tail=False) for _ in range(16)]
             with pytest.raises(NativeModelError):
                 host.begin_compact(seed, pending=False, tail=False)
+            if host.prepares_compact:
+                observed.clear()
+                with pytest.raises(NativeModelError):
+                    host.measure_budget("endpoint", "", "", source, limits=limits, retain_generate=True,
+                                        compact_preparation=preparation)
+                assert not observed
             assert all(host.finish_compact(attempt, False) is False for attempt in attempts)
 
         if host.joins_budget_count:
@@ -1262,6 +1286,8 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                 if host.owns_compact:
                     compact_owner.setattr(host, "compact_admission", forbidden)
                     compact_owner.setattr(runtime, "_count_native_program", forbidden)
+                    if host.prepares_compact:
+                        compact_owner.setattr(host, "begin_compact", forbidden)
                     if host.owns_compact_submit:
                         from pal.llm.native_model_service import CompactControl
                         control = host.control_compact
@@ -1474,7 +1500,7 @@ def test_standalone_native_compaction_evidence_and_window(mode):
         thread.join(timeout=2)
 
 
-@pytest.mark.parametrize("case", ["premium_provider_failure", "premium_refused_prepare", "tail_above_tier", "tier_count_failure", "cancel_count", "cancel_compact"])
+@pytest.mark.parametrize("case", ["premium_provider_failure", "premium_refused_prepare", "tail_above_tier", "tier_count_failure", "cancel_count", "cancel_compact", "prepare_receipt_failure"])
 def test_runtime_direct_compact_premium_requires_submission(native_module, monkeypatch, case):
     import asyncio
     import pal.llm.runtime as runtime_module
@@ -1535,7 +1561,7 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
     monkeypatch.setattr(invoker, "invoke_operation", forbidden)
     monkeypatch.setattr(asyncio, "to_thread", forbidden)
     try:
-        if case in {"cancel_count", "cancel_compact"}:
+        if case in {"cancel_count", "cancel_compact", "prepare_receipt_failure"}:
             if not host.owns_compact:
                 pytest.skip("image predates owner-side compact counts")
             from pal.llm.native_model_service import CompactAction, CompactControl
@@ -1550,8 +1576,39 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
                 result = finish(attempt, possible)
                 finished.append(attempt)
                 return result
-            monkeypatch.setattr(host, "begin_compact", track_begin)
+            if host.prepares_compact:
+                measure = host.measure_budget
+                def track_prepare(*args, **kwargs):
+                    preparation = kwargs.get("compact_preparation")
+                    if preparation is not None:
+                        def track_started(attempt):
+                            attempts.append(attempt)
+                            preparation.started(attempt)
+                        kwargs["compact_preparation"] = replace(preparation, started=track_started)
+                    return measure(*args, **kwargs)
+                monkeypatch.setattr(host, "measure_budget", track_prepare)
+                monkeypatch.setattr(host, "begin_compact", forbidden)
+            else:
+                monkeypatch.setattr(host, "begin_compact", track_begin)
             monkeypatch.setattr(host, "finish_compact", track_finish)
+
+            if case == "prepare_receipt_failure":
+                if not host.prepares_compact:
+                    pytest.skip("image predates combined compact preparation")
+                from pal.llm.native_model_service import BudgetCode, NativeBudgetError
+                receipt = host._budget_receipt
+                def fail_after_start(*args, **kwargs):
+                    if attempts:
+                        raise NativeBudgetError(BudgetCode.INVALID, "injected receipt failure")
+                    return receipt(*args, **kwargs)
+                monkeypatch.setattr(host, "_budget_receipt", fail_after_start)
+                with pytest.raises(NativeBudgetError) as refused:
+                    asyncio.run(runtime.acompact_native(req))
+                assert refused.value.diagnostic == "injected receipt failure"
+                assert not seen
+                assert attempts == finished and len(attempts) == 1
+                assert host.control_compact(attempts[0], CompactControl.DESCRIBED)[0] == CompactAction.REFUSED
+                return
 
             async def cancelled():
                 task = asyncio.create_task(runtime.acompact_native(req))

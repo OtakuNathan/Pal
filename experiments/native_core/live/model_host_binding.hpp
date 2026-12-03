@@ -114,6 +114,10 @@ public:
     Unlock unlock;
     return lane_->remember_usage(std::move(value));
   }
+  auto prepare_compact_generation(::pal::native_v1::model::PrepareCompactGeneration value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_compact_generation(std::move(value));
+  }
   auto prepare_generation(::pal::native_v1::model::budget::PrepareGeneration value) noexcept {
     Unlock unlock;
     return lane_->prepare_generation(std::move(value));

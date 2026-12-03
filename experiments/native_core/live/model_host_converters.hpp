@@ -511,6 +511,24 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Prepar
     return m::budget::PrepareGeneration{std::move(*planning), PyTuple_GET_ITEM(value, 1) == Py_True};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::PrepareCompactGeneration> {
+  static optional<::pal::native_v1::model::PrepareCompactGeneration> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3) || !PyBool_Check(PyTuple_GET_ITEM(value, 1)) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
+    auto planning = converter<m::budget::PlanningInput>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    if(!planning) return {};
+    return m::PrepareCompactGeneration{std::move(*planning), PyTuple_GET_ITEM(value, 1) == Py_True, PyTuple_GET_ITEM(value, 2) == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::PreparedCompact> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::PreparedCompact value) {
+    using namespace model_host_py_detail;
+    if(auto* error = std::get_if<m::Failure>(&value)) return tagged(1, failure(ctx, *error));
+    auto prepared = std::move(std::get<m::PreparedCompactGeneration>(value));
+    return tagged(0, history_py_detail::checked(Py_BuildValue("(NN)", number(prepared.attempt.value),
+                                                              converter<m::budget::PreparedGeneration>::to(ctx, std::move(prepared.prepared)))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::budget::CountResult> {
   static optional<::pal::native_v1::model::budget::CountResult> from(context_t&, PyObject* value) {
     using namespace model_host_py_detail;

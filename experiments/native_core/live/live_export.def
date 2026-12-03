@@ -864,6 +864,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(remember_usage)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Reply, ::pal::native_v1::model::budget::RememberUsage)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_compact_generation)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::PreparedCompact, ::pal::native_v1::model::PrepareCompactGeneration)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_generation)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::PreparedGeneration, ::pal::native_v1::model::budget::PrepareGeneration)
     END_MEMBER_CALLABLE_GROUP
