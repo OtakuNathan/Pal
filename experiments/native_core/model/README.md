@@ -466,7 +466,16 @@ selected at completion. A later measurement on the same scope can proceed
 while an earlier response is in flight. Standalone preflight does not retain
 a usage prefix.
 
-The direct Responses compact program now uses these same FF receipts for
+With `MODEL_AUX_INPUT_ENABLED` the compact program keeps a measured input
+for its source, pending request and successor. The source handle supplies
+the decoded R for exact source Count, preamble and effort evidence, and the
+Compact submission. Pending and successor requests each use their own handle.
+The price-tier probe uses the same admission path. Each operation takes its
+current mount and L access. A cache hit returns a count immediately, an
+evidence query returns its value, and an HTTP operation owns a separate
+stream. The history owner retains installation authority.
+
+The direct Responses compact program uses these FF receipts for
 exact compact-source Count, Compact and successor Count. A pure
 `describe_compact` prepare returns typed logical-preamble/effective-effort
 evidence without reserving or opening a stream. The Python history owner

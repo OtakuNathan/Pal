@@ -207,10 +207,16 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
     config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
                                   "openai_response", "aux-poll", options={"count_input": True, "compact": True}, direct=True)
     req = request()
+    measured = None
+    if host.retains_aux_input:
+        from pal.llm.native_model_service import NativeBudgetLimits
+        limits = NativeBudgetLimits(32768, 0, 128, 0, 0, 0, False, False, False)
+        measured = host.measure_budget("endpoint", "", "", req, limits=limits, retain_generate=True).generation_input
+        assert measured is not None
 
     def prepare(kind):
         receipt = host.prepare_auxiliary("endpoint", req, kind=kind, target=2000,
-                                         timeout_ms=5000, config=config, poll=True)
+                                         timeout_ms=5000, config=config, poll=True, measured_input=measured)
         assert isinstance(receipt, NativeStreamReceipt)
         return _Stream(host, receipt.stream_id, receipt.poll_fd)
 
@@ -229,7 +235,7 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
         assert isinstance(receipt, NativeCounted) and receipt.input_tokens == 42
         assert counted.close().is_detached
         cached = host.prepare_auxiliary("endpoint", req, kind=NativeAuxKind.COUNT,
-                                        timeout_ms=3000, config=config, poll=True)
+                                        timeout_ms=3000, config=config, poll=True, measured_input=measured)
         assert isinstance(cached, NativeCounted) and cached.input_tokens == 42
         assert len(seen) == 1
         compact = prepare(NativeAuxKind.COMPACT)
@@ -1037,6 +1043,13 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
     monkeypatch.setattr(invoker, "invoke_operation", forbidden)
     monkeypatch.setattr(asyncio, "to_thread", forbidden)
     try:
+        if host.retains_aux_input:
+            monkeypatch.setattr(host, "_request", forbidden)
+            assert asyncio.run(runtime.native_source_over_standard_limit(req))
+            with monkeypatch.context() as at_limit:
+                at_limit.setattr(runtime_module, "standard_input_limit", lambda spec: 41)
+                assert not asyncio.run(runtime.native_source_over_standard_limit(req))
+            assert seen == ["/v1/responses/input_tokens"]
         if case == "premium_provider_failure":
             with pytest.raises(PremiumCompactionError):
                 asyncio.run(runtime.acompact_native(req))
