@@ -165,8 +165,11 @@ Preflight resolves the selected endpoint once after refreshing settings. On an
 admitted native route the model lane measures the request and applies a static
 FF budget policy in one dispatch. Its receipt either settles the local budget
 or carries the exact terms for a provider count. The async caller observes
-Count on the existing native poll descriptor. Cancellation closes the observation
-through the same lease as generation. An SDK endpoint with a synchronous counter
+Count on the existing native poll descriptor. Each planned Count carries its
+own pricing and budget terms to the model lane. A cached or streamed success
+returns the final budget decision in the same receipt. Ordinary token-count
+callers still receive the input token count. Cancellation joins the outstanding
+observation before closing its lease. An SDK endpoint with a synchronous counter
 uses a worker. Endpoint hooks and the public advice object remain Python-owned.
 
 Cache keep-alive retains one process-local resident wire request after a

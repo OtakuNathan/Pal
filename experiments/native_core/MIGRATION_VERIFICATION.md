@@ -3542,3 +3542,56 @@ image took seven samples of 300 requests each. The medians of the process median
 were 151.09 µs previously and 100.77 µs now (33% less elapsed time). Both kept
 the prefix unmaterialized and returned estimate 16,393 and target 94,872.
 This measures the local preparation slice without provider I/O.
+
+## Settling provider counts at their native completion
+
+Production revision `82f2408b` carries the planned budget terms into the
+model host's Count operation. Cache hits settle on the model lane at admission.
+Streamed counts settle on that same lane as the existing Jacquard pull
+transition joins. The stream owns either its assistant presentation data or
+the immutable terms of this count. Both synchronous Next and FF/libuv poll
+return the typed provider count, final target and premium-pricing flag in one
+receipt. Existing native count consumers can still read the unpriced count
+through the original port. Optional count failure retains its diagnostic and
+uses the existing conservative settlement path. Python still dispatches the
+decision to request Count and assembles the public advice.
+
+A real HTTP regression forbids the separate settlement call on the successful
+public preflight path, including cached reuse and generation. Another opens
+two planned requests, consumes their replies in reverse order through poll
+and synchronous Next, and checks each budget. Reusing a cached count with a
+different price threshold reprices the original count without a network send.
+
+User interruption follows the production Python turn contract. Before an
+accepted contribution, the current generation can be discarded. An accepted
+ordered tool batch settles and seals before stop prevents the next model
+request. The fixture replays for both acceptance boundaries produced one
+provider request, no outbox or delivery, and an interrupted closure on both
+implementations. Before acceptance neither issued a tool. After acceptance
+the call order, arguments and returned values matched for both tools. These
+checks used the decoded native and reference v1 artifacts. The optional
+strict sink comparison reported DIFFERENCE for both fixtures, including
+causal links and evidence payloads. For stop-before-accept the demo edge also
+reported uncertain submission when cancellation arrived during execution.
+The bounded observation comparison does not establish full artifact parity.
+The same two strict failures, including the uncertain cancellation record,
+reproduced on the previous production revision `287c3160`.
+
+The model-host and turn-program TLC suites verified 33 positive cases and
+detected all 96 expected mutants. The exception-disabled build passed 41
+CTest cases. The architecture checks passed 22, mypy checked 102 files, and
+all 252 native sources passed the compact format check. The focused Python
+suite passed 141 cases with 8 shape-specific skips in the checkout, the new
+CPython 3.12 wheel, and with the new facade on the previous complete image.
+
+Standalone Memcheck opened and consumed a real HTTP Count through the C++
+port, closed the stream, repriced the cached result and shut down the host.
+It observed one HTTP submission, zero errors and all 7,084 allocations freed.
+Four integrated Memcheck tests passed. The process retained the previously
+observed 2,600 bytes definitely lost (240 in pydantic_core and 2,360 in
+cryptography), zero indirectly lost and 1,264 bytes possibly lost. There
+were no invalid reads or writes.
+
+All eight standard local pytest batches passed on `82f2408b`. Native CPython
+3.13 passed 9,410 with 99 skips; portable CPython 3.12 passed 8,619 with 890
+skips. The optional strict replay verdicts above are reported separately.
