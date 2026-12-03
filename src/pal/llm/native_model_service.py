@@ -406,6 +406,21 @@ class NativeModelBinding(Protocol):
     def shutdown(self) -> tuple[int, int, bool]: ...
 
 
+class RequestPolicyCode(IntEnum):
+    OK = 0
+    CONFIGURED_LEVEL_REQUIRED = 1
+    INVALID_SNAPSHOT = 2
+    INVALID_LEVEL = 3
+    UNSUPPORTED_CONTEXT = 4
+    UNSUPPORTED_BUDGET = 5
+    INVALID_BUDGET = 6
+    INVALID_LIMITS = 7
+
+
+RequestPolicyValue = tuple[int, int, bool, bool, int, int, int, int, int, bool, int, int]
+RequestPolicyDecision = tuple[int, int, int, int, int]
+
+
 class CompactAction(IntEnum):
     REFUSED = 0
     PREPARE_PENDING = 1
@@ -430,6 +445,7 @@ class NativeCompactAdmission(Protocol):
 
 
 class NativeModelModule(Protocol):
+    def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
     def select_compact_prefix(self, source: object, successor: object) -> bool: ...
     def read_compact_prefix(self, pin: object) -> str: ...
@@ -500,6 +516,10 @@ class NativeModelHost:
             self.retains_aux_input = binding_module.MODEL_AUX_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_aux_input = False
+        try:
+            self.compile_policy = binding_module.compile_request_policy
+        except AttributeError:
+            self.compile_policy = None
         try:
             self.compact_admission = binding_module.CompactAdmission
         except AttributeError:

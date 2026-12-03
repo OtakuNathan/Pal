@@ -1,5 +1,44 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::model::policy::Input> {
+  using Input = ::pal::native_v1::model::policy::Input;
+  static optional<Input> from(context_t&, PyObject* value) {
+    namespace p = ::pal::native_v1::model::policy;
+    namespace ir = ::pal::native_v1::ir;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 12) return {};
+    auto read = [value](Py_ssize_t index) { return history_py_detail::integer(PyTuple_GET_ITEM(value, index)); };
+    auto mask = read(0), cap = read(1), default_context = read(4), output = read(5), level = read(6), budget = read(7), context = read(8), status = read(10),
+         configured = read(11);
+    auto* manual = PyTuple_GET_ITEM(value, 2);
+    auto* reasoning = PyTuple_GET_ITEM(value, 3);
+    auto* lowest = PyTuple_GET_ITEM(value, 9);
+    if(!mask || *mask > 127 || !cap || !default_context || *default_context > 3 || !output || !level || *level > 7 || !budget || !context || *context > 3 ||
+       !status || *status > 2 || !configured || *configured > 7 || !PyBool_Check(manual) || !PyBool_Check(reasoning) || !PyBool_Check(lowest))
+      return {};
+    auto enum_level = [](std::uint64_t number) -> std::optional<ir::Thinking> {
+      if(!number) return {};
+      return static_cast<ir::Thinking>(number - 1);
+    };
+    auto enum_context = [](std::uint64_t number) -> std::optional<ir::ReasoningContext> {
+      if(!number) return {};
+      return static_cast<ir::ReasoningContext>(number - 1);
+    };
+    return Input{{static_cast<std::uint8_t>(*mask), *cap, manual == Py_True, reasoning == Py_True, enum_context(*default_context)},
+                 *output,
+                 enum_level(*level),
+                 *budget ? std::optional{*budget} : std::nullopt,
+                 enum_context(*context),
+                 lowest == Py_True ? ir::ThinkingSelection::lowest_supported : ir::ThinkingSelection::configured,
+                 {static_cast<p::Configured>(*status), enum_level(*configured)}};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::policy::Decision> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::policy::Decision value) {
+    return history_py_detail::checked(Py_BuildValue(
+        "(iKiKi)", static_cast<int>(value.code), static_cast<unsigned long long>(value.output), value.level ? static_cast<int>(*value.level) + 1 : 0,
+        static_cast<unsigned long long>(value.budget.value_or(0)), value.context ? static_cast<int>(*value.context) + 1 : 0));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::compact::FailureDisposition> {
   using Disposition = ::pal::native_v1::model::compact::FailureDisposition;
   static PyObject* to(context_t&, Disposition value) {

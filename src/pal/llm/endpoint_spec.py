@@ -3,12 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, fields
-from typing import Any, Mapping
+from functools import cached_property
+from typing import Any, ClassVar, Mapping
 from urllib.parse import urlsplit
 
 from pal.llm.context_budget import physical_window
 from pal.llm.ir import ThinkingLevel, WireShape
-from pal.shared.json_values import thaw_json
+from pal.shared.json_values import freeze_json_mapping, thaw_json
 
 
 class LLMEndpointSpecError(ValueError):
@@ -41,6 +42,7 @@ class LLMEndpointSpec:
     capabilities_blob: Mapping[str, Any]
     notes: str | None
     transport: str = "http"
+    _validated: ClassVar[bool] = False
 
     @property
     def supports_response_continuation(self) -> bool:
@@ -50,6 +52,8 @@ class LLMEndpointSpec:
 
     @classmethod
     def from_value(cls, value: Mapping[str, Any] | object) -> "LLMEndpointSpec":
+        if type(value) is cls and value._validated:
+            return value
         source = _value_mapping(value)
         endpoint_id = _required_text(source, "endpoint_id")
         provider = _required_text(source, "provider")
@@ -197,14 +201,28 @@ class LLMEndpointSpec:
             ),
             priority=int(source.get("priority") or 0),
             enabled=bool(source.get("enabled", True)),
-            capabilities_blob=capabilities,
+            capabilities_blob=freeze_json_mapping(capabilities),
             notes=_optional_text(source.get("notes")),
             transport=transport,
         )
         capacity = physical_window(spec)
         if capacity and max_output_tokens and max_output_tokens > capacity:
             raise LLMEndpointSpecError(f"endpoint {endpoint_id} max_output_tokens exceeds context_window capacity")
+        # A direct constructor or dataclasses.replace creates an unvalidated
+        # value. Only this factory seals an immutable, reusable snapshot.
+        object.__setattr__(spec, "_validated", True)
         return spec
+
+    @cached_property
+    def _fingerprint(self) -> str:
+        material = json.dumps(
+            self.to_payload(), ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(material).hexdigest()
+
+    @cached_property
+    def thinking_mask(self) -> int:
+        return sum(1 << index for index, level in enumerate(ThinkingLevel) if level.value in self.thinking_levels_blob)
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -239,14 +257,7 @@ ENDPOINT_SPEC_FIELDS = frozenset(field.name for field in fields(LLMEndpointSpec)
 def endpoint_spec_fingerprint(value: Mapping[str, Any] | object) -> str:
     """Fingerprint the public endpoint contract without resolving its secret."""
 
-    payload = LLMEndpointSpec.from_value(value).to_payload()
-    material = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(material).hexdigest()
+    return LLMEndpointSpec.from_value(value)._fingerprint
 
 
 def merge_endpoint_spec_payload(

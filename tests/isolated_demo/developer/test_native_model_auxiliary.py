@@ -109,6 +109,48 @@ def test_native_auxiliary_full_projection(shape, mode, compact_case):
 from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 
 
+def test_native_request_policy_matches_portable_rules(native_module):
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.ir import GenerationPolicyIR
+    from pal.llm.runtime import EndpointResolver, LLMRequestPreparationError, LLMRuntime
+    from tests.test_llm_runtime_ir import _Invoker, _Settings
+    from tests.test_model_switch import endpoint
+
+    compiler = getattr(native_module, "compile_request_policy", None)
+    if compiler is None:
+        pytest.skip("image predates request policy")
+    raw = endpoint("endpoint", "offline", thinking_levels_blob=["high", "off", "low"], default_thinking_level="high")
+    runtime = LLMRuntime(EndpointResolver(endpoints=(raw,)), _Settings(), endpoint_invoker=_Invoker())
+    source = request()
+    try:
+        for shape, cap, selection, level, budget, context, snapshot, persist in product(
+            ("openai_response", "anthropic_messages"), (None, 2048), ("configured", "lowest_supported"),
+            (None, "off", "medium", "high"), (None, 1023, 1024, 2048, 2**64),
+            (None, "all_turns"), (None, "low", "medium", "invented"), (False, True),
+        ):
+            caps = {"reasoning_context": "current_turn"} if shape == "openai_response" else {}
+            spec = LLMEndpointSpec.from_value(replace(LLMEndpointSpec.from_value(raw), wire_shape=shape,
+                     max_output_tokens=cap, capabilities_blob=caps))
+            policy = GenerationPolicyIR(2**64, thinking_level=level, thinking_selection=selection,
+                                         thinking_budget_tokens=budget, reasoning_context=context)
+            req = replace(source, metadata={"think_levels": {"endpoint": snapshot}} if snapshot is not None else {})
+            before = dict(runtime.settings_repository.values)
+            try:
+                expected = runtime._compile_generation_policy(spec, policy, req, check_replay=persist)
+            except LLMRequestPreparationError as error:
+                expected = str(error)
+            settings = dict(runtime.settings_repository.values)
+            runtime.settings_repository.values = before
+            try:
+                actual = runtime._compile_native_generation_policy(spec, policy, req, compiler, check_replay=persist)
+            except LLMRequestPreparationError as error:
+                actual = str(error)
+            assert actual == expected
+            assert runtime.settings_repository.values == settings
+    finally:
+        runtime.close()
+
+
 def test_compact_admission_limits_and_submission_receipts(native_module):
     from pal.llm.native_model_service import CompactAction as A
     from pal.llm.request_contracts import PreparedLLMRequest
@@ -978,6 +1020,15 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             if host.compact_admission is not None:
                 from pal.llm.request_contracts import PreparedLLMRequest
                 during_count.setattr(PreparedLLMRequest, "compact_required", property(forbidden))
+            if host.compile_policy is not None:
+                from pal.llm.native_model_service import RequestPolicyCode
+                original_policy = host.compile_policy
+                decisions = []
+                def observe_policy(value):
+                    result = original_policy(value)
+                    decisions.append(result[0])
+                    return result
+                during_count.setattr(host, "compile_policy", observe_policy)
             if hasattr(native_module, "select_compact_prefix"):
                 from pal.llm import compaction
                 from pal.llm.native_model_service import NativeCompactionEvidence
@@ -1006,6 +1057,8 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
                     from pal.llm.ir import NativeCompactPrefix
                     during_count.setattr(NativeCompactPrefix, "materialize", forbidden)
             actual = asyncio.run(runtime.acompact_native(src, next_request=pending))
+            if host.compile_policy is not None:
+                assert decisions.count(RequestPolicyCode.OK) >= (3 if with_pending else 2)
             if not frozen and getattr(native_module, "MODEL_COMPACT_SLOTS_ENABLED", False):
                 from pal.llm.native_model_service import BudgetCode, FailureKind, SubmissionExtent
                 replay = actual[0]

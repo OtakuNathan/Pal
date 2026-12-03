@@ -2,6 +2,7 @@
 #include "pal_native/model_host_port.hpp"
 #include "../history/compact_preamble.hpp"
 #include "../model/compact_admission.hpp"
+#include "../model/request_policy.hpp"
 #include <Python.h>
 namespace portal::pal_live {
 class CompactAdmission : public ::pal::native_v1::model::compact::Admission {

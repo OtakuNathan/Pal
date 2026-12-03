@@ -142,6 +142,23 @@ def test_close_waits_for_admitted_requests_even_before_socket_acquisition():
         list(bound.frames(_encoded()))
 
 
+def test_validated_endpoint_snapshot_reuses_facts_and_invalidates_on_replacement():
+    raw = endpoint()
+    raw.capabilities_blob = {"prompt_cache": {"mode": "disabled"}, "unsupported_request_parameters": ["store"]}
+    spec = LLMEndpointSpec.from_value(raw)
+    assert LLMEndpointSpec.from_value(spec) is spec
+    fingerprint = endpoint_spec_fingerprint(spec)
+    raw.capabilities_blob["prompt_cache"]["mode"] = "auto"
+    assert spec.capabilities_blob["prompt_cache"]["mode"] == "disabled"
+    assert endpoint_spec_fingerprint(LLMEndpointSpec.from_value(raw)) != fingerprint
+    with pytest.raises(TypeError):
+        spec.capabilities_blob["prompt_cache"]["mode"] = "auto"
+    newer = replace(spec, model_id="replacement")
+    assert LLMEndpointSpec.from_value(newer) is not newer
+    assert endpoint_spec_fingerprint(newer) != fingerprint
+    assert spec.to_payload()["capabilities_blob"]["unsupported_request_parameters"] == ["store"]
+
+
 def test_transport_participates_in_endpoint_snapshot_and_unsupported_combinations_fail_early():
     ep = LLMEndpointSpec.from_value(endpoint())
     http = replace(ep, transport="http")

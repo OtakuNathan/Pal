@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import CompactAction, CompactStep, NativeCompactAdmission, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -124,6 +124,11 @@ class LLMEndpointResponseError(LLMEndpointInvocationError):
 
 class LLMRequestPreparationError(LLMEndpointInvocationError):
     pass
+
+
+# Native IR enum order. Zero is the absent value on the Portal contract.
+_POLICY_LEVELS = (None, *ThinkingLevel)
+_POLICY_CONTEXTS = (None, "auto", "current_turn", "all_turns")
 
 
 def _compact_step(step: CompactStep, *expected: CompactAction) -> tuple[CompactAction, int]:
@@ -2192,56 +2197,7 @@ class LLMRuntime:
             from pal.llm.cache_capabilities import supports_request_instructions
             if not supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob):
                 raise LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
-        level = hooked.policy.thinking_level
-        levels = self._thinking_levels(endpoint)
-        budget = hooked.policy.thinking_budget_tokens
-        reasoning_context = hooked.policy.reasoning_context
-        if reasoning_context is None:
-            reasoning_context = (endpoint.capabilities_blob or {}).get("reasoning_context")
-        if reasoning_context is not None and endpoint.wire_shape != WireShape.OPENAI_RESPONSE.value:
-            raise LLMRequestPreparationError("reasoning_context is only supported by openai_response")
-        if hooked.policy.thinking_selection == "lowest_supported":
-            level = next(item for item in ThinkingLevel if item.value in levels)
-            budget = None
-        elif level is None:
-            # Core freezes settings when it admits a logical turn. Every
-            # later round, preflight, and retry must honor that same snapshot.
-            turn_levels = request.metadata.get("think_levels")
-            if isinstance(turn_levels, Mapping) and endpoint.endpoint_id in turn_levels:
-                effective = turn_levels[endpoint.endpoint_id]
-                if effective not in levels:
-                    raise LLMRequestPreparationError(
-                        f"turn thinking_level={effective!r} is not declared by endpoint "
-                        f"{endpoint.endpoint_id}; available={list(levels)}"
-                    )
-            else:
-                effective = self._effective_thinking_level(endpoint, persist=check_replay)
-            level = ThinkingLevel(effective) if effective else None
-        if level is not None and level.value not in levels:
-            raise LLMRequestPreparationError(
-                f"thinking_level={level.value!r} is not declared by endpoint "
-                f"{endpoint.endpoint_id}; available={list(levels)}"
-            )
-        max_output = min(hooked.policy.max_output_tokens, OUTPUT_LIMIT)
-        if endpoint.max_output_tokens is not None:
-            max_output = min(max_output, int(endpoint.max_output_tokens))
-        if budget is not None:
-            if endpoint.wire_shape != WireShape.ANTHROPIC_MESSAGES.value:
-                raise LLMRequestPreparationError(
-                    "thinking_budget_tokens is only supported by anthropic_messages"
-                )
-            if level == ThinkingLevel.OFF or not 1024 <= budget < max_output:
-                raise LLMRequestPreparationError(
-                    "manual thinking requires a non-off level and "
-                    "1024 <= thinking_budget_tokens < effective max_output_tokens"
-                )
-        policy = replace(
-            hooked.policy,
-            max_output_tokens=max_output,
-            thinking_level=level,
-            thinking_budget_tokens=budget,
-            reasoning_context=reasoning_context,
-        )
+        policy = self._compile_generation_policy(endpoint, hooked.policy, request, check_replay=check_replay)
         replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
@@ -2258,7 +2214,7 @@ class LLMRuntime:
                 "bindings": replay_bindings,
                 "aliases": [alias for alias, fingerprint in endpoint.capabilities_blob.get("replay_endpoint_aliases", {}).items()
                             if fingerprint == origin],
-                "thinking_levels": self._thinking_levels(endpoint),
+                "thinking_levels": endpoint.thinking_levels_blob,
                 "effort_updates": supports_effort_updates(endpoint.wire_shape, endpoint.model_id,
                                                             endpoint.base_url, endpoint.capabilities_blob),
                 "check_route": check_replay, "check_payload": True,
@@ -2277,7 +2233,7 @@ class LLMRuntime:
         from pal.llm.cache_capabilities import supports_effort_updates
         effort_facts = {"endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
                         "wire_shape": endpoint.wire_shape, "route_origin": native_origin(endpoint),
-                        "capabilities": {**dict(endpoint.capabilities_blob or {}), REPLAY_BINDINGS_KEY: replay_bindings}, "thinking_levels": self._thinking_levels(endpoint),
+                        "capabilities": {**dict(endpoint.capabilities_blob or {}), REPLAY_BINDINGS_KEY: replay_bindings}, "thinking_levels": endpoint.thinking_levels_blob,
                         "supports_effort_updates": supports_effort_updates(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob)}
         if check_replay and any(incompatible_effort_update(m, effort_facts) for m in (*request.messages, *prepared.messages)):
             raise LLMRequestPreparationError("Retained effort updates require semantic handoff on the previous route")
@@ -2304,6 +2260,121 @@ class LLMRuntime:
                 validate_native_for_send(message)
         return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
                                                control=stream_control, poll_native=poll_native))
+
+    def _compile_generation_policy(
+        self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR, *, check_replay: bool,
+    ) -> GenerationPolicyIR:
+        invoker = self.endpoint_invoker
+        host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_projection else None
+        compiler = host.compile_policy if host is not None else None
+        if compiler is not None:
+            return self._compile_native_generation_policy(endpoint, policy, request, compiler, check_replay=check_replay)
+        level = policy.thinking_level
+        levels = endpoint.thinking_levels_blob
+        budget = policy.thinking_budget_tokens
+        reasoning_context = policy.reasoning_context
+        if reasoning_context is None:
+            reasoning_context = (endpoint.capabilities_blob or {}).get("reasoning_context")
+        if reasoning_context is not None and endpoint.wire_shape != WireShape.OPENAI_RESPONSE.value:
+            raise LLMRequestPreparationError("reasoning_context is only supported by openai_response")
+        if policy.thinking_selection == "lowest_supported":
+            level = next(item for item in ThinkingLevel if item.value in levels)
+            budget = None
+        elif level is None:
+            # Core freezes settings when it admits a logical turn. Every
+            # later round, preflight, and retry must honor that same snapshot.
+            turn_levels = request.metadata.get("think_levels")
+            if isinstance(turn_levels, Mapping) and endpoint.endpoint_id in turn_levels:
+                effective = turn_levels[endpoint.endpoint_id]
+                if effective not in levels:
+                    raise LLMRequestPreparationError(
+                        f"turn thinking_level={effective!r} is not declared by endpoint "
+                        f"{endpoint.endpoint_id}; available={list(levels)}"
+                    )
+            else:
+                effective = self._effective_thinking_level(endpoint, persist=check_replay)
+            level = ThinkingLevel(effective) if effective else None
+        if level is not None and level.value not in levels:
+            raise LLMRequestPreparationError(
+                f"thinking_level={level.value!r} is not declared by endpoint "
+                f"{endpoint.endpoint_id}; available={list(levels)}"
+            )
+        max_output = min(policy.max_output_tokens, OUTPUT_LIMIT)
+        if endpoint.max_output_tokens is not None:
+            max_output = min(max_output, int(endpoint.max_output_tokens))
+        if budget is not None:
+            if endpoint.wire_shape != WireShape.ANTHROPIC_MESSAGES.value:
+                raise LLMRequestPreparationError(
+                    "thinking_budget_tokens is only supported by anthropic_messages"
+                )
+            if level == ThinkingLevel.OFF or not 1024 <= budget < max_output:
+                raise LLMRequestPreparationError(
+                    "manual thinking requires a non-off level and "
+                    "1024 <= thinking_budget_tokens < effective max_output_tokens"
+                )
+        return replace(
+            policy,
+            max_output_tokens=max_output,
+            thinking_level=level,
+            thinking_budget_tokens=budget,
+            reasoning_context=reasoning_context,
+        )
+
+    def _compile_native_generation_policy(
+        self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
+        compiler: Callable[[RequestPolicyValue], RequestPolicyDecision], *, check_replay: bool,
+    ) -> GenerationPolicyIR:
+        levels, contexts = _POLICY_LEVELS, _POLICY_CONTEXTS
+        turn_levels = request.metadata.get("think_levels")
+        snapshot = isinstance(turn_levels, Mapping) and endpoint.endpoint_id in turn_levels
+        effective = turn_levels[endpoint.endpoint_id] if snapshot else None
+        status = 0
+        selected = 0
+        if policy.thinking_level is None and policy.thinking_selection != "lowest_supported" and snapshot:
+            if effective is None or effective not in levels:
+                status = 1
+            else:
+                status = 2
+                selected = levels.index(effective)
+        ceiling = (1 << 64) - 1
+        inputs: RequestPolicyValue = (
+            endpoint.thinking_mask, min(endpoint.max_output_tokens or 0, ceiling),
+            endpoint.wire_shape == WireShape.ANTHROPIC_MESSAGES.value,
+            endpoint.wire_shape == WireShape.OPENAI_RESPONSE.value,
+            contexts.index(endpoint.capabilities_blob.get("reasoning_context")),
+            min(policy.max_output_tokens, ceiling), levels.index(policy.thinking_level),
+            min(policy.thinking_budget_tokens or 0, ceiling), contexts.index(policy.reasoning_context),
+            policy.thinking_selection == "lowest_supported", status, selected,
+        )
+        decision = compiler(inputs)
+        if decision[0] == RequestPolicyCode.CONFIGURED_LEVEL_REQUIRED:
+            effective = self._effective_thinking_level(endpoint, persist=check_replay)
+            decision = compiler((*inputs[:-2], 2, levels.index(effective)))
+        code, output, level, budget, context = decision
+        if code == RequestPolicyCode.OK:
+            return replace(policy, max_output_tokens=output, thinking_level=levels[level],
+                           thinking_budget_tokens=budget or None, reasoning_context=contexts[context])
+        declared = list(endpoint.thinking_levels_blob)
+        if code == RequestPolicyCode.INVALID_SNAPSHOT:
+            raise LLMRequestPreparationError(
+                f"turn thinking_level={effective!r} is not declared by endpoint "
+                f"{endpoint.endpoint_id}; available={declared}"
+            )
+        if code == RequestPolicyCode.INVALID_LEVEL:
+            raise LLMRequestPreparationError(
+                f"thinking_level={policy.thinking_level.value!r} is not declared by endpoint "
+                f"{endpoint.endpoint_id}; available={declared}"
+            )
+        if code == RequestPolicyCode.UNSUPPORTED_CONTEXT:
+            raise LLMRequestPreparationError("reasoning_context is only supported by openai_response")
+        if code == RequestPolicyCode.UNSUPPORTED_BUDGET:
+            raise LLMRequestPreparationError("thinking_budget_tokens is only supported by anthropic_messages")
+        if code == RequestPolicyCode.INVALID_BUDGET:
+            raise LLMRequestPreparationError(
+                "manual thinking requires a non-off level and "
+                "1024 <= thinking_budget_tokens < effective max_output_tokens"
+            )
+        raise LLMRequestPreparationError("native generation policy refused its endpoint limits")
 
     def _boundary_key(self, endpoint, request):
         scope = (request.metadata.get("projection_scope_id") or request.logical_scope_id

@@ -22,7 +22,6 @@ from pal.llm.transport_contracts import (
     EncodedTransportRequest,
     LLMEndpointSpecStaleError,
 )
-from pal.shared.json_values import freeze_json_mapping
 
 
 @dataclass(frozen=True)
@@ -38,7 +37,7 @@ def compile_endpoint_codec(
     spec: LLMEndpointSpec, response_hooks: ProviderResponseHookRegistry | None = None,
     model_hooks: ModelHookRegistry | None = None,
 ) -> EndpointCodec:
-    spec = replace(spec, capabilities_blob=freeze_json_mapping(spec.capabilities_blob))
+    spec = LLMEndpointSpec.from_value(spec)
     shape = WireShape(spec.wire_shape)
     codec = codec_for_shape(shape)
     if isinstance(codec, OpenAIResponseCodec):

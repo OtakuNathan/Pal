@@ -765,3 +765,14 @@ own budget measurement. The FF model lane compares the exact provider
 count to that threshold on a joined stream or cache hit. Only the tier
 crosses Portal. A different threshold can reuse the same exact wire count.
 Model host ABI 3 covers the extended measured input and observation types.
+
+The native policy compiler receives the endpoint's declared thinking-level
+mask, output ceiling and supported reasoning/manual-budget capabilities as
+typed rules. It resolves the lowest allowed level, frozen configured
+selection, default reasoning context and output clamp, or returns a precise
+refusal code. An unresolved configured selection requests the owner's
+settings value before continuing. Python supplies the model hook result
+and settings receipt, and presents the effective policy as the existing IR
+view. The compiler is a pure value transformation without mutable state
+or allocation. Validated endpoint snapshots freeze the capabilities and
+reuse their identity fingerprint through transport composition and preparation.
