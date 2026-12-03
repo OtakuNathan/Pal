@@ -4227,3 +4227,51 @@ grew from 647,976 to 685,480 bytes. The ownership consolidation
 removed three separate lane commands on success, yet this workload
 has not recovered the earlier Count-owner regression. The attempt
 creation and repeated bound-request preparation remain migration work.
+
+## Compact attempt admission during source preparation
+
+At `b09d76af`, one typed model-lane request measures the source, runs the
+existing constexpr FF budget policy, retains its exact GenerateSeed and
+registers the compact attempt before returning. The attempt uses the same
+Jacquard admission and count ownership relation; neither its topology nor
+the shape image ABI changed. The additive model-host capability
+`MODEL_COMPACT_PREPARE_ENABLED` selects the combined operation. Earlier
+resident images retain their existing separate admission path. Capacity
+refusal is explicit and a failed measurement does not create an attempt.
+The facade transfers the returned attempt identity to the existing cleanup
+scope before decoding the remaining budget receipt, including failure
+after that identity becomes available.
+
+The direct parity fixture forbids the old separate begin operation.
+Additional tests verify uncounted preparation, capacity refusal without a
+published identity, admission with the exact retained input and rollback
+after injected receipt failure before HTTP submission. Count and Compact
+cancellation still join and retire the same attempt. The focused suites
+passed 125 cases with eight skips, plus the added receipt-failure case.
+All 41 native CTest cases, 22 architecture tests, 102-file mypy and compact
+format checks passed. The regenerated relation checks and actual TLC
+registry/compact runs passed 37 safety models and detected 104 expected
+mutants. Both full local CI suites passed without retry: 9,421 native
+passes with 99 skips and 8,620 portable passes with 900 skips. The new
+CPython 3.12 wheel passed 60 auxiliary and HTTP cases with 20 skips.
+The same facade with the preceding ABI 6 image passed 59 with 21 skips.
+
+Standalone Memcheck exercised the combined source admission through
+owned Describe, Compact, successor Count and retirement. All 10,258
+allocations were freed, with zero errors. Twelve integrated Memcheck
+cases passed, with no invalid reads or writes. The integrated process
+again reported the independently observed third-party import losses
+(2,600 bytes definitely lost, zero indirectly lost and 1,264 possibly
+lost); these are not suppressed or claimed as whole-process leak freedom.
+
+After CI, the previous and new complete CPython 3.12 wheels ran on the
+same CPU in alternating order with three processes per version. Each
+process warmed the two Count requests and measured five groups of 60
+real loopback Compact calls. Median group latency was 2,011.47 µs before
+and 2,022.05 µs after; median per-process p95 was 2,053.23 and 2,058.91 µs.
+The new model-host .text section grew from 685,480 to 702,184 bytes. One
+owner-lane operation has been removed, but no latency improvement is
+claimed. The repeated request-policy/projection preparation and replay
+packaging after joined Compact remain the next native ownership targets;
+reducing duplicated compiled paths and measuring instruction footprint
+remain performance work.
