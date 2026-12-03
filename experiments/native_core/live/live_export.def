@@ -206,6 +206,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(project_frozen_compact)
     DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::FrozenSpanPin, std::string, bool)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(insert_compact_seed)
+    DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::CompactSuccessorPin, std::string)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_compact_input)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::CompactInputView)
 END_CALLABLE_GROUP
@@ -324,6 +327,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(restrict_compact_cut)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TablePosition, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_compact_successor)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCompactSuccessor, ::pal::native_v1::history::FrozenSpanPin, std::string)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(capture_mixed_source)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableMixedSource, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, std::string, ::pal::native_v1::history::BorrowedTurnTokens)

@@ -46,6 +46,9 @@ using ::pal::native_v1::history::read_frozen_ids;
 inline auto project_frozen_compact(::pal::native_v1::history::FrozenSpanPin pin, std::string stable, bool require_full_cut) {
   return ::pal::native_v1::history::project_frozen_compact(std::move(pin), std::move(stable), require_full_cut, ::pal::native_v1::model::replay::window_schema);
 }
+inline auto insert_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin, std::string payload) {
+  return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(payload), ::pal::native_v1::model::replay::window_schema);
+}
 using ::pal::native_v1::history::read_compact_input;
 using ::pal::native_v1::history::read_frozen_compact_refs;
 using ::pal::native_v1::history::compact_input_conversation_ids;
@@ -179,6 +182,11 @@ public:
   }
   auto restrict_compact_cut(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole, TableNumber intra) const {
     return read_owner([pin = std::move(pin), whole, intra](Table const& table) { return table.restrict_compact_cut(pin, {whole.value, intra.value}); });
+  }
+  auto project_compact_successor(::pal::native_v1::history::FrozenSpanPin pin, std::string stable) const {
+    return read_owner([&](Table const& table) {
+      return ::pal::native_v1::history::project_compact_successor(table, pin, std::move(stable), ::pal::native_v1::model::replay::window_schema);
+    });
   }
   auto capture_mixed_source(TableNumber whole, TableNumber intra, std::string suffix, ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
     return read_owner([&](Table const& table) { return table.capture_mixed_source({whole.value, intra.value}, std::move(suffix), borrowed, stamp_printable); });

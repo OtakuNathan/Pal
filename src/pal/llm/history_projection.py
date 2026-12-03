@@ -710,11 +710,11 @@ class HistoryProjection:
 
                 shell = build_request(preferred_endpoint_id, preferred_model_id)
                 stable = tuple(message for message in shell.messages if message.role in {MessageRole.SYSTEM, MessageRole.DEVELOPER})
-                native_messages = None
-                if (native_window and self.native_settled_projection and source is not None and source.project_compact_input
-                        and not capabilities.get("supports_turn_scoped_instructions")
-                        and capabilities.get("capabilities", {}).get("_pal_native_direct_projection")):
-                    native_messages = source.project_compact_input(stable, False)
+                direct_projection = (native_window and self.native_settled_projection
+                                     and not capabilities.get("supports_turn_scoped_instructions")
+                                     and capabilities.get("capabilities", {}).get("_pal_native_direct_projection"))
+                native_messages = (source.project_compact_input(stable, False)
+                                   if direct_projection and source is not None and source.project_compact_input else None)
                 history: NativeRightMessages | tuple[LLMMessageIR, ...]
                 if native_messages is not None:
                     history = native_messages
@@ -733,9 +733,6 @@ class HistoryProjection:
                             source_stable = tuple(message_from_payload(message) for message in frozen)
                             break
                     history = (*source_stable, *messages)
-                # A suffix starts at the physical frozen cut even if identities recur.
-                tail = tuple(m for turn in memory_service.history_root.right_turns(after=left_snapshot.cut)
-                             for m in project_turn(turn)) if native_window else ()
                 if reference_binding:
                     history = tuple(applicable_context(history, active_turn_id=""))
                     replay = replace(shell, messages=history, logical_scope_id=logical_scope_id, request_instructions="", native_history_projection=None)
@@ -744,7 +741,16 @@ class HistoryProjection:
                     # Always use the captured visible source for native compact;
                     # a warm generation anchor can still contain expired controls.
                     replay = replace(shell, messages=history, logical_scope_id=logical_scope_id, request_instructions="", native_history_projection=None)
-                    next_request = replace(shell, messages=(*stable, *tail), native_history_projection=None)
+                    root = memory_service.history_root
+                    successor = (root.store.project_compact_successor(source.proof, stable)
+                                 if direct_projection and source is not None else None)
+                    next_messages: NativeRightMessages | tuple[LLMMessageIR, ...]
+                    if successor is None:
+                        tail = (m for turn in root.right_turns(after=left_snapshot.cut) for m in project_turn(turn))
+                        next_messages = (*stable, *tail)
+                    else:
+                        next_messages = successor
+                    next_request = replace(shell, messages=next_messages, native_history_projection=None)
                     wire_shape, dialect = "openai_response", "canonical_history"
             except Exception as exc:
                 if native_window:

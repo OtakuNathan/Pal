@@ -46,6 +46,8 @@ from pal.llm.ir import (
     LLMResponseUpdate,
     MessageRole,
     MessageState,
+    NativeRightMessages,
+    NativeCompactBatch,
     TextPartIR,
     ThinkingLevel,
     WireShape,
@@ -466,6 +468,9 @@ class LLMRuntime:
             if next_request is None:
                 successor = replace(prepared.request, messages=(seed,), native_history_projection=None, metadata={
                     **prepared.request.metadata, "model_hooks_already_applied": True})
+            elif (isinstance(next_request.messages, NativeRightMessages) and not next_request.messages.tail
+                  and isinstance(next_request.messages.batch, NativeCompactBatch) and next_request.messages.batch.insert_seed is not None):
+                successor = replace(next_request, messages=next_request.messages.batch.insert_seed(seed), native_history_projection=None)
             else:
                 messages = list(next_request.messages)
                 insertion = next((i for i, m in enumerate(messages)

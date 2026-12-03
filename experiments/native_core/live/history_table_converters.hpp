@@ -418,6 +418,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSubmiss
 };
 namespace frozen_span_py_detail {
 inline constexpr char span_name[] = "pal.native.frozen_span.v2";
+inline constexpr char successor_name[] = "pal.native.compact_successor.v1";
 inline constexpr char draft_name[] = "pal.native.frozen_stamp_draft.v1";
 template <class Pin, const char* Name> struct Capsule {
   static void destroy(PyObject* value) noexcept {
@@ -830,6 +831,19 @@ template <> struct py_backend::converter<::pal::native_v1::history::FrozenCompac
                                                     ids.release(), wire.release(), raw.release(), PyBool_FromLong(f.image), PyBool_FromLong(f.native_window),
                                                     PyBool_FromLong(f.unbound_reasoning), PyBool_FromLong(f.effort_update),
                                                     table_py_detail::replay_bindings(ctx, f)));
+  }
+};
+template <>
+struct py_backend::converter<::pal::native_v1::history::CompactSuccessorPin>
+    : frozen_span_py_detail::Capsule<::pal::native_v1::history::CompactSuccessorPin, frozen_span_py_detail::successor_name> {};
+template <> struct py_backend::converter<::pal::native_v1::history::TableCompactSuccessor> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCompactSuccessor const& r) {
+    using namespace ::pal::native_v1::history;
+    FrozenCompactInput failure{r.outcome};
+    py_backend::object_ref input(history_py_detail::checked(converter<FrozenCompactInput>::to(ctx, r.pin.value ? *r.pin.value : failure)),
+                                 py_backend::ref_policy::owned);
+    py_backend::object_ref pin(history_py_detail::checked(converter<CompactSuccessorPin>::to(ctx, r.pin)), py_backend::ref_policy::owned);
+    return history_py_detail::checked(Py_BuildValue("(NN)", input.release(), pin.release()));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TablePreambleBatch> {

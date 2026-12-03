@@ -1777,6 +1777,20 @@ private:
   }
 
 public:
+  template <class Visit> TableOutcome visit_compact_right(FrozenSpanPin const& proof, Visit visit) const {
+    if(!on_owner() || proof.owner != owner_) return {TableCode::wrong_owner, "foreign compact successor owner"};
+    if(!proof.value || proof.value->table != table_id_) return {TableCode::invalid, "foreign compact successor cut"};
+    auto cut = proof.value->cut;
+    if(cut.whole >= current_.records.size()) return {};
+    auto begin = cut.intra;
+    for(auto it = position_at(cut.whole); it != current_.records.end(); ++it) {
+      auto end = visible_extent(*it);
+      if(begin < end)
+        if(auto status = visit(it->turn.metadata, pin_span(*it, begin, end)); !status) return status;
+      begin = 0;
+    }
+    return {};
+  }
   [[nodiscard]] TableFrozenSpan capture_frozen_span(SubmissionPosition cut, std::string stamp) const {
     auto captured = freeze_prefix(cut, stamp, nullptr);
     if(auto* failure = std::get_if<TableOutcome>(&captured)) return {*failure};

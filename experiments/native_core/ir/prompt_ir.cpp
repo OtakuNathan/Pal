@@ -685,6 +685,31 @@ Result<FrozenInput> NativeValues::seal_input(std::vector<MessageSlice> slices) {
   auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(slices)));
   return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(inventory), count, MetadataSelection::all}));
 }
+// Splice one sealed batch into a logical input. Only its own parts need
+// admission. The original immutable inventory was checked by seal_input.
+Result<FrozenInput> NativeValues::insert_input(FrozenInput const& source, std::size_t position, MessageBatch addition) {
+  IR_REQUIRE(source && source->selection_ == MetadataSelection::all && position <= source->count, "invalid frozen insertion position");
+  IR_REQUIRE(addition && !addition->empty(), "missing inserted messages");
+  if(addition->size() > std::numeric_limits<std::size_t>::max() - source->count) return Error{ErrorKind::limit, "frozen input size overflow"};
+  for(auto const& message : *addition)
+    for(auto const& part : message.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(part), "unresolved artifact at request boundary");
+  std::vector<MessageSlice> ranges;
+  ranges.reserve(source->inventory_->size() + 2);
+  auto at = source->inventory_->begin();
+  for(; at != source->inventory_->end() && position >= at->count_; ++at) {
+    position -= at->count_;
+    ranges.push_back(*at);
+  }
+  if(position) ranges.push_back(MessageSlice(at->batch_, at->first_, position));
+  ranges.push_back(MessageSlice(addition, 0, addition->size()));
+  if(position) {
+    ranges.push_back(MessageSlice(at->batch_, at->first_ + position, at->count_ - position));
+    ++at;
+  }
+  ranges.insert(ranges.end(), at, source->inventory_->end());
+  auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(ranges)));
+  return FrozenInput(std::make_shared<const MessageSlices>(MessageSlices{std::move(inventory), source->count + addition->size(), MetadataSelection::all}));
+}
 Result<FrozenInput> NativeValues::model_input(FrozenInput const& source) {
   IR_REQUIRE(bool(source), "missing frozen model input");
   if(source->selection_ == MetadataSelection::model) return source;

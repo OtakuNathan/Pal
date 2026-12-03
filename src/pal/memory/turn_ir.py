@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 
 from pal.llm.ir import (
-    LLMMessageIR, NativeAssistantDelta, NativeHistoryBatch,
+    LLMMessageIR, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch,
     MessageRole,
     MessageState,
     TextPartIR,
@@ -385,6 +385,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
 
     def restrict_compact_cut(self, proof: NativeFrozenSpan, whole: int, intra: int) -> NativeCompactRestriction | None:
         return self._records.restrict_compact_cut(proof, whole, intra)
+
+    def project_compact_successor(self, proof: NativeFrozenSpan, stable: tuple[LLMMessageIR, ...]) -> NativeRightMessages | None:
+        return self._records.project_compact_successor(proof, stable)
 
     def capture_frozen_source(self, whole: int, intra: int, suffix: str) -> NativeFrozenSource | None:
         return self._records.capture_frozen_source(whole, intra, suffix)

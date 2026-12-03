@@ -464,6 +464,15 @@ logical reads retain all fields. Both read the original parts and replay.
 Continuity conversion and detached draft tails can still own separate messages. Count,
 evidence and submit reuse the same projection without flattening the cut.
 
+On images with `HISTORY_COMPACT_SUCCESSOR_ENABLED`, the history owner also
+pins the current R at the captured physical cut. R can reuse a message ID
+from L. The pin records the number of leading system and developer messages.
+After the endpoint returns its compaction window, insertion at that offset
+splits at most one range and shares every original body. The pending request
+and the seeded request survive later changes to the history table. The
+endpoint count reads the seeded view directly. Older images and R that needs
+plugin artifact exposure use the compatibility projector.
+
 Without an anchor, semantic compaction on an admitted direct endpoint can
 append its checkpoint instruction to a complete frozen batch. Hot-only
 requests still require their anchor. Projection requiring plugin artifact

@@ -80,7 +80,9 @@ CompleteFrozenSource = Callable[[object, tuple[str, ...]], FrozenSourceWire]
 
 
 CompactInputFacts = tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...]]
-ProjectCompactInput = Callable[[object, str, bool], tuple[int, str, tuple[str, ...], object | None, object | None, CompactInputFacts]]
+CompactInputWire = tuple[int, str, tuple[str, ...], object | None, object | None, CompactInputFacts]
+ProjectCompactInput = Callable[[object, str, bool], CompactInputWire]
+InsertCompactSeed = Callable[[object, str], CompactInputWire]
 ReadCompactInput = Callable[[object], tuple[int, str, str]]
 
 
@@ -128,6 +130,7 @@ class NativeTableBinding(Protocol):
     def read_base(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def read_round(self, turn_id: str, token: int) -> tuple[int, str, tuple[int, int, int, str, str] | None]: ...
     def prepare_compact_install(self, pin: object, whole: int, intra: int, stamp: str, seed: str, references: bool) -> tuple[int, str, int, int, tuple[tuple[str, object, bool, int], ...], tuple[str, ...]]: ...
+    def project_compact_successor(self, pin: object, stable: str) -> tuple[CompactInputWire, object | None]: ...
     def capture_frozen_source(self, whole: int, intra: int, suffix: str, borrowed: tuple[int, ...]) -> FrozenSourceWire: ...
     def capture_mixed_source(self, whole: int, intra: int, suffix: str, borrowed: tuple[int, ...]) -> tuple[FrozenSourceWire, object | None, tuple[str | BorrowedFrozenTurn, ...], bool, tuple[tuple[str, str, str], ...]]: ...
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> tuple[int, str, object | None]: ...
@@ -176,6 +179,8 @@ class NativeTableModule(Protocol):
     compact_conversation_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
     HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: int
     HISTORY_MIXED_SOURCE_ENABLED: int
+    HISTORY_COMPACT_SUCCESSOR_ENABLED: int
+    insert_compact_seed: InsertCompactSeed
     HISTORY_FROZEN_COMPACT_INPUT_ENABLED: int
     project_frozen_compact: ProjectCompactInput
     read_compact_input: ReadCompactInput
@@ -334,23 +339,31 @@ class FrozenSourceReaders(NamedTuple):
     ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
     refs: Callable[[object, bool], tuple[int, str, str]] | None
     compact_input: tuple[ProjectCompactInput, ReadCompactInput] | None
+    insert_seed: InsertCompactSeed | None = None
 
 
 def _project_compact_input(readers: tuple[ProjectCompactInput, ReadCompactInput],
                            conversation_ids: Callable[[object], tuple[str, ...]] | None, pin: object,
                            stable: tuple[LLMMessageIR, ...], require_full_cut: bool) -> NativeRightMessages | None:
     payload = json.dumps([message_to_payload(m) for m in stable], ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    code, detail, ids, wire, raw, facts = readers[0](pin, payload, require_full_cut)
-    if code == TableCode.UNSUPPORTED:
+    result = readers[0](pin, payload, require_full_cut)
+    if result[0] == TableCode.UNSUPPORTED:
         return None
-    _check("project frozen compact input", code, detail)
+    return _compact_messages(result, readers[1], conversation_ids)
+
+
+def _compact_messages(result: CompactInputWire, read: ReadCompactInput,
+                      conversation_ids: Callable[[object], tuple[str, ...]] | None,
+                      insert_seed: Callable[[LLMMessageIR], NativeRightMessages] | None = None) -> NativeRightMessages:
+    code, detail, ids, wire, raw, facts = result
+    _check("project compact input", code, detail)
     if wire is None or raw is None:
         raise L1TurnProtocolError("missing frozen compact input")
     def read_messages() -> tuple[LLMMessageIR, ...]:
-        status, detail, body = readers[1](raw)
+        status, detail, body = read(raw)
         _check("read frozen compact input", status, detail)
         return tuple(message_from_payload(m) for m in json.loads(body))
-    batch = NativeCompactBatch(ids, wire, raw, NativeHistoryFacts(*facts, compact_scope_clean=True), conversation_ids)
+    batch = NativeCompactBatch(ids, wire, raw, NativeHistoryFacts(*facts, compact_scope_clean=True), conversation_ids, insert_seed)
     return NativeRightMessages(batch, (), read_messages)
 
 
@@ -657,6 +670,23 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         if turn is None or len(turn.messages) != count:
             raise L1TurnProtocolError("borrowed compact source extent changed")
         return turn
+
+    def project_compact_successor(self, proof: NativeFrozenSpan, stable: tuple[LLMMessageIR, ...]) -> NativeRightMessages | None:
+        readers = self._frozen_readers
+        if readers is None or readers.compact_input is None or readers.insert_seed is None:
+            return None
+        payload = json.dumps([message_to_payload(m) for m in stable], ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        result, successor = self._native.project_compact_successor(proof._pin, payload)
+        if result[0] == TableCode.UNSUPPORTED:
+            return None
+        _check("project compact successor", result[0], result[1])
+        if successor is None:
+            raise L1TurnProtocolError("missing compact successor receipt")
+        read, insert, conversation_ids = readers.compact_input[1], readers.insert_seed, self._compact_id_reader
+        def with_seed(seed: LLMMessageIR) -> NativeRightMessages:
+            value = json.dumps(message_to_payload(seed), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            return _compact_messages(insert(successor, value), read, conversation_ids)
+        return _compact_messages(result, read, conversation_ids, with_seed)
 
     def capture_frozen_source(self, whole: int, intra: int, suffix: str) -> NativeFrozenSource | None:
         if self._frozen_readers is None:
@@ -1407,8 +1437,13 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         compact_input = (binding.project_frozen_compact, binding.read_compact_input) if binding.HISTORY_FROZEN_COMPACT_INPUT_ENABLED == 1 else None
     except AttributeError:
         compact_input = None
+    try:
+        has_successor = binding.HISTORY_COMPACT_SUCCESSOR_ENABLED == 1
+    except AttributeError:
+        has_successor = False
     frozen_readers = FrozenSourceReaders(binding.read_frozen_turn, binding.read_frozen_ids,
-                      binding.read_frozen_compact_refs if has_compact_refs else None, compact_input) if has_frozen_source else None
+                      binding.read_frozen_compact_refs if has_compact_refs else None, compact_input,
+                      binding.insert_compact_seed if has_successor else None) if has_frozen_source else None
     try:
         frozen_span = binding.HISTORY_FROZEN_SPAN_ENABLED == 1
     except AttributeError:

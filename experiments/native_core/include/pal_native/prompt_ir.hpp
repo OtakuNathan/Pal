@@ -186,6 +186,7 @@ struct Policy {
 // authority to exceed actual context/byte limits or to mutate shared history.
 using MessageBatch = Ref<std::vector<Message>>;
 class MessageSlice {
+  friend class NativeValues;
   MessageBatch batch_;
   std::size_t first_, count_;
   MessageSlice(MessageBatch batch, std::size_t first, std::size_t count) noexcept : batch_(std::move(batch)), first_(first), count_(count) {}
@@ -360,6 +361,7 @@ public:
   [[nodiscard]] static Result<ToolBatch> seal_provider_tools(std::vector<std::string>);
   [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
   [[nodiscard]] static Result<FrozenInput> seal_input(std::vector<MessageSlice>);
+  [[nodiscard]] static Result<FrozenInput> insert_input(FrozenInput const&, std::size_t, MessageBatch);
   [[nodiscard]] static Result<FrozenInput> model_input(FrozenInput const&);
   [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
   [[nodiscard]] static Result<RequestRef> seal_request(Request);

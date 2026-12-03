@@ -9,6 +9,7 @@ struct FrozenCompactInput {
   std::vector<std::string> ids{};
   ProjectionFacts facts{};
   ir::FrozenInput wire{}, raw{};
+  std::size_t leading = 0;
 };
 template <class CheckWindow> inline std::variant<ir::Message, TableOutcome> compact_continuity(ir::Message const& seed, CheckWindow check_window) {
   ir::Message value;
@@ -38,6 +39,80 @@ template <class CheckWindow> inline std::variant<ir::Message, TableOutcome> comp
   }
   return value;
 }
+enum class CompactSide { source, successor };
+class CompactInputBuilder {
+  FrozenCompactInput out;
+  std::vector<ir::MessageSlice> ranges;
+  bool filter_metadata = false;
+
+public:
+  void reserve(std::size_t count) { out.ids.reserve(count); }
+  TableOutcome append(ir::MessageBatch const& owner, std::size_t index) {
+    if(!owner || index >= owner->size()) return {TableCode::invalid, "invalid compact source range"};
+    auto const& message = (*owner)[index];
+    if(message.instruction_scope != ir::Scope::persistent) return {TableCode::unsupported, "scoped compact preamble"};
+    auto normalized = TurnTable::wire_needs_normalization(message, out.facts);
+    if(auto* error = std::get_if<TableOutcome>(&normalized)) return *error;
+    filter_metadata |= std::get<bool>(normalized);
+    if(ranges.empty() || !ranges.back().extend(owner, index)) {
+      auto range = ir::MessageSlice::select(owner, index, 1);
+      if(auto* error = std::get_if<ir::Error>(&range)) return table_error(*error);
+      ranges.push_back(std::get<ir::MessageSlice>(std::move(range)));
+    }
+    if(out.leading == out.ids.size() && (message.role == ir::Role::system || message.role == ir::Role::developer)) ++out.leading;
+    out.ids.push_back(message.message_id);
+    return {};
+  }
+  template <class CheckWindow> TableOutcome append_turn(ir::Json const& meta, SubmissionSpan const& messages, CompactSide side, CheckWindow check_window) {
+    std::set<std::string, std::less<>> excluded;
+    if(auto context = meta.find("prompt_context_state"); context != meta.end()) {
+      if(!context->is_object()) return {TableCode::unsupported, "legacy compact context"};
+      auto values = context->find("excluded");
+      if(values != context->end()) {
+        if(!values->is_array()) return {TableCode::unsupported, "legacy compact exclusions"};
+        for(auto const& id : *values) {
+          if(!id.is_string()) return {TableCode::unsupported, "legacy compact exclusion identity"};
+          excluded.insert(id.get<std::string>());
+        }
+      }
+    }
+    for(std::size_t i = 0; i < messages.size(); ++i) {
+      auto const& message = messages.at(i);
+      if(excluded.contains(message.message_id) || message.instruction_scope == ir::Scope::next_user_message) continue;
+      auto const& metadata = message.metadata;
+      auto authored = metadata.find("pal_authored");
+      if(message.semantic_kind == "pal_prompt_context" && authored != metadata.end() && visibility::truthy(*authored)) {
+        auto key = metadata.find("context_key");
+        if(key != metadata.end() && *key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
+        auto scope = metadata.find("scope_turn_id");
+        if(message.role == ir::Role::developer && (scope == metadata.end() || *scope != "")) continue;
+      }
+      if((side == CompactSide::source && message.semantic_kind == "runtime_context_summary") || i >= messages.end - messages.begin) {
+        std::variant<ir::Message, TableOutcome> projected = side == CompactSide::source && message.semantic_kind == "runtime_context_summary"
+                                                                ? compact_continuity(message, check_window)
+                                                                : std::variant<ir::Message, TableOutcome>(message);
+        if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
+        std::vector<ir::Message> single;
+        single.emplace_back(std::get<ir::Message>(std::move(projected)));
+        auto sealed = ir::NativeValues::seal_messages(std::move(single));
+        if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+        if(auto status = append(std::get<ir::MessageBatch>(sealed), 0); !status) return {status};
+      } else if(auto status = append(messages.base, messages.begin + i); !status) return {status};
+    }
+    return {};
+  }
+  FrozenCompactInput finish() && {
+    auto sealed = ir::NativeValues::seal_input(std::move(ranges));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+    out.raw = std::get<ir::FrozenInput>(std::move(sealed));
+    if(filter_metadata) {
+      auto projected = ir::NativeValues::model_input(out.raw);
+      if(auto* error = std::get_if<ir::Error>(&projected)) return {table_error(*error)};
+      out.wire = std::get<ir::FrozenInput>(std::move(projected));
+    } else out.wire = out.raw;
+    return std::move(out);
+  }
+};
 template <class CheckWindow>
 inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string fallback_stable, bool require_full_cut, CheckWindow check_window) {
   if(!pin.value) return {{TableCode::invalid, "missing frozen compact source"}};
@@ -64,73 +139,71 @@ inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string 
   if(std::holds_alternative<ir::Error>(decoded)) return {{TableCode::unsupported, "compact preamble requires compatibility decoding"}};
   auto preamble = std::get<ir::MessageBatch>(std::move(decoded));
   count += preamble->size();
-  FrozenCompactInput out;
-  std::vector<ir::MessageSlice> ranges;
-  bool filter_metadata = false;
-  out.ids.reserve(count);
-  auto append = [&](ir::MessageBatch const& owner, std::size_t index) -> TableOutcome {
-    if(!owner || index >= owner->size()) return {TableCode::invalid, "invalid compact source range"};
-    auto const& message = (*owner)[index];
-    if(message.instruction_scope != ir::Scope::persistent) return {TableCode::unsupported, "scoped compact preamble"};
-    auto normalized = TurnTable::wire_needs_normalization(message, out.facts);
-    if(auto* error = std::get_if<TableOutcome>(&normalized)) return *error;
-    filter_metadata |= std::get<bool>(normalized);
-    if(ranges.empty() || !ranges.back().extend(owner, index)) {
-      auto range = ir::MessageSlice::select(owner, index, 1);
-      if(auto* error = std::get_if<ir::Error>(&range)) return table_error(*error);
-      ranges.push_back(std::get<ir::MessageSlice>(std::move(range)));
-    }
-    out.ids.push_back(message.message_id);
-    return {};
-  };
+  CompactInputBuilder builder;
+  builder.reserve(count);
   for(std::size_t i = 0; i < preamble->size(); ++i)
-    if(auto status = append(preamble, i); !status) return {status};
-  for(auto const& turn : pin.value->turns) {
-    auto const& meta = turn.header->metadata;
-    std::set<std::string, std::less<>> excluded;
-    if(auto context = meta.find("prompt_context_state"); context != meta.end()) {
-      auto values = context->find("excluded");
-      if(values != context->end()) {
-        if(!values->is_array()) return {{TableCode::unsupported, "legacy compact exclusions"}};
-        for(auto const& id : *values) {
-          if(!id.is_string()) return {{TableCode::unsupported, "legacy compact exclusion identity"}};
-          excluded.insert(id.get<std::string>());
-        }
-      }
-    }
-    for(std::size_t i = 0; i < turn.messages.size(); ++i) {
-      auto const& message = turn.messages.at(i);
-      if(excluded.contains(message.message_id) || message.instruction_scope == ir::Scope::next_user_message) continue;
-      auto const& metadata = message.metadata;
-      auto authored = metadata.find("pal_authored");
-      if(message.semantic_kind == "pal_prompt_context" && authored != metadata.end() && visibility::truthy(*authored)) {
-        auto key = metadata.find("context_key");
-        if(key != metadata.end() && *key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
-        auto scope = metadata.find("scope_turn_id");
-        if(message.role == ir::Role::developer && (scope == metadata.end() || *scope != "")) continue;
-      }
-      if(message.semantic_kind == "runtime_context_summary" || i >= turn.messages.end - turn.messages.begin) {
-        std::variant<ir::Message, TableOutcome> projected =
-            message.semantic_kind == "runtime_context_summary" ? compact_continuity(message, check_window) : std::variant<ir::Message, TableOutcome>(message);
-        if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
-        std::vector<ir::Message> single;
-        single.emplace_back(std::get<ir::Message>(std::move(projected)));
-        auto sealed = ir::NativeValues::seal_messages(std::move(single));
-        if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-        if(auto status = append(std::get<ir::MessageBatch>(sealed), 0); !status) return {status};
-      } else if(auto status = append(turn.messages.base, turn.messages.begin + i); !status) return {status};
-    }
-  }
-  if(require_full_cut && out.ids.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
-  auto sealed = ir::NativeValues::seal_input(std::move(ranges));
-  if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-  out.raw = std::get<ir::FrozenInput>(std::move(sealed));
-  if(filter_metadata) {
-    auto projected = ir::NativeValues::model_input(out.raw);
-    if(auto* error = std::get_if<ir::Error>(&projected)) return {table_error(*error)};
-    out.wire = std::get<ir::FrozenInput>(std::move(projected));
-  } else out.wire = out.raw;
+    if(auto status = builder.append(preamble, i); !status) return {status};
+  for(auto const& turn : pin.value->turns)
+    if(auto status = builder.append_turn(turn.header->metadata, turn.messages, CompactSide::source, check_window); !status) return {status};
+  auto out = std::move(builder).finish();
+  if(out.outcome && require_full_cut && out.ids.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
   return out;
+}
+struct CompactSuccessorPin {
+  std::shared_ptr<const FrozenCompactInput> value;
+};
+struct TableCompactSuccessor {
+  TableOutcome outcome{};
+  CompactSuccessorPin pin{};
+};
+template <class CheckWindow>
+inline TableCompactSuccessor project_compact_successor(TurnTable const& table, FrozenSpanPin const& pin, std::string stable, CheckWindow check_window) {
+  auto parsed = ir::parse_json(stable);
+  if(auto* e = std::get_if<ir::Error>(&parsed)) return {table_error(*e)};
+  auto decoded = ir::decode_messages(std::move(std::get<ir::Json>(parsed)));
+  if(auto* e = std::get_if<ir::Error>(&decoded)) return {table_error(*e)};
+  auto preamble = std::get<ir::MessageBatch>(std::move(decoded));
+  CompactInputBuilder builder;
+  for(std::size_t i = 0; i < preamble->size(); ++i)
+    if(auto status = builder.append(preamble, i); !status) return {status};
+  auto status = table.visit_compact_right(
+      pin, [&](auto const& metadata, SubmissionSpan const& messages) { return builder.append_turn(metadata, messages, CompactSide::successor, check_window); });
+  if(!status) return {status};
+  auto input = std::move(builder).finish();
+  if(!input.outcome) return {input.outcome};
+  return {{}, {std::make_shared<const FrozenCompactInput>(std::move(input))}};
+}
+template <class CheckWindow> inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::string payload, CheckWindow check_window) {
+  if(!pin.value) return {{TableCode::invalid, "missing compact successor"}};
+  auto parsed = ir::parse_json(payload);
+  if(auto* e = std::get_if<ir::Error>(&parsed)) return {table_error(*e)};
+  auto decoded = ir::decode_message(std::move(std::get<ir::Json>(parsed)));
+  if(auto* e = std::get_if<ir::Error>(&decoded)) return {table_error(*e)};
+  auto message = std::get<ir::Message>(std::move(decoded));
+  if(message.role != ir::Role::assistant || message.semantic_kind != "conversation_continuity" || !message.replay ||
+     message.instruction_scope != ir::Scope::persistent || !message.parts.empty() || !check_window(*message.replay))
+    return {{TableCode::schema, "invalid compact successor seed"}};
+  auto const& prior = *pin.value;
+  FrozenCompactInput next;
+  next.facts = prior.facts;
+  auto normalized = TurnTable::wire_needs_normalization(message, next.facts);
+  if(auto* error = std::get_if<TableOutcome>(&normalized)) return {*error};
+  next.leading = prior.leading;
+  next.ids = prior.ids;
+  next.ids.insert(next.ids.begin() + next.leading, message.message_id);
+  std::vector<ir::Message> single;
+  single.push_back(std::move(message));
+  auto batch = ir::NativeValues::seal_messages(std::move(single));
+  if(auto* e = std::get_if<ir::Error>(&batch)) return {table_error(*e)};
+  auto raw = ir::NativeValues::insert_input(prior.raw, prior.leading, std::get<ir::MessageBatch>(std::move(batch)));
+  if(auto* e = std::get_if<ir::Error>(&raw)) return {table_error(*e)};
+  next.raw = std::get<ir::FrozenInput>(std::move(raw));
+  if(prior.wire != prior.raw || std::get<bool>(normalized)) {
+    auto wire = ir::NativeValues::model_input(next.raw);
+    if(auto* e = std::get_if<ir::Error>(&wire)) return {table_error(*e)};
+    next.wire = std::get<ir::FrozenInput>(std::move(wire));
+  } else next.wire = next.raw;
+  return next;
 }
 using CompactInputView = std::variant<ir::MessageBatch, ir::FrozenInput>;
 template <class Visit> inline TableOutcome visit_compact_input(CompactInputView const& view, Visit visit) {

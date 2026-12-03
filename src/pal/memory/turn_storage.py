@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping, Sequence
 
-from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeHistoryBatch
+from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
@@ -199,6 +199,7 @@ class TurnTable(Protocol):
     def compact_install_enabled(self) -> bool: ...
     def prepare_compact_install(self, seed: L1TurnIR, proof: NativeFrozenSpan, *, references: bool) -> NativeCompactMutation: ...
     def restrict_compact_cut(self, proof: NativeFrozenSpan, whole: int, intra: int) -> NativeCompactRestriction | None: ...
+    def project_compact_successor(self, proof: NativeFrozenSpan, stable: tuple[LLMMessageIR, ...]) -> NativeRightMessages | None: ...
     def capture_frozen_source(self, whole: int, intra: int, suffix: str) -> NativeFrozenSource | None: ...
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None: ...
     def validate_frozen_span(self, proof: NativeFrozenSpan) -> bool: ...
@@ -410,6 +411,9 @@ class PythonTurnTable:
         raise L1TurnProtocolError("native compact install unavailable")
 
     def restrict_compact_cut(self, proof: NativeFrozenSpan, whole: int, intra: int) -> NativeCompactRestriction | None:
+        return None
+
+    def project_compact_successor(self, proof: NativeFrozenSpan, stable: tuple[LLMMessageIR, ...]) -> NativeRightMessages | None:
         return None
 
     def capture_frozen_source(self, whole: int, intra: int, suffix: str) -> NativeFrozenSource | None:

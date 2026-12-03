@@ -536,6 +536,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_frozen_turn(*state->context, module, portal::pal_live::read_frozen_turn);
     portal::export_read_frozen_ids(*state->context, module, portal::pal_live::read_frozen_ids);
     portal::export_project_frozen_compact(*state->context, module, portal::pal_live::project_frozen_compact);
+    portal::export_insert_compact_seed(*state->context, module, portal::pal_live::insert_compact_seed);
     portal::export_read_compact_input(*state->context, module, portal::pal_live::read_compact_input);
     portal::export_read_frozen_compact_refs(*state->context, module, portal::pal_live::read_frozen_compact_refs);
     portal::export_compact_conversation_ids(*state->context, module, portal::pal_live::compact_input_conversation_ids);
@@ -578,6 +579,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_SELECTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SUBMISSION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_MIXED_SOURCE_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_COMPACT_SUCCESSOR_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_REFS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||

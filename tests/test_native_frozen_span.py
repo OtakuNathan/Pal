@@ -88,6 +88,63 @@ def test_native_compact_input_follows_frozen_cut_even_when_right_reuses_an_id(na
     assert not root._snapshot_unchanged(cut)
 
 
+@pytest.mark.parametrize("case", ["empty", "front", "middle", "end"])
+def test_compact_successor_pins_filtered_right_and_splices_checked_seed(case, native_module, native_root, monkeypatch):
+    from pal.llm.ir import NativeRightMessages, ReplayEnvelope, WireShape
+    from pal.memory.native_turn_storage import NativeTurnTableError, TableCode
+
+    if not getattr(native_module, "HISTORY_COMPACT_SUCCESSOR_ENABLED", False):
+        pytest.skip("native compact successor required")
+    root = native_root()
+    root.store.append(L1TurnIR("L", (msg(MessageRole.USER, "source", "shared"),), L1TurnState.SETTLED))
+    root.promote()
+    proof = root.begin_compact("run", reason="test").native_span
+    system = msg(MessageRole.SYSTEM, "current system", "s")
+    developer = msg(MessageRole.DEVELOPER, "current developer", "d")
+    scoped = msg(MessageRole.DEVELOPER, "one turn", "once", instruction_scope=InstructionScopeIR.NEXT_USER_MESSAGE)
+    user = msg(MessageRole.USER, "first", "shared", metadata={"conversation_timestamp": "local"})
+    later = msg(MessageRole.USER, "later", "shared", semantic_kind="runtime_context_summary")
+    omitted = msg(MessageRole.USER, "omitted", "x")
+    stable = (system,) if case in {"middle", "end"} else ()
+    if case == "middle":
+        root.store.append(L1TurnIR("R1", (developer, user, scoped, omitted), L1TurnState.SETTLED,
+                                   metadata={"prompt_context_state": {"excluded": ["x"]}}))
+        root.store.append(L1TurnIR("R2", (developer, later), L1TurnState.SETTLED))
+        expected = (system, developer, user, developer, later)
+    elif case == "front":
+        root.store.append(L1TurnIR("R", (user,), L1TurnState.SETTLED))
+        expected = (user,)
+    elif case == "end":
+        root.store.append(L1TurnIR("R", (developer,), L1TurnState.SETTLED))
+        expected = (system, developer)
+    else:
+        expected = ()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(root.store._records, "get", lambda *_: pytest.fail("read Python R during projection"))
+        pending = root.store.project_compact_successor(proof, stable)
+        assert isinstance(pending, NativeRightMessages) and not pending.materialized
+    root.reset()
+    assert pending.message_ids() == tuple(m.message_id for m in expected)
+    replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "ep", "model", {
+        "_pal_compaction": {"version": 1, "origin": "test"},
+        "output": [{"type": "compaction", "encrypted_content": "opaque"}]})
+    seed = LLMMessageIR(MessageRole.ASSISTANT, message_id="seed", semantic_kind="conversation_continuity", replay=replay)
+    with pytest.raises(NativeTurnTableError) as failure:
+        pending.batch.insert_seed(replace(seed, replay=replace(replay, payload={"output": []})))
+    assert failure.value.code == TableCode.SCHEMA
+    with monkeypatch.context() as hot:
+        hot.setattr(NativeRightMessages, "_materialize", lambda *_: pytest.fail("seed insertion read Python R"))
+        joined = pending.batch.insert_seed(seed)
+        assert not joined.materialized and joined.batch.facts.has_native_window
+    index = next((i for i, m in enumerate(expected) if m.role not in (MessageRole.SYSTEM, MessageRole.DEVELOPER)), len(expected))
+    assert tuple(joined) == (*expected[:index], seed, *expected[index:])
+    assert tuple(pending) == expected
+    with pytest.raises(NativeTurnTableError) as foreign:
+        native_root().store.project_compact_successor(proof, stable)
+    assert foreign.value.code == TableCode.INVALID
+
+
 @pytest.mark.parametrize("window", [False, True])
 def test_frozen_compact_projects_continuity_like_portable_after_retirement(native_root, native_module, window):
     from pal.llm.ir import ReplayEnvelope, WireShape

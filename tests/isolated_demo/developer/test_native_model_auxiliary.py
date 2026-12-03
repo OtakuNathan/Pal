@@ -651,6 +651,10 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             memory.history_root.promote()
             cut = memory.begin_left_compaction("frozen", reason="test")
             memory.history_root.begin_right_turn("R", user_message=pending.messages[-1])
+            has_successor = getattr(native_module, "HISTORY_COMPACT_SUCCESSOR_ENABLED", False)
+            if has_successor:
+                monkeypatch.setattr(memory.history_root, "right_turns", forbidden)
+                monkeypatch.setattr(memory.history_root.store._records, "get", forbidden)
             monkeypatch.setattr(NativeFrozenSource, "materialize", forbidden)
             projection = HistoryProjection(None, [], lambda messages, **_: messages,
                 lambda ep: runtime.metadata(preferred_endpoint_id=ep).to_payload(), native_settled_projection=True)
@@ -660,6 +664,8 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             assert isinstance(source.replay_request.messages, NativeRightMessages)
             src = source.replay_request
             pending = source.next_request
+            if has_successor:
+                assert isinstance(pending.messages, NativeRightMessages) and not pending.messages.materialized
             src = replace(src, metadata={"compaction_op_id": "frozen", "compaction_strategy": "openai_responses",
                                          "retained_result_call_ids": []})
             assert runtime._native_direct_for(ep, src)

@@ -698,6 +698,7 @@ class NativeCompactBatch:
     raw_handle: object = field(repr=False)
     facts: NativeHistoryFacts
     read_conversation_ids: Callable[[object], tuple[str, ...]] | None = field(repr=False)
+    insert_seed: Callable[[LLMMessageIR], NativeRightMessages] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
