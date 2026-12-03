@@ -3350,3 +3350,78 @@ compaction engine. The two-segment installer and external archive hooks
 currently consume its mutable L2 payload. The native turn table also
 canonicalizes a Python seed on install. Frozen successor counting no
 longer requires those operations.
+
+## Native L1 compact installation and removal of the resident L2 cache
+
+The native resident and slim roles omit the L2 store at composition,
+including heat tracking and eviction. The portable Pal core retains that
+store. Native memory packs expose an empty L2 collection. Explicit L2
+writes report that the facility is unavailable. SQLite L3 recall still
+returns hits and updates its existing usage policy. Portable memory alone
+classifies those hits for hot or cool projection. A role with a workflow
+generation records source references for its terminal result.
+
+New resident checkpoints omit L2 entries, heat and top-of-mind fields.
+Readers validate older projections and keep their L1 history, cut and
+receipts. A role recovers cited references from old entries or from its
+current `role_recall_refs` field. New role checkpoints carrying that field
+require a reader that understands it. The resident checkpoint without
+projection fields can be restored by the portable reader. Removal of L2
+does not publish its old cached values into durable L3.
+
+On native compact, the engine now delivers a window candidate to L1.
+The built-in archive supplies a conversation reference and stages its
+records before install. The generic turn table checks the frozen cut, then
+calls the selected seed decoder and uses its ordinary replacement ticket.
+The provider-specific window validator is supplied at the binding. An
+ambiguous envelope was refused before publication and the same cut then
+accepted the real seed. The loopback forbade Python history reads,
+materialization of the output and construction of an L2 entry. It
+compared the installed native replay and archive metadata by reading the
+committed record. The portable recovery case resumed over the same window
+and completed a subsequent semantic handoff.
+
+An external decorator still receives its mutable entry. A separate probe
+changed the opaque value from that hook and observed the authored value
+in L1. A failure in the external archive stage left the original L1 intact.
+The Dreaming/role regression now retrieves an actual document from the
+pinned L3 generation and checks the role's terminal reference after restart.
+Earlier runs of that regression still injected an entry through the retired
+L2 write interface.
+
+An isolated HTTP process served a 1 MiB opaque item to the previous and
+current CPython 3.12 wheels. Starting from that native receipt, the probe
+measured Python allocations for engine candidate construction and actual
+history installation. It checked the stored string length with a cold
+native table read after stopping tracemalloc.
+
+| Python allocations during install | Previous wheel | Current wheel |
+| --- | ---: | ---: |
+| Peak bytes | 3,427,613 | 21,506 |
+| Live bytes at return | 1,065,887 | 14,556 |
+| Python view of opaque output created | yes | no |
+
+These figures exclude model inference, native heaps and total process RSS.
+The native seed owns a copy of the opaque output. The resident extension's
+ELF `.text` grew by 18,816 bytes versus the previous wheel. The IR library
+and Responses image had identical `.text` sizes to their previous builds.
+No hardware I-cache counter was sampled.
+
+The installed wheel passed 130 focused tests with eight shape-specific
+skips. The previous image with the new Python implementation passed 101
+focused tests with eight skips. All 41 CTests, the 102-file contract check,
+21 architecture checks and the formal inventory passed. The history-cut,
+compact-run and model-registry suites verified 34 positive models and
+detected 93 expected mutants. This change uses the existing compact
+transaction and history publication state machines.
+
+Standalone native history Memcheck freed all allocations and reported zero
+errors. The Python-integrated Compact-to-L1, real tool round and private
+resident restore/shutdown cases all passed. Memcheck reported 240 bytes of
+definite loss in pydantic_core, 1,920 bytes in cryptography and zero indirect
+loss. It also reported 1,704 possibly lost bytes. No invalid read or write
+was reported.
+
+All eight local pytest batches passed on the final production revision
+`1393687c`. Native CPython 3.13 passed 9,390 cases with 99 skips.
+Portable CPython 3.12 passed 8,618 cases with 871 skips.
