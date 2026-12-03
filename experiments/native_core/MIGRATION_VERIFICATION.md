@@ -3701,3 +3701,58 @@ encode, for measurement, remained. Median tracemalloc peaks fell by 5,576
 bytes in both workloads. These figures cover local cached preflight with
 a Python-authored suffix and exclude provider latency, native heap and RSS.
 Python still opens a requested Count and assembles the public advice.
+
+## Reusing measured facts for an accepted usage boundary
+
+On revision `ddc0020f`, a scoped generation keeps the measured request's
+ordered fingerprint segments, tool surface, reasoning context and request
+instructions until the response settles. A native response supplies its
+existing terminal handle. The budget book adds only the response facts,
+then publishes the usage total under the live cache-profile key. Later
+measurements can replace the recipe while that generation is in flight.
+Standalone preflight and compaction-only requests do not retain this receipt.
+
+The two-turn HTTP regression disables the request encoder during usage
+publication and compares subsequent estimates, baseline, growth and prefix
+matches with the portable implementation. Direct host tests settle two
+measurements in reverse order and change the cache profile between measure
+and publish. They check mismatched request identity, wrong scope, oversized
+boundary, equivalent tool schemas, replay changes, reasoning changes,
+instructions and empty growth. The installed CPython 3.12 wheel passed 32
+cases covering budgets, JSON/SSE generation and resident restore. The new
+facade with the previous native image passed 26 selected cases with one skip
+for its missing prefix capability.
+
+The model-registry suite passed 30 positive checks and caught all 90 mutants.
+The usage-prefix model explored 474 distinct states for two requests and two
+profiles. Its three mutants check publication using the latest request, the
+admission-time profile or a receipt belonging to a different request. The
+production change transfers immutable data through the existing FF lane and
+introduces no lifecycle transitions. CTest passed 41 cases, the architecture
+suite passed 22, mypy checked 102 files and all 253 C++ files passed the
+compact format check.
+
+Standalone Memcheck planned a measured generation, sent one loopback HTTP
+request, received a native terminal, closed its stream, published usage and
+shut down the host. All 6,742 allocations were freed, with zero errors.
+Integrated Memcheck passed the resident HTTP/restore case and the retained
+boundary regression. It reported 2,600 bytes definitely lost in third-party
+extension initialization (240 in pydantic_core and 2,360 in cryptography),
+zero indirectly lost, 1,264 possibly lost and no invalid reads or writes.
+
+All eight local CI batches passed on the production revision. Native
+CPython 3.13 passed 9,411 tests with 99 skips. Portable CPython 3.12
+passed 8,619 tests with 891 skips.
+
+After CI, the previous and current complete CPython 3.12 wheels alternated
+on one CPU. Three fresh processes per image timed five samples of 30
+measurement/publication pairs. With a 64 KiB Python-authored suffix the
+median publication time fell from 395 to 21 µs and the pair from 785 to
+396 µs. With 1 MiB the publication fell from 6.450 ms to 0.044 ms and
+the pair from 12.824 ms to 6.372 ms. All cases verified the successor's
+baseline. Instrumenting publication separately showed one request encode
+of 66,719 or 1,049,759 bytes on the old image and zero on the new image.
+The Python allocation peak measured during the 1 MiB publication fell
+from 2,366,227 to 2,489 bytes. These numbers describe local accounting
+with a small authored assistant response. They do not measure whole-turn
+latency or resident process memory.
