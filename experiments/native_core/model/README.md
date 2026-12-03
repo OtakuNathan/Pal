@@ -445,8 +445,17 @@ supplies the settled handles in order and the authored preamble if needed.
 The owner strips history-local metadata, validates the wire suffix and
 reuses the sealed message batch when its contents already match. Joining
 separate batches or filtering fields can still allocate a native batch.
-Local-only decisions release R at the end of measurement. Standalone
-Count and older images use their existing request contract.
+A standalone preflight releases R once its local decision is complete.
+Standalone Count and older images use their existing request contract.
+
+With `MODEL_GENERATE_INPUT_ENABLED`, generation planning returns a handle to
+the decoded R even when the budget decision is local or the request has no
+scope. The facade binds the handle to the effective request and endpoint.
+Each attempt on that request opens its own stream on the model lane using
+the current mount, L token and ordered wire projection. Count can share the
+same decoded R while retaining its own price terms. When length recovery
+changes the request, the replacement takes a fresh opening. JSON and SSE
+use the same input contract.
 
 On a scoped generation, `MODEL_USAGE_PREFIX_ENABLED` lets the budget owner
 return the exact measured message fingerprints, tool definitions, reasoning

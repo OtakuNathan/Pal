@@ -405,6 +405,9 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
         assert updates[-1].response.text == "ok", (seen, [(v.estimated_input_tokens, v.target_input_budget, v.budget_details) for v in budget_receipts])
         assert [path for path, _ in seen] == ["/v1/responses/input_tokens", "/v1/responses/input_tokens", "/v1/responses"]
         assert len(submissions) == 1
+        if host.retains_generate_input:
+            assert all(item.generation_input is None for item in budget_receipts[:-1])
+            assert budget_receipts[-1].generation_input.source() is budget_receipts[-1].request
 
         if host.retains_count_input:
             await check_pinned_counts()
@@ -441,7 +444,8 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
                 view = NativeProjectedMessages(preamble, (), right, forbidden)
                 source = replace(source, messages=view, native_history_projection=NativeHistoryProjection(1, (), view))
                 full = (*preamble, *full)
-            budget = plan(source)
+            measured = host.measure_budget("endpoint", scope, "", source, limits=limits, retain_generate=True)
+            budget = measured.plan
             assert budget is not None and budget.source() is source
             before = len(seen)
             with pytest.raises(NativeBudgetError):
@@ -450,9 +454,17 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
             with monkeypatch.context() as guard:
                 guard.setattr(NativeModelHost, "_encode_right", staticmethod(forbidden))
                 assert isinstance(await count(source, budget), NativeBudgetCounted)
-            expected = count_payload(WireShape.OPENAI_RESPONSE, codec_for_shape(WireShape.OPENAI_RESPONSE).encode(
-                replace(req, messages=full), ShapeContext(WireShape.OPENAI_RESPONSE, "endpoint", "offline")).payload)
+            expected_wire = codec_for_shape(WireShape.OPENAI_RESPONSE).encode(
+                replace(req, messages=full), ShapeContext(WireShape.OPENAI_RESPONSE, "endpoint", "offline")).payload
+            expected = count_payload(WireShape.OPENAI_RESPONSE, expected_wire)
             assert seen[before:] == [("/v1/responses/input_tokens", expected)]
+            if host.retains_generate_input:
+                assert measured.generation_input.source() is source
+                with monkeypatch.context() as guard:
+                    guard.setattr(NativeModelHost, "_encode_right", staticmethod(forbidden))
+                    response, _ = invoker.invoke(ep, source, generation_input=measured.generation_input)
+                assert response.text == "ok"
+                assert seen[before + 1:] == [("/v1/responses", expected_wire)]
             assert not right.materialized
 
         bad = replace(req, messages=(replace(req.messages[-1], metadata={"unknown_policy": True}),))
