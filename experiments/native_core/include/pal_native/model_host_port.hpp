@@ -25,5 +25,6 @@ public:
 #include "pal_native/model_host_port.def"
 #undef PAL_HOST_CALL
 };
+PAL_MODEL_PORT_VISIBLE budget::Decision settle_budget_count(budget::CountResult result) noexcept;
 #undef PAL_MODEL_PORT_VISIBLE
 }

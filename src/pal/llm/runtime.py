@@ -31,7 +31,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem
-from pal.llm.native_model_service import BudgetCode, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import BudgetCode, BudgetCountAction, NativeBudgetLimits, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactionProposal, NativeCounted, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent
@@ -2257,12 +2257,15 @@ class LLMRuntime:
             return "", ""
         return str(key[0]), json.dumps(key, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
-    def _measure_native_budget(self, endpoint, request, *, replay_policy=None):
-        host = self._native_budget_host(endpoint, request)
+    def _measure_native_budget(self, endpoint, request, *, replay_policy=None, host: NativeModelHost | None = None, limits: NativeBudgetLimits | None = None):
+        if host is None:
+            host = self._native_budget_host(endpoint, request)
         if host is None:
             raise RuntimeError("native budget host unavailable")
         scope, boundary = self._native_budget_key(self._boundary_key(endpoint, request))
         try:
+            if limits is not None:
+                return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy, limits=limits)
             return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy)
         except NativeBudgetError as exc:
             if exc.code is BudgetCode.EFFORT_BINDING:
@@ -2310,12 +2313,23 @@ class LLMRuntime:
 
     def _budget_program(self, endpoint, request, *, verify, control=None,
                         poll_native: bool, replay_policy=None) -> Generator[NativePull, None, PreparedLLMRequest]:
-        physical = self._physical_input_budget(endpoint, request.policy.max_output_tokens)
         price = standard_input_limit(endpoint)
-        target = min((cap for cap in (physical, price, endpoint.context_window) if cap), default=0)
+        counter = self.model_adapters[endpoint.endpoint_id].input_counter
         host = self._native_budget_host(endpoint, request)
+        plan = None
         if host is not None:
-            measured = self._measure_native_budget(endpoint, request, replay_policy=replay_policy)
+            limits = None
+            if host.plans_budget:
+                limits = NativeBudgetLimits(
+                    window=physical_window(endpoint), max_input=provider_input_maximum(endpoint) or 0,
+                    reserved_output=min(request.policy.max_output_tokens, OUTPUT_LIMIT), safety_margin=self.safety_margin_tokens,
+                    standard=price or 0, watermark=endpoint.context_window or 0, verify=verify, counter=bool(counter),
+                    compact=request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy")),
+                )
+            measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits)
+            plan = measured.plan
+            if limits is not None and plan is None:
+                raise NativeBudgetError(BudgetCode.INVALID, "native measurement omitted its requested policy")
             estimate, growth, baseline = measured.estimate, measured.growth, measured.baseline
             matched, native, uncertain = measured.matched, measured.native_window, measured.uncertain
         else:
@@ -2329,32 +2343,43 @@ class LLMRuntime:
             estimate = growth + baseline
             native = request_has_native_window(request)
             uncertain = request_has_image_input(delta)
-        details = {"local_input_tokens": estimate, "increment_tokens": growth,
-                   "baseline_tokens": baseline,
-                   "standard_input_limit": price, "physical_input_budget": physical,
-                   "compact_watermark": endpoint.context_window,
+        if plan is not None:
+            physical, target, action, premium = plan.physical, plan.target, plan.action, plan.premium
+        else:
+            physical = self._physical_input_budget(endpoint, request.policy.max_output_tokens)
+            target = min((cap for cap in (physical, price, endpoint.context_window) if cap), default=0)
+            margin = min(self.safety_margin_tokens, max(1024, physical_window(endpoint) // 20))
+            near = target and estimate + 3 * growth >= max(1, target - margin)
+            action = BudgetCountAction.LOCAL
+            if verify and counter and (near or uncertain or (native and not matched)):
+                action = BudgetCountAction.REQUIRED if native and not matched else BudgetCountAction.PROBE
+            elif verify and price and not counter and price <= (physical or price):
+                target = min(target, max(1, price - margin))
+            premium = False
+        details = {"local_input_tokens": estimate, "increment_tokens": growth, "baseline_tokens": baseline,
+                   "standard_input_limit": price, "physical_input_budget": physical, "compact_watermark": endpoint.context_window,
                    "budget_source": "usage_delta" if matched else "local"}
-        margin = min(self.safety_margin_tokens, max(1024, physical_window(endpoint) // 20))
-        # A large uncovered suffix can tokenize far more densely than average.
-        # Probe the full request when even a byte-per-token suffix could cross the line.
-        near = target and estimate + 3 * growth >= max(1, target - margin)
-        counter = self.model_adapters[endpoint.endpoint_id].input_counter
-        if verify and counter and (near or uncertain or (native and not matched)):
+        if action is not BudgetCountAction.LOCAL:
             try:
-                estimate = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native)
-                details["budget_source"] = "provider"
+                count = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native)
             except Exception as exc:
-                if (native and not matched) or (control and control.cancelled):
+                if action is BudgetCountAction.REQUIRED or (control and control.cancelled):
                     raise
-                details["budget_source"] = "local_after_count_failure"
-                details["count_error"] = type(exc).__name__
+                count = None
+                details.update(budget_source="local_after_count_failure", count_error=type(exc).__name__)
+            else:
+                details["budget_source"] = "provider"
+            if plan is not None:
+                estimate, target, premium = host.settle_budget(plan, count)
+            elif count is not None:
+                estimate = count
+            else:
                 estimate = max(estimate, target + 1) if uncertain else estimate + 3 * growth + margin
-        elif verify and price and not counter and price <= (physical or price):
-            target = min(target, max(1, price - margin))
-        if (request.metadata.get("purpose") == "memory_compaction_engine" and request.metadata.get("compaction_policy")
+        if (plan is None and request.metadata.get("purpose") == "memory_compaction_engine" and request.metadata.get("compaction_policy")
                 and price and estimate > price and details["budget_source"] != "local_after_count_failure"):
+            premium, target = True, physical
+        if premium:
             details["premium_compact"] = True
-            target = physical
         return PreparedLLMRequest(endpoint, request, estimate, target, details)
 
     def _enabled_endpoints(self, request: LLMRequestIR | None) -> list[LLMEndpointModel]:

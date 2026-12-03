@@ -15,11 +15,13 @@ ModelHostPort::ModelHostPort(unsigned capacity) noexcept : impl_(new(std::nothro
 ModelHostPort::~ModelHostPort() = default;
 HostInit ModelHostPort::status() const noexcept { return impl_ ? impl_->lane.status() : HostInit{HostInitCode::executor, UV_ENOMEM}; }
 RegistryJoin ModelHostPort::shutdown() noexcept { return impl_ ? impl_->lane.shutdown() : RegistryJoin{{RegistryCode::closed}}; }
+budget::Decision settle_budget_count(budget::CountResult result) noexcept { return budget::settle_budget(result); }
 namespace {
 template <class T> T no_lane() noexcept {
   if constexpr(std::is_same_v<T, MountReply>) return {{RegistryCode::closed}};
   else if constexpr(std::is_same_v<T, RegistryStatus>) return {RegistryCode::closed};
   else if constexpr(std::is_same_v<T, LeftReceipt>) return {LeftCode::stale, "native model host unavailable"};
+  else if constexpr(std::is_same_v<T, budget::Planned>) return {{budget::Code::closed, "native model host unavailable"}, {}};
   else if constexpr(std::is_same_v<T, budget::Reply>) return {budget::Code::closed, "native model host unavailable"};
   else if constexpr(std::is_same_v<T, PollStatus>) return {PollCode::unavailable};
   else if constexpr(std::is_same_v<T, PollAdmission> || std::is_same_v<T, PollTaken>) return {{PollCode::unavailable}};

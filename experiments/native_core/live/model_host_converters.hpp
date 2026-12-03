@@ -217,6 +217,70 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Reply>
                                                     PyBool_FromLong(value.uncertain), PyBool_FromLong(value.native_window), number(value.prepared_stable)));
   }
 };
+namespace model_host_py_detail {
+inline constexpr char count_terms_name[] = "pal.native.budget.count_terms.v1";
+inline void destroy_count_terms(PyObject* value) noexcept { delete static_cast<m::budget::CountTerms*>(PyCapsule_GetPointer(value, count_terms_name)); }
+inline PyObject* count_terms(std::optional<m::budget::CountTerms> const& terms) {
+  if(!terms) return Py_NewRef(Py_None);
+  auto owned = std::unique_ptr<m::budget::CountTerms>(new(std::nothrow) m::budget::CountTerms(*terms));
+  if(!owned) return PyErr_NoMemory();
+  auto* result = PyCapsule_New(owned.get(), count_terms_name, destroy_count_terms);
+  if(result) (void)owned.release();
+  return result;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::model::budget::PlanningInput> {
+  static optional<::pal::native_v1::model::budget::PlanningInput> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto* policy = PyTuple_GET_ITEM(value, 1);
+    if(!PyTuple_Check(policy) || PyTuple_GET_SIZE(policy) != 9) return {};
+    std::array<std::uint64_t, 6> limits{};
+    for(std::size_t i = 0; i < limits.size(); ++i) {
+      auto n = history_py_detail::integer(PyTuple_GET_ITEM(policy, i));
+      if(!n) return {};
+      limits[i] = *n;
+    }
+    for(auto i = 6; i < 9; ++i)
+      if(!PyBool_Check(PyTuple_GET_ITEM(policy, i))) return {};
+    auto request = converter<m::budget::Input>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    if(!request) return {};
+    return m::budget::PlanningInput{std::move(*request),
+                                    {limits[0], limits[1], limits[2], limits[3], limits[4], limits[5], PyTuple_GET_ITEM(policy, 6) == Py_True,
+                                     PyTuple_GET_ITEM(policy, 7) == Py_True, PyTuple_GET_ITEM(policy, 8) == Py_True}};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::Planned> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::Planned const& value) {
+    using namespace model_host_py_detail;
+    auto const& p = value.policy;
+    py_backend::object_ref terms(count_terms(p.terms), py_backend::ref_policy::owned);
+    if(!terms.get()) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(NNNiNN)", converter<m::budget::Reply>::to(ctx, value.measured), number(p.physical), number(p.target),
+                                                    static_cast<int>(p.count), PyBool_FromLong(p.premium), terms.release()));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::CountResult> {
+  static optional<::pal::native_v1::model::budget::CountResult> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto* terms = PyTuple_GET_ITEM(value, 0);
+    if(!PyCapsule_IsValid(terms, count_terms_name)) return {};
+    auto copy = *static_cast<m::budget::CountTerms const*>(PyCapsule_GetPointer(terms, count_terms_name));
+    auto* count = PyTuple_GET_ITEM(value, 1);
+    if(count == Py_None) return m::budget::CountResult{copy, {}};
+    auto provider = history_py_detail::integer(count);
+    if(!provider) return {};
+    return m::budget::CountResult{copy, *provider};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::Decision> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::budget::Decision value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(value.code), number(value.estimate_high), number(value.estimate),
+                                                    number(value.target), PyBool_FromLong(value.premium)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
   static optional<::pal::native_v1::model::HostGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;

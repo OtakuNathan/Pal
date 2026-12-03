@@ -248,3 +248,120 @@ def test_native_runtime_replay_guard_cannot_be_erased_by_model_hook(native_modul
         assert runtime._compile_request(ep, request(malformed), count_native=False).estimated_input_tokens > 0
     finally:
         runtime.close()
+
+
+@pytest.fixture
+def policy_host(native_module):
+    from contextlib import closing
+    from pal.llm.native_model_service import NativeModelHost
+
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("model-enabled native extension required")
+    with closing(NativeModelHost(native_module)) as host:
+        yield host
+
+
+@pytest.mark.parametrize("case", [
+    "far", "edge", "outside_edge", "unverified", "count_failed", "cancelled",
+    "premium_local", "premium_provider", "at_standard", "premium_failed",
+    "no_counter", "no_limits", "provider_cap", "image_failure", "required_failure",
+])
+def test_budget_policy_matches_portable_runtime(policy_host, monkeypatch, case):
+    from types import SimpleNamespace
+
+    from pal.llm import runtime as runtime_module
+    from tests.test_model_compaction_strategies import runtime
+
+    host = policy_host
+    rt, ep, _ = runtime()
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("x" * 400),))
+    window = case == "required_failure"
+    if window:
+        user = LLMMessageIR(MessageRole.ASSISTANT, replay=ReplayEnvelope(WireShape.OPENAI_RESPONSE, ep.endpoint_id,
+            ep.model_id, {"_pal_compaction": {"version": 1, "origin": "local"}, "output": [{"type": "compaction", "encrypted_content": "x"}]}))
+    elif case == "image_failure":
+        user = replace(user, parts=(ImagePartIR("https://example.invalid/img"),))
+    compact = case.startswith("premium") or case == "at_standard"
+    req = LLMRequestIR((user,), (), GenerationPolicyIR(100), metadata={
+        "purpose": "memory_compaction_engine", "compaction_policy": True} if compact else {})
+    growth = _estimate_request_tokens(req)
+    rt.safety_margin_tokens = 10
+    edge = 4 * growth + rt.safety_margin_tokens
+    price = growth - 1 if case == "premium_local" else 2 * growth if compact or case == "no_counter" else None
+    capacity = 0 if case == "no_limits" else 50_000
+    ep.context_window = (0 if case == "no_limits" else 50_000 if case in {"far", "required_failure", "image_failure", "provider_cap"}
+                         else edge + (case == "outside_edge"))
+    monkeypatch.setattr(runtime_module, "physical_window", lambda _: capacity)
+    monkeypatch.setattr(runtime_module, "standard_input_limit", lambda _: price)
+    monkeypatch.setattr(runtime_module, "provider_input_maximum", lambda _: 300 if case == "provider_cap" else None)
+    rt.model_adapters[ep.endpoint_id] = SimpleNamespace(input_counter=case != "no_counter")
+    failure = RuntimeError("provider count refused")
+    calls = []
+    def count(*_args, **_kwargs):
+        calls.append(True)
+        yield from ()
+        if case in {"count_failed", "cancelled", "image_failure", "required_failure", "premium_failed"}:
+            raise failure
+        return price if case == "at_standard" else (price or growth) + 1
+    monkeypatch.setattr(rt, "_count_native_program", count)
+    def prepare():
+        try:
+            return rt._budget_request(ep, req, verify=case not in {"unverified", "premium_local"},
+                                      control=SimpleNamespace(cancelled=case == "cancelled"))
+        except RuntimeError as exc:
+            assert exc is failure
+            return exc
+    monkeypatch.setattr(rt, "_native_budget_host", lambda *_: None)
+    oracle = prepare()
+    expected_calls = len(calls)
+    calls.clear()
+    monkeypatch.setattr(rt, "_native_budget_host", lambda *_: host)
+    def forbid(*_):
+        pytest.fail("native planning re-entered the portable budget policy")
+    if host.plans_budget:
+        monkeypatch.setattr(rt, "_physical_input_budget", forbid)
+    result = prepare()
+    assert len(calls) == expected_calls
+    assert result == oracle
+    if case in {"cancelled", "required_failure"}:
+        assert result is failure
+    elif compact:
+        assert bool(result.budget_details.get("premium_compact")) == (case in {"premium_local", "premium_provider"})
+    if case in {"edge", "outside_edge"}:
+        assert len(calls) == (case == "edge")
+
+
+def test_count_settlement_uses_its_exact_terms_and_preserves_large_bounds(policy_host):
+    from pal.llm.native_model_service import BudgetCode, BudgetCountAction, NativeBudgetError, NativeBudgetLimits
+
+    host = policy_host
+    if not host.plans_budget:
+        pytest.skip("budget planning requires the current model binding")
+    maximum = 2**64 - 1
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("old"),))
+    response = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("done"),))
+    initial = LLMRequestIR((user,), (), GenerationPolicyIR(100))
+    tail = replace(initial, messages=(user, response))
+    host.remember_budget("endpoint", "scope", "boundary", initial, response, maximum)
+    limits = NativeBudgetLimits(10_000, 0, 100, 99, 300, 5_000, True, True, True)
+    measured = host.measure_budget("endpoint", "scope", "boundary", tail, limits=limits)
+    assert measured.matched and measured.estimate == maximum and measured.growth == 0
+    assert measured.plan.action is BudgetCountAction.PROBE
+    # An intervening measurement has its own counter result and limits.
+    later = host.measure_budget("endpoint", "scope", "boundary", tail, limits=limits._replace(standard=500)).plan
+    assert host.settle_budget(later, 301) == (301, 500, False)
+    assert host.settle_budget(measured.plan, 301) == (301, 9_801, True)
+    assert host.settle_budget(measured.plan, None) == (maximum + 99, 300, False)
+    with pytest.raises(NativeBudgetError) as invalid:
+        host.settle_budget(later, -1)
+    assert invalid.value.code is BudgetCode.LIMIT
+    required = replace(initial, messages=(LLMMessageIR(MessageRole.ASSISTANT, replay=ReplayEnvelope(
+        WireShape.OPENAI_RESPONSE, "endpoint", "model", {"_pal_compaction": {"version": 1, "origin": "x"},
+        "output": [{"type": "compaction", "encrypted_content": "opaque"}]})),))
+    plan = host.measure_budget("endpoint", "other", "key", required, limits=limits).plan
+    assert plan.action is BudgetCountAction.REQUIRED
+    with pytest.raises(NativeBudgetError) as missing:
+        host.settle_budget(plan, None)
+    assert missing.value.code is BudgetCode.INVALID
+    host.close()
+    assert host.settle_budget(later, 600) == (600, 9_801, True)

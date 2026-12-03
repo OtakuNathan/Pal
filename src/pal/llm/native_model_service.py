@@ -12,7 +12,7 @@ from enum import IntEnum
 import json
 from pathlib import Path
 import re
-from typing import Any, Mapping, Protocol, cast
+from typing import Any, Mapping, NamedTuple, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
@@ -80,6 +80,39 @@ class NativeBudgetError(LLMTransportError):
         super().__init__(f"native budget {code.name.lower()}")
 
 
+class NativeBudgetLimits(NamedTuple):
+    window: int
+    max_input: int
+    reserved_output: int
+    safety_margin: int
+    standard: int
+    watermark: int
+    verify: bool
+    counter: bool
+    compact: bool
+
+
+class BudgetCountAction(IntEnum):
+    LOCAL = 0
+    PROBE = 1
+    REQUIRED = 2
+
+
+@dataclass(frozen=True, slots=True)
+class NativeBudgetPlan:
+    physical: int
+    target: int
+    action: BudgetCountAction
+    premium: bool
+    terms: object | None = field(repr=False)
+
+
+class NativeBudgetDecision(NamedTuple):
+    estimate: int
+    target: int
+    premium: bool
+
+
 @dataclass(frozen=True, slots=True)
 class NativeBudgetReceipt:
     estimate: int
@@ -89,6 +122,7 @@ class NativeBudgetReceipt:
     uncertain: bool
     native_window: bool
     prepared_stable: int
+    plan: NativeBudgetPlan | None = None
 
 
 class NativeLeftError(LLMTransportError):
@@ -293,6 +327,7 @@ class NativeModelBinding(Protocol):
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
+    def plan_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetReceiptValue, int, int, int, bool, object | None]: ...
     def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
@@ -309,6 +344,7 @@ class NativeModelBinding(Protocol):
 class NativeModelModule(Protocol):
     MODEL_SERVICE_ENABLED: int
     __file__: str
+    def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
     def ModelHost(self, capacity: int) -> NativeModelBinding: ...
 
 
@@ -337,6 +373,13 @@ class NativeModelHost:
             raise RuntimeError("native model service requires a model-enabled extension")
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
+        try:
+            self._settle_count = binding_module.settle_budget_count
+        except AttributeError:
+            self._settle_count = None
+        self.plans_budget = self._settle_count is not None
+        if self.plans_budget != hasattr(self._binding, "plan_budget"):
+            raise RuntimeError("incomplete native model budget planning contract")
         code, system = self._binding.status()
         if code != 0:
             raise NativeModelMountError(RegistryCode.BIND_REFUSED, system=system, pool_code=code)
@@ -476,18 +519,40 @@ class NativeModelHost:
         return endpoint, scope, boundary, payload, pins, right_payload, guard
 
     @staticmethod
-    def _budget_receipt(value: BudgetReceiptValue) -> NativeBudgetReceipt:
+    def _budget_receipt(value: BudgetReceiptValue, plan: NativeBudgetPlan | None = None) -> NativeBudgetReceipt:
         code, diagnostic, estimate, growth, baseline, matched, uncertain, native_window, prepared = value
         if code != BudgetCode.OK:
             raise NativeBudgetError(BudgetCode(code), diagnostic)
         if min(estimate, growth, baseline, prepared) < 0 or estimate != growth + baseline or (not matched and baseline):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget receipt")
-        return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared)
+        return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan)
 
     def measure_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
-                       *, replay_policy: Mapping[str, Any] | None = None) -> NativeBudgetReceipt:
-        return self._budget_receipt(self._require().measure_budget(
-            self._budget_value(endpoint, scope, boundary, request, replay_policy)))
+                       *, replay_policy: Mapping[str, Any] | None = None, limits: NativeBudgetLimits | None = None) -> NativeBudgetReceipt:
+        binding = self._require()
+        if limits is not None:
+            if not self.plans_budget:
+                raise NativeBudgetError(BudgetCode.INVALID, "model image does not provide budget planning")
+            if any(type(n) is not int or not 0 <= n < 2**64 for n in limits[:6]):
+                raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
+        value = self._budget_value(endpoint, scope, boundary, request, replay_policy)
+        if limits is None:
+            return self._budget_receipt(binding.measure_budget(value))
+        measured, physical, target, count, premium, terms = binding.plan_budget((value, limits))
+        action = BudgetCountAction(count)
+        if (action is BudgetCountAction.LOCAL) != (terms is None):
+            raise NativeBudgetError(BudgetCode.INVALID, "inconsistent native budget count plan")
+        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms))
+
+    def settle_budget(self, plan: NativeBudgetPlan, count: int | None) -> NativeBudgetDecision:
+        if plan.terms is None or self._settle_count is None:
+            raise NativeBudgetError(BudgetCode.INVALID, "budget plan has no pending provider count")
+        if count is not None and (type(count) is not int or not 0 <= count < 2**64):
+            raise NativeBudgetError(BudgetCode.LIMIT, "provider count outside native token range")
+        code, high, low, target, premium = self._settle_count((plan.terms, count))
+        if code != BudgetCode.OK:
+            raise NativeBudgetError(BudgetCode(code), "required count unavailable" if code == BudgetCode.INVALID else "native count settlement unavailable")
+        return NativeBudgetDecision((high << 64) | low, target, premium)
 
     def remember_budget(self, endpoint: str, scope: str, boundary: str, request: LLMRequestIR,
                         response: LLMMessageIR, tokens: int) -> None:

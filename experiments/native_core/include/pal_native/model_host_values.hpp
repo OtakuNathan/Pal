@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/model_types.hpp"
 #include "pal_native/model_registry_status.hpp"
+#include <optional>
 #include <string_view>
 
 namespace pal::native_v1::model {
@@ -82,6 +83,46 @@ struct Input {
   ir::MessageBatch right_batch{};
   ir::ToolBatch frozen_tools{};
   ir::FrozenInput frozen_input{};
+};
+using Tokens = std::uint64_t;
+struct Limits {
+  Tokens window, max_input, reserved_output, safety_margin, standard, watermark;
+  bool verify, counter, compact;
+};
+struct PlanningInput {
+  Input request;
+  Limits limits;
+};
+enum class CountAction { local, probe, required };
+struct CountTerms {
+  Tokens physical, target, premium_threshold, margin, estimate, growth;
+  bool uncertain, required;
+};
+struct Plan {
+  Tokens physical{}, target{};
+  bool premium{};
+  CountAction count = CountAction::local;
+  std::optional<CountTerms> terms{};
+};
+struct Planned {
+  Reply measured;
+  Plan policy;
+};
+struct CountResult {
+  CountTerms terms;
+  std::optional<Tokens> provider;
+};
+struct Decision {
+  Code code = Code::ok;
+  Tokens estimate{}, target{};
+  bool premium{};
+  // The conservative bound can reach five times the largest measured token count.
+  unsigned estimate_high{};
+  void add_to_estimate(Tokens increment) noexcept {
+    auto previous = estimate;
+    estimate += increment;
+    estimate_high += estimate < previous;
+  }
 };
 struct Remember {
   Input input;

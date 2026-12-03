@@ -787,6 +787,9 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
 END_CLASS
 
 #ifdef PAL_NATIVE_MODEL_SERVICE
+BEGIN_CALLABLE_GROUP(settle_budget_count)
+    DECL_CALLABLE(::pal::native_v1::model::budget::Decision, ::pal::native_v1::model::budget::CountResult)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_compact_output)
     DECL_CALLABLE(std::string, ::pal::native_v1::model::replay::CompactOutputPin)
 END_CALLABLE_GROUP
@@ -815,6 +818,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(measure_budget)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Reply, ::pal::native_v1::model::budget::Input)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(plan_budget)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Planned, ::pal::native_v1::model::budget::PlanningInput)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(remember_budget)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Reply, ::pal::native_v1::model::budget::Remember)

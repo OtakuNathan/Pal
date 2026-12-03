@@ -17,6 +17,7 @@
 #include "async_observation.hpp"
 #include "left_table.hpp"
 #include "budget_book.hpp"
+#include "budget_policy.hpp"
 #define SM_DEF "host_stream_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -778,6 +779,14 @@ public:
   budget::Reply measure_budget(budget::Input value) noexcept {
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.measure_budget(std::move(value))); },
                                {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
+  }
+  budget::Planned plan_budget(budget::PlanningInput input) noexcept {
+    return wait<budget::Planned>(
+        [input = std::move(input)](ModelHostState& state, auto done) mutable {
+          auto measured = state.measure_budget(std::move(input.request));
+          done(budget::Planned{measured, measured ? budget::plan_budget(measured, input.limits) : budget::Plan{}});
+        },
+        {{budget::Code::closed, "native model host closed"}, {}}, {{budget::Code::capacity, "native model host queue full"}, {}});
   }
   budget::Reply remember_budget(budget::Remember value) noexcept {
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_budget(std::move(value))); },

@@ -45,6 +45,10 @@ public:
     Unlock unlock;
     return lane_->measure_budget(std::move(value));
   }
+  ::pal::native_v1::model::budget::Planned plan_budget(::pal::native_v1::model::budget::PlanningInput value) noexcept {
+    Unlock unlock;
+    return lane_->plan_budget(std::move(value));
+  }
   auto remember_budget(::pal::native_v1::model::budget::Remember value) noexcept {
     Unlock unlock;
     return lane_->remember_budget(std::move(value));

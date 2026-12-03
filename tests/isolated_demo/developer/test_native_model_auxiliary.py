@@ -324,6 +324,8 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
     monkeypatch.setattr(invoker, "encode_request", forbidden)
     monkeypatch.setattr(invoker, "invoke_operation", forbidden)
     monkeypatch.setattr(runtime, "_count_native_input_legacy", forbidden)
+    if host.plans_budget:
+        monkeypatch.setattr(runtime, "_physical_input_budget", forbidden)
     monkeypatch.setattr(asyncio, "to_thread", forbidden)
     budget_receipts = []
     original_budget = runtime._budget_program
