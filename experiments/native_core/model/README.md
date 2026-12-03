@@ -844,3 +844,18 @@ the lane's prefix comparison is entirely native and has no Python call
 or GIL dependency. Python still supplies the external adapter identity
 and compiles the successor request; moving the unchanged prepared
 projection into the owned successor Count is the next ownership boundary.
+
+The additive owned-successor operation on ABI 8 uses the actual bound
+projection retained by the completed Describe receipt. No pending input
+means a new one-message request with the measured source's effective
+policy, tools and request instructions. A pending input means an immutable
+splice immediately after its logical system/developer preamble; existing
+left segments and detached message slices are reused. The new splice
+operation preserves the source's metadata selection. The native owner
+measures that exact constructed value, applies the same constexpr FF
+budget/pricing program and reserves its successor Count using a move-only
+candidate. The unchanged buffer never passes through Python. A different
+external cache or model policy, a user-authored hook, or a custom hook
+implementation takes the explicit ordinary compiler before opening Count;
+a refusal on the admitted native operation never retries through it.
+Credential resolution and current route policy remain typed facade inputs.

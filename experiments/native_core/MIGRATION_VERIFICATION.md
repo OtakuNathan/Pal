@@ -4390,3 +4390,73 @@ from 705,128 to 731,688 bytes, and the resident extension .text from
 perf is not installed and perf_event_paranoid is 3. The repeated
 successor request preparation and remaining repeated configuration
 binding are still native ownership/performance targets.
+
+## Successor construction and budget settlement on the native model lane
+
+At `bce7f594`, Describe retains the actual bound source/pending projection
+on its attempt. The successor operation constructs the continuity seed
+from that attempt's joined output and marker and splices it immediately
+after the logical preamble of the pending projection. Without pending
+input, the retained source's effective policy, instructions and tool
+pins form the new one-message request. Existing frozen message slices are
+reused. The additive IR splice preserves the metadata view; the old raw
+history insertion contract is unchanged. A new native budget entry consumes
+the exact constructed RequestRef, not an encoded envelope. The existing
+replay guard, usage boundary and constexpr FF pricing program compute the
+new target before the move-only successor candidate reserves Count.
+The Python facade supplies only the current route, guard and budget
+configuration; it does not construct a successor IR or recompile its
+generation policy. The additive host/IR symbols retain host ABI 8 and
+shape ABI. No native refusal invokes the compatibility compiler.
+
+The eligibility check preserves external policy changes and authored
+hooks; `5852b9d1` additionally requires an exact built-in hook contract
+rather than assuming every subclass with empty callback fields is
+effectless. The real six-case portable/native differential verifies
+ordinary and frozen pending projections, a source-only replay, authored
+instructions, a changed configured thinking policy during Compact, and
+an overridden hook implementation that depends on the message count.
+The reusable cases forbid a second successor compile, verify one
+native successor opening and require the same provider Count payload and
+final durable replay. Direct owner tests verify malformed replay policy,
+invalid verification mode, wrong mount model, duplicate opening and
+both ordinary and premium successor budget disposition; the new target
+is not borrowed from pending admission.
+
+On the final hook-contract commit, both complete local CI configurations
+passed without retry: 9,424 native passes with 99 skips and 8,620 portable
+passes with 903 skips. The six targeted parity cases and 22 architecture
+tests passed, as did the 102-file mypy check. The C++ and TLA sources are
+identical to the preceding verified commit: all 41 CTest cases, compact
+formatting, formal inventory and actual TLC registry/compact runs passed.
+The updated CompactEvidenceSafety explored 69 distinct states and the
+checker detected the two additional missing-base and unmeasured-successor
+mutants. Across the model suites there are 37 safe models and 110
+expected mutant counterexamples. The fresh CPython 3.12 wheel and final
+facade against the preceding ABI 8 wheel each passed 63 HTTP and
+auxiliary cases with 20 skips.
+
+Standalone Memcheck exercised the actual native-owned successor opening,
+typed budget refusal, exact Count and completion. All 12,651 allocations
+were freed with zero errors. Fifteen integrated Memcheck cases passed
+without invalid reads/writes; the unsuppressed whole-process losses are
+the previously reproduced cryptography/pydantic_core initialization
+stacks (2,600 definite bytes, zero indirect bytes, 1,264 possible bytes).
+
+Post-CI measurements alternated the preceding and final CPython 3.12
+wheels on one CPU using three processes per version. For Compact each
+process warmed two exact Counts and measured five groups of 60 actual
+loopback HTTP Compact requests. Median group latency decreased from
+2,017.16 to 1,850.57 µs; median per-process p95 decreased from 2,066.52 to
+1,882.07 µs (8.9 percent). A separate Generate admission check measured
+budget preparation and a real native Generate opening, closed before
+provider submission, in five groups of 30 requests per process. For a
+64 KiB inline input, median group latency was 647.93 versus 637.57 µs
+and p95 was 669.60 versus 646.75 µs. For 1 MiB it was 9,259.87 versus
+8,776.93 µs and p95 9,424.87 versus 9,023.11 µs. These workloads show
+no observed Generate admission regression; they do not establish a
+whole-resident speedup or a live-provider latency improvement.
+Model-host .text grew from 731,688 to 770,472 bytes and resident extension
+.text from 3,371,576 to 3,379,512 bytes. As before, hardware I-cache
+counters were unavailable. Repeated endpoint configuration binding and
+the remaining hot model/turn effect boundaries are still migration work.

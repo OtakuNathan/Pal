@@ -1231,4 +1231,13 @@ model hooks, provider-specific wire policy and replay bindings.
 Canonical Responses compact projects the frozen cut with its captured
 instructions and constructs the successor from the live physical suffix.
 This also applies when the selected cut extends into an active turn. The
-canonical projection still materializes frozen turns in the Python facade.
+native frozen projection retains raw and wire batch pins; unsupported or
+explicit compatibility reads can still materialize selected turns.
+
+On the direct owned Responses compact route, the successor projection is
+now constructed, budget-measured and counted on the model lane from the
+retained Describe projection. The unchanged semantic spans do not pass
+back through Python. Authored hooks and changed external policy remain
+explicit preparation effects; a native refusal never triggers a portable
+retry. See the measured parity and ownership evidence in
+[MIGRATION_VERIFICATION.md](MIGRATION_VERIFICATION.md).
