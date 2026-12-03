@@ -305,7 +305,9 @@ readers; no native authority refusal is retried. The fixed prompt compiler
 can use the same native memory pack. The read-only switch budget path
 consumes the native batch series, including incompatible replay bindings;
 route incompatibility means a compact advisory, not a provider send or
-ordinary generation admission. The `ControlSelectionSafety` bounded model
+ordinary generation admission. History and fixed-only advice use distinct
+reserved budget recipe keys with an empty usage boundary. Warm advice thus
+reuses immutable L facts without the fixed-only measure overwriting them. The `ControlSelectionSafety` bounded model
 checks the derived token/epoch/count/scope guards against TurnPublication.
 
 The closed epoch is derived from the existing Jacquard publication relation,

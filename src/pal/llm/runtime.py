@@ -143,6 +143,12 @@ def _compact_step(step: CompactStep, *expected: CompactAction) -> tuple[CompactA
     return CompactAction(action), target
 
 
+# Advice caches are independent from generation usage boundaries and each
+# other. An empty budget scope intentionally never retains stable facts.
+_SWITCH_HISTORY_SCOPE = "pal:control:model-switch:history"
+_SWITCH_FIXED_SCOPE = "pal:control:model-switch:fixed"
+
+
 @dataclass(frozen=True)
 class ModelSwitchAdvice:
     compact_required: bool
@@ -1255,7 +1261,7 @@ class LLMRuntime:
         guard = without_replay_payload(self._native_replay_policy(endpoint, bindings, check_replay=True, host=host))
         incompatible = capture.history.unbound_opaque
         try:
-            host.measure_budget(endpoint.endpoint_id, "", "", prepared.request, replay_policy=guard)
+            host.measure_budget(endpoint.endpoint_id, _SWITCH_HISTORY_SCOPE, "", prepared.request, replay_policy=guard)
         except NativeBudgetError as exc:
             if exc.code not in {BudgetCode.EFFORT_BINDING, BudgetCode.WINDOW_ORIGIN, BudgetCode.OPAQUE_BINDING}:
                 translated = self._native_budget_failure(exc)
@@ -1266,7 +1272,7 @@ class LLMRuntime:
         source = self.active_endpoint()
         cross_model = source is not None and source.model_id != endpoint.model_id and capture.history.handoff
         base = replace(prepared.request, messages=fixed.messages, native_history_projection=None)
-        base_tokens = max(1, host.measure_budget(endpoint.endpoint_id, "", "", base).estimate)
+        base_tokens = max(1, host.measure_budget(endpoint.endpoint_id, _SWITCH_FIXED_SCOPE, "", base).estimate)
         target = prepared.target_input_budget
         if target > 0 and base_tokens >= target:
             raise ValueError("The target model cannot fit Pal's fixed prompt and tools; Compact cannot help.")
@@ -2815,12 +2821,14 @@ class LLMRuntime:
 
     def _measure_native_budget(self, endpoint, request, *, replay_policy=None, host: NativeModelHost | None = None,
                                limits: NativeBudgetLimits | None = None, retain_usage: bool = False, retain_generate: bool = False,
-                               compact_preparation: NativeCompactPreparation | None = None):
+                               compact_preparation: NativeCompactPreparation | None = None, switch_advice: bool = False):
+        if switch_advice and (retain_usage or retain_generate or compact_preparation is not None):
+            raise LLMRequestPreparationError("Native switch measurement cannot retain a generation or usage boundary")
         if host is None:
             host = self._native_budget_host(endpoint, request)
         if host is None:
             raise RuntimeError("native budget host unavailable")
-        scope, boundary = self._native_budget_key(endpoint, request, host)
+        scope, boundary = ((_SWITCH_HISTORY_SCOPE, "") if switch_advice else self._native_budget_key(endpoint, request, host))
         try:
             if limits is not None:
                 return host.measure_budget(endpoint.endpoint_id, scope, boundary, request, replay_policy=replay_policy, limits=limits, retain_usage=retain_usage, retain_generate=retain_generate,
@@ -2894,7 +2902,7 @@ class LLMRuntime:
             measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits,
                                                    retain_generate=retain_for == "generate" or (retain_for == "auxiliary" and host.retains_aux_input),
                                                    retain_usage=retain_for == "generate" and not request.metadata.get("compaction_policy"),
-                                                   compact_preparation=compact_preparation)
+                                                   compact_preparation=compact_preparation, switch_advice=switch_advice_host is not None)
             plan = measured.plan
             if limits is not None and plan is None:
                 raise NativeBudgetError(BudgetCode.INVALID, "native measurement omitted its requested policy")

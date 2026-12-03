@@ -880,9 +880,23 @@ def test_native_model_switch_uses_exact_control_history_without_materializing(na
         capture = NativeSwitchPrompt(fixed, history)
         expected = runtime.model_switch_advice("small", capture.compatibility_request())
         assert expected.compact_required
+        measurements = []
+        measure = host.measure_budget
+        def measured(endpoint_id, scope, boundary, request, **kwargs):
+            receipt = measure(endpoint_id, scope, boundary, request, **kwargs)
+            measurements.append((scope, boundary, receipt.prepared_stable))
+            return receipt
         with monkeypatch.context() as m:
             m.setattr(type(capture), "compatibility_request", fail)
+            m.setattr(host, "measure_budget", measured)
             assert runtime.model_switch_advice("small", capture) == expected
+            assert runtime.model_switch_advice("small", capture) == expected
+            assert len(measurements) == 6
+            history_scope, _, fixed_scope = (row[0] for row in measurements[:3])
+            assert history_scope and fixed_scope and history_scope != fixed_scope
+            assert [row[0] for row in measurements] == [history_scope, history_scope, fixed_scope] * 2
+            assert all(not row[1] for row in measurements)
+            assert measurements[0][2] > 0 and measurements[3][2] == measurements[4][2] == 0
             huge = replace(fixed, messages=(replace(fixed.messages[0], parts=(TextPartIR("word " * 20_000),)),))
             with pytest.raises(ValueError, match="fixed prompt"):
                 runtime.model_switch_advice("small", replace(capture, fixed=huge))
