@@ -2,17 +2,22 @@
 EXTENDS ModelHostStreamPhase, Naturals
 VARIABLES requested, current, selected, wire
 vars == <<state,event,requested,current,selected,wire>>
+\* Pins 1 and 3 carry identical immutable configuration, pin 2 differs.
+Pins == 1..3
+Config == [p \in 0..3 |-> IF p=3 THEN 1 ELSE p]
+SameConfig == current#0 /\ (current=requested \/ Config[current]=Config[requested])
 SafetyInit ==
-  /\ Init /\ requested \in 1..2 /\ current \in 1..2
+  /\ Init /\ requested \in Pins /\ current \in 0..3
   /\ selected=0 /\ wire=0
 \* Mount and select are a single FF owner action. A subsequent replacement
 \* changes the live index, never the stream's owning generation.
 Select ==
   /\ state="Prepared" /\ selected=0
-  /\ current'=requested /\ selected'=requested
+  /\ current'=IF SameConfig THEN current ELSE requested
+  /\ selected'=Config[current']
   /\ UNCHANGED <<state,event,requested,wire>>
 Reload ==
-  /\ current' \in 1..2
+  /\ current' \in 0..3
   /\ UNCHANGED <<state,event,requested,selected,wire>>
 Publish ==
   /\ state="Prepared" /\ selected#0
@@ -35,6 +40,6 @@ Join ==
   /\ UNCHANGED <<requested,current,selected,wire>>
 SafetyNext == Select \/ Reload \/ Publish \/ Refuse \/ Pull \/ PullJoined \/ BeginClose \/ Join
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
-ExactSelect == selected=0 \/ selected=requested
-ExactWire == wire=0 \/ wire=requested
+ExactSelect == selected=0 \/ selected=Config[requested]
+ExactWire == wire=0 \/ wire=Config[requested]
 ====

@@ -110,7 +110,19 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
         base = f"http://127.0.0.1:{server.server_port}"
         config = NativeEndpointConfig("endpoint", "offline", base + "/old/v1",
                                       "openai_completion", "scope", (("X-Arbitrary", "one"),), direct=True)
-        host.mount(config)
+        if host.retains_mount_plan:
+            pin = host.prepare_endpoint_plan(config)
+            host.mount(pin)
+            # A different pin with identical configuration is also idempotent.
+            host.mount(host.prepare_endpoint_plan(config))
+            with pytest.raises(NativeModelError) as wrong_binding:
+                host.generate("another", request(), "wrong", stream=False, timeout_ms=3000, config=pin)
+            assert wrong_binding.value.failure.kind is FailureKind.INVALID_REQUEST
+            assert not seen
+            with pytest.raises(NativeModelMountError):
+                host.mount(host.prepare_endpoint_plan(replace(config, connection_scope="")))
+        else:
+            host.mount(config)
         with pytest.raises(NativeModelError) as unsupported:
             host.generate("endpoint", replace(request(), metadata={"unknown_native_feature": True}),
                           "refused", stream=False, timeout_ms=3000)
@@ -136,6 +148,9 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
         from concurrent.futures import ThreadPoolExecutor
         atomic_a = replace(config, base_url=base + "/atomic-a/v1", headers=(("X-Arbitrary", "a"),))
         atomic_b = replace(config, base_url=base + "/atomic-b/v1", headers=(("X-Arbitrary", "b"),))
+        if host.retains_mount_plan:
+            atomic_a = host.prepare_endpoint_plan(atomic_a)
+            atomic_b = host.prepare_endpoint_plan(atomic_b)
         with ThreadPoolExecutor(max_workers=2) as workers:
             a = workers.submit(host.generate, "endpoint", request(), "atomic-a", stream=False,
                                timeout_ms=3000, config=atomic_a)
@@ -203,6 +218,119 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
         assert retired.value.code is RegistryCode.CLOSED
     finally:
         host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_native_runtime_mount_plan_reuses_config_and_observes_credentials(native_module, tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from pal.llm import EndpointResolver, LLMRuntime
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_llm_runtime_ir import _Settings, _endpoint, _request
+
+    if not getattr(native_module, "MODEL_MOUNT_PIN_ENABLED", False):
+        pytest.skip("immutable native mount pins required")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, self.headers["Authorization"], request["model"]))
+            body = json.dumps({
+                "id": "local", "model": request["model"],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "native"},
+                             "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class Credential:
+        key = "first"
+        resolves = 0
+
+        def resolve(self, _):
+            self.resolves += 1
+            return self.key
+
+        def refresh(self):
+            self.key = "refreshed"
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    endpoint = _endpoint()
+    endpoint.context_window = 200000
+    endpoint.base_url = f"http://127.0.0.1:{server.server_port}/v1"
+    endpoint.default_thinking_level = "off"
+    endpoint.supports_streaming = False
+    credential = Credential()
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=credential.resolve),
+        native_model_host=host,
+    )
+    runtime = LLMRuntime(endpoint_resolver=EndpointResolver(endpoints=(endpoint,)),
+                         settings_repository=_Settings(), endpoint_invoker=invoker,
+                         config=SimpleNamespace(runtime_root=tmp_path, llm_endpoint_retry_attempts=1,
+                                                llm_request_timeout_seconds=20))
+    encodes = []
+    original_encode = host._encode_mount_config
+
+    def encode(config):
+        encodes.append(config.endpoint_id)
+        return original_encode(config)
+
+    monkeypatch.setattr(host, "_encode_mount_config", encode)
+
+    async def generate():
+        updates = [update async for update in runtime.generate(_request())]
+        assert updates[-1].response.text == "native"
+
+    async def run():
+        await generate()
+        assert len(encodes) == 1
+        initial = credential.resolves
+        await generate()
+        assert len(encodes) == 1 and credential.resolves > initial
+        credential.key = "second"
+        await generate()
+        assert len(encodes) == 2
+        assert invoker.refresh_credentials()
+        await generate()
+        assert len(encodes) == 3
+        assert seen == [
+            ("/v1/chat/completions", f"Bearer {key}", endpoint.model_id)
+            for key in ("first", "first", "second", "refreshed")
+        ]
+        # Cache lookup must not trust user-defined equality to bypass
+        # the compiler's replay-binding validation.
+        cached = host._endpoint_plans[endpoint.endpoint_id]
+
+        class EqualAnything:
+            def __eq__(self, _):
+                return True
+
+        assert host.cached_endpoint_plan(endpoint.endpoint_id, cached.generation, credential.key,
+                                         ((EqualAnything(), "ep", "model"),)) is None
+        assert host.cached_endpoint_plan(endpoint.endpoint_id, object(), credential.key, cached.bindings) is None
+        host.retain_endpoints(())
+        assert not host._endpoint_plans
+
+    try:
+        asyncio.run(run())
+    finally:
+        runtime.close()
         server.shutdown()
         server.server_close()
         thread.join(2)

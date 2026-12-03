@@ -23,7 +23,7 @@ from pal.llm.ir import (
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.native_model_service import (
-    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, NativeLeftToken,
+    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview,
 )
@@ -532,29 +532,35 @@ def _failure(value: NativeFailure) -> BaseException:
     return native
 
 
-def _native_config(bound: LLMEndpoint, request: LLMRequestIR) -> NativeEndpointConfig:
+def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR) -> EndpointConfiguration:
     key = bound.auth.resolve()
     spec = bound.spec
+    from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
+    bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
+    if host.retains_mount_plan:
+        cached = host.cached_endpoint_plan(spec.endpoint_id, bound.lineage_generation, key, bindings)
+        if cached is not None:
+            return cached
     header, prefix = _AUTH[bound.context.wire_shape]
     scope = hashlib.sha256(
         b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))
     ).hexdigest()
     options: dict[str, Any] = {}
-    from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
     from pal.llm.compaction import native_origin
     target = (spec.wire_shape, spec.endpoint_id, spec.model_id)
     # This metadata is supplied by the runtime compiler from the loaded
     # registry. Canonicalize its order and drop the implicit exact identity
     # so ordinary requests do not change their generation configuration.
-    bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
     if not isinstance(bindings, (list, tuple)):
         raise _unsupported("replay binding policy")
     accepted: set[tuple[str, str, str]] = set()
+    exact_bindings: list[tuple[str, str, str]] = []
     for binding in bindings:
         if (not isinstance(binding, (list, tuple)) or len(binding) != 3
                 or not all(isinstance(value, str) and value.strip() for value in binding)):
             raise _unsupported("replay binding policy")
         identity = (binding[0], binding[1], binding[2])
+        exact_bindings.append(identity)
         if identity[0] == spec.wire_shape and identity != target:
             accepted.add(identity)
     compatible = sorted(accepted)
@@ -589,8 +595,10 @@ def _native_config(bound: LLMEndpoint, request: LLMRequestIR) -> NativeEndpointC
             send_temperature=request_parameter_supported(context, "temperature", thinking_level=ThinkingLevel.OFF),
             sampling_policy=context.capabilities.get("sampling_policy") or "standard",
         )
-    return NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
-                                scope, ((header, prefix + key),), options=options)
+    config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
+                                  scope, ((header, prefix + key),), options=options)
+    return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings))
+            if host.retains_mount_plan else config)
 
 
 def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProjectionBridge | None) -> tuple[NativeLeftToken | None, NativeInputLayout]:
@@ -615,7 +623,7 @@ def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProject
 def _open_retained_count(host: NativeModelHost, binding: LLMEndpoint, request: LLMRequestIR,
                          plan: NativeBudgetPlan, bridge: NativeProjectionBridge | None, timeout_ms: int, poll: bool):
     left, layout = _measured_layout(binding.spec.endpoint_id, request, bridge)
-    return host.open_retained_count(request, plan, _native_config(binding, request), timeout_ms=timeout_ms, poll=poll,
+    return host.open_retained_count(request, plan, _native_config(host, binding, request), timeout_ms=timeout_ms, poll=poll,
                                     left=left, skip=layout.skip, preamble=layout.preamble, leading=layout.leading, active=layout.active)
 
 
@@ -656,7 +664,7 @@ def iterate_native_auxiliary(
                     or measured_input is not None or budget_plan is not None or compact_count is not None or owned_compact is not None):
                 raise NativeBudgetError(BudgetCode.INVALID, "invalid owned successor opening")
             attempt, context = owned_successor
-            receipt = host.open_owned_successor(attempt, context, _native_config(binding, request),
+            receipt = host.open_owned_successor(attempt, context, _native_config(host, binding, request),
                 timeout_ms=int(timeout_seconds * 1000), poll=poll)
         elif measured_input is not None:
             if (budget_plan is not None or measured_input.source() is not request or measured_input.endpoint != spec.endpoint_id
@@ -665,7 +673,7 @@ def iterate_native_auxiliary(
                                                      "retained auxiliary request binding changed"))
             left, layout = _measured_layout(spec.endpoint_id, request, projection_bridge)
             receipt = host.prepare_auxiliary(spec.endpoint_id, request, kind=kind, mode=mode, target=target,
-                timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left,
+                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request), poll=poll, left=left,
                 measured_input=measured_input, layout=layout, compact_count=compact_count, owned_compact=owned_compact)
         elif budget_plan is not None and budget_plan.source is not None:
             if (kind is not NativeAuxKind.COUNT or mode is not NativeCountMode.GENERATION or target
@@ -683,7 +691,7 @@ def iterate_native_auxiliary(
                     if isinstance(native_request.messages, NativeRightMessages) else tuple(_sanitize_message(m) for m in native_request.messages),
                                          native_history_projection=None)
             receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
-                timeout_ms=int(timeout_seconds * 1000), config=_native_config(binding, request), poll=poll, left=left, budget_plan=budget_plan)
+                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request), poll=poll, left=left, budget_plan=budget_plan)
     if isinstance(receipt, (NativeCounted, NativeSourceTier, NativeCompactCount, NativeCompactionEvidence, NativeCompactDescription)):
         if control is not None:
             control.raise_if_cancelled()
@@ -776,7 +784,7 @@ def iterate_native_model(
             right_count = len(native_request.messages)
         source = projection_bridge.source_kind(left) if projection_bridge is not None else NativeProjectionSource.CONTIGUOUS
         receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
-                                expected_wire=proof, config=_native_config(bound, request), poll=poll, left=left,
+                                expected_wire=proof, config=_native_config(host, bound, request), poll=poll, left=left,
                                 generation_input=generation_input, layout=layout)
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,

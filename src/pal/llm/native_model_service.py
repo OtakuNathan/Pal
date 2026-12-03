@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import re
 import weakref
-from typing import Any, Callable, Iterator, Mapping, NamedTuple, Protocol, cast
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, NativeFrozenPreamble, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
@@ -260,6 +260,26 @@ class NativeEndpointConfig:
     direct: bool = False
 
 
+MountPinValue = NewType("MountPinValue", object)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeEndpointPlan:
+    endpoint_id: str
+    handle: MountPinValue = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _EndpointPlanCache:
+    generation: object = field(repr=False)
+    credential: str = field(repr=False)
+    bindings: tuple[tuple[str, str, str], ...]
+    plan: NativeEndpointPlan
+
+
+EndpointConfiguration = NativeEndpointConfig | NativeEndpointPlan
+
+
 @dataclass(frozen=True, slots=True)
 class NativeCounted:
     input_tokens: int
@@ -411,9 +431,10 @@ BudgetValue = (tuple[str, str, str, str, tuple[object, ...], InlineEnvelope, str
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool]
+MountWireValue = MountValue | MountPinValue
 
 
-OpeningValue = tuple[object, MountValue, int, bool, tuple[str, str, int] | None, int, str, tuple[object, ...], object | None]
+OpeningValue = tuple[object, MountWireValue, int, bool, tuple[str, str, int] | None, int, str, tuple[object, ...], object | None]
 
 
 class NativeInputLayout(NamedTuple):
@@ -423,15 +444,15 @@ class NativeInputLayout(NamedTuple):
     active: object | None = None
 
 
-AuxiliaryValue = tuple[RequestValue, int, int, int, MountValue | None, bool, tuple[str, str, int] | None]
+AuxiliaryValue = tuple[RequestValue, int, int, int, MountWireValue | None, bool, tuple[str, str, int] | None]
 
 
 class NativeModelBinding(Protocol):
     def status(self) -> tuple[int, int]: ...
-    def mount(self, value: MountValue) -> tuple[int, int, int, int]: ...
+    def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
-    def generate(self, value: tuple[RequestValue, str, bool, str, MountValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
+    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
     def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool] |
@@ -440,7 +461,7 @@ class NativeModelBinding(Protocol):
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
-    def open_owned_successor(self, value: tuple[int, MountValue, tuple[str, str, str, NativeBudgetLimits], int, bool]) -> Tagged: ...
+    def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, str, str, NativeBudgetLimits], int, bool]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
     def complete_compact_replay(self, value: tuple[int, bool]) -> Tagged: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
@@ -526,6 +547,8 @@ class NativeModelModule(Protocol):
     def bound_compact_marker(self, pin: object, count: int) -> Tagged: ...
     def read_compact_marker_fields(self, pin: object) -> str: ...
     def read_compact_marker_prefix(self, pin: object) -> str: ...
+    def prepare_model_mount(self, value: MountValue) -> MountPinValue: ...
+    MODEL_MOUNT_PIN_ENABLED: int
     MODEL_COMPACT_SUCCESSOR_ENABLED: int
     MODEL_COMPACT_REPLAY_OWNER_ENABLED: int
     MODEL_COMPACT_MARKER_ENABLED: int
@@ -571,6 +594,13 @@ class NativeModelHost:
             raise RuntimeError("native model service requires a model-enabled extension")
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
+        self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
+        self._endpoint_plan_limit = max(1, capacity)
+        try:
+            self._prepare_model_mount = binding_module.prepare_model_mount if binding_module.MODEL_MOUNT_PIN_ENABLED == 1 else None
+        except AttributeError:
+            self._prepare_model_mount = None
+        self.retains_mount_plan = self._prepare_model_mount is not None
         try:
             self.plans_budget = binding_module.MODEL_BUDGET_POLICY_ENABLED == 1
         except AttributeError:  # Earlier model images expose measurement only.
@@ -672,30 +702,79 @@ class NativeModelHost:
             raise NativeModelMountError(RegistryCode.INVALID_PATH)
         return image
 
-    def _mount_value(self, config: NativeEndpointConfig) -> MountValue:
+    def _encode_mount_config(self, config: NativeEndpointConfig) -> MountValue:
         return (
             str(self._image(config.shape)), config.endpoint_id, config.model_id, config.base_url,
             config.shape, config.connection_scope, json.dumps(dict(config.options), allow_nan=False, separators=(",", ":")),
             config.ca_bundle, config.headers, config.direct,
         )
+
+    def prepare_endpoint_plan(self, config: NativeEndpointConfig) -> NativeEndpointPlan:
+        if self._prepare_model_mount is None:
+            raise LLMTransportError("native endpoint configuration pins unavailable")
+        self._require()
+        handle = self._prepare_model_mount(self._encode_mount_config(config))
+        if handle is None:
+            raise LLMTransportError("native endpoint configuration pin missing")
+        return NativeEndpointPlan(config.endpoint_id, handle)
+
+    def _mount_value(self, config: EndpointConfiguration) -> MountWireValue:
+        if isinstance(config, NativeEndpointPlan):
+            return config.handle
+        return self._encode_mount_config(config)
+
+    @staticmethod
+    def _exact_plan_bindings(bindings: object) -> bool:
+        return type(bindings) is tuple and all(
+            type(row) is tuple and len(row) == 3 and all(type(field) is str for field in row)
+            for row in bindings
+        )
+
+    def cached_endpoint_plan(self, endpoint: str, generation: object, credential: str,
+                             bindings: object) -> NativeEndpointPlan | None:
+        # Called within the existing short endpoint admission fence. Only
+        # immutable, previously validated compiler facts can select a hit.
+        cached = self._endpoint_plans.get(endpoint)
+        if (cached is not None and cached.generation is generation and cached.credential == credential
+                and self._exact_plan_bindings(bindings) and cached.bindings == bindings):
+            return cached.plan
+        return None
+
+    def remember_endpoint_plan(self, config: NativeEndpointConfig, generation: object, credential: str,
+                               bindings: tuple[tuple[str, str, str], ...]) -> NativeEndpointPlan:
+        plan = self.prepare_endpoint_plan(config)
+        if not self._exact_plan_bindings(bindings):
+            self._endpoint_plans.pop(config.endpoint_id, None)
+            return plan
+        if config.endpoint_id not in self._endpoint_plans and len(self._endpoint_plans) >= self._endpoint_plan_limit:
+            self._endpoint_plans.pop(next(iter(self._endpoint_plans)))
+        self._endpoint_plans[config.endpoint_id] = _EndpointPlanCache(generation, credential, bindings, plan)
+        return plan
+
+    def clear_endpoint_plans(self) -> None:
+        self._endpoint_plans.clear()
+
     @staticmethod
     def _mount_receipt(receipt: tuple[int, int, int, int]) -> None:
         code, system, pool_code, pool_system = receipt
         if code != RegistryCode.OK or pool_code:
             raise NativeModelMountError(RegistryCode(code), system, pool_code, pool_system)
 
-    def mount(self, config: NativeEndpointConfig) -> None:
+    def mount(self, config: EndpointConfiguration) -> None:
         self._mount_receipt(self._require().mount(self._mount_value(config)))
 
     def retire(self, endpoint: str) -> None:
         code, system = self._require().retire(endpoint)
         if code != RegistryCode.OK:
             raise NativeModelMountError(RegistryCode(code), system)
+        self._endpoint_plans.pop(endpoint, None)
 
     def retain_endpoints(self, endpoints: tuple[str, ...]) -> None:
         code, system = self._require().retain(endpoints)
         if code != RegistryCode.OK:
             raise NativeModelMountError(RegistryCode(code), system)
+        retained = frozenset(endpoints)
+        self._endpoint_plans = {key: value for key, value in self._endpoint_plans.items() if key in retained}
 
     def _request(self, endpoint: str, request: LLMRequestIR, timeout_ms: int) -> RequestValue:
         if not 0 < timeout_ms <= 0xFFFFFFFF:
@@ -908,7 +987,7 @@ class NativeModelHost:
             raise NativeLeftError(LeftCode(code), diagnostic)
 
     def _measured_opening(self, endpoint: str, request: LLMRequestIR, seed: NativeGenerationInput,
-                          config: NativeEndpointConfig | None, timeout_ms: int, poll: bool,
+                          config: EndpointConfiguration | None, timeout_ms: int, poll: bool,
                           left: NativeLeftToken | None, layout: NativeInputLayout) -> OpeningValue:
         if seed.source() is not request or seed.endpoint != endpoint or config is None or config.endpoint_id != endpoint:
             raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
@@ -919,7 +998,7 @@ class NativeModelHost:
                 layout.skip, layout.preamble, layout.leading, layout.active)
 
     def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int,
-                 expected_wire: Mapping[str, Any] | None = None, config: NativeEndpointConfig | None = None,
+                 expected_wire: Mapping[str, Any] | None = None, config: EndpointConfiguration | None = None,
                  poll: bool = False, left: NativeLeftToken | None = None,
                  generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout()) -> NativeStreamReceipt:
         if generation_input is not None:
@@ -946,7 +1025,7 @@ class NativeModelHost:
             raise LLMTransportError("invalid native model stream receipt")
         return NativeStreamReceipt(number, wire_bytes, fd if poll else None)
 
-    def open_retained_count(self, request: LLMRequestIR, plan: NativeBudgetPlan, config: NativeEndpointConfig, *,
+    def open_retained_count(self, request: LLMRequestIR, plan: NativeBudgetPlan, config: EndpointConfiguration, *,
                             timeout_ms: int, poll: bool, left: NativeLeftToken | None, skip: int, preamble: str,
                             leading: tuple[object, ...], active: object | None) -> NativeStreamReceipt | NativeBudgetCounted:
         if plan.terms is None or plan.source is None or plan.source() is not request:
@@ -968,7 +1047,7 @@ class NativeModelHost:
         return NativeSealedCompactMarker(handle, endpoint, model, self._read_compact_marker_fields, self._read_compact_marker_prefix)
 
     def open_owned_successor(self, attempt: int, context: NativeCompactSuccessorContext,
-                             config: NativeEndpointConfig, *, timeout_ms: int, poll: bool) -> NativeStreamReceipt | NativeCompactCount:
+                             config: EndpointConfiguration, *, timeout_ms: int, poll: bool) -> NativeStreamReceipt | NativeCompactCount:
         if not self.reuses_compact_successor or context.limits.verify or not 0 < timeout_ms <= 0xFFFFFFFF:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native successor preparation")
         if any(type(n) is not int or not 0 <= n < 2**64 for n in context.limits[:6]):
@@ -1028,7 +1107,7 @@ class NativeModelHost:
 
     def prepare_auxiliary(self, endpoint: str, request: LLMRequestIR, *, kind: NativeAuxKind,
                           mode: NativeCountMode = NativeCountMode.GENERATION, target: int = 0,
-                          timeout_ms: int, config: NativeEndpointConfig | None = None, poll: bool = False,
+                          timeout_ms: int, config: EndpointConfiguration | None = None, poll: bool = False,
                           left: NativeLeftToken | None = None, budget_plan: NativeBudgetPlan | None = None,
                           measured_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
                           compact_count: CompactCountQuery | None = None, owned_compact: OwnedCompactQuery | None = None,
@@ -1248,6 +1327,7 @@ class NativeModelHost:
         code, system, joined = self._require().shutdown()
         if code != RegistryCode.OK:
             raise NativeModelMountError(RegistryCode(code), system)
+        self.clear_endpoint_plans()
         return joined
 
     def close(self) -> None:
@@ -1255,4 +1335,5 @@ class NativeModelHost:
             return
         if not self.shutdown():
             raise NativeModelMountError(RegistryCode.BOUND_WITH_WORK)
+        self.clear_endpoint_plans()
         self._binding = None

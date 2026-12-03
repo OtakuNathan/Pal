@@ -540,6 +540,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_compact_marker_prefix(*state->context, module, portal::pal_live::read_compact_marker_prefix);
     portal::export_read_compact_output(*state->context, module, portal::pal_live::read_compact_output);
     portal::exports::CompactAdmission::register_all(*state->context, module);
+    portal::export_prepare_model_mount(*state->context, module, portal::pal_live::prepare_model_mount);
     portal::exports::ModelHost::register_all(*state->context, module);
     constexpr int model_enabled = 1;
 #else
@@ -582,6 +583,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SLOTS_ENABLED", model_enabled) != 0 ||

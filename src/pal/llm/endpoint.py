@@ -137,7 +137,10 @@ class ShapeEndpointInvoker:
     def refresh_credentials(self) -> bool:
         with self._binding_lock:
             refresh = getattr(self.transport, "refresh_credentials", None)
-            return bool(refresh() if callable(refresh) else False)
+            refreshed = bool(refresh() if callable(refresh) else False)
+            if refreshed and self.native_model_host is not None:
+                self.native_model_host.clear_endpoint_plans()
+            return refreshed
 
     def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
         if isinstance(self.transport, DirectEndpointTransport):

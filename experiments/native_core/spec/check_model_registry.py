@@ -140,8 +140,10 @@ def main() -> int:
         admission = SPEC / "ModelHostAdmissionSafety.tla"
         check(admission, admission.stem, extra_support=host)
         for name, before, after, invariant in (
-            ("mount_bind_interleaving", r"selected'=requested", r"selected'=current", "ExactSelect"),
-            ("pull_uses_new_credentials", r"wire'=selected", r"wire'=current", "ExactWire"),
+            ("mount_bind_interleaving", r"selected'=Config[current']", r"selected'=Config[current]", "ExactSelect"),
+            ("mount_pin_ignores_config", r"IF SameConfig THEN current ELSE requested",
+             r"IF current#0 THEN current ELSE requested", "ExactSelect"),
+            ("pull_uses_new_credentials", r"wire'=selected", r"wire'=Config[current]", "ExactWire"),
         ):
             path = work / name
             path.mkdir()

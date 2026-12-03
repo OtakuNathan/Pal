@@ -170,6 +170,42 @@ template <> struct py_backend::converter<::pal::native_v1::model::MountInput> {
   }
 };
 namespace model_host_py_detail {
+inline constexpr char mount_pin_name[] = "pal.native.model_mount.v1";
+inline m::MountPin* read_mount_pin(PyObject* value) noexcept {
+  if(!PyCapsule_IsValid(value, mount_pin_name)) return nullptr;
+  auto* pin = static_cast<m::MountPin*>(PyCapsule_GetPointer(value, mount_pin_name));
+  return pin && pin->value ? pin : nullptr;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::model::MountPin> {
+  using Pin = ::pal::native_v1::model::MountPin;
+  static optional<Pin> from(context_t&, PyObject* value) {
+    if(auto* pin = model_host_py_detail::read_mount_pin(value)) return *pin;
+    return {};
+  }
+  static PyObject* to(context_t&, Pin value) {
+    using namespace model_host_py_detail;
+    if(!value.value) {
+      PyErr_SetString(PyExc_ValueError, "missing model mount pin");
+      return nullptr;
+    }
+    auto owned = std::unique_ptr<Pin>(new(std::nothrow) Pin(std::move(value)));
+    if(!owned) return PyErr_NoMemory();
+    auto* capsule = PyCapsule_New(owned.get(), mount_pin_name, [](PyObject* item) { delete read_mount_pin(item); });
+    if(capsule) (void)owned.release();
+    return capsule;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::MountRequest> {
+  static optional<::pal::native_v1::model::MountRequest> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(auto* pin = read_mount_pin(value)) return m::MountRequest(*pin);
+    auto raw = converter<m::MountInput>::from(ctx, value);
+    if(!raw) return {};
+    return m::MountRequest(std::move(*raw));
+  }
+};
+namespace model_host_py_detail {
 inline constexpr char compact_prefix_name[] = "pal.native.compact_prefix.v2";
 }
 template <> struct py_backend::converter<pal_live::CompactPrefixView> {
@@ -510,7 +546,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::OwnedSuccessor
     using namespace model_host_py_detail;
     if(!tuple(value, 5) || !PyBool_Check(PyTuple_GET_ITEM(value, 4))) return {};
     auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
-    auto mount = converter<m::MountInput>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto mount = converter<m::MountRequest>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto* context = PyTuple_GET_ITEM(value, 2);
     auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 3));
     if(!id || !*id || !mount || !tuple(context, 4) || !timeout || !*timeout || *timeout > UINT32_MAX) return {};
@@ -661,10 +697,10 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> 
     auto* stream = PyTuple_GET_ITEM(value, 2);
     auto expected = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
     if(!request || !response || !expected || !PyBool_Check(stream)) return {};
-    std::optional<m::MountInput> mount;
+    std::optional<m::MountRequest> mount;
     auto* raw_mount = PyTuple_GET_ITEM(value, 4);
     if(raw_mount != Py_None) {
-      auto parsed = converter<m::MountInput>::from(ctx, raw_mount);
+      auto parsed = converter<m::MountRequest>::from(ctx, raw_mount);
       if(!parsed) return {};
       mount.emplace(std::move(*parsed));
     }
@@ -693,9 +729,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostAux> {
     auto* poll = PyTuple_GET_ITEM(value, 5);
     auto* left = PyTuple_GET_ITEM(value, 6);
     if(!request || !kind || *kind > 2 || !mode || *mode > 1 || !target || !PyBool_Check(poll)) return {};
-    std::optional<m::MountInput> mount_value;
+    std::optional<m::MountRequest> mount_value;
     if(mount != Py_None) {
-      auto converted = converter<m::MountInput>::from(ctx, mount);
+      auto converted = converter<m::MountRequest>::from(ctx, mount);
       if(!converted) return {};
       mount_value.emplace(std::move(*converted));
     }
@@ -778,7 +814,7 @@ inline optional<Opening> read_opening(py_backend::context_t& ctx, PyObject* valu
   if(!tuple(value, 9)) return {};
   auto* seed = read(PyTuple_GET_ITEM(value, 0));
   if(!seed) return {};
-  auto mount = py_backend::converter<m::MountInput>::from(ctx, PyTuple_GET_ITEM(value, 1));
+  auto mount = py_backend::converter<m::MountRequest>::from(ctx, PyTuple_GET_ITEM(value, 1));
   auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
   auto* poll = PyTuple_GET_ITEM(value, 3);
   auto* left = PyTuple_GET_ITEM(value, 4);

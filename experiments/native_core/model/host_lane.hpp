@@ -242,7 +242,7 @@ class ModelHostState {
     std::weak_ptr<HostHttp> value;
   };
   using PoolIndex = std::map<std::string, PoolBinding, std::less<>>;
-  using MountIndex = std::map<std::string, MountInput, std::less<>>;
+  using MountIndex = std::map<std::string, MountPin, std::less<>>;
   uv_loop_t& loop_; // owner-local libuv lifetime, no caller borrow
   Executor& ff_;
   std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
@@ -326,17 +326,21 @@ public:
     (void)registry_.collect_retired();
     pools_.write([](PoolIndex& index) { std::erase_if(index, [](auto const& item) { return item.second.value.expired(); }); });
   }
-  MountReply mount(MountInput input) {
-    if(input.scope.empty() || input.endpoint_id.empty() || input.model_id.empty() || input.shape.empty()) return {{RegistryCode::invalid_identity}};
+  MountReply mount(MountRequest request) {
+    if(!request.valid()) return {{RegistryCode::invalid_identity}};
+    auto const& spec = request.spec();
+    if(spec.scope.empty() || spec.endpoint_id.empty() || spec.model_id.empty() || spec.shape.empty()) return {{RegistryCode::invalid_identity}};
     struct Known {
       bool same, full;
     };
-    auto known = mounts_.read([&input, this](MountIndex const& index) -> Known {
-      auto found = index.find(input.endpoint_id);
-      return {found != index.end() && found->second == input, found == index.end() && index.size() >= capacity_};
+    auto known = mounts_.read([&request, this](MountIndex const& index) -> Known {
+      auto found = index.find(request.endpoint());
+      return {found != index.end() && request.matches(found->second), found == index.end() && index.size() >= capacity_};
     });
-    if(known.same) return {registry_.bind(input.endpoint_id).status(), {}};
+    if(known.same) return {registry_.bind(spec.endpoint_id).status(), {}};
     if(known.full) return {{RegistryCode::capacity}};
+    auto stamp = std::move(request).retain();
+    auto const& input = *stamp.value;
     auto parsed = ir::parse_json(input.options);
     if(auto* error = std::get_if<ir::Error>(&parsed)) {
       (void)error;
@@ -363,13 +367,12 @@ public:
       transport = std::make_shared<HostHttp>(std::move(initialized.pool));
       pools_.write([&](PoolIndex& index) { index.insert_or_assign(input.scope, PoolBinding{input.direct, input.ca, transport}); });
     }
-    // Prepare the exact stamp node before changing the registry. This is
-    // derived idempotency metadata, not a second generation authority.
+    // The immutable configuration pin is also the exact idempotency stamp.
+    // Only a changed binding copies provider configuration into a generation.
     MountIndex prepared;
-    prepared.emplace(input.endpoint_id, input);
-    EndpointConfig config{std::move(input.endpoint_id), std::move(input.model_id), std::move(input.base_url),
-                          {std::move(input.shape)},     std::move(input.headers),  std::move(options)};
-    auto status = registry_.publish(std::filesystem::path(std::move(input.image)), std::move(config), {std::move(transport), {}, storage_});
+    prepared.emplace(input.endpoint_id, stamp);
+    EndpointConfig config{input.endpoint_id, input.model_id, input.base_url, {input.shape}, input.headers, std::move(options)};
+    auto status = registry_.publish(std::filesystem::path(input.image), std::move(config), {std::move(transport), {}, storage_});
     if(status)
       mounts_.write([&prepared](MountIndex& index) {
         index.erase(prepared.begin()->first);
@@ -486,7 +489,7 @@ public:
     // Mount and pin the resulting generation in one FF owner command.
     // Neither a replacement nor a credential change can enter this window.
     if(input.mount) {
-      if(input.mount->endpoint_id != input.input.endpoint) {
+      if(input.mount->endpoint() != input.input.endpoint) {
         done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
         return;
       }
@@ -594,15 +597,15 @@ public:
     prepare_scored_count(std::move(input), terms, std::move(std::get<ir::RequestRef>(wire)), std::move(done));
   }
   template <class Done> void prepare_owned_successor(OwnedSuccessorOpening input, Done done) {
-    auto built = streams_.read(
-        [&input](HostStreams const& streams) { return streams.compacts.successor(input.attempt, input.mount.endpoint_id, input.mount.model_id); });
+    auto built =
+        streams_.read([&input](HostStreams const& streams) { return streams.compacts.successor(input.attempt, input.mount.endpoint(), input.mount.model()); });
     if(auto* failure = std::get_if<Failure>(&built)) {
       done(OwnedSuccessorResult(std::move(*failure)));
       return;
     }
     auto candidate = std::get<compact::Attempts::SuccessorCandidate>(std::move(built));
     auto request = candidate.request();
-    budget::Input context{{input.mount.endpoint_id, std::move(input.scope)}, std::move(input.boundary), "[]", {}, {}, std::move(input.guard)};
+    budget::Input context{{input.mount.spec().endpoint_id, std::move(input.scope)}, std::move(input.boundary), "[]", {}, {}, std::move(input.guard)};
     context.frozen_input = request->frozen_input;
     context.frozen_tools = request->tools;
     auto measured = measure_request(std::move(context), false, request);
@@ -627,7 +630,7 @@ public:
         done(OwnedSuccessorResult(std::move(*refusal)));
         return;
       }
-      HostAux args{{input.mount.endpoint_id, {}, input.timeout_ms}, AuxKind::count, CountMode::generation, 0, std::move(input.mount), input.poll, {}};
+      HostAux args{{input.mount.spec().endpoint_id, {}, input.timeout_ms}, AuxKind::count, CountMode::generation, 0, std::move(input.mount), input.poll, {}};
       prepare_scored_count(std::move(args), std::get<compact::CountTerms>(reserved), std::move(request),
                            [done = std::move(done)](HostBudgetOpening result) mutable noexcept {
                              std::visit(
@@ -681,7 +684,7 @@ public:
   void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms = {}, ir::RequestRef retained = {},
                    std::optional<compact::AttemptId> submission = {}, std::optional<OwnedDescription> description = {}) {
     if(input.mount) {
-      if(input.mount->endpoint_id != input.input.endpoint) {
+      if(input.mount->endpoint() != input.input.endpoint) {
         done(HostAuxResult(host_failure(FailureKind::invalid_request)));
         return;
       }
@@ -1060,7 +1063,8 @@ public:
     return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.forget_left(std::move(value))); },
                              {LeftCode::stale, "native model host closed"}, {LeftCode::capacity, "native model host queue full"});
   }
-  MountReply mount(MountInput value) noexcept {
+  MountReply mount(MountInput value) noexcept { return mount_config(MountRequest(std::move(value))); }
+  MountReply mount_config(MountRequest value) noexcept {
     return wait<MountReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.mount(std::move(value))); },
                             {{RegistryCode::closed}}, {{RegistryCode::capacity}});
   }
@@ -1118,7 +1122,7 @@ public:
 
 private:
   template <class Result, class Input, class Start> Result open_measured(GenerateOpening opening, Input input, Start start) noexcept {
-    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint_id || !opening.timeout_ms)
+    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained request binding mismatch");
     if(!valid_measured_prefix(opening.projection, opening.left))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained request prefix");
@@ -1197,7 +1201,7 @@ public:
   HostBudgetOpening open_compact_count(CompactCountOpening input) noexcept {
     auto stage = input.stage;
     auto& opening = input.opening;
-    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint_id || !opening.timeout_ms)
+    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained request binding mismatch");
     if(!valid_measured_prefix(opening.projection, opening.left))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained request prefix");
@@ -1224,7 +1228,7 @@ public:
 
 private:
   template <class Opening> HostBudgetOpening open_measured_count(Opening input, CountMode mode, HostCountPolicy terms) noexcept {
-    if(!input.seed.right || input.seed.endpoint != input.mount.endpoint_id || !input.timeout_ms)
+    if(!input.seed.right || input.seed.endpoint != input.mount.endpoint() || !input.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained count binding mismatch");
     if(!valid_measured_prefix(input.projection, input.left))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained count prefix binding");

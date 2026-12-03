@@ -217,6 +217,38 @@ struct MountInput {
   bool direct = false;
   bool operator==(MountInput const&) const = default;
 };
+// A pin owns configuration values only, not endpoint publication or send authority.
+struct MountPin {
+  std::shared_ptr<const MountInput> value;
+};
+class MountRequest {
+  std::variant<MountInput, MountPin> value_;
+
+public:
+  MountRequest() = default;
+  MountRequest(MountInput input) : value_(std::move(input)) {}
+  MountRequest(MountPin pin) : value_(std::move(pin)) {}
+  bool valid() const noexcept {
+    auto* pin = std::get_if<MountPin>(&value_);
+    return !pin || bool(pin->value);
+  }
+  // Local implementation borrow, never returned across the owner boundary.
+  MountInput const& spec() const noexcept {
+    if(auto* input = std::get_if<MountInput>(&value_)) return *input;
+    return *std::get<MountPin>(value_).value;
+  }
+  std::string_view endpoint() const noexcept { return valid() ? std::string_view(spec().endpoint_id) : std::string_view{}; }
+  std::string_view model() const noexcept { return valid() ? std::string_view(spec().model_id) : std::string_view{}; }
+  bool matches(MountPin const& old) const noexcept {
+    if(!valid() || !old.value) return false;
+    if(auto* pin = std::get_if<MountPin>(&value_); pin && pin->value == old.value) return true;
+    return spec() == *old.value;
+  }
+  MountPin retain() && {
+    if(auto* pin = std::get_if<MountPin>(&value_)) return std::move(*pin);
+    return {std::make_shared<const MountInput>(std::move(std::get<MountInput>(value_)))};
+  }
+};
 struct EndpointIds {
   std::vector<std::string> values;
 };
@@ -239,7 +271,7 @@ struct HostGenerate {
   std::string response_id;
   bool stream = false;
   std::string expected_wire{};
-  std::optional<MountInput> mount{};
+  std::optional<MountRequest> mount{};
   bool poll = false;
   std::optional<LeftAccess> left{};
 };
@@ -248,7 +280,7 @@ struct HostAux {
   AuxKind kind;
   CountMode mode = CountMode::generation;
   std::uint64_t target = 0;
-  std::optional<MountInput> mount;
+  std::optional<MountRequest> mount;
   bool poll = false;
   std::optional<LeftAccess> left;
 };
@@ -267,7 +299,7 @@ struct CountProjection {
 struct RetainedCount {
   budget::CountSeed seed;
   CountProjection projection;
-  MountInput mount;
+  MountRequest mount;
   std::optional<LeftAccess> left;
   std::uint32_t timeout_ms;
   bool poll;
@@ -275,7 +307,7 @@ struct RetainedCount {
 struct GenerateOpening {
   budget::GenerateSeed seed;
   CountProjection projection;
-  MountInput mount;
+  MountRequest mount;
   std::optional<LeftAccess> left;
   std::uint32_t timeout_ms;
   bool poll;
@@ -336,7 +368,7 @@ struct CompactCountOpening {
 };
 struct OwnedSuccessorOpening {
   compact::AttemptId attempt;
-  MountInput mount;
+  MountRequest mount;
   std::string scope, boundary, guard;
   budget::Limits limits;
   std::uint32_t timeout_ms;
