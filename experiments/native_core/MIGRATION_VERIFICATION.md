@@ -3078,3 +3078,32 @@ passed. The installed Python 3.12 native wheel passed 116 focused tests
 and skipped eight Responses-only cases on other shapes. The current Python
 facade with the previous complete native image passed 33 history and model
 host checks. All local results here are for Linux x86-64.
+
+## Publishing terminal execution gate refusals
+
+A native core-a regression run exposed an ordering gap between the socket
+refusal and the lane's capacity accounting. The receiver could observe a
+withdrawn mount, immediately close the gate, and get a spurious busy
+receipt. The gate owner now detaches the notice, retires the ticket and
+returns the reserved credit before sending the refusal. A live grant still
+makes close return busy. The driver checks the publication boundary
+directly and closes immediately after receiving a stale-mount refusal.
+A repetition of the async double-cancellation regression with a new gate
+each time closed cleanly in all 1,000 iterations.
+
+The existing Jacquard ticket relation supplies the transitions used in
+the extended TLC safety model. The model separates retirement, credit
+return and externally visible refusal. Permitting notification before
+credit return yields a counterexample to `QuiescentOnRefusal`. Across the
+execution gate and registry suites seven safety models passed and all nine
+expected mutants produced counterexamples. The exception-disabled gate
+driver freed every allocation under unsuppressed Memcheck.
+
+All eight isolated Linux batches passed on the repaired production revision
+`16617589`. The native Python 3.13 matrix passed 9,374 and skipped 99.
+The portable Python 3.12 matrix passed 8,616 and skipped 857. The installed
+3.12 native wheel passed 146 focused tests with eight shape-specific skips.
+All 41 CTests, the contract and architecture checks, and formal inventory
+passed. In a single unsuppressed Memcheck run the real HTTP restore, tool
+round and cancelled registry binding tests all passed. The process reported
+the same 2,664 bytes of definite loss and zero indirect loss described above.
