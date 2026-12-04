@@ -7284,3 +7284,14 @@ path. The detached cold read was checked equal before measuring.
 These are snapshot-only costs, not total generation latency or a
 measurement of the failure-time serialization. Raw script and output:
 `benchmark-diagnostic.py` and `benchmark-diagnostic.log` in the proof root.
+
+All four full local CI batches passed on the diagnostic R business revision
+`84e652ef`: core-a 3,266 passed/1 skipped, core-b 3,080/12, bunshin-a
+1,852/33, bunshin-b 1,704/143 (9,902 passed, 189 skipped, zero failures).
+Proof: `/var/tmp/pal-local-diag-ci.s0XgXz`; joined scratch was removed.
+Both private native SSE → decorated Facade → result → shutdown cases also
+passed under unsuppressed Memcheck. The same independently established
+dependency/loader baseline of 2,664 definite bytes in 23 contexts and
+1,264 possible bytes in four contexts remains; zero indirect loss and no
+invalid memory accesses. Exit 99 is retained in the evidence. No user
+resident was restarted.
