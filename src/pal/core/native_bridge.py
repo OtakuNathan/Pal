@@ -66,6 +66,8 @@ class NativeTransport(NativeTimerTransport, NativeControlTransport, Protocol):
     def wake_fd(self) -> int: ...
     def post_user(self, message_id: str, text: str, binding: str) -> str: ...
     def post_registered_body(self, reference: str, body: object) -> str: ...
+    def post_user_reference_async(self, message_id: str, reference: str) -> str: ...
+    def post_registered_body_async(self, reference: str, body: object) -> str: ...
     def post_user_reference(self, message_id: str, reference: str) -> str: ...
     def offer_background(self, turn: str, reference: str) -> str: ...
     def interrupt(self, turn: str, kind: str, generation: str) -> str: ...
@@ -133,6 +135,8 @@ class NativeResidentBridge:
         self._pin_body: Callable[[str, RegisteredMemberWire], tuple[object, bool]] | None = None
         self._registered_opening = False
         self._registered_user_input = False
+        self._async_user_admission = False
+        self._user_admissions: dict[str, asyncio.Future[str]] = {}
         self._typed_control = False
         self._typed_view = False
         self._typed_effects = False
@@ -150,6 +154,7 @@ class NativeResidentBridge:
                 self._pin_body = module.pin_interjection_body
             self._registered_opening = declarations.get("HISTORY_REGISTERED_OPENING_ENABLED", 0) == 1
             self._registered_user_input = declarations.get("REGISTERED_USER_INPUT_ENABLED", 0) == 1
+            self._async_user_admission = declarations.get("USER_ASYNC_ADMISSION_ENABLED", 0) == 1
             self._typed_control = declarations.get("RESIDENT_CONTROL_FACTS_ENABLED", 0) == 1
             self._typed_view = declarations.get("RESIDENT_VIEW_ENABLED", 0) == 1
             self._typed_effects = declarations.get("EFFECT_VALUES_ENABLED", 0) == 1
@@ -220,6 +225,37 @@ class NativeResidentBridge:
         if self._registered_user_input:
             return self.transport.post_user_reference(event.event_id, reference)
         return self.transport.post_user(event.event_id, extract_text_from_payload(event.payload), reference)
+
+    async def post_registered_user_async(self, envelope: ChannelEnvelope, reference: str, body: object | None = None) -> str:
+        if not self._async_user_admission:
+            return self.post_registered_user(envelope, reference, body)
+        if reference in self._user_admissions:
+            raise RuntimeError("duplicate native user admission receipt identity")
+        future: asyncio.Future[str] = self.loop.create_future()
+        self._user_admissions[reference] = future
+        try:
+            submitted = (self.transport.post_registered_body_async(reference, body) if body is not None
+                         else self.transport.post_user_reference_async(envelope.event.event_id, reference))
+        except BaseException:
+            del self._user_admissions[reference]
+            raise
+        if submitted != "queued":
+            del self._user_admissions[reference]
+            return submitted
+        # A transferred admission must settle before its caller can release
+        # the registered route. Preserve cancellation for the next suspension.
+        cancelled = False
+        while True:
+            try:
+                outcome = await asyncio.shield(future)
+                break
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            task = asyncio.current_task()
+            if task is not None:
+                task.cancel()
+        return outcome
 
     def post_user(self, message_id: str, text: str, binding: str) -> str:
         return self.transport.post_user(message_id, text, binding)
@@ -496,6 +532,15 @@ class NativeResidentBridge:
                 self._background_receipt(notice)
             elif kind == "timer":
                 self.timers.receive(notice["reference"], notice["status"])
+            elif kind == "user_admission":
+                future = self._user_admissions.pop(notice["reference"], None)
+                if future is None or future.done():
+                    raise RuntimeError("unexpected native user admission receipt")
+                status = notice["status"]
+                if status not in {"queued", "full", "closed", "invalid", "duplicate"}:
+                    future.set_exception(RuntimeError(f"invalid native user admission outcome: {status!r}"))
+                else:
+                    future.set_result(status)
             elif kind == "owner_work":
                 self._start_owner_work(notice)
             elif kind == "discard_owner_event":
@@ -520,7 +565,7 @@ class NativeResidentBridge:
                         self.loop.call_exception_handler({"message": "native view observer failed", "exception": error})
             elif kind == "stopped":
                 if (self._effects or self._offers or self.timers.pending_receipts or self._owner_task is not None
-                        or self.controls.pending):
+                        or self.controls.pending or self._user_admissions):
                     raise RuntimeError("native stop delivered before owner receipts settled")
                 self._stopped.set_result(None)
             else:

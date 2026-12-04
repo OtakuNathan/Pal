@@ -33,6 +33,8 @@ public:
   std::string post_user(std::string const& message_id, std::string const& text, std::string const& binding);
   std::string post_user_reference(std::string const& message_id, std::string const& reference);
   std::string post_registered_body(std::string const& reference, history::RegisteredBody body);
+  std::string post_user_reference_async(std::string const& message_id, std::string const& reference);
+  std::string post_registered_body_async(std::string const& reference, history::RegisteredBody body);
   std::string offer_background(std::string const& turn, std::string const& reference);
   std::string interrupt(std::string const& turn, std::string const& kind, std::string const& generation);
   std::string barrier(std::string const& name, bool enabled);

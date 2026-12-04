@@ -50,10 +50,14 @@ struct ControlReleaseValue {
   ControlLease owner;
   ControlReleaseDisposition disposition;
 };
+struct UserAdmissionValue {
+  std::uint64_t reference;
+  Enqueue outcome;
+};
 struct ChangedValue {};
 struct StoppedValue {};
 using NoticeValue = std::variant<EffectNoticeValue, CancelNoticeValue, StopNoticeValue, BackgroundNoticeValue, TimerReceipt, OwnerNoticeValue,
-                                 DiscardOwnerValue, DiscardTimerValue, ControlClaimValue, ControlReleaseValue, ChangedValue, StoppedValue>;
+                                 DiscardOwnerValue, DiscardTimerValue, ControlClaimValue, ControlReleaseValue, ChangedValue, StoppedValue, UserAdmissionValue>;
 struct NoticeBatchValue {
   std::vector<NoticeValue> notices;
 };

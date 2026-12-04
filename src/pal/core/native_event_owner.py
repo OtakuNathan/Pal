@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from inspect import isawaitable
 from typing import Literal
 
 from pal.core.dispatcher import EventDispatcher
@@ -63,7 +64,7 @@ def _kind(event: EventEnvelope | ChannelEnvelope) -> OwnerEventKind:
 class NativeEventOwner:
     def __init__(self, context: MainContext, *,
                  prepare_user: Callable[[ChannelEnvelope], Awaitable[ChannelEnvelope | None]],
-                 submit_user: Callable[[ChannelEnvelope], str]) -> None:
+                 submit_user: Callable[[ChannelEnvelope], str | Awaitable[str]]) -> None:
         self.context = context
         self.prepare_user = prepare_user
         self.submit_user = submit_user
@@ -175,7 +176,8 @@ class NativeEventOwner:
                 del self._owned[reference]
                 return OwnerDispatchResult("settled", empty)
             try:
-                result = self.submit_user(owned.prepared_user)
+                submitted = self.submit_user(owned.prepared_user)
+                result = await submitted if isawaitable(submitted) else submitted
             except BaseException:
                 del self._owned[reference]
                 raise

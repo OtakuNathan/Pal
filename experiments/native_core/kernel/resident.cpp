@@ -6,8 +6,8 @@
 // loop thread stays the only writer of turn state. Admission is bounded twice: by the
 // kernel's own quota counters and by the executor's fixed-capacity ring, which is sized
 // with headroom so a receipt can never be starved behind a full user queue. Turn
-// user and deadline identities use short producer registry locks,
-// while only the FF owner arms and expires deadlines. The public header
+// user identities are admitted on the owner. Deadline identities still use
+// a short producer registry lock; only the FF owner arms/expires deadlines. The public header
 // (pal_native/resident.hpp) names no executor type, so the seam stays private.
 //
 // The phase relation is rendered from the Jacquard spec through the generated DSL; keep
@@ -49,6 +49,7 @@
 #include <optional>
 #include <new>
 #include <pthread.h>
+#include <semaphore>
 #if defined(__cpp_exceptions)
 #include <stdexcept>
 #endif
@@ -364,72 +365,109 @@ public:
 
   Enqueue post(Event event) {
     if(!valid(event)) return Enqueue::invalid;
-    auto* user = std::get_if<UserInput>(&event);
-    return post_checked(user ? std::string_view(user->message_id) : std::string_view{},
-                        [&] { return ingress_task([this, value = std::move(event)]() mutable noexcept { ingest(std::move(value)); }); });
+    if(auto* user = std::get_if<UserInput>(&event)) return post_user_sync(std::move(*user));
+    if(closing_.load(std::memory_order_acquire)) return Enqueue::closed;
+    if(!reserve_event()) return Enqueue::full;
+    auto task = ingress_task([this, value = std::move(event)]() mutable noexcept { ingest(std::move(value)); });
+    return enqueue_event(std::move(task));
   }
 
   Enqueue post_registered_user(std::string id, std::uint64_t reference) {
     if(id.empty() || !reference) return Enqueue::invalid;
-    return post_checked(id, [&] {
-      return ingress_task(
-          [this, id = std::move(id), reference]() mutable noexcept { ingest(UserInput{std::move(id), std::nullopt, std::to_string(reference)}); });
-    });
+    return post_user_sync(UserInput{std::move(id), std::nullopt, std::to_string(reference)});
   }
 
   Enqueue post_registered_body(history::RegisteredBody body, std::uint64_t reference) {
     if(!body || body->event_id.empty() || !reference) return Enqueue::invalid;
-    return post_checked(body->event_id, [&] {
-      return ingress_task([this, body = std::move(body), reference]() mutable noexcept {
-        ingest(UserInput{body->event_id, std::nullopt, std::to_string(reference), std::move(body)});
-      });
-    });
+    return post_user_sync(UserInput{body->event_id, std::nullopt, std::to_string(reference), std::move(body)});
   }
 
-  template <class BuildTask> Enqueue post_checked(std::string_view user_id, BuildTask build_task) {
-    if(closing_.load(std::memory_order_acquire)) return Enqueue::closed;
-    std::set<std::string, std::less<>>::iterator identity;
-    // Serialize duplicate detection through queue transfer. The user credit
-    // remains claimed while FF moves the event into the owner-only FIFO.
-    std::unique_lock<std::mutex> identity_lock;
-    if(!user_id.empty()) {
-      identity_lock = std::unique_lock(user_identity_mutex_);
-      if(user_identities_.contains(user_id)) return Enqueue::duplicate;
-      if(pending_users_.load(std::memory_order_acquire) >= limits_.queued_users) return Enqueue::full;
-      identity = user_identities_.emplace(user_id).first;
-      pending_users_.fetch_add(1, std::memory_order_acq_rel);
+  bool reserve_event() noexcept {
+    auto in_flight = events_in_flight_.load(std::memory_order_acquire);
+    while(in_flight < limits_.queued_events) {
+      if(events_in_flight_.compare_exchange_weak(in_flight, in_flight + 1, std::memory_order_acq_rel, std::memory_order_acquire)) return true;
     }
-    auto rollback_user = [&] {
-      if(identity_lock.owns_lock()) {
-        user_identities_.erase(identity);
-        pending_users_.fetch_sub(1, std::memory_order_acq_rel);
-      }
-    };
-    std::size_t in_flight = events_in_flight_.load(std::memory_order_acquire);
-    for(;;) {
-      if(in_flight >= limits_.queued_events) {
-        rollback_user();
-        return Enqueue::full;
-      }
-      if(events_in_flight_.compare_exchange_weak(in_flight, in_flight + 1, std::memory_order_acq_rel, std::memory_order_acquire)) { break; }
-    }
-    auto task = build_task();
+    return false;
+  }
+  Enqueue enqueue_event(flux_foundry::task_wrapper_sbo task) noexcept {
     if(!task) {
       events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
-      rollback_user();
       return Enqueue::full;
     }
-    // Wait for the loop's executor to exist; it is constructed once, immediately.
-    while(!executor_ready_.load(std::memory_order_acquire) && !loop_done_.load(std::memory_order_acquire)) { std::this_thread::yield(); }
-    // Even an owner-local callback may offer another event. FF's batch
-    // admission is queue-only; single dispatch can reduce it reentrantly.
-    bool const accepted = !loop_done_.load(std::memory_order_acquire) && executor_ && executor_->try_dispatch_batch(&task, 1) == 1;
-    if(!accepted) {
-      (void)events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
-      rollback_user();
-      return closing_.load(std::memory_order_acquire) ? Enqueue::closed : Enqueue::full;
-    }
+    // Resident creation publishes the executor before returning. A cold
+    // startup failure must still refuse without transferring the command.
+    while(!executor_ready_.load(std::memory_order_acquire) && !loop_done_.load(std::memory_order_acquire)) std::this_thread::yield();
+    if(!loop_done_.load(std::memory_order_acquire) && executor_ && executor_->try_dispatch_batch(&task, 1) == 1) return Enqueue::queued;
+    events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
+    return closing_.load(std::memory_order_acquire) ? Enqueue::closed : Enqueue::full;
+  }
+  Enqueue admit_user(std::string_view identity) {
+    if(closing_.load(std::memory_order_acquire)) return Enqueue::closed;
+    if(user_identities_.contains(identity)) return Enqueue::duplicate;
+    if(pending_users_.load(std::memory_order_relaxed) >= limits_.queued_users) return Enqueue::full;
+    user_identities_.emplace(identity);
+    pending_users_.fetch_add(1, std::memory_order_acq_rel);
     return Enqueue::queued;
+  }
+  void rollback_user(std::string const& identity) noexcept {
+    release_user_identity(identity);
+    pending_users_.fetch_sub(1, std::memory_order_acq_rel);
+  }
+  AdmissionSubmission post_user_async(UserInput input, ReceiptSink<UserAdmissionReceipt> receive) {
+    if(!receive || !valid_user(input)) return AdmissionSubmission::invalid;
+    if(closing_.load(std::memory_order_acquire)) return AdmissionSubmission::closed;
+    if(!reserve_event()) return AdmissionSubmission::full;
+    auto task = ingress_task([this, input = std::move(input), receive = std::move(receive)]() mutable noexcept {
+      auto outcome = admit_user(input.message_id);
+      auto delivered = receive(UserAdmissionReceipt{outcome});
+      if(delivered != ReceiptDelivery::delivered) {
+        if(outcome == Enqueue::queued) rollback_user(input.message_id);
+        unresolved_.push_back({FaultKind::transport, Extent::not_applied, "user admission receipt receiver refused"});
+      }
+      if(outcome == Enqueue::queued && delivered == ReceiptDelivery::delivered) {
+        ingest(Event(std::move(input)));
+        return;
+      }
+      events_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
+      // A refused user did not free any actual user capacity. Do not
+      // advance the retry epoch and spin a blocked owner dispatch.
+      after_item();
+    });
+    auto result = enqueue_event(std::move(task));
+    return result == Enqueue::queued ? AdmissionSubmission::queued : result == Enqueue::closed ? AdmissionSubmission::closed : AdmissionSubmission::full;
+  }
+  Enqueue post_user_sync(UserInput input) {
+    if(!valid_user(input)) return Enqueue::invalid;
+    // An owner-local compatibility callback must never wait on its own
+    // executor. Reserve the same identity and enqueue the actual ingress.
+    if(active_owner_ == this) {
+      auto result = admit_user(input.message_id);
+      if(result != Enqueue::queued) return result;
+      if(!reserve_event()) {
+        rollback_user(input.message_id);
+        return Enqueue::full;
+      }
+      auto identity = input.message_id;
+      auto task = ingress_task([this, input = std::move(input)]() mutable noexcept { ingest(Event(std::move(input))); });
+      result = enqueue_event(std::move(task));
+      if(result != Enqueue::queued) rollback_user(identity);
+      return result;
+    }
+    // Legacy synchronous callers wait only at the outer boundary; the
+    // FF owner never shares or waits on the producer's identity registry.
+    struct Reply {
+      std::binary_semaphore ready{0};
+      Enqueue result = Enqueue::invalid;
+    };
+    auto reply = std::make_shared<Reply>();
+    auto submitted = post_user_async(std::move(input), [reply](UserAdmissionReceipt value) noexcept {
+      reply->result = value.outcome;
+      reply->ready.release();
+    });
+    if(submitted != AdmissionSubmission::queued)
+      return submitted == AdmissionSubmission::closed ? Enqueue::closed : submitted == AdmissionSubmission::invalid ? Enqueue::invalid : Enqueue::full;
+    reply->ready.acquire();
+    return reply->result;
   }
 
   bool notify_sources() {
@@ -633,10 +671,7 @@ public:
     return drain();
   }
 
-  void release_user_identity(std::string const& identity) {
-    std::lock_guard lock(user_identity_mutex_);
-    user_identities_.erase(identity);
-  }
+  void release_user_identity(std::string const& identity) { user_identities_.erase(identity); }
 
 private:
   struct TimerPhase final : jacquard::TimerTransferPhase::Machine<TimerPhase> {
@@ -744,9 +779,8 @@ private:
   // reject an event for a reason the caller cannot see.
   std::atomic<std::size_t> events_in_flight_{0};
   std::atomic<std::size_t> pending_users_{0};
-  // At most queued_users capacity plus the live chat. The producer registry
-  // spans both FF arrival and staged queues and the active lease.
-  std::mutex user_identity_mutex_;
+  // Owner-only identity relation spans the admitted ready FIFO and live
+  // chat lease. Producers submit owning commands, not table aliases.
   std::set<std::string, std::less<>> user_identities_;
   std::atomic<std::shared_ptr<PublishedView const>> view_{};
   // Deadline identity registration is separate from turn admission. The
@@ -835,13 +869,15 @@ private:
   std::optional<Program> program_;
 
   // ---- validation ----
+  static bool valid_user(UserInput const& value) {
+    return !value.message_id.empty() && (value.text || !value.binding.empty()) && (!value.body || (!value.text && value.body->event_id == value.message_id));
+  }
   static bool valid(Event const& event) {
     return std::visit(
         [](auto const& value) {
           using T = std::decay_t<decltype(value)>;
           if constexpr(std::is_same_v<T, UserInput>) {
-            return !value.message_id.empty() && (value.text || !value.binding.empty()) &&
-                   (!value.body || (!value.text && value.body->event_id == value.message_id));
+            return valid_user(value);
           } else if constexpr(std::is_same_v<T, Barrier>) {
             return !value.name.empty();
           } else if constexpr(std::is_same_v<T, BackgroundOffer>) {
@@ -951,11 +987,8 @@ private:
   void drop_users(std::size_t count) {
     count = std::min(count, users_.size());
     if(!count) return;
-    {
-      std::lock_guard lock(user_identity_mutex_);
-      for(std::size_t i = 0; i < count; ++i) user_identities_.erase(users_[i].message_id);
-      pending_users_.fetch_sub(count, std::memory_order_acq_rel);
-    }
+    for(std::size_t i = 0; i < count; ++i) user_identities_.erase(users_[i].message_id);
+    pending_users_.fetch_sub(count, std::memory_order_acq_rel);
     users_.erase(users_.begin(), users_.begin() + static_cast<std::ptrdiff_t>(count));
     owner_retry_ready();
   }
@@ -2331,6 +2364,9 @@ Enqueue Resident::post_registered_body(history::RegisteredBody body, std::uint64
   return state_->post_registered_body(std::move(body), reference);
 }
 Enqueue Resident::post(Event event) { return state_->post(std::move(event)); }
+AdmissionSubmission Resident::post_user_async(UserInput input, ReceiptSink<UserAdmissionReceipt> receive) {
+  return state_->post_user_async(std::move(input), std::move(receive));
+}
 
 bool Resident::notify_sources() { return state_->notify_sources(); }
 

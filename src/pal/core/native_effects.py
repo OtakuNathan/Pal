@@ -128,13 +128,13 @@ class NativeRoundEffects:
             raise OverflowError("native owner identity space exhausted")
         return str(self._serial)
 
-    def post_user(self, bridge: NativeResidentBridge, envelope: ChannelEnvelope) -> str:
+    def _register_user_post(self, bridge: NativeResidentBridge, envelope: ChannelEnvelope) -> tuple[str, object | None] | None:
         """Claim the reply route before FF admission and release it on refusal."""
         if (envelope.opening_delivery_binding is None or not envelope.event.event_id
                 or envelope.event.event_kind != EventKind.USER_MESSAGE):
             raise ValueError("native ingress requires a normalized user envelope and opening binding")
         if len(self._users) + len(self._background) >= self.capacity:
-            return "full"
+            return None
         ref = self._next()
         register_body = self._registered_opening or (self._active is not None and self._active.lease.kind == "chat")
         pin = bridge.pin_user_body(envelope) if register_body else None
@@ -144,8 +144,29 @@ class NativeRoundEffects:
                 event.payload.semantic_kind, event.created_at, envelope.opening_delivery_binding, pin[0])
         else:
             self._users[ref] = envelope
+        return ref, pin[0] if pin is not None else None
+
+    def post_user(self, bridge: NativeResidentBridge, envelope: ChannelEnvelope) -> str:
+        registered = self._register_user_post(bridge, envelope)
+        if registered is None:
+            return "full"
+        ref, body = registered
         try:
-            result = bridge.post_registered_user(envelope, ref, pin[0] if pin is not None else None)
+            result = bridge.post_registered_user(envelope, ref, body)
+        except BaseException:
+            del self._users[ref]
+            raise
+        if result != "queued":
+            del self._users[ref]
+        return result
+
+    async def post_user_async(self, bridge: NativeResidentBridge, envelope: ChannelEnvelope) -> str:
+        registered = self._register_user_post(bridge, envelope)
+        if registered is None:
+            return "full"
+        ref, body = registered
+        try:
+            result = await bridge.post_registered_user_async(envelope, ref, body)
         except BaseException:
             del self._users[ref]
             raise

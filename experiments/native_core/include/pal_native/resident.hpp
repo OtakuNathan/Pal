@@ -64,6 +64,14 @@ struct Limits {
   std::size_t queued_users, queued_events, outstanding_effects;
 }; // all >0, finite
 
+// FF transport acceptance is not the owner-local user admission decision.
+// On a submitted command the exact receipt is delivered once. A transport
+// refusal creates no owner receipt or pending user identity.
+enum class AdmissionSubmission { queued, full, closed, invalid };
+struct UserAdmissionReceipt {
+  Enqueue outcome;
+};
+
 // One-shot native deadline ownership. Identities are positive, strictly
 // increasing within a resident session. A queued offer reserves one receipt
 // even if cancellation or shutdown wins before it is armed. No receipt occurs
@@ -319,6 +327,7 @@ public:
   // the live lease. Do not starve completion, cancellation or teardown behind
   // a full user queue. Bad identity/event ordering is diagnosed on reduction.
   Enqueue post(Event);
+  AdmissionSubmission post_user_async(UserInput, ReceiptSink<UserAdmissionReceipt>);
   Enqueue post_registered_user(std::string message_id, std::uint64_t reference);
   Enqueue post_registered_body(history::RegisteredBody body, std::uint64_t reference);
   // Producer readiness is a coalesced hint, not an owner scan. Direct

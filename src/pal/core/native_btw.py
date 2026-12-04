@@ -104,7 +104,7 @@ class NativeBtwSession:
                 announced = True
                 binding = self.services.binding
                 envelope = ChannelEnvelope(self.services.event, binding.endpoint, binding.response_handle, binding)
-                result = self.effects.post_user(self.bridge, envelope)
+                result = await self.effects.post_user_async(self.bridge, envelope)
                 if result != "queued":
                     raise RuntimeError(f"temporary native ingress {result}")
                 finished = asyncio.create_task(self.terminal.wait())

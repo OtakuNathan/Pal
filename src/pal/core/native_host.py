@@ -190,8 +190,8 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
             scope_key=self.state.resident_execution_lifetime_id,
         ).compile(envelope)
 
-    def _submit_user(self, envelope: ChannelEnvelope) -> str:
-        result = self.effects.post_user(self.bridge, envelope)
+    async def _submit_user(self, envelope: ChannelEnvelope) -> str:
+        result = await self.effects.post_user_async(self.bridge, envelope)
         # A notice follows a successful native queue transfer, never a claim
         # that the input has already entered the canonical conversation.
         if result == "queued" and self.bridge.control_probe(ControlProbe.COMPACTION_ACTIVE):

@@ -321,6 +321,39 @@ def test_duplicate_user_does_not_transfer_or_consume_capacity(native_module):
     asyncio.run(run())
 
 
+
+def test_async_user_admission_receipts_preserve_duplicate_and_capacity(native_module):
+    from types import SimpleNamespace
+
+    if not getattr(native_module, "USER_ASYNC_ADMISSION_ENABLED", False):
+        pytest.skip("native async user admission ABI unavailable")
+
+    async def run():
+        owner = AsyncOwner()
+        owner.generate_release.clear()
+        bridge = NativeResidentBridge(owner, queued_users=1)
+
+        async def admit(identity, reference):
+            envelope = SimpleNamespace(event=SimpleNamespace(event_id=identity))
+            return await asyncio.wait_for(bridge.post_registered_user_async(envelope, reference), 5)
+
+        try:
+            assert await admit("first", "1") == "queued"
+            await asyncio.wait_for(owner.generating.wait(), 5)
+            assert await admit("first", "2") == "duplicate"
+            assert await admit("second", "3") == "queued"
+            assert await admit("second", "4") == "duplicate"
+            assert await admit("third", "5") == "full"
+            assert not bridge._user_admissions
+            owner.generate_release.set()
+            await until(bridge, lambda s: s["phase"] == "idle" and s["pending_users"] == 0)
+            assert [args[0] for op, args in owner.operations if op == "open"] == ["first", "second"]
+        finally:
+            owner.generate_release.set()
+            assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+
+    asyncio.run(run())
+
 def test_background_stop_waits_for_close_and_chat_successor(native_module):
     async def run():
         owner = AsyncOwner()

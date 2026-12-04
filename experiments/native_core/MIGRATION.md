@@ -931,6 +931,14 @@ the same owned envelope through its adapter. Producers receive an explicit
 admission outcome. The resident alone consumes arrivals and drives the
 existing turn schedule. Completion and shutdown capacity must remain available
 when user ingress is full. A temporary resident keeps its own mailbox.
+The user identity relation is now owned by the resident FF lane. A user
+admission has two explicit outcomes: bounded command submission, then
+the owner-local duplicate/full/closed/queued decision. The actual Python
+channel dispatch and temporary resident await its typed mailbox receipt;
+older synchronous callers retain a blocking boundary adapter. Refusal
+does not advance the owner retry epoch, because it freed no user credit.
+The route stays registered until its exact admission result is known.
+
 
 Python-compatible interjection takes the eligible FIFO prefix at the existing
 tool-loop boundary. A cross-scope input retains its source and the active turn

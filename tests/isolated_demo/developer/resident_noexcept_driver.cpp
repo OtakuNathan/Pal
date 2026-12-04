@@ -83,10 +83,20 @@ void check_user_transfer_capacity() {
   check(resident.post(Barrier{"hold", true}) == Enqueue::queued);
   check(resident.post_registered_user("first", 1) == Enqueue::queued);
   wait([&] { return trace.entered.load(); });
-  check(resident.post(UserInput{"first", std::nullopt, "2"}) == Enqueue::duplicate);
-  check(resident.post_registered_user("second", 3) == Enqueue::queued);
-  check(resident.post(UserInput{"third", std::nullopt, "4"}) == Enqueue::full);
+  // Transport accepts owning admission commands even while the owner is
+  // paused. Only the later owner receipt makes duplicate/full/queued facts.
+  std::array<std::atomic<Enqueue>, 3> receipts;
+  for(auto& receipt : receipts) receipt.store(Enqueue::invalid);
+  auto offer = [&](std::size_t n, UserInput input) {
+    return resident.post_user_async(std::move(input), [&, n](UserAdmissionReceipt receipt) noexcept { receipts[n].store(receipt.outcome); });
+  };
+  check(offer(0, UserInput{"first", std::nullopt, "2"}) == AdmissionSubmission::queued);
+  check(offer(1, UserInput{"second", std::nullopt, "3"}) == AdmissionSubmission::queued);
+  check(offer(2, UserInput{"third", std::nullopt, "4"}) == AdmissionSubmission::queued);
+  check(receipts[0] == Enqueue::invalid && receipts[1] == Enqueue::invalid && receipts[2] == Enqueue::invalid);
   trace.resume = true;
+  wait([&] { return receipts[2] != Enqueue::invalid; });
+  check(receipts[0] == Enqueue::duplicate && receipts[1] == Enqueue::queued && receipts[2] == Enqueue::full);
   wait([&] { return resident.snapshot().pending_users == 2; });
   check(resident.stop_and_join().clean);
 }

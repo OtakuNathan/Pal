@@ -271,8 +271,8 @@ struct ControlReleased {
   ControlLease owner;
   ControlReleaseDisposition disposition;
 };
-using Notice =
-    std::variant<EffectReady, Cancel, StopLatched, Background, TimerReceipt, OwnerReady, DiscardOwner, DiscardTimer, ControlDecision, ControlReleased>;
+using Notice = std::variant<EffectReady, Cancel, StopLatched, Background, TimerReceipt, OwnerReady, DiscardOwner, DiscardTimer, ControlDecision,
+                            ControlReleased, UserAdmissionValue>;
 struct Pending {
   std::uint64_t attempt;
   Effect effect;
@@ -393,11 +393,11 @@ class LiveSession::State final : public EffectPort, public Observer, public Owne
 public:
   State(unsigned users, unsigned events, bool owner_work, bool persistence_required, std::shared_ptr<ForegroundLoop> foreground)
       : background_capacity_(static_cast<std::size_t>(events) * 2), timer_capacity_(events), persistence_required_(persistence_required) {
-    if(!users || !events || std::size_t(events) > (std::numeric_limits<std::size_t>::max() - 12) / 6)
+    if(!users || !events || std::size_t(events) > (std::numeric_limits<std::size_t>::max() - 12) / 7)
       throw std::invalid_argument("invalid live resident limits");
     // Two reserved notifications per transferred background offer, one
     // effect, one cancellation and spare room for a racing completion.
-    queue_.reserve(background_capacity_ + 4 * timer_capacity_ + 12);
+    queue_.reserve(background_capacity_ + 5 * timer_capacity_ + 12);
 #ifdef PAL_NATIVE_HTTP
     transport_ = std::make_unique<TransportServices>();
     auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, transport_.get(), std::move(foreground));
@@ -448,6 +448,26 @@ public:
   Resident& resident() { return *resident_; }
   Resident const& resident() const { return *resident_; }
 
+  AdmissionSubmission submit_user_async(UserInput input, std::uint64_t reference) {
+    {
+      std::lock_guard lock{mutex_};
+      if(abandoned_ || stopped_) return AdmissionSubmission::closed;
+      if(user_admissions_.contains(reference)) return AdmissionSubmission::invalid;
+      if(user_admissions_.size() >= timer_capacity_) return AdmissionSubmission::full;
+      user_admissions_.insert(reference);
+    }
+    auto result = resident().post_user_async(std::move(input), [this, reference](UserAdmissionReceipt receipt) noexcept {
+      std::lock_guard lock{mutex_};
+      if(abandoned_) return ReceiptDelivery::refused;
+      push(UserAdmissionValue{reference, receipt.outcome});
+      return ReceiptDelivery::delivered;
+    });
+    if(result != AdmissionSubmission::queued) {
+      std::lock_guard lock{mutex_};
+      user_admissions_.erase(reference);
+    }
+    return result;
+  }
   Enqueue submit(Effect effect) noexcept override {
     std::lock_guard lock{mutex_};
     if(abandoned_) return Enqueue::closed;
@@ -665,6 +685,9 @@ public:
               if(auto const* refusal = std::get_if<ControlRefused>(&value.receipt))
                 append(base + ",\"status\":\"refused\",\"reason\":" + quote(name(refusal->reason)) + '}');
               else append(base + ",\"status\":\"claimed\"}");
+            } else if constexpr(std::is_same_v<T, UserAdmissionValue>) {
+              append("{\"type\":\"user_admission\",\"reference\":" + quote(std::to_string(value.reference)) + ",\"status\":" + quote(name(value.outcome)) +
+                     '}');
             } else {
               append("{\"type\":\"control_release\",\"owner\":" + control_json(value.owner) +
                      ",\"status\":" + quote(value.disposition == ControlReleaseDisposition::released ? "released" : "stale") + '}');
@@ -705,6 +728,7 @@ public:
             else if constexpr(std::is_same_v<T, DiscardTimer>) out.notices.emplace_back(DiscardTimerValue{value.reference});
             else if constexpr(std::is_same_v<T, ControlDecision>) out.notices.emplace_back(ControlClaimValue{value.requested, value.receipt});
             else if constexpr(std::is_same_v<T, ControlReleased>) out.notices.emplace_back(ControlReleaseValue{value.owner, value.disposition});
+            else if constexpr(std::is_same_v<T, UserAdmissionValue>) out.notices.emplace_back(value);
           },
           notice);
     }
@@ -723,6 +747,8 @@ public:
         if(!std::holds_alternative<BackgroundAdmitted>(b->receipt)) offers_.erase(b->reference);
       }
       if(auto const* t = std::get_if<TimerReceipt>(&notice)) timer_receipts_.at(t->identity) = true;
+      if(auto const* u = std::get_if<UserAdmissionValue>(&notice))
+        if(user_admissions_.erase(u->reference) != 1) std::terminate();
       if(auto const* c = std::get_if<ControlDecision>(&notice)) {
         control_claims_.erase(c->requested.reference);
         if(auto const* held = std::get_if<ControlClaimed>(&c->receipt)) {
@@ -836,6 +862,7 @@ private:
   std::optional<Pending> pending_;
   std::optional<PendingOwner> pending_owner_;
   std::set<std::uint64_t> control_claims_;
+  std::set<std::uint64_t> user_admissions_;
   std::optional<ControlLease> exposed_hold_;
   std::optional<ControlLease> exposed_temporary_;
   bool control_release_pending_ = false;
@@ -870,6 +897,29 @@ std::string LiveSession::post_registered_body(std::string const& reference, hist
   auto number = canonical_reference(reference);
   if(!number) return "invalid";
   return std::string(name(state_->resident().post_registered_body(std::move(body), *number)));
+}
+static std::string_view admission_submission_name(AdmissionSubmission value) noexcept {
+  switch(value) {
+  case AdmissionSubmission::queued:
+    return "queued";
+  case AdmissionSubmission::full:
+    return "full";
+  case AdmissionSubmission::closed:
+    return "closed";
+  case AdmissionSubmission::invalid:
+    return "invalid";
+  }
+  std::terminate();
+}
+std::string LiveSession::post_user_reference_async(std::string const& id, std::string const& reference) {
+  auto number = canonical_reference(reference);
+  if(!number || !*number || id.empty()) return "invalid";
+  return std::string(admission_submission_name(state_->submit_user_async(UserInput{id, std::nullopt, reference}, *number)));
+}
+std::string LiveSession::post_registered_body_async(std::string const& reference, history::RegisteredBody body) {
+  auto number = canonical_reference(reference);
+  if(!number || !*number || !body || body->event_id.empty()) return "invalid";
+  return std::string(admission_submission_name(state_->submit_user_async(UserInput{body->event_id, std::nullopt, reference, std::move(body)}, *number)));
 }
 std::string LiveSession::offer_background(std::string const& turn, std::string const& reference) {
   try {

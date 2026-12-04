@@ -114,6 +114,10 @@ public:
   std::string post_registered_body(std::string const& reference, ::pal::native_v1::history::RegisteredBody body) {
     return session_.post_registered_body(reference, std::move(body));
   }
+  std::string post_user_reference_async(std::string const& id, std::string const& reference) { return session_.post_user_reference_async(id, reference); }
+  std::string post_registered_body_async(std::string const& reference, ::pal::native_v1::history::RegisteredBody body) {
+    return session_.post_registered_body_async(reference, std::move(body));
+  }
   std::string offer_background(std::string const& turn, std::string const& ref) { return session_.offer_background(turn, ref); }
   std::string interrupt(std::string const& turn, std::string const& kind, std::string const& generation) { return session_.interrupt(turn, kind, generation); }
   std::string barrier(std::string const& name, bool enabled) { return session_.barrier(name, enabled); }
@@ -798,8 +802,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #else
     constexpr int model_noexcept = 0;
 #endif
-    if(PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
+    if(PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||

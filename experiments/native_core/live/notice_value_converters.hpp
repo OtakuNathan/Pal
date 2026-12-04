@@ -296,6 +296,26 @@ inline PyObject* notice(py_backend::context_t& ctx, NoticeValue const& value) {
           d.str("type", "control_release");
           d.put("owner", owner(v.owner));
           d.str("status", name(v.disposition));
+        } else if constexpr(std::is_same_v<T, UserAdmissionValue>) {
+          d.str("type", "user_admission");
+          d.put("reference", identity(v.reference));
+          switch(v.outcome) {
+          case Enqueue::queued:
+            d.str("status", "queued");
+            break;
+          case Enqueue::full:
+            d.str("status", "full");
+            break;
+          case Enqueue::closed:
+            d.str("status", "closed");
+            break;
+          case Enqueue::invalid:
+            d.str("status", "invalid");
+            break;
+          case Enqueue::duplicate:
+            d.str("status", "duplicate");
+            break;
+          }
         } else if constexpr(std::is_same_v<T, ChangedValue>) d.str("type", "changed");
         else if constexpr(std::is_same_v<T, StoppedValue>) d.str("type", "stopped");
       },
