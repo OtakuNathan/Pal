@@ -6105,3 +6105,10 @@ next warm request. In the final focused sample, cold prepare CPU was
 4.556 ms and warm prepare CPU was 90/57 us (isolated driver measurements,
 not end-to-end inference latency; no hardware I-cache counter sampled).
 Proof: `/var/tmp/pal-response-marker.8UaODD`.
+
+The `2046dc40` exception-disabled image passed all 42 CTests. The real
+standalone marker-chase driver also passed unsuppressed Valgrind: all
+15,231 allocations were freed (69,753,508 allocated bytes total), zero
+remaining heap blocks and zero errors. Full detached batches, the
+installed-image test, and integrated Memcheck are still separate proof
+runs.
