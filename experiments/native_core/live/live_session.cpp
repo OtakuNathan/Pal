@@ -24,7 +24,15 @@
 #include <fcntl.h>
 #include <limits>
 #include <map>
-#include <mutex>
+#include <atomic>
+#include <thread>
+#if __has_include(<flux_foundry/utility/concurrent_queues.h>)
+#include <flux_foundry/utility/concurrent_queues.h>
+#include <flux_foundry/utility/close_gate.h>
+#else
+#include <utility/concurrent_queues.h>
+#include <utility/close_gate.h>
+#endif
 #include <system_error>
 #include <unistd.h>
 
@@ -283,6 +291,36 @@ struct PendingOwner {
   OwnerWork work;
   bool issued = false;
 };
+// The FF resident is the sole producer and the business owner is the sole
+// consumer. Allocate a power-of-two FF SPSC image at startup, not per notice.
+using MailboxTransfer = std::variant<Pending, PendingOwner, Notice>;
+class NoticeMailbox {
+  struct Queue {
+    virtual ~Queue() = default;
+    virtual bool push(MailboxTransfer) noexcept = 0;
+    virtual std::optional<MailboxTransfer> pop() noexcept = 0;
+  };
+  template <std::size_t N> struct Ring final : Queue {
+    flux_foundry::spsc_queue<MailboxTransfer, N> queue;
+    bool push(MailboxTransfer value) noexcept override { return queue.try_emplace(std::move(value)); }
+    std::optional<MailboxTransfer> pop() noexcept override {
+      auto value = queue.try_pop();
+      if(!value) return {};
+      return value.steal();
+    }
+  };
+  template <std::size_t N = 32> static std::unique_ptr<Queue> allocate(std::size_t capacity) {
+    if(capacity <= N) return std::make_unique<Ring<N>>();
+    if constexpr(N < (1u << 20)) return allocate<N * 2>(capacity);
+    else throw std::invalid_argument("native mailbox capacity exceeds supported bounded ring");
+  }
+  std::unique_ptr<Queue> queue_;
+
+public:
+  void initialize(std::size_t capacity) { queue_ = allocate(capacity); }
+  bool push(MailboxTransfer value) noexcept { return queue_->push(std::move(value)); }
+  std::optional<MailboxTransfer> pop() noexcept { return queue_->pop(); }
+};
 
 std::string_view name(OwnerEventKind kind) {
   switch(kind) {
@@ -397,7 +435,9 @@ public:
       throw std::invalid_argument("invalid live resident limits");
     // Two reserved notifications per transferred background offer, one
     // effect, one cancellation and spare room for a racing completion.
-    queue_.reserve(background_capacity_ + 5 * timer_capacity_ + 12);
+    auto capacity = background_capacity_ + 5 * timer_capacity_ + 12;
+    queue_.reserve(capacity);
+    mailbox_.initialize(capacity);
 #ifdef PAL_NATIVE_HTTP
     transport_ = std::make_unique<TransportServices>();
     auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, transport_.get(), std::move(foreground));
@@ -411,18 +451,18 @@ public:
   }
   ~State() override { abandon_owner(); }
   void abandon_owner() {
-    // Explicit shutdown is the normal path. If an owner disappears, never
-    // wait indefinitely for Python or pretend that issued work was absent.
-    std::optional<Pending> abandoned;
-    std::optional<PendingOwner> abandoned_owner;
-    {
-      std::lock_guard lock{mutex_};
-      abandoned_ = true;
-      abandoned = std::move(pending_);
-      pending_.reset();
-      abandoned_owner = std::move(pending_owner_);
-      pending_owner_.reset();
-    }
+    // Lifetime teardown is an external boundary. Fence producers before
+    // moving the accepted but not-yet-exposed owning effects.
+    if(abandoned_.exchange(true, std::memory_order_acq_rel)) return;
+    (void)producer_gate_.request_close();
+    while(!producer_gate_.drained()) std::this_thread::yield();
+    collect_transfers();
+    auto abandoned = std::move(pending_);
+    pending_.reset();
+    auto abandoned_owner = std::move(pending_owner_);
+    pending_owner_.reset();
+    effect_credit_.store(false, std::memory_order_release);
+    owner_credit_.store(false, std::memory_order_release);
     if(resident_) resident_->abandon_control_owner();
     if(abandoned) {
       settle_fault(abandoned->effect,
@@ -449,192 +489,157 @@ public:
   Resident const& resident() const { return *resident_; }
 
   AdmissionSubmission submit_user_async(UserInput input, std::uint64_t reference) {
-    {
-      std::lock_guard lock{mutex_};
-      if(abandoned_ || stopped_) return AdmissionSubmission::closed;
-      if(user_admissions_.contains(reference)) return AdmissionSubmission::invalid;
-      if(user_admissions_.size() >= timer_capacity_) return AdmissionSubmission::full;
-      user_admissions_.insert(reference);
-    }
+    require_consumer();
+    if(abandoned_.load(std::memory_order_acquire) || stopped_.load(std::memory_order_acquire)) return AdmissionSubmission::closed;
+    if(user_admissions_.contains(reference)) return AdmissionSubmission::invalid;
+    if(user_admissions_.size() >= timer_capacity_) return AdmissionSubmission::full;
+    user_admissions_.insert(reference);
     auto result = resident().post_user_async(std::move(input), [this, reference](UserAdmissionReceipt receipt) noexcept {
-      std::lock_guard lock{mutex_};
-      if(abandoned_) return ReceiptDelivery::refused;
-      push(UserAdmissionValue{reference, receipt.outcome});
-      return ReceiptDelivery::delivered;
+      return push(UserAdmissionValue{reference, receipt.outcome}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
     });
-    if(result != AdmissionSubmission::queued) {
-      std::lock_guard lock{mutex_};
-      user_admissions_.erase(reference);
-    }
+    if(result != AdmissionSubmission::queued) user_admissions_.erase(reference);
     return result;
   }
   Enqueue submit(Effect effect) noexcept override {
-    std::lock_guard lock{mutex_};
-    if(abandoned_) return Enqueue::closed;
-    if(pending_) return Enqueue::full;
-    if(next_attempt_ == std::numeric_limits<std::uint64_t>::max()) return Enqueue::closed;
-    auto const attempt = ++next_attempt_;
-    if(std::holds_alternative<Request<Open>>(effect) || std::holds_alternative<Request<OpenBackground>>(effect)) round_ = 1;
-    pending_.emplace(Pending{attempt, std::move(effect)});
-    push(EffectReady{attempt});
+    if(!producer_gate_.try_acquire()) return Enqueue::closed;
+    ProducerCredit participant{producer_gate_};
+    if(effect_credit_.exchange(true, std::memory_order_acq_rel)) return Enqueue::full;
+    if(next_attempt_ == std::numeric_limits<std::uint64_t>::max()) {
+      effect_credit_.store(false, std::memory_order_release);
+      return Enqueue::closed;
+    }
+    auto attempt = ++next_attempt_;
+    publish(MailboxTransfer(Pending{attempt, std::move(effect)}));
     return Enqueue::queued;
   }
   Enqueue submit_owner_work(OwnerWork work) noexcept override {
-    std::lock_guard lock{mutex_};
-    if(abandoned_) return Enqueue::closed;
-    if(pending_owner_) return Enqueue::full;
+    if(!producer_gate_.try_acquire()) return Enqueue::closed;
+    ProducerCredit participant{producer_gate_};
+    if(owner_credit_.exchange(true, std::memory_order_acq_rel)) return Enqueue::full;
     auto attempt = std::visit([](auto const& request) { return request.attempt; }, work);
-    pending_owner_.emplace(PendingOwner{attempt, std::move(work)});
-    push(OwnerReady{attempt});
+    publish(MailboxTransfer(PendingOwner{attempt, std::move(work)}));
     return Enqueue::queued;
   }
-  void discard_owner_event(OwnerEventRef event) noexcept override {
-    std::lock_guard lock{mutex_};
-    if(!abandoned_) push(DiscardOwner{event});
-  }
-  void discard_timer_callback(std::uint64_t reference) noexcept override {
-    std::lock_guard lock{mutex_};
-    if(!abandoned_) push(DiscardTimer{reference});
-  }
-  void cancel_generation(Ticket const& ticket) noexcept override {
-    std::lock_guard lock{mutex_};
-    if(!abandoned_) push(Cancel{ticket});
-  }
-  void stop_latched(Lease const& owner) noexcept override {
-    std::lock_guard lock{mutex_};
-    if(!abandoned_) push(StopLatched{owner});
-  }
+  void discard_owner_event(OwnerEventRef event) noexcept override { (void)push(DiscardOwner{event}); }
+  void discard_timer_callback(std::uint64_t reference) noexcept override { (void)push(DiscardTimer{reference}); }
+  void cancel_generation(Ticket const& ticket) noexcept override { (void)push(Cancel{ticket}); }
+  void stop_latched(Lease const& owner) noexcept override { (void)push(StopLatched{owner}); }
   void observe(Trace const&) noexcept override {} // no synthetic evidence lane
   void view_changed() noexcept override {
-    std::lock_guard lock{mutex_};
-    if(!changed_) {
-      changed_ = true;
-      wake_.notify();
-    }
+    if(!producer_gate_.try_acquire()) return;
+    ProducerCredit participant{producer_gate_};
+    if(!changed_pending_.exchange(true, std::memory_order_acq_rel)) wake_.notify();
   }
   void stopped() noexcept override {
-    std::lock_guard lock{mutex_};
-    stopped_ = true;
-    stopped_notice_ = true;
+    stopped_.store(true, std::memory_order_release);
+    if(!producer_gate_.try_acquire()) return;
+    ProducerCredit participant{producer_gate_};
+    stopped_pending_.store(true, std::memory_order_release);
     wake_.notify();
   }
   Enqueue offer(std::string turn, std::uint64_t reference) {
+    require_consumer();
     {
-      std::lock_guard lock{mutex_};
       if(offers_.count(reference)) return Enqueue::invalid;
-      if(background_reserved_ + 2 > background_capacity_) return Enqueue::full;
+      if(background_reserved_.load(std::memory_order_acquire) + 2 > background_capacity_) return Enqueue::full;
       offers_.insert(reference);
-      background_reserved_ += 2;
+      background_reserved_.fetch_add(2, std::memory_order_acq_rel);
     }
     Enqueue result;
     try {
       result = resident().post(BackgroundOffer{{std::move(turn), reference}, [this, reference](BackgroundReceipt receipt) noexcept {
-                                                 std::lock_guard lock{mutex_};
                                                  // Refusal uses only one of the two reserved receipts.
-                                                 if(std::holds_alternative<BackgroundRefused>(receipt)) --background_reserved_;
-                                                 push(Background{reference, std::move(receipt)});
+                                                 if(std::holds_alternative<BackgroundRefused>(receipt))
+                                                   background_reserved_.fetch_sub(1, std::memory_order_acq_rel);
+                                                 return push(Background{reference, std::move(receipt)}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
                                                }});
     } catch(...) {
-      std::lock_guard lock{mutex_};
       offers_.erase(reference);
-      background_reserved_ -= 2;
+      background_reserved_.fetch_sub(2, std::memory_order_acq_rel);
       throw;
     }
     if(result != Enqueue::queued) {
-      std::lock_guard lock{mutex_};
       offers_.erase(reference);
-      background_reserved_ -= 2;
+      background_reserved_.fetch_sub(2, std::memory_order_acq_rel);
     }
     return result;
   }
   Enqueue schedule_timer(std::uint64_t reference, std::uint64_t delay_ms) {
+    require_consumer();
     {
-      std::lock_guard lock{mutex_};
-      if(stopped_ || abandoned_) return Enqueue::closed;
+      if(stopped_.load(std::memory_order_acquire) || abandoned_.load(std::memory_order_acquire)) return Enqueue::closed;
       if(timer_receipts_.count(reference)) return Enqueue::invalid;
       if(timer_receipts_.size() >= timer_capacity_) return Enqueue::full;
       timer_receipts_.emplace(reference, false);
     }
     Enqueue result;
     try {
-      result = resident().schedule_timer(TimerOffer{reference, delay_ms, [this](TimerReceipt receipt) noexcept {
-                                                      std::lock_guard lock{mutex_};
-                                                      push(receipt);
-                                                    }});
+      result = resident().schedule_timer(TimerOffer{
+          reference, delay_ms, [this](TimerReceipt receipt) noexcept { return push(receipt) ? ReceiptDelivery::delivered : ReceiptDelivery::refused; }});
     } catch(...) {
-      std::lock_guard lock{mutex_};
       timer_receipts_.erase(reference);
       throw;
     }
-    if(result != Enqueue::queued) {
-      std::lock_guard lock{mutex_};
-      timer_receipts_.erase(reference);
-    }
+    if(result != Enqueue::queued) { timer_receipts_.erase(reference); }
     return result;
   }
   bool ack_timer(std::uint64_t reference) {
-    std::lock_guard lock{mutex_};
+    require_consumer();
     auto found = timer_receipts_.find(reference);
     if(found == timer_receipts_.end() || !found->second) return false;
     timer_receipts_.erase(found);
     return true;
   }
   Enqueue claim_control(ControlLease requested, std::uint64_t origin) {
+    require_consumer();
     {
-      std::lock_guard lock{mutex_};
-      if(stopped_ || abandoned_) return Enqueue::closed;
+      if(stopped_.load(std::memory_order_acquire) || abandoned_.load(std::memory_order_acquire)) return Enqueue::closed;
       if(control_claims_.count(requested.reference)) return Enqueue::invalid;
       if(control_claims_.size() >= timer_capacity_) return Enqueue::full;
       control_claims_.insert(requested.reference);
     }
     Enqueue result;
     try {
-      result = resident().post(ControlOffer{requested, origin, [this, requested](ControlClaimReceipt receipt) noexcept {
-                                              std::lock_guard lock{mutex_};
-                                              if(!abandoned_) push(ControlDecision{requested, std::move(receipt)});
-                                            }});
+      result =
+          resident().post(ControlOffer{requested, origin, [this, requested](ControlClaimReceipt receipt) noexcept {
+                                         return push(ControlDecision{requested, std::move(receipt)}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
+                                       }});
     } catch(...) {
-      std::lock_guard lock{mutex_};
       control_claims_.erase(requested.reference);
       throw;
     }
-    if(result != Enqueue::queued) {
-      std::lock_guard lock{mutex_};
-      control_claims_.erase(requested.reference);
-    }
+    if(result != Enqueue::queued) { control_claims_.erase(requested.reference); }
     return result;
   }
   Enqueue release_control(ControlLease owner, bool reset_committed = false) {
+    require_consumer();
     bool const temporary = owner.kind == ControlWorkKind::temporary_turn;
     auto& exposed = temporary ? exposed_temporary_ : exposed_hold_;
     auto& pending = temporary ? temporary_release_pending_ : control_release_pending_;
     {
-      std::lock_guard lock{mutex_};
       if(!exposed || !same_control(*exposed, owner)) return Enqueue::invalid;
       if(pending) return Enqueue::full;
       pending = true;
     }
     Enqueue result;
     try {
-      result = resident().release_control(ControlRelease{owner,
-                                                         [this, owner](ControlReleaseDisposition disposition) noexcept {
-                                                           std::lock_guard lock{mutex_};
-                                                           if(!abandoned_) push(ControlReleased{owner, disposition});
-                                                         },
-                                                         reset_committed});
+      result =
+          resident().release_control(ControlRelease{owner,
+                                                    [this, owner](ControlReleaseDisposition disposition) noexcept {
+                                                      return push(ControlReleased{owner, disposition}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
+                                                    },
+                                                    reset_committed});
     } catch(...) {
-      std::lock_guard lock{mutex_};
       pending = false;
       throw;
     }
-    if(result != Enqueue::queued) {
-      std::lock_guard lock{mutex_};
-      pending = false;
-    }
+    if(result != Enqueue::queued) { pending = false; }
     return result;
   }
   std::string drain_json() {
-    std::lock_guard lock{mutex_};
+    require_consumer();
+    collect_transfers();
+    DrainGuard guard{wake_};
     std::string out = "[";
     auto append = [&](std::string const& value) {
       if(out.size() > 1) out += ',';
@@ -699,10 +704,13 @@ public:
     if(stopped_notice_) append("{\"type\":\"stopped\"}");
     out += ']';
     consume_notices();
+    guard.committed = true;
     return out;
   }
   NoticeBatchValue drain_values() {
-    std::lock_guard lock{mutex_};
+    require_consumer();
+    collect_transfers();
+    DrainGuard guard{wake_};
     NoticeBatchValue out;
     out.notices.reserve(queue_.size() + 2);
     for(auto const& notice : queue_) {
@@ -735,15 +743,16 @@ public:
     if(changed_) out.notices.emplace_back(ChangedValue{});
     if(stopped_notice_) out.notices.emplace_back(StoppedValue{});
     consume_notices();
+    guard.committed = true;
     return out;
   }
-  // One commit path for both representations, under the producer mutex.
+  // One owner-local exposure commit for both representations.
   void consume_notices() {
     for(auto const& notice : queue_) {
       if(std::holds_alternative<EffectReady>(notice)) pending_->issued = true;
       if(std::holds_alternative<OwnerReady>(notice)) pending_owner_->issued = true;
       if(auto const* b = std::get_if<Background>(&notice)) {
-        --background_reserved_;
+        background_reserved_.fetch_sub(1, std::memory_order_acq_rel);
         if(!std::holds_alternative<BackgroundAdmitted>(b->receipt)) offers_.erase(b->reference);
       }
       if(auto const* t = std::get_if<TimerReceipt>(&notice)) timer_receipts_.at(t->identity) = true;
@@ -765,15 +774,17 @@ public:
     queue_.clear();
     changed_ = false;
     stopped_notice_ = false;
-    wake_.clear(); // same mutex as producers; no lost wake at the drain edge
+    // The wake was cleared before collecting transfers. A racing producer
+    // publishes another wake, even if its notice was already included.
   }
   template <class Decode> bool complete_with(std::uint64_t attempt, Decode decode) {
+    require_consumer();
     std::optional<Pending> work;
     {
-      std::lock_guard lock{mutex_};
       if(!pending_ || !pending_->issued || pending_->attempt != attempt) return false;
       work = std::move(pending_);
       pending_.reset();
+      effect_credit_.store(false, std::memory_order_release);
     }
     std::visit(
         [&](auto& request) {
@@ -781,7 +792,6 @@ public:
           auto outcome = decode(request.input);
           if constexpr(std::is_same_v<Op, SealRound>) {
             if(std::holds_alternative<Point>(outcome) && std::holds_alternative<BatchRef>(request.input.round)) {
-              std::lock_guard lock{mutex_};
               if(round_ == std::numeric_limits<std::uint64_t>::max()) std::terminate();
               ++round_;
             }
@@ -789,7 +799,6 @@ public:
           if constexpr(std::is_same_v<Op, Generate>) {
             auto const* result = std::get_if<Generate::Result>(&outcome);
             if(result && std::holds_alternative<NeedsCompaction>(*result)) {
-              std::lock_guard lock{mutex_};
               if(round_ != std::numeric_limits<std::uint64_t>::max()) ++round_;
             }
           }
@@ -810,12 +819,13 @@ public:
     return complete_with(attempt, [receipt = std::move(receipt)](auto const& input) mutable { return terminal_value(input, std::move(receipt)); });
   }
   template <class Decode> bool complete_owner_with(std::uint64_t attempt, Decode decode) {
+    require_consumer();
     std::optional<PendingOwner> work;
     {
-      std::lock_guard lock{mutex_};
       if(!pending_owner_ || !pending_owner_->issued || pending_owner_->attempt != attempt) return false;
       work = std::move(pending_owner_);
       pending_owner_.reset();
+      owner_credit_.store(false, std::memory_order_release);
     }
     std::visit([&](auto& request) { request.finish(decode(request.input)); }, work->work);
     return true;
@@ -827,18 +837,64 @@ public:
     return complete_owner_with(attempt, [receipt = std::move(receipt)](auto const& input) mutable { return terminal_owner_value(input, std::move(receipt)); });
   }
   std::string joined() {
-    {
-      std::lock_guard lock{mutex_};
-      if(!stopped_) throw std::logic_error("resident has not stopped; keep serving its mailbox");
-    }
+    if(!stopped_.load(std::memory_order_acquire)) throw std::logic_error("resident has not stopped; keep serving its mailbox");
     return drain_report(resident().stop_and_join());
   }
 
 private:
-  template <class T> void push(T value) noexcept {
-    if(queue_.size() == queue_.capacity()) std::terminate(); // reserved before transfer
-    queue_.emplace_back(std::move(value));
+  struct ProducerCredit {
+    flux_foundry::detail::close_gate& gate;
+    ~ProducerCredit() noexcept { gate.release(); }
+  };
+  struct DrainGuard {
+    WakePipe& wake;
+    bool committed = false;
+    ~DrainGuard() noexcept {
+      if(!committed) wake.notify();
+    }
+  };
+  void require_consumer() const {
+    if(consumer_ != std::this_thread::get_id()) throw std::logic_error("native mailbox operation requires its business owner");
+  }
+  void publish(MailboxTransfer value) noexcept {
+#ifndef NDEBUG
+    // SPSC's producer identity is an explicit contract. The marker is
+    // an identity only, never a borrowed pointer to another thread.
+    static thread_local unsigned marker;
+    auto current = reinterpret_cast<std::uintptr_t>(&marker);
+    std::uintptr_t expected = 0;
+    if(!producer_identity_.compare_exchange_strong(expected, current, std::memory_order_relaxed) && expected != current) std::terminate();
+#endif
+    if(!mailbox_.push(std::move(value))) std::terminate(); // capacity reserved before transfer
     wake_.notify();
+  }
+  template <class T> bool push(T value) noexcept {
+    if(!producer_gate_.try_acquire()) return false;
+    ProducerCredit participant{producer_gate_};
+    publish(MailboxTransfer(Notice(std::move(value))));
+    return true;
+  }
+  void collect_transfers() noexcept {
+    // Clear before acquiring publications. A producer racing the drain
+    // writes a fresh byte; an early-consumed notification is harmless.
+    wake_.clear();
+    changed_ = changed_pending_.exchange(false, std::memory_order_acq_rel) || changed_;
+    stopped_notice_ = stopped_pending_.exchange(false, std::memory_order_acq_rel) || stopped_notice_;
+    while(auto item = mailbox_.pop()) {
+      if(queue_.size() == queue_.capacity()) std::terminate();
+      if(auto* effect = std::get_if<Pending>(&*item)) {
+        if(pending_) std::terminate();
+        if(std::holds_alternative<Request<Open>>(effect->effect) || std::holds_alternative<Request<OpenBackground>>(effect->effect)) round_ = 1;
+        auto attempt = effect->attempt;
+        pending_.emplace(std::move(*effect));
+        queue_.emplace_back(EffectReady{attempt});
+      } else if(auto* work = std::get_if<PendingOwner>(&*item)) {
+        if(pending_owner_) std::terminate();
+        auto attempt = work->attempt;
+        pending_owner_.emplace(std::move(*work));
+        queue_.emplace_back(OwnerReady{attempt});
+      } else queue_.push_back(std::move(std::get<Notice>(*item)));
+    }
   }
   static void settle_fault(Effect& effect, Fault fault) {
     std::visit(
@@ -849,11 +905,18 @@ private:
         effect);
   }
   WakePipe wake_;
-  std::mutex mutex_;
+  NoticeMailbox mailbox_;
+  flux_foundry::detail::close_gate producer_gate_;
+  const std::thread::id consumer_ = std::this_thread::get_id();
+  std::atomic<bool> effect_credit_{false}, owner_credit_{false};
+#ifndef NDEBUG
+  std::atomic<std::uintptr_t> producer_identity_{0};
+#endif
+  std::atomic<bool> changed_pending_{false}, stopped_pending_{false}, stopped_{false}, abandoned_{false};
   std::size_t const background_capacity_;
   std::size_t const timer_capacity_;
   bool const persistence_required_;
-  std::size_t background_reserved_ = 0;
+  std::atomic<std::size_t> background_reserved_{0};
   std::set<std::uint64_t> offers_;
   // False until drain exposed the terminal; true until owner ack. Even a
   // slow owner cannot accumulate an unbounded queue of due callbacks.
@@ -868,7 +931,7 @@ private:
   bool control_release_pending_ = false;
   bool temporary_release_pending_ = false;
   std::uint64_t next_attempt_ = 0, round_ = 1;
-  bool changed_ = false, stopped_ = false, stopped_notice_ = false, abandoned_ = false;
+  bool changed_ = false, stopped_notice_ = false;
 #ifdef PAL_NATIVE_HTTP
   std::unique_ptr<TransportServices> transport_;
 #endif

@@ -9,10 +9,13 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 import math
-from threading import RLock
-from typing import Protocol
+from threading import RLock, get_ident
+from typing import Protocol, TypeVar
+
+_T = TypeVar("_T")
 
 from pal.foundation.diagnostics import exception_report
 from pal.shared.timers import TimerCallback
@@ -38,6 +41,9 @@ class NativeTimerHandle:
             return self._pending and not self.scope.closed and not self.scope.scheduler.closed
 
     def cancel(self) -> None:
+        self.scope.scheduler._on_owner(self._cancel_owner)
+
+    def _cancel_owner(self) -> None:
         with self.scope.scheduler.lock:
             self.scope.scheduler._withdraw(self)
 
@@ -61,6 +67,9 @@ class NativeTimerScope:
         return self.scheduler._schedule(self, delay_seconds, callback)
 
     def close(self) -> None:
+        self.scheduler._on_owner(self._close_owner)
+
+    def _close_owner(self) -> None:
         with self.scheduler.lock:
             if self.closed:
                 return
@@ -78,6 +87,7 @@ class NativeTimerScheduler:
                  native_dispatch: bool = False) -> None:
         self.transport = transport
         self.loop = loop
+        self._owner_thread = get_ident()
         self.record_diagnostic = record_diagnostic
         self.native_dispatch = native_dispatch
         self.lock = RLock()
@@ -91,6 +101,25 @@ class NativeTimerScheduler:
         self._ready: deque[NativeTimerHandle] = deque()
         self._runner: asyncio.Task[None] | None = None
 
+    def _on_owner(self, operation: Callable[[], _T]) -> _T:
+        if get_ident() == self._owner_thread:
+            return operation()
+        # The synchronous plugin timer facade may be entered by a worker.
+        # Marshal before taking its registry lock; the business owner never
+        # waits on a worker holding that lock.
+        if not self.loop.is_running() or self.loop.is_closed():
+            raise RuntimeError("native timer business owner is unavailable")
+        receipt: Future[_T] = Future()
+
+        def deliver() -> None:
+            try:
+                receipt.set_result(operation())
+            except BaseException as error:
+                receipt.set_exception(error)
+
+        self.loop.call_soon_threadsafe(deliver)
+        return receipt.result()
+
     def open_scope(self) -> NativeTimerScope:
         with self.lock:
             if self.closed:
@@ -101,6 +130,10 @@ class NativeTimerScheduler:
 
     def _schedule(self, scope: NativeTimerScope, delay_seconds: float,
                   callback: TimerCallback) -> NativeTimerHandle:
+        return self._on_owner(lambda: self._schedule_owner(scope, delay_seconds, callback))
+
+    def _schedule_owner(self, scope: NativeTimerScope, delay_seconds: float,
+                        callback: TimerCallback) -> NativeTimerHandle:
         delay = float(delay_seconds)
         if not math.isfinite(delay):
             raise ValueError("timer delay must be finite")
@@ -229,6 +262,9 @@ class NativeTimerScheduler:
             self.loop.call_exception_handler({"message": "native timer diagnostic handler failed", "exception": failure})
 
     def close(self) -> None:
+        self._on_owner(self._close_owner)
+
+    def _close_owner(self) -> None:
         with self.lock:
             if self.closed:
                 return

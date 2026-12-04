@@ -161,6 +161,29 @@ def test_native_timer_scope_cancel_after_due_and_module_replacement(native_modul
     asyncio.run(run())
 
 
+
+def test_native_timer_worker_facade_marshals_to_business_owner(native_module):
+    async def run():
+        owner = AsyncOwner()
+        bridge = NativeResidentBridge(owner)
+        called = asyncio.Event()
+        scope = bridge.open_timer_scope()
+
+        async def callback():
+            called.set()
+
+        try:
+            handle = await asyncio.wait_for(asyncio.to_thread(scope.schedule, 60, callback), 5)
+            assert handle.pending
+            await asyncio.wait_for(asyncio.to_thread(handle.cancel), 5)
+            assert not handle.pending
+            await asyncio.wait_for(asyncio.to_thread(scope.close), 5)
+            assert not called.is_set()
+        finally:
+            assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
+
+    asyncio.run(run())
+
 def test_native_timer_control_request_renewal_and_execution_suspend(native_module):
     async def run():
         bridge = NativeResidentBridge(AsyncOwner())

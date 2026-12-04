@@ -111,7 +111,15 @@ an explicit legacy/isolated adapter, not a retry route.
   The owning `NoticeBatchValue` carries detached typed operation inputs and
   lifecycle receipts, never callbacks or borrowed FF state. Portal projects
   it directly to the existing owner-loop notice schema. Both drain formats use
-  the same mailbox exposure/credit/wake commit under the producer mutex.
+  the same business-owner exposure/credit commit. The resident transfers
+  owning notices through a bounded, startup-allocated FF SPSC ring; the
+  consumer stages detached values and clears the wake before acquiring new
+  publications, rather than sharing a mutable mailbox. Failed encoding
+  preserves the staged batch and re-notifies the descriptor. One atomic
+  transport credit protects each outstanding effect/owner-work transfer,
+  and FF's close gate fences producer lifetime before abandonment. Python
+  compatibility timer workers marshal their operations to the business
+  owner before touching its private receipt tables.
 * A notice of type `effect` contains `attempt`, `operation`, `owner` and `args`.
   The arguments are the same ordered operation schema as the isolated effect
   port. A unique `attempt` identifies the exact issue, independently of the
