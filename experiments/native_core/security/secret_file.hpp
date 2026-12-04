@@ -11,7 +11,7 @@ namespace pal::native_v1::security {
 struct SecretRef {
   std::string service, account;
 };
-enum class StoreCode { invalid, missing, corrupt, crypto, busy, io, limit, uncertain };
+enum class StoreCode { invalid, missing, corrupt, crypto, busy, io, limit, uncertain, unavailable, closed };
 struct StoreFailure {
   StoreCode code;
   int system = 0;

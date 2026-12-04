@@ -496,3 +496,17 @@ record parity on successful rotation, all six terminal refresh codes,
 post-refresh short lifetime and removed scope. No production OAuth routing
 is claimed: the asynchronous transaction and wire operation still need
 to own these decisions.
+
+Native transactional access lane prerequisite: a provider-neutral
+SecretIo Portal invocation carries acquire/commit/release commands.
+The FF owner serializes one exclusive file transaction, bounded
+acquisition FIFO and exact monotonic handles. Each file operation loans
+shared-decorated exclusive Lease authority to one physical libuv worker;
+the authority returns before the owner resumes. External lock contention
+uses a bounded FF timer, not a blocked worker or model loop. Generated
+SecretFileLanePhase and guarded TLC passed with all six intentional
+early-join, wrong-handle and leaked-fence counterexamples. CTest 47/47,
+30 repeated asynchronous lane fixtures, and unsuppressed Valgrind
+(0 bytes in use, 0 errors) passed. The generic port is ready for the
+model-specific access invocation; actual subscription admission is
+still gated.

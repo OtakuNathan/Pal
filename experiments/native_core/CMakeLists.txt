@@ -854,6 +854,14 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_LIVE)
 endif()
 
 if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
+    if(PAL_NATIVE_MODEL_NOEXCEPT)
+        add_executable(native_secret_file_lane_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/secret_file_lane_driver.cpp)
+        target_include_directories(native_secret_file_lane_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/security
+            ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_link_libraries(native_secret_file_lane_driver PRIVATE pal_native_model_registry ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+        add_test(NAME native_secret_file_lane_test COMMAND native_secret_file_lane_driver)
+    endif()
     add_executable(native_model_socket_owner_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_socket_owner_driver.cpp)
     target_include_directories(native_model_socket_owner_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_FF_INCLUDE_DIR})
     target_link_libraries(native_model_socket_owner_driver PRIVATE pal_native_model_registry pal_native_http pthread)

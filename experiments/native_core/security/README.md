@@ -33,3 +33,22 @@ post-rename synchronization failure returns uncertain, not committed.
 Unchanged valid encrypted entries are retained byte-for-byte. The
 nonblocking acquisition reports contention; a future async owner will
 queue/retry acquisition without blocking its model execution lane.
+
+## Async owner port
+
+The generic SecretIo command contract transfers typed record/reference,
+commit or release values via a Portal invocation. One owner maintains the
+single open file transaction and a bounded FIFO of pending acquisitions.
+Commit/release is admitted against the exact current monotonic identity;
+a stale command cannot unlock another caller's record. Each disk
+operation is a constexpr FF/libuv work awaitable. A uniquely owned file
+state lends a shared-decorated exclusive Lease to precisely that one
+worker and reacquires it only after physical join. An external writer
+fence can be waited for with a caller-specified bounded duration and
+FF-managed libuv timer; neither the model loop nor a worker is blocked
+waiting for the lock.
+
+The generated SecretFileLanePhase relation governs acquire, physical
+settlement, contention delay and exact release/commit. Its guarded TLA+
+model checks credit, held identity and physical results. The queue and
+cross-process compatibility are separately exercised in the C++ driver.

@@ -298,6 +298,39 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=shape)
+        secret_phase = SPEC / "SecretFileLanePhase.tla"
+        secret_safety = SPEC / "SecretFileLaneSafety.tla"
+        secret_emitter = work / secret_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{SPEC.parent / 'security'}",
+            '-DSM_DEF="secret_file_lane_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", secret_emitter)
+        run(sys.executable, tool, "generate", "--emitter", secret_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(secret_phase, secret_phase.stem)
+        check(secret_safety, secret_safety.stem, extra_support=secret_phase)
+        secret_mutants = (
+            ("secret_open_before_join", r""" /\ physical /\ Next /\ event'="Opened" """.strip(),
+             r""" /\ Next /\ event'="Opened" """.strip(), "PhysicalJoined"),
+            ("secret_busy_before_join", r""" /\ physical /\ Next /\ event'="ReadBusy" """.strip(),
+             r""" /\ Next /\ event'="ReadBusy" """.strip(), "PhysicalJoined"),
+            ("secret_retry_before_delay_join", r""" /\ physical /\ Next /\ event'="Retry" """.strip(),
+             r""" /\ Next /\ event'="Retry" """.strip(), "PhysicalJoined"),
+            ("secret_finish_wrong_identity", r"/\ request=held", r"/\ TRUE", "CommandExact"),
+            ("secret_finish_before_join", r""" /\ physical /\ Next /\ event'="Finished" """.strip(),
+             r""" /\ Next /\ event'="Finished" """.strip(), "PhysicalJoined"),
+            ("secret_finish_keeps_fence", r"""held'=0 /\ pending'=FALSE /\ physical'=FALSE
+            /\ exact'=""", r"""held'=held /\ pending'=FALSE /\ physical'=FALSE
+            /\ exact'=""", "HeldExact"),
+        )
+        for name, before, after, invariant in secret_mutants:
+            path = work / name
+            path.mkdir()
+            source = secret_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / secret_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=secret_phase)
         socket_phase = SPEC / "ModelSocketStreamPhase.tla"
         socket_safety = SPEC / "ModelSocketStreamSafety.tla"
         socket_emitter = work / socket_phase.stem
