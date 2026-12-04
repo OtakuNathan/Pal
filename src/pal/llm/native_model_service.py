@@ -285,14 +285,20 @@ class NativeModelMountError(LLMTransportError):
         super().__init__(f"native model registry {code.name.lower()}; system={system}; pool={pool_code}/{pool_system}")
 
 
+CacheScopeWireValue = tuple[str, str] | tuple[str, str, bool] | tuple[str, str, bool, NativeKeepaliveToken]
+
+
 @dataclass(frozen=True, slots=True)
 class NativeGenerationCacheScope:
     """Small typed endpoint admission value; never a serialized prompt."""
     turn: str
     frontier_turn: str
     keepalive_requested: bool = False
+    compact_token: NativeKeepaliveToken | None = None
 
-    def wire(self) -> tuple[str, str] | tuple[str, str, bool]:
+    def wire(self) -> CacheScopeWireValue:
+        if self.compact_token is not None:
+            return (self.turn, self.frontier_turn, self.keepalive_requested, self.compact_token)
         return (self.turn, self.frontier_turn, True) if self.keepalive_requested else (self.turn, self.frontier_turn)
 
 
@@ -750,7 +756,7 @@ class NativeModelBinding(Protocol):
     def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
-    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, tuple[str, str]]) -> Tagged: ...
+    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
     def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool] |
@@ -765,7 +771,7 @@ class NativeModelBinding(Protocol):
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
-    def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, tuple[str, str]]) -> Tagged: ...
+    def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, CacheScopeWireValue]) -> Tagged: ...
     def open_retained_count(self, value: OpeningValue) -> Tagged: ...
     def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
@@ -884,6 +890,7 @@ class NativeModelModule(Protocol):
     MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED: int
     MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED: int
     MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED: int
+    MODEL_ANTHROPIC_COMPACT_CLAIM_ENABLED: int
     MODEL_AUTOMATIC_CACHE_ENABLED: int
     MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED: int
     MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED: int
@@ -968,6 +975,10 @@ class NativeModelHost:
             self.supports_anthropic_keepalive_host = binding_module.MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED == 1
         except AttributeError:
             self.supports_anthropic_keepalive_host = False
+        try:
+            self.supports_anthropic_compact_claim = binding_module.MODEL_ANTHROPIC_COMPACT_CLAIM_ENABLED == 1
+        except AttributeError:
+            self.supports_anthropic_compact_claim = False
         try:
             self.supports_anthropic_provider_evidence = binding_module.MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
@@ -1516,6 +1527,9 @@ class NativeModelHost:
                  poll: bool = False, left: NativeLeftToken | None = None,
                  generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
                  cache_scope: NativeGenerationCacheScope | None = None) -> NativeStreamReceipt:
+        if cache_scope is not None and cache_scope.compact_token is not None:
+            if not self.supports_anthropic_compact_claim or not cache_scope.keepalive_requested:
+                raise NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED, "native Anthropic compact claim unavailable"))
         if cache_scope is not None and cache_scope.keepalive_requested and not self.supports_anthropic_keepalive_host:
             raise LLMTransportError("native keepalive host unavailable")
         if generation_input is not None:

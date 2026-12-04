@@ -6,6 +6,7 @@
 #include "responses_decoder.hpp"
 #include "gemini_decoder.hpp"
 #include "frozen_projection.hpp"
+#include "anthropic_compact_proof.hpp"
 #include <type_traits>
 #include <cstdlib>
 #include <chrono>
@@ -734,6 +735,55 @@ int terminal_parts_benchmark() {
   }
   return 0;
 }
+void anthropic_compact_contract() {
+  namespace ac = s::anthropic_cache;
+  using ac::compact_detail::Json;
+  ac::CompactBoundaries old{}, next{};
+  old.points[0] = ac::CompactBoundary{{ac::Root::system, 0, {}}, ac::Ttl::hour, "system"};
+  old.points[1] = ac::CompactBoundary{{ac::Root::messages, 0, 1}, ac::Ttl::five_minutes, "prefix"};
+  next = old;
+  next.points[2] = ac::CompactBoundary{{ac::Root::messages, 1, 0}, ac::Ttl::hour, "later"};
+  // Empty manifests deliberately cannot be parsed: this proves that
+  // the unchanged canonical fast path never reads them.
+  check(std::get<bool>(ac::prove_compact(old, next, {}, {})));
+  next.points[1]->ttl = ac::Ttl::hour;
+  check(!std::get<bool>(ac::prove_compact(old, next, {}, {})));
+  next = old;
+  next.session = "different";
+  check(!std::get<bool>(ac::prove_compact(old, next, {}, {})));
+  next = old;
+  next.raw_controls = true;
+  check(std::holds_alternative<m::Failure>(ac::prove_compact(old, next, {}, {})));
+  next = old;
+  next.points[1]->fingerprint = "different";
+  check(ac::compare_compact_boundaries(old, next) == ac::CompactProof::inspect_wire);
+  auto previous = Json::parse(
+      R"({"model":"m","max_tokens":128,"tools":[{"name":"t","input_schema":{"cache_control":"user data"}}],"messages":[{"role":"assistant","content":[{"type":"text","text":"old","cache_control":{"ttl":"5m"}},{"type":"thinking","thinking":"sig","cache_control":{"ttl":"1h"}}]},{"role":"user","content":"tail"}]})");
+  auto later = previous;
+  later["messages"][0]["content"][0]["cache_control"]["ttl"] = "1h";
+  later["messages"][1]["content"] = "compact";
+  later["max_tokens"] = 256;
+  later["stream"] = true;
+  check(ac::compact_detail::compare(previous, later));
+  later["messages"][0]["content"][1]["cache_control"]["ttl"] = "5m";
+  check(!ac::compact_detail::compare(previous, later));
+  later = previous;
+  later["tools"][0]["input_schema"]["cache_control"] = "modified user data";
+  check(!ac::compact_detail::compare(previous, later));
+  later = previous;
+  later["model"] = "other";
+  check(!ac::compact_detail::compare(previous, later));
+  check(!ac::compact_detail::value_equal(Json::parse("18446744073709551615"), Json::parse("-1")));
+  check(!ac::compact_detail::value_equal(Json::parse("9007199254740993"), Json::parse("9007199254740992.0")));
+  check(ac::compact_detail::value_equal(Json::parse("1"), Json::parse("1.0")));
+  check(ac::compact_detail::value_equal(Json::parse("true"), Json::parse("1")));
+  auto system = Json::parse(R"({"model":"m","system":[{"type":"text","text":"old","cache_control":{"ttl":"1h"}}],"messages":[{"role":"user","content":"a"}]})");
+  later = system;
+  later["messages"][0]["content"] = "completely different";
+  check(ac::compact_detail::compare(system, later));
+  later["system"][0]["text"] = "changed";
+  check(!ac::compact_detail::compare(system, later));
+}
 int main(int argc, char** argv) {
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-terminal-parts") return terminal_parts_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-terminal-facts") return terminal_facts_benchmark();
@@ -741,6 +791,7 @@ int main(int argc, char** argv) {
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-responses-parser") return responses_parser_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-json-scanners") return scanner_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-dom-scanners") return dom_scanner_benchmark();
+  anthropic_compact_contract();
   response_scanner_contract();
   responses_parser_contract();
   three_parser_contract();

@@ -14,6 +14,7 @@ struct StreamId {
 struct GenerationCacheScope {
   std::string turn, frontier_turn;
   bool keepalive_requested = false;
+  std::optional<anthropic_cache::Ticket> compact_claim{};
 };
 struct Generate {
   ir::RequestRef request;

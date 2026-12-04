@@ -311,6 +311,11 @@ struct HostRequest {
   std::optional<ir::ResolvedPolicy> resolved_policy{};
   ir::ActiveInput active_input{};
 };
+struct HostCacheScope {
+  std::string turn, frontier_turn;
+  bool keepalive_requested = false;
+  std::optional<HostNumber> compact_token{};
+};
 struct HostGenerate {
   HostRequest input;
   std::string response_id;
@@ -319,7 +324,7 @@ struct HostGenerate {
   std::optional<MountRequest> mount{};
   bool poll = false;
   std::optional<LeftAccess> left{};
-  std::optional<GenerationCacheScope> cache_scope{};
+  std::optional<HostCacheScope> cache_scope{};
 };
 struct HostAux {
   HostRequest input;
@@ -363,7 +368,7 @@ struct RetainedGenerate {
   GenerateOpening opening;
   std::string response_id;
   bool stream;
-  std::optional<GenerationCacheScope> cache_scope{};
+  std::optional<HostCacheScope> cache_scope{};
 };
 struct RetainedAux {
   GenerateOpening opening;

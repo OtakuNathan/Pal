@@ -1900,3 +1900,27 @@ The cold keepalive scheduling/expiry policy and native compact-prefix
 claim proof remain to be connected to the endpoint. The low-level host
 token is an identity fence, not a wall-clock expiration mechanism.
 Automatic explicit Anthropic admission stays fenced.
+
+### Native Anthropic compact claim
+
+ABI 43 separates the host cache scope (opaque token) from the shape
+cache scope (exact ticket). The host consumes the current resident
+offer before generation preparation, so no stale heartbeat or second
+compact claim can submit with it. The shape consumes the accepted
+carrier before preparing the new plan and verifies the actual new
+marked boundary before opening HTTP. Refusal is not-submitted;
+neither an old capability nor an unaccepted next carrier is restored.
+
+The ordinary proof compares at most four selected paths, their final
+physical TTLs, rolling raw prefix fingerprints and routing identity.
+Equal canonical prefixes require no traversal of the old manifest.
+Raw replay annotations or differing canonical fingerprints invoke a
+cold native exact comparison of the old and new provider manifests.
+The parser reads chunks directly without flattening them; normalization
+removes only protocol controls and output-only parameters, never
+nested tool/user data. No Python IR reconstruction is used.
+
+The endpoint's affordability, expiration and renewal policy still
+needs to pass this opaque capability through its cold driver. Explicit
+Anthropic automatic route admission remains fenced until that bridge
+and its end-to-end parity are verified.

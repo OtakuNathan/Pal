@@ -1,5 +1,6 @@
 #pragma once
 #include "frozen_projection.hpp"
+#include "anthropic_compact_proof.hpp"
 #include "pal_native/anthropic_cache_evidence.hpp"
 
 namespace pal::native_v1::model::shapes::anthropic_cache {
@@ -67,6 +68,7 @@ struct KeepaliveCarrier {
   http::Request heartbeat;
   // Exact accepted original marked wire for a future cold compact proof.
   http::ChunkBody original;
+  CompactBoundaries boundaries;
 };
 
 } // namespace pal::native_v1::model::shapes::anthropic_cache

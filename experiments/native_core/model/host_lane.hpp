@@ -612,7 +612,7 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left endpoint mismatch")));
       return;
     }
-    auto endpoint = input.cache_scope && input.cache_scope->keepalive_requested ? input.input.endpoint : std::string{};
+    auto endpoint = input.cache_scope && (input.cache_scope->keepalive_requested || input.cache_scope->compact_token) ? input.input.endpoint : std::string{};
     auto service = registry_.bind(std::move(input.input.endpoint));
     if(!service) {
       done(HostGenerateResult(host_failure(FailureKind::closed)));
@@ -646,7 +646,20 @@ public:
       return;
     }
     bool capture = input.cache_scope && input.cache_scope->keepalive_requested && request->logical_scope_id == "pal:resident";
-    Generate command{std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected), std::move(input.cache_scope)};
+    auto claim = input.cache_scope ? input.cache_scope->compact_token : std::nullopt;
+    if(claim && !capture) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native compact claim requires resident capture")));
+      return;
+    }
+    std::optional<GenerationCacheScope> scope;
+    if(input.cache_scope)
+      scope.emplace(
+          GenerationCacheScope{std::move(input.cache_scope->turn), std::move(input.cache_scope->frontier_turn), input.cache_scope->keepalive_requested});
+    Generate command{std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected), std::move(scope)};
+    if(claim) {
+      open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim);
+      return;
+    }
     if(capture) {
       auto previous = keepalive_.write([](KeepaliveState& value) {
         value.latest_capture = {};
@@ -667,9 +680,19 @@ public:
     }
     open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done));
   }
-  template <class Done> void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done) {
+  template <class Done>
+  void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {}) {
     if(capture && (!registry_.bind(endpoint).same_generation(service) || (command.cache_scope && cache_turn_closed(command.cache_scope->turn)))) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native generation binding retired")));
+      return;
+    }
+    auto claimed = claim ? keepalive_.read([&](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
+      if(!value.slot || value.slot->token.value != claim->value || value.slot->endpoint != endpoint || !value.slot->service.same_generation(service)) return {};
+      return value.slot;
+    })
+                         : std::nullopt;
+    if(claim && !claimed) {
+      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native compact token retired")));
       return;
     }
     auto number = streams_.write([service, poll, turn = command.cache_scope ? command.cache_scope->turn : std::string{},
@@ -680,17 +703,32 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
     }
-    if(capture) keepalive_.write([number](KeepaliveState& value) { value.latest_capture = *number; });
+    if(capture)
+      keepalive_.write([number, claim](KeepaliveState& value) {
+        value.latest_capture = *number;
+        if(claim) value.slot.reset();
+      });
+    if(claimed) command.cache_scope->compact_claim = claimed->ticket;
     auto operation = service.generate(std::move(command));
-    invoke(std::move(operation), Extent::not_submitted, [this, number = *number, done = std::move(done)](GenerateResult result) mutable noexcept {
-      if(auto* opened = std::get_if<StreamOpened>(&result)) {
-        streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
-        done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
-      } else {
-        streams_.write([number](HostStreams& streams) { streams.refuse(number); });
-        done(HostGenerateResult(std::move(std::get<Failure>(result))));
-      }
-    });
+    invoke(std::move(operation), Extent::not_submitted,
+           [this, number = *number, claimed = std::move(claimed), done = std::move(done)](GenerateResult result) mutable noexcept {
+             if(auto* opened = std::get_if<StreamOpened>(&result)) {
+               streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
+               done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
+             } else {
+               streams_.write([number](HostStreams& streams) { streams.refuse(number); });
+               auto error = std::move(std::get<Failure>(result));
+               if(claimed) {
+                 auto drop = claimed->service.drop_keepalive({std::move(claimed->ticket)});
+                 invoke(std::move(drop), Extent::not_submitted, [error = std::move(error), done = std::move(done)](CloseResult released) mutable noexcept {
+                   if(std::holds_alternative<Failure>(released)) std::fputs("native model host: refused compact carrier release refused\n", stderr);
+                   done(HostGenerateResult(std::move(error)));
+                 });
+                 return;
+               }
+               done(HostGenerateResult(std::move(error)));
+             }
+           });
   }
   CompactStarted begin_compact(CompactStart input) {
     return streams_.write([input = std::move(input)](HostStreams& streams) mutable { return streams.compacts.begin(std::move(input)); });

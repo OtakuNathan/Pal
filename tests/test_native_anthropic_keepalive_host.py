@@ -4,10 +4,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import select
 import threading
+import time
 
 import pytest
 
-from pal.llm.ir import WireShape
+from pal.llm.ir import WireShape, LLMMessageIR, MessageRole, PromptRegionIR, ReplayEnvelope, TextPartIR, ReasoningPartIR
+from pal.llm.cache_keepalive import CacheKeepalive, KeepaliveAnchor, KeepaliveProfile
+from pal.llm.shapes.base import EncodedRequest
 from pal.llm.native_anthropic_evidence import NativeKeepaliveToken
 from pal.llm.native_model_service import (
     FailureKind, NativeBudgetLimits, NativeComplete, NativeEndpointConfig, NativeFailure,
@@ -97,8 +100,8 @@ def test_native_host_carrier_current_generation_and_first_pull(native_module, ga
         pending.pop(receipt.stream_id)
         return result
 
-    def generate(mount, turn, *, logical_scope="pal:resident", accept=True):
-        req = replace(base, logical_scope_id=logical_scope)
+    def generate(mount, turn, *, logical_scope="pal:resident", accept=True, request=None, claim=None):
+        req = replace(base if request is None else request, logical_scope_id=logical_scope)
         options = {}
         if source == "left":
             host.mount(mount)
@@ -116,7 +119,7 @@ def test_native_host_carrier_current_generation_and_first_pull(native_module, ga
             options["generation_input"] = measured.generation_input
         receipt = remember(host.generate(mount.endpoint_id, req, f"response-{turn}",
             stream=False, timeout_ms=3000, config=mount, poll=poll,
-            cache_scope=NativeGenerationCacheScope(turn, turn, True), **options))
+            cache_scope=NativeGenerationCacheScope(turn, turn, True, claim), **options))
         assert receipt.anthropic is not None
         # A stream id alone is not a published capability.
         with pytest.raises(NativeModelError) as refused:
@@ -178,6 +181,85 @@ def test_native_host_carrier_current_generation_and_first_pull(native_module, ga
         side = generate(old, "side", logical_scope="pal:btw")
         assert side is not None and not side.keepalive_available
         heartbeat(old.endpoint_id, token)
+
+        if host.supports_anthropic_compact_claim:
+            def portable_wire(request, turn):
+                authored = replace(request, metadata={"turn_id": turn})
+                raw = codec.encode(authored, ctx)
+                co = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
+                encoded = co.inject(raw, co.plan(authored, ctx, raw))
+                return {**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)}
+
+            def portable_proof(old_wire, new_wire):
+                policy = CacheKeepalive()
+                policy.anchor = KeepaliveAnchor("e", "endpoint", "b", "s", 1, "t",
+                    EncodedRequest(old_wire, ()), KeepaliveProfile(.1, 2., 5., 3600, 1, 2.),
+                    4000, 0, time.monotonic() + 3600, renewals=1, compact_claimed=True)
+                return policy.prove_compact("e", "b", EncodedRequest(new_wire, ()))
+
+            before = len(seen)
+            with pytest.raises(NativeModelError) as unrelated_claim:
+                generate(old, "side-claim", logical_scope="pal:btw", claim=token)
+            assert unrelated_claim.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+            assert len(seen) == before
+            compact = replace(base, messages=(*base.messages[:-1], replace(base.messages[-1], parts=(TextPartIR("compact suffix"),))),
+                              policy=replace(base.policy, max_output_tokens=256))
+            expected_compact = portable_wire(compact, "compact")
+            assert portable_proof(portable_wire(base, "turn"), expected_compact)
+            prepared = remember(host.prepare_keepalive(old.endpoint_id, token, timeout_ms=3000, poll=poll))
+            settled = generate(old, "compact", request=compact, claim=token)
+            assert settled is not None and settled.keepalive_token and settled.keepalive_token != token
+            assert len(seen) == before + 1 and seen[-1] == expected_compact
+            refuse_pull(prepared)
+            refuse(old.endpoint_id, token)
+            with pytest.raises(NativeModelError) as stale_claim:
+                generate(old, "stale-claim", request=compact, claim=token)
+            assert stale_claim.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+            token = settled.keepalive_token
+            # Content within the marked prefix must refuse before any HTTP.
+            changed = replace(compact, messages=(*compact.messages[:2],
+                replace(compact.messages[2], parts=(TextPartIR("different " * 900),)), *compact.messages[3:]))
+            assert not portable_proof(expected_compact, portable_wire(changed, "changed"))
+            before = len(seen)
+            prepared = remember(host.prepare_keepalive(old.endpoint_id, token, timeout_ms=3000, poll=poll))
+            with pytest.raises(NativeModelError) as changed_claim:
+                generate(old, "changed", request=changed, claim=token)
+            assert changed_claim.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+            assert len(seen) == before
+            refuse_pull(prepared)
+            refuse(old.endpoint_id, token)
+
+            # Raw controls in replay can be earlier than the last selected
+            # boundary. Their annotation-only change requires the cold proof.
+            def replay(annotation, final="1h"):
+                return LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("old answer"), ReasoningPartIR("thought")),
+                    message_id="replay", prompt_region=PromptRegionIR.ACTIVE_DYNAMIC,
+                    replay=ReplayEnvelope(WireShape.ANTHROPIC_MESSAGES, "endpoint", "offline", {"content": [
+                        {"type": "text", "text": "old answer", "cache_control": {"type": "ephemeral", "ttl": annotation}},
+                        {"type": "thinking", "thinking": "thought", "signature": "sig",
+                         "cache_control": {"type": "ephemeral", "ttl": final}}]}))
+            original = replace(base, messages=(*base.messages, replay("5m")))
+            updated = replace(base, messages=(*base.messages, replay("1h")))
+            old_wire = portable_wire(original, "replay")
+            new_wire = portable_wire(updated, "replay-compact")
+            assert portable_proof(old_wire, new_wire)
+            raw = generate(old, "replay", request=original)
+            assert raw and raw.keepalive_token and seen[-1] == old_wire
+            accepted = generate(old, "replay-compact", request=updated, claim=raw.keepalive_token)
+            assert accepted and accepted.keepalive_token and seen[-1] == new_wire
+            refuse(old.endpoint_id, raw.keepalive_token)
+            token = accepted.keepalive_token
+            different_ttl = replace(base, messages=(*base.messages, replay("1h", "5m")))
+            assert not portable_proof(new_wire, portable_wire(different_ttl, "replay-ttl"))
+            before = len(seen)
+            with pytest.raises(NativeModelError) as ttl_claim:
+                generate(old, "replay-ttl", request=different_ttl, claim=token)
+            assert ttl_claim.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+            assert len(seen) == before
+            refuse(old.endpoint_id, token)
+            renewed = generate(old, "after-refusal")
+            assert renewed and renewed.keepalive_token
+            token = renewed.keepalive_token
 
         prepared = remember(host.prepare_keepalive(old.endpoint_id, token, timeout_ms=3000, poll=poll))
         host.drop_keepalive(token)

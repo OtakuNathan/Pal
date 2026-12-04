@@ -6917,3 +6917,42 @@ Proofs: `/var/tmp/pal-keepalive-host.oE4ucr`.
 
 Native compact-prefix claim proof and the production cold keepalive
 driver remain outstanding. No push or live restart.
+
+## Native Anthropic compact claim and prefix proof
+
+The exception-disabled ABI 43 build and all 43 CTests passed. The
+shape contract tests exercise bounded digest equality with deliberately
+unparseable empty manifests, changed path TTL/routing, system boundary
+semantics, nested tool data, and exact heterogeneous numeric comparison
+(including signed/unsigned wrap and floating-point precision edges).
+
+The 12 integrated host/shape HTTP combinations cover direct/gateway,
+synchronous/poll delivery and contiguous/left/measured projection.
+They compare generation and compact bodies with the Python codec and
+the portable compact-proof predicate. Changed marked content and raw
+last-marker TTL refuse before HTTP; annotation-only changes to an
+earlier replay block succeed through the native cold proof. Accepted
+claims revoke prepared old heartbeat streams and cannot be reused.
+Nonresident claims refuse without invalidating the resident carrier.
+
+The 393-test regression initially reported 391 passes, one skip and
+one dynamic-access policy failure. The newly added capability probe
+was replaced with the declared module protocol attribute and explicit
+older-ABI handling; the final focused architecture/host run passed
+all 13 tests. Domain mypy passed all 102 selected files. An additional
+strict check of the host module against its exact previous version
+removed the two cache-scope wire type errors, leaving eight preexisting
+unrelated errors (not a clean full-module mypy claim).
+
+Full registry TLC passed 40 safe configurations and detected all 133
+expected counterexamples. The two new mutations demonstrate wrong
+claim identity and a reusable consumed claim. Physical prefix equality
+is independently tested, not inferred from those generated relations.
+
+Two integrated end-to-end claim cases passed under unsuppressed
+Memcheck. The process still exits 99 for the independently reproduced
+240-byte Pydantic import loss; no indirect loss or invalid access was
+reported. Proofs: `/var/tmp/pal-compact-claim.gfuYTu`.
+
+The endpoint keepalive scheduling/renewal bridge and automatic route
+activation are outstanding. No push or live restart.

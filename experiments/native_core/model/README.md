@@ -1343,3 +1343,18 @@ drop cannot remove a newer offer. The unchanged generated stream and
 generation relations are composed in `NativeKeepaliveHostSafety`.
 Scheduling expiration and compact-prefix proof are separate obligations,
 not assertions of the host token topology.
+
+### Native compact claim
+
+ABI 43 introduces a host-only compact token in the resident cache
+scope, resolved to an exact shape ticket at admission. It is consumed
+at host stream reservation and at shape prepare. The existing generated
+relations are unchanged; `NativeKeepaliveHostSafety` now also checks
+claim identity and single-use consumption. Wire proof is a separately
+tested guard, not a new state machine.
+
+The shape compares bounded canonical marker summaries first. Only
+ambiguous/raw-control cases parse the immutable old and next manifests
+through a synchronous chunk iterator, compare the original last
+physical boundary, and normalize protocol envelopes. Nonmatching
+prefixes refuse before any provider submission.

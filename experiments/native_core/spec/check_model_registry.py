@@ -120,6 +120,8 @@ def main() -> int:
             ("keepalive_host_old_capture", r"i=latest /\ owner[i]=current", "owner[i]=current", "SlotExact"),
             ("keepalive_host_retained_token", r"current'=2 /\ slot'=0", r"current'=2 /\ UNCHANGED slot", "SlotExact"),
             ("keepalive_host_stale_pull", r" /\ heartbeat=slot", "", "SubmitExact"),
+            ("keepalive_host_wrong_claim", r"/\ token=slot", "", "ClaimExact"),
+            ("keepalive_host_reusable_claim", r"pending'=pending \cup {latest'} /\ slot'=0 /\ last'=" + '"claim"', r"pending'=pending \cup {latest'} /\ UNCHANGED slot /\ last'=" + '"claim"', "ClaimConsumed"),
         )
         for name, before, after, invariant in heartbeat_mutants:
             path = work / name

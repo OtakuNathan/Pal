@@ -434,6 +434,14 @@ struct AnthropicConverter {
                                                      std::shared_ptr<WireStorage> const& storage, GenerationState& owner, GenerationAttempt& attempt,
                                                      GenerationEvidence& evidence) {
     auto policy = economic_policy(config.model_options.at("anthropic_cache_policy"));
+    std::optional<anthropic_cache::KeepaliveCarrier> claim;
+    if(scope && scope->compact_claim) {
+      if(!scope->keepalive_requested || request.logical_scope_id != "pal:resident" || !model_boolean(config, "anthropic_keepalive") ||
+         !keepalive_current(owner, *scope->compact_claim))
+        return failure(FailureKind::closed, Extent::not_submitted, "Anthropic compact carrier retired");
+      claim = std::move(owner.keepalive);
+      owner.keepalive.reset();
+    }
     if(scope && scope->keepalive_requested && request.logical_scope_id == "pal:resident" && model_boolean(config, "anthropic_keepalive")) {
       if(owner.keepalive_epoch == std::numeric_limits<std::uint64_t>::max()) return failure(FailureKind::unavailable);
       attempt.capture_epoch = ++owner.keepalive_epoch;
@@ -476,7 +484,10 @@ struct AnthropicConverter {
       if(policy->gateway != body.contains("session_id") || body.contains("prompt_cache_key"))
         return invalid_shape_request("Anthropic marker affinity mismatch");
       auto lower = prepare_http(config, body, streaming);
-      if(attempt.capture_epoch && attempt.count && anthropic_cache::keepalive_eligible(body)) {
+      bool offer = attempt.capture_epoch && attempt.count && anthropic_cache::keepalive_eligible(body);
+      std::optional<anthropic_cache::CompactBoundaries> boundaries;
+      if(offer || claim) boundaries.emplace(anthropic_cache::compact_boundaries(evidence.anthropic->plan, state.economic->audit.raw_controls(), body));
+      if(offer) {
         if(!storage) return unsupported_request("Anthropic keepalive requires resident sealed wire storage");
         auto splices = projection_splices(std::move(state));
         auto pair = anthropic_cache::assemble_keepalive_pair(body, splices, *storage, policy->gateway);
@@ -485,9 +496,10 @@ struct AnthropicConverter {
         auto heartbeat = prepare_http(config, body, false);
         heartbeat.chunk_body = std::move(manifests.heartbeat);
         // Copy only immutable chunk pins, not a single byte of the original wire.
-        attempt.keepalive.emplace(anthropic_cache::KeepaliveCarrier{*attempt.ticket, std::move(heartbeat), manifests.generation});
+        attempt.keepalive.emplace(anthropic_cache::KeepaliveCarrier{*attempt.ticket, std::move(heartbeat), manifests.generation, *boundaries});
         lower.chunk_body = std::move(manifests.generation);
-      } else if(request.has_prefix()) {
+      } else if(request.has_prefix() || claim) {
+        if(!storage) return unsupported_request("Anthropic compact proof requires sealed wire storage");
         auto splices = projection_splices(std::move(state));
         auto manifest = assemble_wire(body, splices, *storage);
         if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
@@ -496,6 +508,11 @@ struct AnthropicConverter {
         auto encoded = dump_wire(body);
         if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
         lower.body = std::move(std::get<0>(encoded));
+      }
+      if(claim) {
+        auto proof = anthropic_cache::prove_compact(claim->boundaries, *boundaries, claim->original, *lower.chunk_body);
+        if(auto* error = std::get_if<Failure>(&proof)) return std::move(*error);
+        if(!std::get<0>(proof)) return unsupported_request("Anthropic compact marked prefix changed");
       }
       return lower;
     };

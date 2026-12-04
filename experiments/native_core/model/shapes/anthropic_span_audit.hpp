@@ -43,7 +43,7 @@ class SpanAudit {
   std::vector<http::UploadChunk> system_pins_;
   std::vector<std::string> system_tail_;
   CacheDigest rolling_;
-  bool begun_ = false;
+  bool begun_ = false, raw_controls_ = false;
   std::uint64_t position_ = 0, rows_ = 0;
   struct OpenRow {
     std::uint64_t item, blocks = 0;
@@ -89,6 +89,7 @@ class SpanAudit {
   }
 
 public:
+  bool raw_controls() const noexcept { return raw_controls_; }
   ShapeStatus begin() {
     if(begun_) return {};
     begun_ = true;
@@ -97,6 +98,7 @@ public:
   }
   ShapeStatus system(ir::Json const& block, ir::MessageView message) {
     if(rows_ || !block.is_object() || system_count() == std::numeric_limits<std::uint64_t>::max()) return invalid_shape_request("Anthropic system span extent");
+    raw_controls_ = raw_controls_ || block.contains("cache_control") || block.contains("prompt_cache_breakpoint");
     auto encoded = sorted_cache_json(block);
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
     auto index = system_count();
@@ -107,6 +109,7 @@ public:
   ShapeStatus start_row(ir::Json const& row) {
     if(auto error = close_row()) return error;
     if(!row.is_object() || rows_ == std::numeric_limits<std::uint64_t>::max()) return invalid_shape_request("Anthropic audit row extent");
+    raw_controls_ = raw_controls_ || row.contains("cache_control") || row.contains("prompt_cache_breakpoint");
     auto content = row.find("content");
     if(content == row.end() || !content->is_array()) return invalid_shape_request("Anthropic audit expects array row");
     auto base = rolling_;
@@ -149,6 +152,7 @@ public:
     auto& row = *open_;
     if(blocks.size() > std::numeric_limits<std::uint64_t>::max() - row.blocks) return invalid_shape_request("Anthropic audit block extent");
     for(auto const& block : blocks) {
+      raw_controls_ = raw_controls_ || block.contains("cache_control") || block.contains("prompt_cache_breakpoint");
       if(row.blocks)
         if(auto error = append(row.digest, ",")) return error;
       if(auto error = json(row.digest, block)) return error;
