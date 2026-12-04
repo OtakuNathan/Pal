@@ -980,6 +980,12 @@ class NativeRightMessages(Sequence[LLMMessageIR]):
     def message_ids(self) -> tuple[str, ...]:
         return (*self.batch.message_ids, *(message.message_id for message in self.tail))
 
+    def message_id_at(self, index: int) -> str:
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        count = len(self.batch.message_ids)
+        return self.batch.message_ids[index] if index < count else self.tail[index - count].message_id
+
     def __len__(self) -> int:
         return len(self.batch.message_ids) + len(self.tail)
 
@@ -1094,6 +1100,23 @@ class NativeProjectedMessages(Sequence[LLMMessageIR]):
         return (*tuple(m.message_id for m in self._preamble),
                 *(identity for batch in self._batches for identity in batch.message_ids),
                 *right_ids)
+
+    def message_id_at(self, index: int) -> str:
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        if index < len(self._preamble):
+            return self._preamble[index].message_id
+        if index >= self._prefix_count:
+            offset = index - self._prefix_count
+            return (self._right.message_id_at(offset) if isinstance(self._right, NativeRightMessages)
+                    else self._right[offset].message_id)
+        # Consult only immutable batch identity metadata, never read payloads.
+        offset = index - len(self._preamble)
+        for batch in self._batches:
+            if offset < len(batch.message_ids):
+                return batch.message_ids[offset]
+            offset -= len(batch.message_ids)
+        raise RuntimeError("native projected message identity extent changed")
 
     def __len__(self) -> int:
         return self._prefix_count + len(self._right)
@@ -1292,6 +1315,13 @@ class LLMRequestIR:
         if isinstance(self.messages, (NativeProjectedMessages, NativeRightMessages)):
             return self.messages.message_ids()
         return tuple(message.message_id for message in self.messages)
+
+    def message_id_at(self, index: int) -> str:
+        if not 0 <= index < len(self.messages):
+            raise IndexError(index)
+        if isinstance(self.messages, (NativeProjectedMessages, NativeRightMessages)):
+            return self.messages.message_id_at(index)
+        return self.messages[index].message_id
 
     def with_message_suffix(self, suffix: tuple[LLMMessageIR, ...], *, keep: int | None = None) -> LLMRequestIR:
         """Keep an exact leading extent and append external messages after it."""

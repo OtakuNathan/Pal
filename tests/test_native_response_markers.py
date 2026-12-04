@@ -100,16 +100,21 @@ def test_responses_marker_wire_parity(native_module, monkeypatch, mode, gateway,
         limit = explicit_lookup_limit(binding.context) if mode == "explicit" else 2
 
         def local_plan(config):
-            return prepare(replace(config, base_url=local_url, options={**config.options,
-                "cache_affinity": {"kind": "key_session" if gateway else "key", "profile": ""},
-                "cache_marker_policy": {"mode": mode, "gateway": gateway, "lookup_limit": limit}}))
+            expected_options = {"cache_affinity": {"kind": "key_session" if gateway else "key", "profile": ""},
+                "cache_marker_policy": {"mode": mode, "gateway": gateway, "lookup_limit": limit}}
+            if host.supports_marker_evidence:
+                assert all(config.options[key] == value for key, value in expected_options.items())
+                return prepare(replace(config, base_url=local_url))
+            return prepare(replace(config, base_url=local_url, options={**config.options, **expected_options}))
 
         monkeypatch.setattr(host, "prepare_endpoint_plan", local_plan)
-        # This fixture exercises the lower native wire contract explicitly;
-        # ordinary direct route negotiation stays separate from this proof.
-        config = _native_config(host, binding, replace(request, metadata={"cache_policy_selection": {"enabled": False}}))
+        # The cold bound configuration now owns native marker controls. Older
+        # wire-only images can still exercise the lower compiler explicitly.
+        config = _native_config(host, binding, request if host.supports_marker_evidence else
+                                replace(request, metadata={"cache_policy_selection": {"enabled": False}}))
         host.mount(config)
         coordinator = PromptCacheCoordinator()
+        native_coordinator = PromptCacheCoordinator()
         token = None
         if split >= 35:
             from pal.memory.native_turn_storage import native_turn_table_factory
@@ -170,6 +175,25 @@ def test_responses_marker_wire_parity(native_module, monkeypatch, mode, gateway,
                         portable.label, portable.path, portable.message_id, portable.prefix_tokens, boundary.fingerprint)
                     assert point.message_position == current.message_ids().index(point.message_id)
                     assert point.closed_anchor == (current.messages[point.message_position].role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER})
+                request_id = f"marker-{index}"
+                portable_diag = coordinator.start_attempt(plan, request=current, context=binding.context,
+                                                          encoded=encoded, raw_encoded=raw, request_id=request_id)
+                native_plan, native_diag = native_coordinator.prepare_native_attempt(current, binding.context, request_id, marker_evidence=True)
+                assert native_plan.native_markers is None and not native_plan.admission.observed
+                native_plan = native_coordinator.bind_native_markers(native_plan, current, binding.context, evidence,
+                                                                    request_id=request_id, diagnostics=native_diag)
+                assert native_plan.breakpoints == plan.breakpoints
+                assert (native_plan.scope_key, native_plan.cache_key, native_plan.plan_sequence, native_plan.strategy,
+                        native_plan.decision, native_plan.estimated_prefix_tokens) == (
+                    plan.scope_key, plan.cache_key, plan.plan_sequence, plan.strategy, plan.decision, plan.estimated_prefix_tokens)
+                assert native_plan.reminder is not None
+                assert (native_plan.reminder.binding, native_plan.reminder.ttl_seconds, native_plan.reminder.estimated_context_tokens) == (
+                    plan.reminder.binding, plan.reminder.ttl_seconds, plan.reminder.estimated_context_tokens)
+                assert native_diag["wire_audit_fingerprint"] == portable_diag["wire_audit_fingerprint"]
+                assert native_diag["cache_tail"] == portable_diag["cache_tail"]
+                assert native_coordinator.eligible_anchor_request(logical_scope_id=current.logical_scope_id) == coordinator.eligible_anchor_request(logical_scope_id=current.logical_scope_id)
+                assert not native_coordinator.confirmed_anchor_request(logical_scope_id=current.logical_scope_id)
+                assert native_coordinator.snapshot()["recent_attempts"][-1]["planned_markers"] == coordinator.snapshot()["recent_attempts"][-1]["planned_markers"]
             try:
                 for _ in range(20):
                     value = host.next(receipt.stream_id)
@@ -252,3 +276,29 @@ def test_invalid_marker_receipt_closes_unsubmitted_stream(monkeypatch, poll, cle
         host.generate('marker', request, 'result', stream=False, timeout_ms=1000, poll=poll)
     assert calls == ([('poll', 7)] if poll else []) + [('stream', 7)]
     assert len(getattr(refused.value, '__notes__', ())) == (len(calls) if cleanup_fails else 0)
+
+
+def test_marker_mount_policy_identity_follows_snapshot_not_scope(native_module):
+    if not getattr(native_module, "MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED", False):
+        pytest.skip("native marker evidence image required")
+    spec = endpoint("marker", "gpt-6.2-sol", provider="openai", transport="http", wire_shape="openai_response",
+                    base_url="https://api.openai.com/v1", capabilities_blob={"prompt_cache": {"mode": "explicit"}},
+                    thinking_levels_blob=["high"], default_thinking_level="high", supports_response_continuation=False)
+    binding = DirectEndpointTransport(credential_resolver=lambda _: "offline").bind(spec)
+    host = NativeModelHost(native_module)
+    try:
+        req = LLMRequestIR(marker_messages(), (), GenerationPolicyIR(128, thinking_level=ThinkingLevel.HIGH),
+                           logical_scope_id="scope")
+        explicit = _native_config(host, binding, req)
+        assert _native_config(host, binding, replace(req, logical_scope_id="other")) is explicit
+        hybrid_req = replace(req, metadata={"cache_policy_snapshot": {"marker": {"policy": {"mode": "hybrid"}}}})
+        hybrid = _native_config(host, binding, hybrid_req)
+        assert hybrid is not explicit and _native_config(host, binding, hybrid_req) is hybrid
+        disabled_req = replace(req, metadata={"cache_policy_selection": {"enabled": False}})
+        disabled = _native_config(host, binding, disabled_req)
+        assert disabled is not hybrid and _native_config(host, binding, disabled_req) is disabled
+        aux = _native_config(host, binding, req, auxiliary=True)
+        assert aux is not disabled and _native_config(host, binding, req, auxiliary=True) is aux
+        assert _native_config(host, binding, req) is not aux
+    finally:
+        host.close()

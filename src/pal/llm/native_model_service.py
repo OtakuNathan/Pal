@@ -310,7 +310,7 @@ class _EndpointPlanCache:
     credential: str = field(repr=False)
     bindings: tuple[tuple[str, str, str], ...]
     plan: NativeEndpointPlan
-    cache_affinity: tuple[str, str] = ("none", "")
+    cache_affinity: tuple[str, ...] = ("none", "")
 
 
 EndpointConfiguration = NativeEndpointConfig | NativeEndpointPlan
@@ -921,7 +921,7 @@ class NativeModelHost:
         )
 
     def cached_endpoint_plan(self, endpoint: str, generation: object, credential: str,
-                             bindings: object, cache_affinity: tuple[str, str] = ("none", "")) -> NativeEndpointPlan | None:
+                             bindings: object, cache_affinity: tuple[str, ...] = ("none", "")) -> NativeEndpointPlan | None:
         # Called within the existing short endpoint admission fence. Only
         # immutable, previously validated compiler facts can select a hit.
         cached = self._endpoint_plans.get(endpoint)
@@ -933,7 +933,7 @@ class NativeModelHost:
 
     def remember_endpoint_plan(self, config: NativeEndpointConfig, generation: object, credential: str,
                                bindings: tuple[tuple[str, str, str], ...],
-                               cache_affinity: tuple[str, str] = ("none", "")) -> NativeEndpointPlan:
+                               cache_affinity: tuple[str, ...] = ("none", "")) -> NativeEndpointPlan:
         plan = self.prepare_endpoint_plan(config)
         if not self._exact_plan_bindings(bindings):
             self._endpoint_plans.pop(config.endpoint_id, None)

@@ -6135,3 +6135,28 @@ cleanup, retaining the original refusal and surfacing cleanup failures.
 Proof: `/var/tmp/pal-marker-evidence.2xyjWa`.
 All 42 exception-disabled CTests, the contract mypy and generated formal
 inventory checks passed. No new state-machine topology was introduced.
+
+## Native marker receipt accounting (prepared admission)
+
+The existing cache coordinator now accepts typed native marker receipts under
+an explicit policy/binding fence. It shares the portable tail scope identity,
+audits the exact routing controls and bounded paths without a provider JSON
+materialization, retains a lazy immutable prefix cut for cold anchor readers,
+and preserves the reminder estimate and provider-read authorization rules.
+An unbound, mismatched, closed-turn or evicted-scope receipt cannot submit.
+Overlapping receipts cannot displace the newer retained anchor, and transient
+history does not replace the resident reminder. The bound endpoint plan now
+keys the cold native shape configuration by marker policy, not logical scope;
+local continuity coordinates survive the bridge on capable images.
+
+All 60 real loopback marker matrix cases compared the native accounting plan,
+wire audit fingerprint, eligible anchor and reminder basis to the portable
+oracle. The broader native suite passed 227 cases; the portable cache suite
+passed 99; all 23 focused refusal/ownership/mount cases passed (60 matrix
+cases deselected). The 102-file mypy and 22 boundary regressions passed.
+Proof: `/var/tmp/pal-marker-accounting.JGiD0W`.
+
+Direct resident explicit/hybrid admission is still fenced: heartbeat replay,
+compact-prefix proof and provider transformation evidence must be integrated
+before opening it. Full component-drift diagnostics are not inferred from
+marker coordinates or prefix token estimates.

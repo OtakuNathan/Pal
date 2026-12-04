@@ -635,7 +635,8 @@ class ShapeEndpointInvoker:
         if native_direct:
             if projection is not None:
                 raise ValueError("legacy encoded projection cannot enter the native direct path")
-            plan, diagnostics = self.prompt_cache.prepare_native_attempt(request, context, request_id)
+            plan, diagnostics = self.prompt_cache.prepare_native_attempt(request, context, request_id,
+                marker_evidence=native_host is not None and native_host.supports_marker_evidence)
             encoded = None
         else:
             raw_encoded = projection if projection is not None else codec.encode(request, context)
@@ -744,6 +745,10 @@ class ShapeEndpointInvoker:
         capture = None
 
         def native_prepared(value: NativePreparedEvidence) -> None:
+            nonlocal plan
+            if native_direct:
+                plan = self.prompt_cache.bind_native_markers(plan, request, context, value.markers,
+                    request_id=request_id, diagnostics=diagnostics)
             diagnostics.update(
                 native_projection_source=value.source.value, native_left_count=value.left_count,
                 native_right_count=value.right_count, native_wire_bytes_prepared=value.wire_bytes,

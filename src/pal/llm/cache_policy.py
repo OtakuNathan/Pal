@@ -4,8 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Mapping
-from pal.llm.cache_capabilities import CacheProfileError, PromptCacheDialect
+from typing import Any, Literal, Mapping
+from pal.llm.cache_capabilities import CacheProfileError, PromptCacheDialect, explicit_lookup_limit
+from pal.llm.ir import WireShape
 from pal.llm.cache_tail import POLICY
 from pal.llm.shapes.base import ShapeContext
 
@@ -191,3 +192,33 @@ def native_cache_affinity(context: ShapeContext, *, automatic: bool) -> NativeCa
     if dialect is PromptCacheDialect.OPENAI_AUTOMATIC:
         return NativeCacheAffinity(CacheAffinityKind.KEY, profile)
     return NativeCacheAffinity(CacheAffinityKind.KEY_SESSION if resolve_profile(context) else CacheAffinityKind.SESSION, profile)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeResponseMarkerPolicy:
+    """A bound shape's immutable cache controls, independent of request content."""
+    mode: Literal["explicit", "hybrid"]
+    gateway: bool
+    lookup_limit: int
+    affinity: NativeCacheAffinity
+
+    @property
+    def identity(self) -> tuple[str, ...]:
+        return (*self.affinity.identity, self.mode, "gateway" if self.gateway else "direct", str(self.lookup_limit))
+
+
+def native_response_marker_policy(context: ShapeContext) -> NativeResponseMarkerPolicy | None:
+    if context.wire_shape is not WireShape.OPENAI_RESPONSE:
+        return None
+    mode = resolve_mode(context)
+    dialect = resolve_dialect(context)
+    if (mode not in ("explicit", "hybrid") or dialect not in
+            (PromptCacheDialect.OPENAI_RESPONSES_EXPLICIT, PromptCacheDialect.OPENROUTER_OPENAI_EXPLICIT)):
+        return None
+    profile = cache_options(context).get("cache_profile") or ""
+    if not isinstance(profile, str):
+        return None
+    gateway = dialect is PromptCacheDialect.OPENROUTER_OPENAI_EXPLICIT
+    affinity = NativeCacheAffinity(CacheAffinityKind.KEY_SESSION if gateway else CacheAffinityKind.KEY, profile)
+    return NativeResponseMarkerPolicy("explicit" if mode == "explicit" else "hybrid", gateway,
+                                      explicit_lookup_limit(context) if mode == "explicit" else 2, affinity)

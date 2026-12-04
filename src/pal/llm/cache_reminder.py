@@ -78,6 +78,13 @@ class CacheReminderBasis:
 
 def reminder_basis(request: LLMRequestIR, context: ShapeContext, encoded: EncodedRequest,
                    *, mode: str, requested_ttls: tuple[str, ...] = ()) -> CacheReminderBasis | None:
+    return reminder_basis_from_estimate(request, context, mode=mode, requested_ttls=requested_ttls,
+        estimated_context_tokens=max((span.estimated_cache_prefix_tokens for span in encoded.message_spans), default=0))
+
+
+def reminder_basis_from_estimate(request: LLMRequestIR, context: ShapeContext, *, mode: str,
+                                 estimated_context_tokens: int,
+                                 requested_ttls: tuple[str, ...] = ()) -> CacheReminderBasis | None:
     if mode == "disabled" or not request.logical_scope_id:
         return None
     options = context.capabilities.get("prompt_cache") or {}
@@ -91,7 +98,7 @@ def reminder_basis(request: LLMRequestIR, context: ShapeContext, encoded: Encode
             provider_id=context.provider_id, wire_shape=context.wire_shape.value, base_url=context.base_url),
         endpoint_id=context.endpoint_id, model_id=context.model_id, provider_id=context.provider_id,
         ttl_seconds=ttl, ttl_source=source,
-        estimated_context_tokens=max((span.estimated_cache_prefix_tokens for span in encoded.message_spans), default=0),
+        estimated_context_tokens=estimated_context_tokens,
         planned_at=time.monotonic(), observation_id=uuid4().hex,
     )
 

@@ -65,21 +65,23 @@ def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
     return _LOCAL_MESSAGE
 
 
-def _sanitize_message(message: LLMMessageIR) -> LLMMessageIR:
+def _sanitize_message(message: LLMMessageIR, *, marker_evidence: bool = False) -> LLMMessageIR:
     if set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE:
         raise _unsupported("message metadata")
-    return replace(message, metadata={
-        key: value for key, value in message.metadata.items() if key in _WIRE_MESSAGE
-    })
+    metadata = {key: value for key, value in message.metadata.items() if key in _WIRE_MESSAGE}
+    if marker_evidence and message.metadata.get("continuity_part_index") == 0:
+        metadata["continuity_part_index"] = 0
+    return replace(message, metadata=metadata)
 
 
-def _sanitize_right(messages: tuple[LLMMessageIR, ...] | NativeRightMessages) -> tuple[LLMMessageIR, ...] | NativeRightMessages:
+def _sanitize_right(messages: tuple[LLMMessageIR, ...] | NativeRightMessages, *,
+                    marker_evidence: bool = False) -> tuple[LLMMessageIR, ...] | NativeRightMessages:
     if isinstance(messages, NativeRightMessages):
         # The active pin was already normalized by its native owner. The
         # compatibility reader maps the raw pin only if explicitly requested.
-        return NativeRightMessages(messages.batch, tuple(_sanitize_message(m) for m in messages.tail),
-                                   lambda: tuple(_sanitize_message(m) for m in messages._materialize()))
-    return tuple(_sanitize_message(m) for m in messages)
+        return NativeRightMessages(messages.batch, tuple(_sanitize_message(m, marker_evidence=marker_evidence) for m in messages.tail),
+                                   lambda: tuple(_sanitize_message(m, marker_evidence=marker_evidence) for m in messages._materialize()))
+    return tuple(_sanitize_message(m, marker_evidence=marker_evidence) for m in messages)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,10 +158,10 @@ class NativeProjectionBridge:
 
     def prepare(self, endpoint: str, request: LLMRequestIR) -> tuple[LLMRequestIR, NativeLeftToken | None]:
         if self.direct and isinstance(request.messages, NativeRightMessages) and isinstance(request.messages.batch, NativeCompactBatch):
-            return replace(request, messages=_sanitize_right(request.messages), native_history_projection=None), None
+            return replace(request, messages=_sanitize_right(request.messages, marker_evidence=self.host.supports_marker_evidence), native_history_projection=None), None
         end, recipe = self._left_layout(request)
         right = recipe.right_messages() if recipe is not None else tuple(request.messages[end:])
-        wire = replace(request, messages=_sanitize_right(right), native_history_projection=None)
+        wire = replace(request, messages=_sanitize_right(right, marker_evidence=self.host.supports_marker_evidence), native_history_projection=None)
         left = self._publish_left(endpoint, request, end, recipe) if request.logical_scope_id else None
         return wire, left
 
@@ -181,7 +183,7 @@ class NativeProjectionBridge:
             return None
         if recipe is not None:
             preamble = (recipe.frozen_preamble if recipe.frozen_preamble is not None and recipe.frozen_preamble.wire_handle is not None
-                        else tuple(_sanitize_message(m) for m in request.messages[:recipe.preamble_count]))
+                        else tuple(_sanitize_message(m, marker_evidence=self.host.supports_marker_evidence) for m in request.messages[:recipe.preamble_count]))
             token = self.host.synchronize_left(endpoint, scope, preamble, recipe.batches,
                 base=previous.token if previous is not None else None, recipe=recipe)
             if token.count != end:
@@ -203,7 +205,7 @@ class NativeProjectionBridge:
             append = previous is not None and prefix
             segment = left[len(old):] if append else left
             token = self.host.prepare_left(
-                endpoint, scope, tuple(_sanitize_message(m) for m in segment),
+                endpoint, scope, tuple(_sanitize_message(m, marker_evidence=self.host.supports_marker_evidence) for m in segment),
                 base=previous.token if previous is not None else None, append=append,
             )
         self._entries[key] = _LeftPublication(token, fingerprints)
@@ -566,12 +568,14 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     spec = bound.spec
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
     bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
-    from pal.llm.cache_policy import NativeCacheAffinity, native_cache_affinity, request_cache_context
+    from pal.llm.cache_policy import NativeCacheAffinity, native_cache_affinity, native_response_marker_policy, request_cache_context
     affinity = NativeCacheAffinity()
-    affinity_identity = affinity.identity
+    affinity_identity: tuple[str, ...] = affinity.identity
     bind_affinity = host.supports_automatic_cache
+    cache_context = request_cache_context(bound.context, request.metadata)
+    marker_policy = native_response_marker_policy(cache_context) if host.supports_marker_evidence and not auxiliary else None
     if bind_affinity:
-        selected = native_cache_affinity(request_cache_context(bound.context, request.metadata), automatic=True)
+        selected = marker_policy.affinity if marker_policy is not None else native_cache_affinity(cache_context, automatic=True)
         if selected is None:
             # Count and description do not encode generation cache controls.
             # Preserve their independent admission; Compact explicitly refuses
@@ -582,7 +586,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             affinity_identity = ("auxiliary_unbound", "")
         else:
             affinity = selected
-            affinity_identity = affinity.identity
+            affinity_identity = marker_policy.identity if marker_policy is not None else affinity.identity
     if host.retains_mount_plan:
         cached = host.cached_endpoint_plan(spec.endpoint_id, bound.lineage_generation, key, bindings, affinity_identity)
         if cached is not None:
@@ -594,6 +598,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     options: dict[str, Any] = {}
     if bind_affinity and bound.context.wire_shape != WireShape.GEMINI_INTERACTIONS:
         options["cache_affinity"] = {"kind": affinity.kind.value, "profile": affinity.profile}
+    if marker_policy is not None:
+        options["cache_marker_policy"] = {"mode": marker_policy.mode, "gateway": marker_policy.gateway, "lookup_limit": marker_policy.lookup_limit}
     from pal.llm.compaction import native_origin
     target = (spec.wire_shape, spec.endpoint_id, spec.model_id)
     # This metadata is supplied by the runtime compiler from the loaded
@@ -688,7 +694,8 @@ def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProject
         if recipe.frozen_preamble is not None and recipe.frozen_preamble.wire_handle is not None:
             prefix = (recipe.frozen_preamble.wire_handle,)
         elif recipe.preamble_count:
-            preamble = json.dumps([message_to_payload(_sanitize_message(m)) for m in request.messages[:recipe.preamble_count]],
+            preamble = json.dumps([message_to_payload(_sanitize_message(m, marker_evidence=bridge is not None and bridge.host.supports_marker_evidence))
+                                   for m in request.messages[:recipe.preamble_count]],
                                   ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         leading = (bridge.host.stable_pins(recipe.batches, recipe=recipe, prefix=prefix, raw=False)
                    if bridge is not None else (*prefix, *(batch.handle for batch in recipe.batches)))
