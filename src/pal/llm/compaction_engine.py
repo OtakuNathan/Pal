@@ -247,14 +247,17 @@ def _replay_scope_safe(request: LLMRequestIR, *, preserve_turn_scoped: bool) -> 
     def clean(messages: Sequence[LLMMessageIR]) -> bool:
         return not any(expired_context(m, active_turn_id="", preserve_turn_scoped=preserve_turn_scoped) for m in messages)
 
+    def facts_clean(facts) -> bool:
+        return bool(facts and facts.compact_scope_clean and (preserve_turn_scoped or not facts.scoped_instruction))
+
     messages = request.messages
     if isinstance(messages, NativeProjectedMessages) and (
-            (messages.settled_series is None or messages.settled_series.facts.compact_scope_clean)
-            and all(batch.facts and batch.facts.compact_scope_clean for batch in messages.batches[:messages.series_offset])):
+            (messages.settled_series is None or facts_clean(messages.settled_series.facts))
+            and all(facts_clean(batch.facts) for batch in messages.batches[:messages.series_offset])):
         if not clean(messages.preamble):
             return False
         messages = messages.right
-    if isinstance(messages, NativeRightMessages) and messages.batch.facts and messages.batch.facts.compact_scope_clean:
+    if isinstance(messages, NativeRightMessages) and facts_clean(messages.batch.facts):
         messages = messages.tail
     return clean(messages)
 

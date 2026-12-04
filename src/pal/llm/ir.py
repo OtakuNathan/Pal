@@ -872,6 +872,7 @@ class NativeHistoryFacts:
     unbound_reasoning: bool
     effort_update: bool
     replay_bindings: tuple[tuple[str, str, str], ...]
+    scoped_instruction: bool = False
     compact_scope_clean: bool = False
 
 

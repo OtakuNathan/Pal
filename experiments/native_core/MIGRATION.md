@@ -1555,3 +1555,27 @@ and drain to interleave. The existing resource owner handles the
 physical inactivity deadline, so Python no longer needs a wake per
 network heartbeat for the private stream. The public/raw path remains
 unchanged, and the old image retains its explicit prior contract.
+
+## Shape-owned Messages scoped instructions (image ABI 21)
+
+The direct Messages image consumes bound turn-scoped instruction and effort
+update capabilities. It owns the ordered `clear_at` developer message and the
+per-user `output_config` update, validates their predecessor and effort
+contracts, and deduplicates the beta headers. The last retained prefix role
+remains available to an appended R; no reconstruction of the prefix JSON is
+required. A refusal still precedes HTTP submission.
+
+The native history owner exposes separate ordinary and scope-preserving
+projection receipts. Both use the same raw record pins; the ordinary view
+continues excluding next-user instructions. A scope-preserving projection
+retains a closed instruction and strips only proven local scoped-context
+metadata from its wire pin. The current reminder's dynamic-region identity
+also participates in the active projection cache key; old pins remain valid.
+Switching the endpoint's scope capability does not mutate the other view or
+its published selection token. Compact replay checks the scope admission
+fact before treating the projected batch as scope-clean. Native direct
+request assembly consumes the selected L and R handles without Python
+materialization. Explicit provider cache-marker plans and custom hooks
+remain separate compatibility contracts, not a fallback after submission.
+Model image ABI 21, host soname 20 and prompt IR soname 18 fence these
+contract changes.

@@ -822,8 +822,7 @@ Result<Json> encode_messages(MessageBatch const& batch) {
 Result<ActiveInput> NativeValues::seal_active_input(std::vector<MessageSlice> slices) {
   for(auto const& slice : slices) {
     IR_REQUIRE(bool(slice), "missing active input range");
-    for(auto message : slice.view().messages())
-      IR_REQUIRE(message.state == State::complete && message.instruction_scope == Scope::persistent, "active input requires complete persistent messages");
+    for(auto message : slice.view().messages()) IR_REQUIRE(message.state == State::complete, "active input requires complete messages");
   }
   IR_TRY(value, seal_input(std::move(slices)));
   return ActiveInput(std::move(value));
@@ -913,7 +912,9 @@ Result<FrozenLeftRef> NativeValues::seal_left(LeftStamp stamp, MessageBatch segm
   std::set<std::string_view> ids;
   std::map<std::string_view, std::string_view> pending;
   for(auto const& m : *segment) {
-    IR_REQUIRE(m.state == State::complete && m.instruction_scope == Scope::persistent, "unclosed frozen message");
+    // A complete scoped instruction is an immutable IR value as well.
+    // Endpoint admission, not freezing, selects whether it is projected.
+    IR_REQUIRE(m.state == State::complete, "unclosed frozen message");
     IR_REQUIRE(ids.insert(m.message_id).second, "duplicate frozen segment identity");
     bool has_calls = false;
     for(auto const& part : m.parts) {

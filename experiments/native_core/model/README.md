@@ -994,3 +994,14 @@ An FF continuation refusal is a typed uncertain transport failure, not
 a successful empty update. Raw/public polling retains its original
 Activity contract. Host soname 19 adds the private poll entrypoint;
 shape image ABI 20 is unchanged.
+
+### Messages turn-scoped instruction capability
+
+Image ABI 21 binds `turn_scoped_instructions` and `effort_updates` at the
+endpoint plan. Messages owns `clear_at`, per-user effort updates, and the
+corresponding beta headers. The generic HTTP backend has no knowledge of
+these fields. L/R input is accepted only if the complete logical order has
+a valid scoped-instruction predecessor; the immutable L tail supplies that
+proof for the first R instruction. The scope-preserving history pin uses the
+same typed IR as the ordinary projection; the transport never sees the
+record's local reminder metadata.

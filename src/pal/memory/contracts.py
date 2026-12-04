@@ -277,6 +277,7 @@ class MemoryPackRequest:
     active_input_id: str | None = None
     include_l1_recent_context: bool = True
     native_history_projection: bool = False
+    preserve_scoped_instructions: bool = False
 
 
 @dataclass(frozen=True)

@@ -125,8 +125,8 @@ inline PyObject* projection(py_backend::context_t& ctx, TableProjectionBatch con
   py_backend::object_ref bindings(replay_bindings(ctx, value.facts), py_backend::ref_policy::owned);
   auto const& f = value.facts;
   py_backend::object_ref facts(
-      history_py_detail::checked(Py_BuildValue("(NNNNN)", PyBool_FromLong(f.image), PyBool_FromLong(f.native_window), PyBool_FromLong(f.unbound_reasoning),
-                                               PyBool_FromLong(f.effort_update), bindings.release())),
+      history_py_detail::checked(Py_BuildValue("(NNNNNN)", PyBool_FromLong(f.image), PyBool_FromLong(f.native_window), PyBool_FromLong(f.unbound_reasoning),
+                                               PyBool_FromLong(f.effort_update), bindings.release(), PyBool_FromLong(f.scoped_instruction))),
       py_backend::ref_policy::owned);
   auto* batch = active ? py_backend::converter<::pal::native_v1::ir::ActiveInput>::to(ctx, active)
                        : py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value.messages);
@@ -925,10 +925,11 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSelecti
     if(value.outcome && !value.unchanged) {
       using ::pal::native_v1::ir::BatchSeries;
       auto const& summary = value.summary;
-      py_backend::object_ref facts(history_py_detail::checked(Py_BuildValue("(NNNNN)", PyBool_FromLong(summary.image), PyBool_FromLong(summary.native_window),
-                                                                            PyBool_FromLong(summary.unbound_reasoning), PyBool_FromLong(summary.effort_update),
-                                                                            table_py_detail::replay_bindings(ctx, summary))),
-                                   py_backend::ref_policy::owned);
+      py_backend::object_ref facts(
+          history_py_detail::checked(Py_BuildValue("(NNNNNN)", PyBool_FromLong(summary.image), PyBool_FromLong(summary.native_window),
+                                                   PyBool_FromLong(summary.unbound_reasoning), PyBool_FromLong(summary.effort_update),
+                                                   table_py_detail::replay_bindings(ctx, summary), PyBool_FromLong(summary.scoped_instruction))),
+          py_backend::ref_policy::owned);
       selected = py_backend::object_ref(history_py_detail::checked(Py_BuildValue("(NNN)", converter<BatchSeries>::to(ctx, value.series), facts.release(),
                                                                                  table_py_detail::number(value.message_count))),
                                         py_backend::ref_policy::owned);
@@ -961,10 +962,10 @@ template <> struct py_backend::converter<::pal::native_v1::history::FrozenCompac
     py_backend::object_ref raw(pin(r.raw), py_backend::ref_policy::owned);
     py_backend::object_ref wire(pin(r.wire), py_backend::ref_policy::owned);
     auto const& f = r.facts;
-    return history_py_detail::checked(Py_BuildValue("(iNNNN(NNNNN))", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome),
+    return history_py_detail::checked(Py_BuildValue("(iNNNN(NNNNNN))", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome),
                                                     ids.release(), wire.release(), raw.release(), PyBool_FromLong(f.image), PyBool_FromLong(f.native_window),
                                                     PyBool_FromLong(f.unbound_reasoning), PyBool_FromLong(f.effort_update),
-                                                    table_py_detail::replay_bindings(ctx, f)));
+                                                    table_py_detail::replay_bindings(ctx, f), PyBool_FromLong(f.scoped_instruction)));
   }
 };
 template <>

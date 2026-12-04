@@ -4,8 +4,20 @@
 namespace pal::native_v1::model::shapes {
 struct AnthropicConverter {
   static constexpr char const* shape = "anthropic_messages";
-  static constexpr SemanticFeatures features{true, true, false, true};
-  static bool validate_model_option(std::string_view key, ir::Json const& value) { return generation_option(key, value, true); }
+  static constexpr SemanticFeatures features{true, true, true, true, false, true};
+  static bool valid_effort(ir::Json const& value) {
+    return value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh" || value == "max";
+  }
+  static bool validate_model_option(std::string_view key, ir::Json const& value) {
+    if(key == "turn_scoped_instructions" || key == "effort_updates") return value.is_boolean();
+    if(key == "thinking_levels") return value.is_array() && std::all_of(value.begin(), value.end(), valid_effort);
+    if(key == "native_origin") {
+      if(!value.is_string()) return false;
+      auto const& origin = value.get_ref<std::string const&>();
+      return origin.size() == 64 && origin.find_first_not_of("0123456789abcdef") == origin.npos;
+    }
+    return generation_option(key, value, true);
+  }
 
   // Native model strategy. Canonicalize only the name comparison, not the
   // actual upstream ID, and do not construct a temporary normalized string.
@@ -24,11 +36,18 @@ struct AnthropicConverter {
   struct ProjectionState {
     WireArray messages, system;
   };
-  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, ir::MessageRange batch) {
+  static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
     auto& messages = state.messages.tail;
     auto& system = state.system.tail;
     for(auto const& m : batch) {
       ir::Json blocks = ir::Json::array();
+      if(m.instruction_scope == ir::Scope::next_user_message) {
+        if(!model_boolean(config, "turn_scoped_instructions") || messages.empty() || (messages.back()["role"] != "user" && messages.back()["role"] != "system"))
+          return unsupported_request("Messages scoped instruction requires a preceding user or tool result");
+        for(auto const& part : m.parts) blocks.push_back({{"type", "text"}, {"text", std::get<ir::Text>(part).text}});
+        messages.push_back({{"role", "system"}, {"clear_at", "next_user_message"}, {"content", std::move(blocks)}});
+        continue;
+      }
       auto text = message_text(m);
       if(state.messages.empty() && (m.role == ir::Role::system || (m.role == ir::Role::developer && m.prompt_region != ir::Region::active_dynamic))) {
         if(!text.empty()) system.push_back({{"type", "text"}, {"text", std::move(text)}});
@@ -63,6 +82,19 @@ struct AnthropicConverter {
           auto const& t = std::get<ir::Text>(part).text;
           if(!t.empty()) blocks.push_back({{"type", "text"}, {"text", t}});
         }
+      }
+      if(auto marker = m.metadata.lookup("pal_effort_update")) {
+        auto levels = config.model_options.find("thinking_levels");
+        if(!model_boolean(config, "effort_updates") || !marker->is_object() || !marker->contains("effort") || !valid_effort(marker->at("effort")) ||
+           !effort_binding(config, *marker) ||
+           (levels != config.model_options.end() && std::find(levels->begin(), levels->end(), marker->at("effort")) == levels->end()))
+          return unsupported_request("Messages effort update policy");
+        if(auto origin = marker->find("route_origin"); origin != marker->end() && !origin->is_null() && *origin != "") {
+          auto actual = config.model_options.find("native_origin");
+          if(actual == config.model_options.end() || *actual != *origin) return unsupported_request("Messages effort update lineage");
+        }
+        if(!blocks.empty() && marker->at("effort") != "off")
+          messages.push_back({{"role", "system"}, {"content", ir::Json::array()}, {"output_config", {{"effort", marker->at("effort")}}}});
       }
       if(blocks.empty()) continue;
       if(!messages.empty() && messages.back()["role"] == role)
@@ -125,6 +157,31 @@ struct AnthropicConverter {
     auto headers = config.headers;
     headers.push_back({"Content-Type", "application/json"});
     headers.push_back({"anthropic-version", "2023-06-01"});
+    auto add_beta = [&](std::string_view beta) {
+      auto same_name = [](std::string_view name) {
+        constexpr std::string_view key = "anthropic-beta";
+        return name.size() == key.size() && std::equal(key.begin(), key.end(), name.begin(),
+                                                       [](char a, char b) { return a == (b >= 'A' && b <= 'Z' ? static_cast<char>(b + 'a' - 'A') : b); });
+      };
+      auto found = std::find_if(headers.begin(), headers.end(), [&](auto const& header) { return same_name(header.name); });
+      if(found == headers.end()) {
+        headers.push_back({"anthropic-beta", std::string(beta)});
+        return;
+      }
+      std::string_view values = found->value;
+      while(!values.empty()) {
+        auto split = values.find(',');
+        auto item = values.substr(0, split);
+        auto nonblank = item.find_first_not_of(" \t");
+        if(nonblank != item.npos && item.substr(nonblank, item.find_last_not_of(" \t") - nonblank + 1) == beta) return;
+        if(split == values.npos) break;
+        values.remove_prefix(split + 1);
+      }
+      if(!found->value.empty()) found->value += ',';
+      found->value += beta;
+    };
+    if(model_boolean(config, "turn_scoped_instructions")) add_beta("mid-conversation-system-clear-at-2026-08-21");
+    if(model_boolean(config, "effort_updates")) add_beta("mid-conversation-output-config-2026-07-01");
     if(streaming) {
       body["stream"] = true;
       headers.push_back({"Accept", "text/event-stream"});
@@ -151,6 +208,31 @@ struct AnthropicConverter {
     auto headers = config.headers;
     headers.push_back({"Content-Type", "application/json"});
     headers.push_back({"anthropic-version", "2023-06-01"});
+    auto add_beta = [&](std::string_view beta) {
+      auto same_name = [](std::string_view name) {
+        constexpr std::string_view key = "anthropic-beta";
+        return name.size() == key.size() && std::equal(key.begin(), key.end(), name.begin(),
+                                                       [](char a, char b) { return a == (b >= 'A' && b <= 'Z' ? static_cast<char>(b + 'a' - 'A') : b); });
+      };
+      auto found = std::find_if(headers.begin(), headers.end(), [&](auto const& header) { return same_name(header.name); });
+      if(found == headers.end()) {
+        headers.push_back({"anthropic-beta", std::string(beta)});
+        return;
+      }
+      std::string_view values = found->value;
+      while(!values.empty()) {
+        auto split = values.find(',');
+        auto item = values.substr(0, split);
+        auto nonblank = item.find_first_not_of(" \t");
+        if(nonblank != item.npos && item.substr(nonblank, item.find_last_not_of(" \t") - nonblank + 1) == beta) return;
+        if(split == values.npos) break;
+        values.remove_prefix(split + 1);
+      }
+      if(!found->value.empty()) found->value += ',';
+      found->value += beta;
+    };
+    if(model_boolean(config, "turn_scoped_instructions")) add_beta("mid-conversation-system-clear-at-2026-08-21");
+    if(model_boolean(config, "effort_updates")) add_beta("mid-conversation-output-config-2026-07-01");
     return http::Request{"POST", std::move(url), std::move(headers), std::nullopt};
   }
   static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request, CountMode mode) {

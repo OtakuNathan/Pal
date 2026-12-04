@@ -1583,8 +1583,8 @@ class TurnExecutor:
                         MemoryPackRequest(
                             turn_kind=assembly_context.turn_kind,
                             include_l1_recent_context=False,
-                            native_history_projection=bool(metadata["llm_capabilities"].get("capabilities", {}).get("_pal_native_direct_projection"))
-                                and not metadata["llm_capabilities"].get("supports_turn_scoped_instructions"),
+                            native_history_projection=bool(metadata["llm_capabilities"].get("capabilities", {}).get("_pal_native_direct_projection")),
+                            preserve_scoped_instructions=bool(metadata["llm_capabilities"].get("supports_turn_scoped_instructions")),
                             task_id=assembly_context.task_id,
                             work_order_id=assembly_context.work_order_id,
                             active_input_id=assembly_context.event.event_id
@@ -1651,7 +1651,8 @@ class TurnExecutor:
             )
         context_committed = False
         facts = metadata.get("llm_capabilities", {})
-        turn_scoped = bool(facts.get("supports_turn_scoped_instructions"))
+        preserve_scoped = bool(facts.get("supports_turn_scoped_instructions"))
+        turn_scoped = preserve_scoped
         request_instructions = not turn_scoped and bool(facts.get("supports_request_instructions")
             or facts.get("supports_response_instructions") or facts.get("supports_suffix_instructions")
             or facts.get("supports_interaction_instructions"))
@@ -1684,7 +1685,7 @@ class TurnExecutor:
         native_source = bool(
             memory_service is not None and facts.get("capabilities", {}).get("_pal_native_direct_projection")
             and (memory_pack is None or not memory_pack.metadata.get("continuity_id")
-                 or (not turn_scoped and isinstance(memory_pack.l1_turns, NativeSettledHistory)))
+                 or isinstance(memory_pack.l1_turns, NativeSettledHistory))
         )
         context_view = None
         if memory_service is not None and "active_turn" not in metadata.get("memory_context_errors", {}):
@@ -1732,7 +1733,8 @@ class TurnExecutor:
                 if context_view is not None:
                     context_view = memory_service.l1_context_view(continuation.turn_id, selected_turns)
         selected_history = (memory_pack.l1_turns if memory_pack is not None and native_source
-                            and not turn_scoped and isinstance(memory_pack.l1_turns, NativeSettledHistory) else None)
+                            and isinstance(memory_pack.l1_turns, NativeSettledHistory)
+                            and memory_pack.l1_turns.preserve_scoped == preserve_scoped else None)
         for settled_turn in (() if selected_history is not None else (memory_pack.l1_turns if memory_pack is not None else ())):
             from pal.memory.context_view import projected_messages
             if context_view is not None:
@@ -1750,7 +1752,7 @@ class TurnExecutor:
                 for message in projected
             )
             if native_source and memory_service is not None:
-                batch = memory_service.history.native_projection_batch(settled_turn)
+                batch = memory_service.history.native_projection_batch(settled_turn, preserve_scoped=preserve_scoped)
                 if batch is None or batch.message_ids != tuple(message.message_id for message in projected):
                     # An unavailable native source is not permission to
                     # omit projected messages. The effective-IR adapter
@@ -1760,7 +1762,7 @@ class TurnExecutor:
                 else:
                     native_batches.append(batch)
         active_messages: list[LLMMessageIR] = []
-        selected_active = (memory_service.history.native_active_projection(active_turn)
+        selected_active = (memory_service.history.native_active_projection(active_turn, preserve_scoped=preserve_scoped, dynamic_id=scoped_message_id)
                            if selected_history is not None and active_turn is not None else None)
         if active_turn is not None and selected_active is None:
             from pal.memory.prompt_context import projected_context

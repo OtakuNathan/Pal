@@ -41,6 +41,7 @@ from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 _LOCAL_REQUEST = NATIVE_LOCAL_REQUEST_FIELDS
 _LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_id", "continuity_part_index", "interjection_sources"})
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update"})
+_SCOPED_LOCAL_MESSAGE = frozenset({"pal_authored", "scope_turn_id", "context_key"})
 _AUTH = {
     WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
     WireShape.OPENAI_RESPONSE: ("Authorization", "Bearer "),
@@ -57,8 +58,15 @@ def _unsupported(reason: str) -> NativeModelError:
     return NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED, reason))
 
 
+def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
+    if (message.role == MessageRole.DEVELOPER and message.instruction_scope == InstructionScopeIR.NEXT_USER_MESSAGE
+            and message.semantic_kind == "pal_prompt_context" and message.metadata.get("pal_authored") is True):
+        return _LOCAL_MESSAGE | _SCOPED_LOCAL_MESSAGE
+    return _LOCAL_MESSAGE
+
+
 def _sanitize_message(message: LLMMessageIR) -> LLMMessageIR:
-    if set(message.metadata) - _LOCAL_MESSAGE - _WIRE_MESSAGE:
+    if set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE:
         raise _unsupported("message metadata")
     return replace(message, metadata={
         key: value for key, value in message.metadata.items() if key in _WIRE_MESSAGE
@@ -263,7 +271,7 @@ class NativeRouteAdmission:
 
     @staticmethod
     def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False,
-               shape_policy: bool = False) -> NativeRouteReason:
+               shape_policy: bool = False, anthropic_scope: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -280,9 +288,13 @@ class NativeRouteAdmission:
         from pal.llm.cache_policy import resolve_dialect, resolve_mode
         context = binding.context
         responses = context.wire_shape == WireShape.OPENAI_RESPONSE
-        if (supports_turn_scoped_instructions(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
+        scoped_route = supports_turn_scoped_instructions(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
+        effort_route = supports_effort_updates(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
+        scoped = anthropic_scope and scoped_route
+        effort = responses or (anthropic_scope and context.wire_shape == WireShape.ANTHROPIC_MESSAGES and effort_route)
+        if ((scoped_route and not scoped)
                 or (not responses and ((not shape_policy and any(level != "off" for level in spec.thinking_levels_blob))
-                    or supports_effort_updates(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)))):
+                    or (effort_route and not effort)))):
             return NativeRouteReason.WIRE_POLICY
         if request is not None:
             selection = request.metadata.get("cache_policy_selection")
@@ -297,7 +309,8 @@ class NativeRouteAdmission:
                     return NativeRouteReason.WIRE_POLICY
                 context = replace(context, capabilities={**context.capabilities, "prompt_cache": selection})
         try:
-            if resolve_dialect(context) is not PromptCacheDialect.NONE or resolve_mode(context) not in {"implicit", "disabled"}:
+            mode = resolve_mode(context)
+            if mode != "disabled" and (resolve_dialect(context) is not PromptCacheDialect.NONE or mode != "implicit"):
                 return NativeRouteReason.WIRE_POLICY
         except CacheProfileError:
             # The compatibility compiler reports the invalid selection. It is
@@ -322,10 +335,10 @@ class NativeRouteAdmission:
             if isinstance(item, (tuple, list)) and len(item) == 3 and all(isinstance(field, str) for field in item):
                 accepted.add((item[0], item[1], item[2]))
         def message_ok(message: LLMMessageIR) -> bool:
-            if (message.state != MessageState.COMPLETE or message.instruction_scope != InstructionScopeIR.PERSISTENT
-                    or set(message.metadata) - _LOCAL_MESSAGE - _WIRE_MESSAGE):
+            if (message.state != MessageState.COMPLETE or (message.instruction_scope != InstructionScopeIR.PERSISTENT and not scoped)
+                    or set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE):
                 return False
-            if "pal_effort_update" in message.metadata and not responses:
+            if "pal_effort_update" in message.metadata and not effort:
                 return False
             replay = message.replay
             if replay is not None and (replay.wire_shape.value, replay.endpoint_id, replay.model_id) not in accepted:
@@ -336,7 +349,7 @@ class NativeRouteAdmission:
                        or (isinstance(part, ReasoningPartIR) and replay is not None) for part in message.parts)
 
         def facts_ok(facts) -> bool:
-            return not (facts.has_image or facts.unbound_reasoning or (facts.effort_update and not responses)
+            return not (facts.has_image or facts.unbound_reasoning or (facts.effort_update and not effort) or (facts.scoped_instruction and not scoped)
                         or any(identity not in accepted for identity in facts.replay_bindings))
 
         recipe = request.native_history_projection
@@ -370,7 +383,7 @@ class NativeRouteAdmission:
 
 def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,
            chain: bool, split: bool = False, retained: bool = False, root_instructions: bool = False,
-           shape_policy: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
+           shape_policy: bool = False, anthropic_scope: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
     if not isinstance(binding, LLMEndpoint):
         raise _unsupported("unbound endpoint")
     spec = binding.spec
@@ -384,12 +397,14 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
         from pal.llm.cache_capabilities import supports_effort_updates, supports_turn_scoped_instructions
         from pal.llm.ir import ThinkingLevel
         responses = binding.context.wire_shape == WireShape.OPENAI_RESPONSE
+        scoped_route = supports_turn_scoped_instructions(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
+        effort_route = supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
         if (not split or binding.auth.force_stream or spec.supports_response_continuation
                 or (request.policy.thinking_budget_tokens is not None and not (shape_policy and binding.context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
-                or supports_turn_scoped_instructions(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
+                or (scoped_route and not anthropic_scope)
                 or (not responses and ((not shape_policy and request.policy.thinking_level not in {None, ThinkingLevel.OFF})
                     or request.policy.reasoning_context is not None
-                    or supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)))):
+                    or (effort_route and not anthropic_scope)))):
             raise _unsupported("native direct model policies")
     if ((request.request_instructions and not _native_request_instructions(binding, root_instructions))
             or set(request.metadata) - _LOCAL_REQUEST):
@@ -633,6 +648,14 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
                 options["temperature_with_reasoning"] = context.capabilities.get("supports_temperature") is True
             if context.wire_shape == WireShape.GEMINI_INTERACTIONS:
                 options["store"] = context.capabilities.get("continuation_mode") != "full"
+    if host.supports_anthropic_scope and bound.context.wire_shape == WireShape.ANTHROPIC_MESSAGES:
+        from pal.llm.cache_capabilities import supports_turn_scoped_instructions, supports_effort_updates
+        options.update(
+            turn_scoped_instructions=supports_turn_scoped_instructions(spec.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
+            effort_updates=supports_effort_updates(spec.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
+            thinking_levels=spec.thinking_levels_blob,
+            native_origin=native_origin(spec),
+        )
     if host.supports_shape_policy and spec.capabilities_blob.get("sampling_policy") is not None:
         options["sampling_policy"] = _sampling_option(spec.capabilities_blob["sampling_policy"])
     config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
@@ -810,7 +833,8 @@ def iterate_native_model(
         raise LLMTransportError("native presentation requires its admitted poll projection")
     bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
                                            split=projection_bridge is not None, retained=generation_input is not None,
-                                           root_instructions=host.supports_root_instructions, shape_policy=host.supports_shape_policy)
+                                           root_instructions=host.supports_root_instructions, shape_policy=host.supports_shape_policy,
+                                           anthropic_scope=host.supports_anthropic_scope)
     if control is not None:
         control.raise_if_cancelled()
     spec = bound.spec

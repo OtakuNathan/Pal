@@ -875,11 +875,12 @@ class HistoryProjection:
             return None, "", ""
 
         capabilities = self.capabilities(preferred_endpoint_id)
-        use_batches = (self.native_settled_projection and not capabilities.get("supports_turn_scoped_instructions")
+        use_batches = (self.native_settled_projection
                        and bool(capabilities.get("capabilities", {}).get("_pal_native_direct_projection")))
         try:
             memory_pack = memory_service.build_pack(
-                MemoryPackRequest(turn_kind="chat", include_l1_recent_context=False, native_history_projection=use_batches)
+                MemoryPackRequest(turn_kind="chat", include_l1_recent_context=False, native_history_projection=use_batches,
+                                  preserve_scoped_instructions=bool(capabilities.get("supports_turn_scoped_instructions")))
             )
         except Exception:
             return None, "", ""

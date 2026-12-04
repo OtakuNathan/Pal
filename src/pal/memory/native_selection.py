@@ -24,14 +24,19 @@ class NativeActiveSelection:
     batch: NativeHistoryBatch
     _pin: object = field(repr=False)
     _read: Callable[[object], L1TurnIR] = field(repr=False)
+    preserve_scoped: bool = False
+    dynamic_id: str = ""
 
     def projected_right(self) -> tuple[LLMMessageIR, ...]:
         turn = self._read(self._pin)
         if turn.turn_id != self.turn_id:
             raise RuntimeError("native active projection identity changed")
         visible = tuple(message for message in projected_messages(turn)
-                        if message.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE)
+                        if self.preserve_scoped or message.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE)
+        if tuple(message.message_id for message in visible) != self.batch.message_ids:
+            raise RuntimeError("native active visibility differs from compatibility projection")
         return tuple(replace(message, prompt_region=(
+            PromptRegionIR.ACTIVE_DYNAMIC if message.message_id == self.dynamic_id else
             PromptRegionIR.ACTIVE_INPUT if message.role == MessageRole.USER and
             (index == 0 or message.semantic_kind in {"user_request", "user_interjection"})
             else PromptRegionIR.ACTIVE_HISTORY)) for index, message in enumerate(visible))
@@ -215,6 +220,7 @@ class NativeSettledHistory(Sequence["L1TurnIR"]):
 
     records: tuple[NativeSelectedTurn, ...]
     series: NativeHistorySeries | None = field(default=None, compare=False, repr=False)
+    preserve_scoped: bool = False
     batches: tuple[NativeHistoryBatch, ...] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -255,7 +261,7 @@ class NativeSettledHistory(Sequence["L1TurnIR"]):
         for record in self.records:
             projected = tuple(replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY)
                 for message in projected_messages(record.materialize(), settled=True)
-                if message.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE)
+                if self.preserve_scoped or message.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE)
             if tuple(m.message_id for m in projected) != record.batch.message_ids:
                 raise RuntimeError("native selected visibility differs from compatibility projection")
             messages.extend(projected)

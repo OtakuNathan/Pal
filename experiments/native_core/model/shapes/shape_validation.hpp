@@ -67,7 +67,7 @@ inline bool root_instructions_enabled(EndpointConfig const& config) {
 // Shape features select the supported semantic request contract before I/O.
 // Unknown policies and parts fail closed rather than becoming weaker requests.
 struct SemanticFeatures {
-  bool tools = false, reasoning = false, effort_updates = false, instructions = false, reasoning_context = false;
+  bool tools = false, reasoning = false, effort_updates = false, instructions = false, reasoning_context = false, scoped_instructions = false;
 };
 inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir::MessageRange messages, SemanticFeatures features) {
   for(auto const& m : messages) {
@@ -81,7 +81,9 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     default:
       return invalid_shape_request("invalid message role");
     }
-    if((m.role == ir::Role::tool && !features.tools) || m.state != ir::State::complete || m.instruction_scope != ir::Scope::persistent)
+    bool scoped =
+        m.instruction_scope == ir::Scope::next_user_message && features.scoped_instructions && (m.role == ir::Role::system || m.role == ir::Role::developer);
+    if((m.role == ir::Role::tool && !features.tools) || m.state != ir::State::complete || (m.instruction_scope != ir::Scope::persistent && !scoped))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter message feature not yet implemented");
     // Committed item evidence is local metadata, not wire authority.
     auto fields = m.metadata.size();

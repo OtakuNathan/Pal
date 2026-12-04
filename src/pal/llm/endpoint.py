@@ -117,7 +117,8 @@ class ShapeEndpointInvoker:
         with self._binding_lock:
             return NativeRouteAdmission.select(self._binding(endpoint), request,
                                                root_instructions=self.native_model_host.supports_root_instructions,
-                                               shape_policy=self.native_model_host.supports_shape_policy) is NativeRouteReason.DIRECT
+                                               shape_policy=self.native_model_host.supports_shape_policy,
+                                               anthropic_scope=self.native_model_host.supports_anthropic_scope) is NativeRouteReason.DIRECT
 
     def native_direct_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None) -> bool:
         return self.native_direct_projection and self.native_model_for(endpoint, request)
@@ -597,7 +598,8 @@ class ShapeEndpointInvoker:
         if native_host is not None and self.native_model_auto:
             with self._binding_lock:
                 reason = NativeRouteAdmission.select(binding, request, root_instructions=native_host.supports_root_instructions,
-                                                   shape_policy=native_host.supports_shape_policy)
+                                                   shape_policy=native_host.supports_shape_policy,
+                                                   anthropic_scope=native_host.supports_anthropic_scope)
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:

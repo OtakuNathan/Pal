@@ -107,7 +107,7 @@ struct TableRead {
   std::string payload;
 };
 struct ProjectionFacts {
-  bool image = false, native_window = false, unbound_reasoning = false, effort_update = false;
+  bool image = false, native_window = false, unbound_reasoning = false, effort_update = false, scoped_instruction = false;
   // Control capture includes otherwise-expired next-user instructions.
   bool control_exact = true, control_handoff = false, control_unbound_opaque = false;
   std::set<std::array<std::string, 3>> replay_bindings;
@@ -116,12 +116,14 @@ struct ProjectionFacts {
     native_window |= value.native_window;
     unbound_reasoning |= value.unbound_reasoning;
     effort_update |= value.effort_update;
+    scoped_instruction |= value.scoped_instruction;
     control_exact &= value.control_exact;
     control_handoff |= value.control_handoff;
     control_unbound_opaque |= value.control_unbound_opaque;
     replay_bindings.insert(value.replay_bindings.begin(), value.replay_bindings.end());
   }
   void observe_replay(ir::Message const& message) {
+    scoped_instruction |= message.instruction_scope == ir::Scope::next_user_message;
     if(!message.replay) return;
     replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});
     native_window |= message.replay->payload.contains("_pal_compaction");
@@ -676,18 +678,30 @@ template <class Messages>
 // Each prepared candidate owns its detached list/map nodes. Publishing does
 // not allocate or invoke callbacks. A reentrant writer advances the epoch,
 // making all older candidates stale without rejecting the legitimate writer.
+enum class ProjectionScope : std::uint8_t { ordinary, preserve };
 class TurnTable final {
+  static constexpr std::size_t projection_index(ProjectionScope scope) noexcept { return scope == ProjectionScope::preserve ? 1 : 0; }
   struct ActiveRun {
     ir::MessageBatch::Identity source;
     std::size_t position, first, count;
     bool first_input;
+    std::optional<std::size_t> dynamic_offset;
     ir::MessageBatch projected;
     ProjectionFacts facts;
-    bool matches(ir::MessageBatch const& batch, std::size_t offset, std::size_t extent, bool first) const noexcept {
-      return source.matches(batch) && this->first == offset && count == extent && first_input == first;
+    bool matches(ir::MessageBatch const& batch, std::size_t offset, std::size_t extent, bool first, std::optional<std::size_t> dynamic) const noexcept {
+      return source.matches(batch) && this->first == offset && count == extent && first_input == first && dynamic_offset == dynamic;
     }
   };
   using ActiveRuns = std::vector<ActiveRun>;
+  struct ProjectionCache {
+    std::uint64_t token = 0;
+    ir::MessageBatch projection{};
+    std::vector<std::string> ids{};
+    ProjectionFacts facts{};
+    ir::ActiveInput active{};
+    std::shared_ptr<ActiveRuns const> runs{};
+    std::string dynamic_id;
+  };
   struct Record {
     std::uint64_t token;
     Turn turn;
@@ -695,12 +709,7 @@ class TurnTable final {
     std::optional<RoundDraft> draft;
     std::uint64_t refs_token = 0;
     ir::Json references{};
-    std::uint64_t projection_token = 0;
-    ir::MessageBatch projection{};
-    std::vector<std::string> projection_ids{};
-    ProjectionFacts projection_facts{};
-    ir::ActiveInput active_projection{};
-    std::shared_ptr<ActiveRuns const> active_runs{};
+    std::array<ProjectionCache, 2> projections{};
     std::set<std::string, std::less<>> successful_tools{};
     std::string preamble_epoch{};
     std::optional<visibility::Facts> settled_view{};
@@ -764,10 +773,14 @@ class TurnTable final {
   std::map<std::uint64_t, Candidate> pending_;
   std::uint64_t epoch_ = 0, next_ticket_ = 1, next_token_ = 1;
   // Derived closed-record revision, independent of active R mutations.
-  std::uint64_t settled_epoch_ = 0, selection_epoch_ = 0, selection_token_ = 0, next_selection_ = 1;
-  std::string selection_input_;
-  std::size_t selection_record_count_ = 0;
-  bool selection_control_exact_ = false, selection_control_handoff_ = false, selection_control_unbound_ = false;
+  std::uint64_t settled_epoch_ = 0, next_selection_ = 1;
+  struct SelectionCache {
+    std::uint64_t epoch = 0, token = 0;
+    std::string input;
+    std::size_t record_count = 0;
+    bool control_exact = false, control_handoff = false, control_unbound = false;
+  };
+  std::array<SelectionCache, 2> selections_{};
   struct SettledChecklistCache {
     std::string active_id;
     std::vector<std::weak_ptr<Turn const>> records;
@@ -1469,7 +1482,8 @@ public:
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
     // HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: a published batch contains no
     // authored developer context for a future compact scope to expire.
-    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && message.metadata.contains("pal_authored"))
+    auto scoped = scoped_authored_context(message);
+    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && message.metadata.contains("pal_authored") && !scoped)
       return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
     for(auto const& part : message.parts) {
       if(std::holds_alternative<ir::ArtifactRef>(part)) return TableOutcome{TableCode::unsupported, "projection requires artifact exposure"};
@@ -1481,21 +1495,27 @@ public:
     bool normalize = false;
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
       if(it.key() == "committed_items" || it.key() == "pal_effort_update") continue;
-      if(!ir::history_local_field(it.key())) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
+      if(!ir::history_local_field(it.key()) && !(scoped && scoped_context_field(it.key())))
+        return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       normalize = true;
     }
     return normalize;
   }
+  static bool scoped_authored_context(ir::Message const& message) noexcept {
+    auto flag = message.metadata.find("pal_authored");
+    return message.role == ir::Role::developer && message.instruction_scope == ir::Scope::next_user_message && message.semantic_kind == "pal_prompt_context" &&
+           flag != message.metadata.end() && flag->is_boolean() && flag->get<bool>();
+  }
+  static bool scoped_context_field(std::string_view key) noexcept { return key == "pal_authored" || key == "scope_turn_id" || key == "context_key"; }
   static ir::Message normalized_message(ir::Message const& source) {
-    return {source.role,
-            source.parts,
-            source.message_id,
-            source.state,
-            source.semantic_kind,
-            source.prompt_region,
-            source.replay,
-            ir::MetadataView(source.metadata, ir::MetadataSelection::model).materialize(),
-            source.instruction_scope};
+    auto metadata = ir::MetadataView(source.metadata, ir::MetadataSelection::model).materialize();
+    if(scoped_authored_context(source)) {
+      metadata.erase("pal_authored");
+      metadata.erase("scope_turn_id");
+      metadata.erase("context_key");
+    }
+    return {source.role,   source.parts,        source.message_id,       source.state, source.semantic_kind, source.prompt_region,
+            source.replay, std::move(metadata), source.instruction_scope};
   }
   static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts) {
     auto normalization = wire_needs_normalization(message, facts);
@@ -1510,14 +1530,15 @@ public:
   // Python never has to serialize this stable batch into the model lane.
   // Warm reads borrow only the immutable published cache. A cache miss
   // needs a new write lease and revalidates the record token before building.
-  [[nodiscard]] std::optional<TableProjectionBatch> cached_projection(std::string const& id, TableNumber token) const {
+  [[nodiscard]] std::optional<TableProjectionBatch> cached_projection(std::string const& id, TableNumber token,
+                                                                      ProjectionScope scope = ProjectionScope::ordinary) const {
     auto key = lookup(id);
     if(!key.outcome) return TableProjectionBatch{key.outcome};
     if(key.token.value != token.value) return TableProjectionBatch{{TableCode::stale, "turn record changed"}};
     auto const& record = *current_.index.find(id)->second;
+    auto const& cache = record.projections[projection_index(scope)];
     if(record.draft || record.turn.state == TurnState::active) return TableProjectionBatch{{TableCode::unsupported, "active turn is not a settled projection"}};
-    if(record.projection_token == record.token && record.projection)
-      return TableProjectionBatch{{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
+    if(cache.token == record.token && cache.projection) return TableProjectionBatch{{}, table_id_, token, cache.ids, cache.projection, cache.facts};
     return {};
   }
   [[nodiscard]] std::optional<TableSeedProjection> cached_request_seed(std::string const& id, TableNumber token, ProjectionHead const& head) const {
@@ -1566,14 +1587,14 @@ public:
     record.seed_projection = std::make_unique<TableSeedProjection>(result);
     return result;
   }
-  [[nodiscard]] TableProjectionBatch project_settled(std::string const& id, TableNumber token) {
+  [[nodiscard]] TableProjectionBatch project_settled(std::string const& id, TableNumber token, ProjectionScope scope = ProjectionScope::ordinary) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}};
     auto& record = *current_.index.find(id)->second;
+    auto& cache = record.projections[projection_index(scope)];
     if(record.draft || record.turn.state == TurnState::active) return {{TableCode::unsupported, "active turn is not a settled projection"}};
-    if(record.projection_token == record.token && record.projection)
-      return {{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
+    if(cache.token == record.token && cache.projection) return {{}, table_id_, token, cache.ids, cache.projection, cache.facts};
     std::set<std::string, std::less<>> excluded;
     auto context = record.turn.metadata.find("prompt_context_state");
     if(context != record.turn.metadata.end()) {
@@ -1606,7 +1627,7 @@ public:
       }
       if(message.instruction_scope == ir::Scope::next_user_message) {
         facts.control_exact = false;
-        continue;
+        if(scope == ProjectionScope::ordinary) continue;
       }
       facts.control_handoff |= (message.replay && message.replay->payload.contains("_pal_compaction")) ||
                                (message.semantic_kind != "conversation_continuity" && message.semantic_kind != "runtime_context_summary");
@@ -1623,11 +1644,11 @@ public:
     }
     auto sealed = ir::NativeValues::seal_messages(std::move(visible));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-    record.projection = std::move(std::get<ir::MessageBatch>(sealed));
-    record.projection_ids = std::move(ids);
-    record.projection_facts = std::move(facts);
-    record.projection_token = record.token;
-    return {{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
+    cache.projection = std::move(std::get<ir::MessageBatch>(sealed));
+    cache.ids = std::move(ids);
+    cache.facts = std::move(facts);
+    cache.token = record.token;
+    return {{}, table_id_, token, cache.ids, cache.projection, cache.facts};
   }
   [[nodiscard]] TableOutcome pin_active_record(Record& record) {
     if(record.selected_token == record.token && record.selected_raw.value) return {};
@@ -1691,20 +1712,25 @@ public:
     });
     return facts;
   }
-  [[nodiscard]] std::optional<TableActiveProjection> cached_active_projection(std::string const& id, TableNumber token) const {
+  [[nodiscard]] std::optional<TableActiveProjection> cached_active_projection(std::string const& id, TableNumber token,
+                                                                              ProjectionScope scope = ProjectionScope::ordinary,
+                                                                              std::string_view dynamic_id = {}) const {
     auto key = lookup(id);
     if(!key.outcome) return TableActiveProjection{{key.outcome}};
     if(key.token.value != token.value) return TableActiveProjection{{{TableCode::stale, "turn record changed"}}};
     auto const& record = *current_.index.find(id)->second;
+    auto const& cache = record.projections[projection_index(scope)];
     if(record.turn.state != TurnState::active) return TableActiveProjection{{{TableCode::unsupported, "closed turn is not an active projection"}}};
-    if(record.projection_token == record.token && record.active_projection && record.selected_token == record.token && record.selected_raw.value)
-      return TableActiveProjection{{{}, table_id_, token, record.projection_ids, {}, record.projection_facts}, record.selected_raw, record.active_projection};
+    if(cache.token == record.token && cache.dynamic_id == dynamic_id && cache.active && record.selected_token == record.token && record.selected_raw.value)
+      return TableActiveProjection{{{}, table_id_, token, cache.ids, {}, cache.facts}, record.selected_raw, cache.active};
     return {};
   }
-  [[nodiscard]] TableActiveProjection project_active(std::string const& id, TableNumber token) {
-    auto cached = cached_active_projection(id, token);
+  [[nodiscard]] TableActiveProjection project_active(std::string const& id, TableNumber token, ProjectionScope scope = ProjectionScope::ordinary,
+                                                     std::string_view dynamic_id = {}) {
+    auto cached = cached_active_projection(id, token, scope, dynamic_id);
     if(cached) return std::move(*cached);
     auto& record = *current_.index.find(id)->second;
+    auto& cache = record.projections[projection_index(scope)];
     ensure_active_view(record);
     auto const& context = *record.active_view;
     if(context.code != visibility::Code::ok) return {{{TableCode::schema, "invalid active visibility metadata"}}};
@@ -1724,20 +1750,27 @@ public:
       auto where = messages->locate(position);
       auto const& contents = *where.batch;
       auto const& first = contents[where.index];
-      if(first.instruction_scope == ir::Scope::next_user_message) continue;
+      if(scope == ProjectionScope::ordinary && first.instruction_scope == ir::Scope::next_user_message) continue;
       bool first_input = ids.empty() && first.role == ir::Role::user;
       std::size_t count = 1;
       // Visibility can exclude positions within a leaf. A cached run must
       // have exactly the same raw owner, extent and first-user region.
       while(cursor < context.messages.size() && count < contents.size() - where.index && context.messages[cursor].position == position + count &&
-            contents[where.index + count].instruction_scope != ir::Scope::next_user_message) {
+            (scope == ProjectionScope::preserve || contents[where.index + count].instruction_scope != ir::Scope::next_user_message)) {
         ++cursor;
         ++count;
       }
+      std::optional<std::size_t> dynamic_offset;
+      if(!dynamic_id.empty())
+        for(std::size_t i = 0; i < count; ++i)
+          if(contents[where.index + i].message_id == dynamic_id) {
+            dynamic_offset = i;
+            break;
+          }
       ActiveRun const* hit = nullptr;
-      if(record.active_runs) {
-        auto const& old = *record.active_runs;
-        auto match = [&](ActiveRun const& run) { return run.matches(where.batch, where.index, count, first_input); };
+      if(cache.runs) {
+        auto const& old = *cache.runs;
+        auto match = [&](ActiveRun const& run) { return run.matches(where.batch, where.index, count, first_input, dynamic_offset); };
         if(runs.size() < old.size() && match(old[runs.size()])) hit = std::addressof(old[runs.size()]);
         else {
           auto found = std::find_if(old.begin(), old.end(), match);
@@ -1757,13 +1790,15 @@ public:
                                 ((i == 0 && first_input) || message.semantic_kind == "user_request" || message.semantic_kind == "user_interjection")
                             ? ir::Region::active_input
                             : ir::Region::active_history;
+          if(dynamic_offset == i) region = ir::Region::active_dynamic;
           auto value = wire_projection(message, region, local);
           if(auto* error = std::get_if<TableOutcome>(&value)) return {{*error}};
           projected.push_back(std::get<ir::Message>(std::move(value)));
         }
         auto sealed = ir::NativeValues::seal_messages(std::move(projected));
         if(auto* error = std::get_if<ir::Error>(&sealed)) return {{table_error(*error)}};
-        runs.push_back({where.batch.identity(), position, where.index, count, first_input, std::get<ir::MessageBatch>(std::move(sealed)), std::move(local)});
+        runs.push_back({where.batch.identity(), position, where.index, count, first_input, dynamic_offset, std::get<ir::MessageBatch>(std::move(sealed)),
+                        std::move(local)});
       }
       auto const& run = runs.back();
       facts.merge(run.facts);
@@ -1774,12 +1809,13 @@ public:
     }
     auto sealed = ir::NativeValues::seal_active_input(std::move(slices));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {{table_error(*error)}};
-    record.active_projection = std::get<ir::ActiveInput>(std::move(sealed));
-    record.active_runs = std::make_shared<ActiveRuns const>(std::move(runs));
-    record.projection_ids = std::move(ids);
-    record.projection_facts = std::move(facts);
-    record.projection_token = record.token;
-    return {{{}, table_id_, token, record.projection_ids, {}, record.projection_facts}, record.selected_raw, record.active_projection};
+    cache.active = std::get<ir::ActiveInput>(std::move(sealed));
+    cache.runs = std::make_shared<ActiveRuns const>(std::move(runs));
+    cache.ids = std::move(ids);
+    cache.facts = std::move(facts);
+    cache.token = record.token;
+    cache.dynamic_id = dynamic_id;
+    return {{{}, table_id_, token, cache.ids, {}, cache.facts}, record.selected_raw, cache.active};
   }
 
   // The selected projection and compatibility pin are issued by the same
@@ -1799,15 +1835,17 @@ public:
     if(begin == id.npos) return true;
     return std::string_view(id).substr(begin, id.find_last_not_of(" \t\n\r\v\f") - begin + 1) != input;
   }
-  [[nodiscard]] std::optional<TableSelection> cached_selection(std::string const& input, TableNumber known) const {
+  [[nodiscard]] std::optional<TableSelection> cached_selection(std::string const& input, TableNumber known,
+                                                               ProjectionScope scope = ProjectionScope::ordinary) const {
     if(!on_owner()) return TableSelection{{TableCode::wrong_owner, "foreign turn owner"}};
-    if(known.value && known.value == selection_token_ && selection_epoch_ == settled_epoch_ && selection_input_ == input)
-      return TableSelection{{}, known, true, {}};
+    auto const& cache = selections_[projection_index(scope)];
+    if(known.value && known.value == cache.token && cache.epoch == settled_epoch_ && cache.input == input) return TableSelection{{}, known, true, {}};
     return {};
   }
-  [[nodiscard]] TableSelection select_history(std::string const& input) {
+  [[nodiscard]] TableSelection select_history(std::string const& input, ProjectionScope scope = ProjectionScope::ordinary) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     if(!next_selection_) return {{TableCode::exhausted, "selection identity exhausted"}};
+    auto& cache = selections_[projection_index(scope)];
     TableSelection result;
     result.records.reserve(current_.records.size());
     std::vector<ir::MessageBatch> selected_batches;
@@ -1816,7 +1854,7 @@ public:
       auto include = select_record(record, input);
       if(auto* error = std::get_if<TableOutcome>(&include)) return {*error};
       if(!std::get<bool>(include)) continue;
-      auto batch = project_settled(record.turn.id, {record.token});
+      auto batch = project_settled(record.turn.id, {record.token}, scope);
       if(!batch.outcome) return {batch.outcome};
       auto facts = view_context(record.turn.id, {record.token}, true);
       if(!facts.outcome) return {facts.outcome};
@@ -1833,6 +1871,7 @@ public:
       result.summary.native_window |= f.native_window;
       result.summary.unbound_reasoning |= f.unbound_reasoning;
       result.summary.effort_update |= f.effort_update;
+      result.summary.scoped_instruction |= f.scoped_instruction;
       result.summary.control_exact &= f.control_exact;
       result.summary.control_handoff |= f.control_handoff;
       result.summary.control_unbound_opaque |= f.control_unbound_opaque;
@@ -1842,23 +1881,24 @@ public:
     auto sealed = ir::BatchSeries::seal(std::move(selected_batches));
     if(!sealed) return {{TableCode::schema, "missing selected series batch"}};
     result.series = std::move(*sealed);
-    selection_input_ = input;
-    selection_epoch_ = settled_epoch_;
-    selection_token_ = next_selection_++;
-    selection_record_count_ = result.records.size();
-    selection_control_exact_ = result.summary.control_exact;
-    selection_control_handoff_ = result.summary.control_handoff;
-    selection_control_unbound_ = result.summary.control_unbound_opaque;
-    result.token = {selection_token_};
+    cache.input = input;
+    cache.epoch = settled_epoch_;
+    cache.token = next_selection_++;
+    cache.record_count = result.records.size();
+    cache.control_exact = result.summary.control_exact;
+    cache.control_handoff = result.summary.control_handoff;
+    cache.control_unbound = result.summary.control_unbound_opaque;
+    result.token = {cache.token};
     return result;
   }
   [[nodiscard]] TableControlSelection control_selection(TableNumber token) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
-    if(!token.value || token.value != selection_token_ || selection_epoch_ != settled_epoch_ || !selection_input_.empty())
+    auto const& cache = selections_[projection_index(ProjectionScope::ordinary)];
+    if(!token.value || token.value != cache.token || cache.epoch != settled_epoch_ || !cache.input.empty())
       return {{TableCode::stale, "control history selection changed"}};
-    if(!selection_control_exact_ || selection_record_count_ != current_.records.size())
+    if(!cache.control_exact || cache.record_count != current_.records.size())
       return {{TableCode::unsupported, "control history differs from settled projection"}};
-    return {{}, selection_control_handoff_, selection_control_unbound_};
+    return {{}, cache.control_handoff, cache.control_unbound};
   }
   [[nodiscard]] TablePosition promotable(SubmissionPosition start, bool include_active) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -2327,8 +2367,8 @@ private:
   // A record replacement always gets a new history token. Only a proven
   // identical settled projection can keep its independently sealed batch.
   static void inherit_settled_projection(Record const& prior, Record& next) {
-    if(!prior.projection || prior.projection_token != prior.token || prior.draft || prior.turn.state == TurnState::active ||
-       prior.turn.state != next.turn.state)
+    if(prior.draft || prior.turn.state == TurnState::active || prior.turn.state != next.turn.state ||
+       std::none_of(prior.projections.begin(), prior.projections.end(), [&](auto const& c) { return c.projection && c.token == prior.token; }))
       return;
     auto const& before = prior.turn;
     auto const& after = next.turn;
@@ -2340,19 +2380,29 @@ private:
          return submission_detail::message_equal_with(a, b, submission_detail::frozen_json_equal, same_model_fields);
        }))
       return;
-    next.projection = prior.projection;
-    next.projection_token = next.token;
-    next.projection_ids = prior.projection_ids;
-    next.projection_facts = prior.projection_facts;
+    for(std::size_t i = 0; i < prior.projections.size(); ++i) {
+      auto const& cache = prior.projections[i];
+      if(!cache.projection || cache.token != prior.token) continue;
+      auto& dest = next.projections[i];
+      dest.projection = cache.projection;
+      dest.token = next.token;
+      dest.ids = cache.ids;
+      dest.facts = cache.facts;
+    }
   }
   static void inherit_active_runs(Record const& prior, Record& next) {
-    if(!prior.active_runs || prior.turn.state != TurnState::active || next.turn.state != TurnState::active) return;
+    if(prior.turn.state != TurnState::active || next.turn.state != TurnState::active) return;
     auto const& before = prior.draft && prior.draft->snapshot ? prior.draft->snapshot : prior.turn.messages;
     auto shared = next.turn.messages.shared_prefix(before, next.turn.messages->size());
-    auto const& runs = *prior.active_runs;
-    auto end = std::find_if(runs.begin(), runs.end(), [&](ActiveRun const& run) { return run.position > shared || run.count > shared - run.position; });
-    if(end == runs.end()) next.active_runs = prior.active_runs;
-    else if(end != runs.begin()) next.active_runs = std::make_shared<ActiveRuns const>(runs.begin(), end);
+    for(std::size_t i = 0; i < prior.projections.size(); ++i) {
+      auto const& source = prior.projections[i].runs;
+      if(!source) continue;
+      auto const& runs = *source;
+      auto end = std::find_if(runs.begin(), runs.end(), [&](ActiveRun const& run) { return run.position > shared || run.count > shared - run.position; });
+      auto& dest = next.projections[i].runs;
+      if(end == runs.end()) dest = source;
+      else if(end != runs.begin()) dest = std::make_shared<ActiveRuns const>(runs.begin(), end);
+    }
   }
   template <class Decode> [[nodiscard]] TablePrepared prepare_values(TableChange kind, std::size_t count, Decode decode) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}, {}};

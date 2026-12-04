@@ -1357,7 +1357,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         continuity = self.l1_store.turns.continuity
         current_summary = continuity.entry if continuity is not None else None
         active_input_id = str(request.active_input_id or "").strip()
-        selected = (self.l1_store.turns.select_native_history(active_input_id)
+        selected = (self.l1_store.turns.select_native_history(active_input_id, preserve_scoped=request.preserve_scoped_instructions)
                     if request.native_history_projection and not request.include_l1_recent_context
                     else None)
         if selected is not None:

@@ -371,17 +371,17 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def has_successful_tool(self, alias: str) -> bool:
         return self._records.has_successful_tool(alias)
 
-    def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn) -> NativeActiveSelection | None:
-        return self._records.native_active_projection(turn)
+    def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn, *, preserve_scoped: bool = False, dynamic_id: str = "") -> NativeActiveSelection | None:
+        return self._records.native_active_projection(turn, preserve_scoped=preserve_scoped, dynamic_id=dynamic_id)
 
-    def native_projection_batch(self, turn: L1TurnIR) -> NativeHistoryBatch | None:
-        return self._records.native_projection_batch(turn)
+    def native_projection_batch(self, turn: L1TurnIR, *, preserve_scoped: bool = False) -> NativeHistoryBatch | None:
+        return self._records.native_projection_batch(turn, preserve_scoped=preserve_scoped)
 
     def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None:
         return self._records.project_request_seed(turn_id, source, head)
 
-    def select_native_history(self, input_id: str) -> "NativeSettledHistory | None":
-        return self._records.select_native_history(input_id)
+    def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> "NativeSettledHistory | None":
+        return self._records.select_native_history(input_id, preserve_scoped=preserve_scoped)
 
     def select_native_control_history(self) -> "tuple[NativeSettledHistory, bool, bool] | None":
         return (self._records.select_native_control_history()

@@ -176,6 +176,13 @@ public:
   ::pal::native_v1::history::TableProjectionWithFacts project_settled_with_facts(std::string const& id, TableNumber token) {
     return {project_settled(id, token)};
   }
+  ::pal::native_v1::history::TableProjectionWithFacts project_scoped_settled(std::string const& id, TableNumber token) {
+    using namespace ::pal::native_v1::history;
+    if(owner_ != std::this_thread::get_id()) return {TableProjectionBatch{{TableCode::wrong_owner, "foreign turn owner"}}};
+    auto cached = table_.read([&id, token](Table const& table) { return table.cached_projection(id, token, ProjectionScope::preserve); });
+    if(cached) return {std::move(*cached)};
+    return {write_owner([&id, token](Table& table) { return table.project_settled(id, token, ProjectionScope::preserve); })};
+  }
   auto active_record_facts(std::string const& id, TableNumber token) {
     return write_owner([&](Table& table) { return table.active_record(id, token, true); });
   }
@@ -191,6 +198,14 @@ public:
     auto cached = table_.read([&id, token](Table const& table) { return table.cached_active_projection(id, token); });
     if(cached) return std::move(*cached);
     return write_owner([&id, token](Table& table) { return table.project_active(id, token); });
+  }
+  auto project_scoped_active(std::string const& id, TableNumber token, std::string const& dynamic_id) {
+    using namespace ::pal::native_v1::history;
+    using Result = TableActiveProjection;
+    if(owner_ != std::this_thread::get_id()) return Result{{{TableCode::wrong_owner, "foreign turn owner"}}};
+    auto cached = table_.read([&](Table const& table) { return table.cached_active_projection(id, token, ProjectionScope::preserve, dynamic_id); });
+    if(cached) return std::move(*cached);
+    return write_owner([&](Table& table) { return table.project_active(id, token, ProjectionScope::preserve, dynamic_id); });
   }
   auto promotable(TableNumber whole, TableNumber intra, bool include_active) const {
     return read_owner([whole, intra, include_active](Table const& table) { return table.promotable({whole.value, intra.value}, include_active); });
@@ -257,6 +272,14 @@ public:
     auto cached = table_.read([&input, known](Table const& table) { return table.cached_selection(input, known); });
     if(cached) return std::move(*cached);
     return write_owner([&input](Table& table) { return table.select_history(input); });
+  }
+  auto select_scoped_history(std::string const& input, TableNumber known) {
+    using namespace ::pal::native_v1::history;
+    using Result = TableSelection;
+    if(owner_ != std::this_thread::get_id()) return Result{{TableCode::wrong_owner, "foreign turn owner"}};
+    auto cached = table_.read([&input, known](Table const& table) { return table.cached_selection(input, known, ProjectionScope::preserve); });
+    if(cached) return std::move(*cached);
+    return write_owner([&input](Table& table) { return table.select_history(input, ProjectionScope::preserve); });
   }
   auto control_selection(TableNumber token) const {
     return read_owner([token](Table const& table) { return table.control_selection(token); });
