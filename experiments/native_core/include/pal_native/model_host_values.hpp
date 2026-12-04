@@ -236,6 +236,7 @@ struct HostOpened {
   HostNumber id;
   std::uint64_t wire_bytes = 0;
   int poll_fd = -1;
+  GenerationEvidence evidence{};
 };
 struct MountInput {
   std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;

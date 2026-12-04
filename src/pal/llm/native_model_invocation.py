@@ -25,7 +25,7 @@ from pal.llm.ir import (
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
-    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits,
+    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence,
 )
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest
@@ -112,6 +112,7 @@ class NativePreparedEvidence:
     left_count: int
     right_count: int
     source: NativeProjectionSource
+    markers: NativeCacheMarkerEvidence | None = None
 
 
 class NativeProjectionBridge:
@@ -641,6 +642,9 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             send_temperature=(request_parameter_declared(context, "temperature") if host.supports_shape_policy
                               else request_parameter_supported(context, "temperature", thinking_level=ThinkingLevel.OFF)),
         )
+        if host.supports_marker_evidence:
+            from pal.llm.cache_capabilities import supports_suffix_instructions
+            options["instructions_are_suffix"] = supports_suffix_instructions(context.wire_shape, spec.model_id, spec.base_url)
         if not host.supports_shape_policy:
             options["sampling_policy"] = _sampling_option(context.capabilities.get("sampling_policy"))
     else:
@@ -863,7 +867,7 @@ def iterate_native_model(
                                 generation_input=generation_input, layout=layout)
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
-                                           right_count, source))
+                                           right_count, source, receipt.markers))
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd, response_id if presentation else None)
         owner = FdLease(resource_kind="llm.native.model", _resource=resource,
                         closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())

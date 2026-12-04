@@ -6112,3 +6112,26 @@ standalone marker-chase driver also passed unsuppressed Valgrind: all
 remaining heap blocks and zero errors. Full detached batches, the
 installed-image test, and integrated Memcheck are still separate proof
 runs.
+
+The exact marker-wire commit subsequently passed all eight full local CI
+batches: 9,617 native / 99 skipped and 8,624 portable / 1,092 skipped,
+zero failures. The privately installed image passed all 192 selected tests.
+Integrated default-allocator Memcheck passed all 65 marker cases with zero
+access errors, 240 definite bytes in three Pydantic allocations, 1,216
+possible, and zero indirect. This is not whole-process leak freedom.
+
+## Native Responses marker evidence (focused proof)
+
+The shape now retains bounded canonical prefix-digest states and structural
+coordinates with frozen L, not a second materialized provider payload.
+The Generate receipt provides typed marker paths, owner identity and
+position, closed-anchor facts, exact portable fingerprints and prefix/context
+estimates. All 65 focused loopback/refusal tests passed, including exact
+portable evidence comparisons, floating-point tool-schema values and
+root request instructions. This proves evidence production; explicit/hybrid
+resident admission and the keepalive lifecycle remain separate work.
+Four invalid-receipt regressions additionally prove both poll and stream
+cleanup, retaining the original refusal and surfacing cleanup failures.
+Proof: `/var/tmp/pal-marker-evidence.2xyjWa`.
+All 42 exception-disabled CTests, the contract mypy and generated formal
+inventory checks passed. No new state-machine topology was introduced.

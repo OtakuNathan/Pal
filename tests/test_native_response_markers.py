@@ -9,6 +9,7 @@ import threading
 import pytest
 
 from pal.llm.cache_capabilities import explicit_lookup_limit
+from pal.llm import cache_wire
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, PromptRegionIR, ReplayEnvelope, TextPartIR, ThinkingLevel, WireShape
 from pal.llm.native_model_invocation import _native_config
 from pal.llm.native_model_service import NativeFailure, NativeModelHost
@@ -79,8 +80,10 @@ def test_responses_marker_wire_parity(native_module, monkeypatch, mode, gateway,
     binding = DirectEndpointTransport(credential_resolver=lambda _: "offline").bind(spec)
     host = NativeModelHost(native_module)
     try:
-        request = LLMRequestIR(marker_messages(), (ToolDefinitionIR("demo", "fixture", {"type": "object"}),),
-                               GenerationPolicyIR(128, thinking_level=ThinkingLevel.HIGH), logical_scope_id='scope:中文"')
+        schema = {"type": "object", "properties": {"x": {"type": "number", "enum": [-0.0, 1e-5, 1e-4, 1e15, 1e16, 1e20, 1.2345678901234567]}}}
+        request = LLMRequestIR(marker_messages(), (ToolDefinitionIR("demo", "fixture", schema),),
+                               GenerationPolicyIR(128, thinking_level=ThinkingLevel.HIGH), logical_scope_id='scope:中文"',
+                               request_instructions="temporary root guidance")
         if window:
             from pal.llm.compaction import native_origin
             covered = codec_for_shape(WireShape.OPENAI_RESPONSE).encode(replace(request, messages=request.messages[:2]), binding.context).payload["input"]
@@ -149,6 +152,24 @@ def test_responses_marker_wire_parity(native_module, monkeypatch, mode, gateway,
             right = replace(current, messages=current.messages[split:]) if split else current
             receipt = host.generate(spec.endpoint_id, right, f"result-{index}", stream=False, timeout_ms=3000,
                                     left=token, expected_wire=expected, config=config)
+            if getattr(native_module, "MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED", False):
+                evidence = receipt.markers
+                assert evidence is not None and evidence.mode.name.lower() == mode
+                assert evidence.gateway == gateway and evidence.lookup_limit == limit
+                assert evidence.cache_key == plan.cache_key
+                assert evidence.estimated_prefix_tokens == plan.estimated_prefix_tokens
+                assert plan.reminder is not None
+                assert evidence.estimated_context_tokens == plan.reminder.estimated_context_tokens
+                assert evidence.instructions_are_suffix == raw.instructions_are_suffix
+                assert len(evidence.points) == len(plan.breakpoints)
+                assert plan.prepared_encoded is not None
+                for point, portable in zip(evidence.points, plan.breakpoints, strict=True):
+                    boundary = cache_wire.boundary_at(plan.prepared_encoded, portable.message_id, portable.path)
+                    assert boundary is not None
+                    assert (point.label.name.lower(), point.path, point.message_id, point.prefix_tokens, point.fingerprint) == (
+                        portable.label, portable.path, portable.message_id, portable.prefix_tokens, boundary.fingerprint)
+                    assert point.message_position == current.message_ids().index(point.message_id)
+                    assert point.closed_anchor == (current.messages[point.message_position].role not in {MessageRole.SYSTEM, MessageRole.DEVELOPER})
             try:
                 for _ in range(20):
                     value = host.next(receipt.stream_id)
@@ -198,3 +219,36 @@ def test_marker_policy_requires_matching_affinity_before_submission(native_modul
         assert refused.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
     finally:
         host.close()
+
+
+@pytest.mark.parametrize('poll', [False, True])
+@pytest.mark.parametrize('cleanup_fails', [False, True])
+def test_invalid_marker_receipt_closes_unsubmitted_stream(monkeypatch, poll, cleanup_fails):
+    from pal.llm.transport_contracts import LLMTransportError
+
+    calls = []
+    host = object.__new__(NativeModelHost)
+
+    class InvalidReceiptBinding:
+        def generate(self, value):
+            return 0, (7, 123, 9 if poll else -1, ('invalid',))
+
+    def close_poll(number):
+        calls.append(('poll', number))
+        if cleanup_fails:
+            raise LLMTransportError('poll close refused')
+
+    def close_stream(number):
+        calls.append(('stream', number))
+        if cleanup_fails:
+            raise LLMTransportError('stream close refused')
+
+    monkeypatch.setattr(host, '_require', lambda: InvalidReceiptBinding())
+    monkeypatch.setattr(host, '_request', lambda *args: ())
+    monkeypatch.setattr(host, 'close_poll', close_poll)
+    monkeypatch.setattr(host, 'close_stream', close_stream)
+    request = LLMRequestIR((message('u', MessageRole.USER, 'hello', PromptRegionIR.ACTIVE_INPUT),), (), GenerationPolicyIR(128))
+    with pytest.raises(LLMTransportError, match='invalid native cache marker evidence') as refused:
+        host.generate('marker', request, 'result', stream=False, timeout_ms=1000, poll=poll)
+    assert calls == ([('poll', 7)] if poll else []) + [('stream', 7)]
+    assert len(getattr(refused.value, '__notes__', ())) == (len(calls) if cleanup_fails else 0)

@@ -390,11 +390,86 @@ class NativeCompactionEvidence:
         return source if before is after else compact_covered_preamble(source, thaw_json(after))
 
 
+class MarkerMode(IntEnum):
+    EXPLICIT = 0
+    HYBRID = 1
+
+
+class MarkerLane(IntEnum):
+    CONTENT = 0
+    OUTPUT = 1
+
+
+class MarkerLabel(IntEnum):
+    STABLE = 0
+    ANCHOR_FIXED = 1
+    TAIL_CURRENT = 2
+    TAIL_PREVIOUS = 3
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCacheMarkerPoint:
+    label: MarkerLabel
+    lane: MarkerLane
+    item: int
+    block: int
+    message_position: int
+    closed_anchor: bool
+    message_id: str
+    fingerprint: str
+    prefix_tokens: int
+
+    @property
+    def path(self) -> tuple[str | int, ...]:
+        return "input", self.item, self.lane.name.lower(), self.block
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCacheMarkerEvidence:
+    mode: MarkerMode
+    gateway: bool
+    lookup_limit: int
+    cache_key: str
+    estimated_prefix_tokens: int
+    estimated_context_tokens: int
+    instructions_are_suffix: bool
+    points: tuple[NativeCacheMarkerPoint, ...]
+
+    @classmethod
+    def read(cls, value: Any) -> NativeCacheMarkerEvidence:
+        try:
+            mode, gateway, limit, key, prefix, context, suffix, raw = value
+            mode = MarkerMode(mode)
+            if (type(gateway) is not int or gateway not in (0, 1) or type(suffix) is not int or suffix not in (0, 1)
+                    or type(limit) is not int or limit not in ((4, 52) if mode is MarkerMode.EXPLICIT else (2,))
+                    or not isinstance(key, str) or not re.fullmatch(r"pal-[0-9a-f]{48}", key)
+                    or type(prefix) is not int or type(context) is not int or not 0 <= prefix <= context
+                    or not isinstance(raw, tuple) or len(raw) > limit):
+                raise ValueError("marker evidence header")
+            points = []
+            for row in raw:
+                label, lane, item, block, position, closed, message, fingerprint, tokens = row
+                if (any(type(n) is not int or n < 0 for n in (item, block, position))
+                        or type(closed) is not int or closed not in (0, 1)
+                        or not isinstance(message, str) or not message or not isinstance(fingerprint, str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or type(tokens) is not int or not 0 < tokens <= prefix):
+                    raise ValueError("marker evidence point")
+                points.append(NativeCacheMarkerPoint(MarkerLabel(label), MarkerLane(lane), item, block, position,
+                                                     bool(closed), message, fingerprint, tokens))
+            paths = tuple(point.path for point in points)
+            if tuple(sorted(set(paths))) != paths:
+                raise ValueError("marker evidence order")
+            return cls(mode, bool(gateway), limit, key, prefix, context, bool(suffix), tuple(points))
+        except (TypeError, ValueError) as exc:
+            raise LLMTransportError("invalid native cache marker evidence") from exc
+
+
 @dataclass(frozen=True, slots=True)
 class NativeStreamReceipt:
     stream_id: int
     wire_bytes: int
     poll_fd: int | None = None
+    markers: NativeCacheMarkerEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -632,6 +707,7 @@ class NativeModelModule(Protocol):
     MODEL_SHAPE_POLICY_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_ENABLED: int
     MODEL_AUTOMATIC_CACHE_ENABLED: int
+    MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED: int
     __file__: str
     def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
     def ModelHost(self, capacity: int) -> NativeModelBinding: ...
@@ -676,6 +752,10 @@ class NativeModelHost:
             self.supports_automatic_cache = binding_module.MODEL_AUTOMATIC_CACHE_ENABLED == 1
         except AttributeError:
             self.supports_automatic_cache = False
+        try:
+            self.supports_marker_evidence = binding_module.MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED == 1
+        except AttributeError:
+            self.supports_marker_evidence = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
@@ -1213,15 +1293,34 @@ class NativeModelHost:
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native model mount refusal")
-        return self._stream_receipt(_tagged(tagged), poll)
+        value = _tagged(tagged)
+        try:
+            return self._stream_receipt(value, poll)
+        except LLMTransportError as error:
+            # A refused local receipt can still own an unopened provider stream.
+            if isinstance(value, tuple) and value and type(value[0]) is int and value[0] > 0:
+                number = value[0]
+                if poll:
+                    try:
+                        self.close_poll(number)
+                    except Exception as cleanup:
+                        error.add_note(f"native poll cleanup failed: {cleanup}")
+                try:
+                    self.close_stream(number)
+                except Exception as cleanup:
+                    error.add_note(f"native stream cleanup failed: {cleanup}")
+            raise
 
     @staticmethod
-    def _stream_receipt(value: tuple[int, int, int], poll: bool) -> NativeStreamReceipt:
-        number, wire_bytes, fd = value
+    def _stream_receipt(value: tuple[Any, ...], poll: bool) -> NativeStreamReceipt:
+        if len(value) not in (3, 4):
+            raise LLMTransportError("invalid native model stream receipt")
+        number, wire_bytes, fd = value[:3]
+        markers = NativeCacheMarkerEvidence.read(value[3]) if len(value) == 4 else None
         if (type(number) is not int or number <= 0 or type(wire_bytes) is not int or wire_bytes < 0
                 or type(fd) is not int or (poll and fd < 0) or (not poll and fd != -1)):
             raise LLMTransportError("invalid native model stream receipt")
-        return NativeStreamReceipt(number, wire_bytes, fd if poll else None)
+        return NativeStreamReceipt(number, wire_bytes, fd if poll else None, markers)
 
     def open_retained_count(self, request: LLMRequestIR, plan: NativeBudgetPlan, config: EndpointConfiguration, *,
                             timeout_ms: int, poll: bool, left: NativeLeftToken | None, skip: int, preamble: str,

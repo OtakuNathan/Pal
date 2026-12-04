@@ -549,7 +549,7 @@ public:
     invoke(std::move(operation), Extent::not_submitted, [this, number = *number, done = std::move(done)](GenerateResult result) mutable noexcept {
       if(auto* opened = std::get_if<StreamOpened>(&result)) {
         streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
-        done(HostGenerateResult(HostOpened{number, opened->wire_bytes}));
+        done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
       } else {
         streams_.write([number](HostStreams& streams) { streams.refuse(number); });
         done(HostGenerateResult(std::move(std::get<Failure>(result))));

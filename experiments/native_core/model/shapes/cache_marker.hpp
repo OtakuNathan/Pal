@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shape_validation.hpp"
+#include "marker_digest.hpp"
 #include "wire_json.hpp"
 #include <algorithm>
 #include <compare>
@@ -12,14 +13,14 @@ namespace pal::native_v1::model::shapes {
 
 // The portable policy's coordinates are ordered by input item, field name,
 // then block. They identify protocol blocks, never recursive user data.
-enum class MarkerLane : std::uint8_t { content, output };
+using MarkerLane = CacheMarkerLane;
 struct MarkerPath {
   std::size_t item;
   MarkerLane lane;
   std::size_t block;
   friend auto operator<=>(MarkerPath const&, MarkerPath const&) = default;
 };
-enum class MarkerMode : std::uint8_t { explicit_tail, hybrid };
+using MarkerMode = CacheMarkerMode;
 struct MarkerPolicy {
   MarkerMode mode;
   bool gateway;
@@ -47,12 +48,33 @@ inline std::string_view marker_lane(MarkerLane lane) noexcept { return lane == M
 // bounded by the provider lookup limit, independent of settled history.
 // The separate first/continuity/active/stable coordinates preserve the fixed
 // decisions even when they have fallen out of the recent tail.
+struct MarkerOwner {
+  MarkerPath path;
+  std::string message_id;
+  std::uint64_t position;
+  bool closed_anchor;
+};
 class MarkerIndex {
   MarkerPolicy policy_;
-  std::optional<MarkerPath> stable_, first_, active_, continuity_;
+  std::optional<MarkerPath> stable_, first_, active_, continuity_, frontier_;
   bool continuity_active_ = false, stopped_ = false;
   std::set<std::string, std::less<>> pending_;
   std::vector<MarkerPath> recent_;
+  std::vector<MarkerOwner> owners_;
+  std::uint64_t position_ = 0;
+  bool retained(MarkerPath path) const noexcept {
+    return stable_ == path || first_ == path || active_ == path || continuity_ == path || frontier_ == path ||
+           std::binary_search(recent_.begin(), recent_.end(), path);
+  }
+  void prune_owners() {
+    std::erase_if(owners_, [&](auto const& owner) { return !retained(owner.path); });
+  }
+  void remember(MarkerPath path, ir::MessageView message, std::uint64_t position) {
+    auto found = std::find_if(owners_.begin(), owners_.end(), [&](auto const& owner) { return owner.path == path; });
+    MarkerOwner owner{path, message.message_id, position, message.role != ir::Role::system && message.role != ir::Role::developer};
+    if(found == owners_.end()) owners_.push_back(std::move(owner));
+    else *found = std::move(owner);
+  }
   static void append(std::vector<MarkerPath>& out, std::optional<MarkerPath> path) {
     if(path) out.push_back(*path);
   }
@@ -72,8 +94,10 @@ public:
     first_.reset();
     active_.reset();
     continuity_.reset();
+    frontier_.reset();
     continuity_active_ = false;
     recent_.clear();
+    owners_.clear();
   }
   void window(bool preserves_spans) noexcept {
     if(!preserves_spans) invalidate_spans();
@@ -81,10 +105,13 @@ public:
     first_.reset();
     active_.reset();
     continuity_.reset();
+    frontier_.reset();
     continuity_active_ = false;
     recent_.clear();
+    prune_owners();
   }
   void observe(ir::MessageView message, std::optional<MarkerPath> last, std::optional<MarkerPath> continuity = {}) {
+    auto position = position_++;
     if(stopped_) return;
     if(message.state != ir::State::complete || message.prompt_region == ir::Region::active_dynamic) {
       stopped_ = true;
@@ -98,28 +125,50 @@ public:
     if(continuity) {
       continuity_ = continuity;
       continuity_active_ = message.prompt_region == ir::Region::active_input;
+      remember(*continuity, message, position);
     }
-    if(!last) return;
+    if(!last) {
+      prune_owners();
+      return;
+    }
+    remember(*last, message, position);
     if(message.prompt_region == ir::Region::stable_system) {
       stable_ = last;
+      prune_owners();
       return;
     }
     if(!first_ || *last < *first_) first_ = last;
     if(message.prompt_region == ir::Region::active_input) active_ = last;
+    if(message.prompt_region == ir::Region::active_history && policy_.mode == MarkerMode::hybrid) frontier_ = last;
     if(policy_.mode == MarkerMode::explicit_tail) {
       auto position = std::lower_bound(recent_.begin(), recent_.end(), *last);
       if(position == recent_.end() || *position != *last) recent_.insert(position, *last);
       if(recent_.size() > policy_.limit) recent_.erase(recent_.begin());
     }
+    prune_owners();
+  }
+  [[nodiscard]] std::optional<MarkerPath> anchor() const noexcept {
+    return policy_.mode == MarkerMode::explicit_tail ? (continuity_ ? continuity_ : first_) : (continuity_active_ || !active_ ? continuity_ : active_);
+  }
+  [[nodiscard]] std::optional<MarkerPath> frontier() const noexcept { return frontier_; }
+  [[nodiscard]] MarkerOwner const* owner(MarkerPath path) const noexcept {
+    auto found = std::find_if(owners_.begin(), owners_.end(), [&](auto const& value) { return value.path == path; });
+    return found == owners_.end() ? nullptr : std::addressof(*found);
+  }
+  [[nodiscard]] CacheMarkerLabel label(MarkerPath path, MarkerPath last) const noexcept {
+    if(stable_ == path) return CacheMarkerLabel::stable;
+    if(anchor() == path) return CacheMarkerLabel::anchor_fixed;
+    return path == last ? CacheMarkerLabel::tail_current : CacheMarkerLabel::tail_previous;
   }
   [[nodiscard]] std::vector<MarkerPath> possible_paths() const {
     std::vector<MarkerPath> values;
-    values.reserve(recent_.size() + 4);
+    values.reserve(recent_.size() + 5);
     values.insert(values.end(), recent_.begin(), recent_.end());
     append(values, stable_);
     append(values, first_);
     append(values, active_);
     append(values, continuity_);
+    append(values, frontier_);
     order(values);
     return values;
   }
@@ -127,8 +176,7 @@ public:
     std::vector<MarkerPath> selected;
     selected.reserve(policy_.limit);
     append(selected, stable_);
-    auto anchor = policy_.mode == MarkerMode::explicit_tail ? (continuity_ ? continuity_ : first_) : (continuity_active_ || !active_ ? continuity_ : active_);
-    append(selected, anchor);
+    append(selected, anchor());
     order(selected);
     auto fixed = selected.size();
     if(policy_.mode == MarkerMode::explicit_tail)
@@ -188,15 +236,55 @@ inline ShapeStatus append_marker_item(ir::Json const& item, std::span<MarkerPath
   return {};
 }
 
+struct MarkerDigestPoint {
+  MarkerPath path;
+  CacheDigest digest;
+};
+inline ShapeStatus digest_marker_item(ir::Json const& item, std::span<MarkerPath const> paths, bool preceding, CacheDigest& rolling,
+                                      std::vector<MarkerDigestPoint>& snapshots) {
+  if(preceding && !rolling.append(",")) return cache_digest_refused();
+  auto canonical = sorted_cache_json(item);
+  if(auto* error = std::get_if<Failure>(&canonical)) return std::move(*error);
+  auto const& full = std::get<0>(canonical);
+  for(auto path : paths) {
+    auto lane = item.find(marker_lane(path.lane));
+    if(lane == item.end() || !lane->is_array() || path.block >= lane->size()) return invalid_shape_request("cache digest coordinate missing");
+    auto snapshot = rolling;
+    if(path.block + 1 == lane->size()) {
+      if(!snapshot.append(full)) return cache_digest_refused();
+    } else {
+      // An interior marker retains the item's other fields and only cuts
+      // the selected array, exactly as the portable provider-prefix rule.
+      auto truncated = item;
+      auto& blocks = truncated[marker_lane(path.lane)];
+      blocks.erase(blocks.begin() + static_cast<ir::Json::difference_type>(path.block + 1), blocks.end());
+      auto bytes = sorted_cache_json(truncated);
+      if(auto* error = std::get_if<Failure>(&bytes)) return std::move(*error);
+      if(!snapshot.append(std::get<0>(bytes))) return cache_digest_refused();
+    }
+    snapshots.push_back({path, snapshot});
+  }
+  if(!rolling.append(full)) return cache_digest_refused();
+  return {};
+}
 struct FrozenMarkerSite {
   MarkerPath path;
   std::size_t chunk_index, offset;
   http::UploadChunk source;
+  CacheDigest digest;
 };
 class MarkerProjection {
   MarkerIndex index_;
   std::vector<FrozenMarkerSite> sites_;
   http::UploadChunk fragment_;
+  CacheDigest frozen_digest_;
+  std::size_t digest_items_ = 0;
+  bool include_ = false, begun_ = false;
+  struct DigestCheckpoint {
+    std::size_t items;
+    CacheDigest state;
+  };
+  std::vector<DigestCheckpoint> rollback_;
   void prune(std::span<MarkerPath const> possible) {
     std::erase_if(sites_, [&](auto const& site) { return !std::binary_search(possible.begin(), possible.end(), site.path); });
   }
@@ -213,27 +301,46 @@ public:
   explicit MarkerProjection(MarkerPolicy policy) noexcept : index_(policy) {}
   [[nodiscard]] MarkerIndex& index() noexcept { return index_; }
   [[nodiscard]] MarkerIndex const& index() const noexcept { return index_; }
-  void discard_from(std::size_t first) {
+  ShapeStatus begin(bool include) noexcept {
+    include_ = include;
+    begun_ = frozen_digest_.initialize() && frozen_digest_.append(include ? "{\"include\":[\"reasoning.encrypted_content\"],\"input\":[" : "{\"input\":[");
+    return begun_ ? ShapeStatus{} : ShapeStatus(cache_digest_refused());
+  }
+  ShapeStatus discard_from(std::size_t first, std::size_t frozen) {
     std::erase_if(sites_, [&](auto const& site) { return site.path.item >= first; });
+    if(frozen == digest_items_) return {};
+    auto found = std::find_if(rollback_.begin(), rollback_.end(), [&](auto const& point) { return point.items == frozen; });
+    if(frozen > digest_items_ || found == rollback_.end()) return invalid_shape_request("cache digest rollback coordinate missing");
+    frozen_digest_ = found->state;
+    digest_items_ = frozen;
+    rollback_.erase(found, rollback_.end());
+    return {};
   }
   // Record source coordinates while sealing the newly frozen items. Existing
   // chunks and their exact pins are never re-read or re-serialized.
   ShapeStatus freeze(std::vector<http::UploadChunk>& chunks, std::size_t& frozen, ir::Json const& values, std::size_t start, std::size_t count,
-                     WireStorage& storage) {
+                     WireStorage& storage, bool removable = false) {
     auto possible = index_.possible_paths();
     prune(possible);
     if(!count) return {};
+    if(!begun_ || digest_items_ != frozen) return invalid_shape_request("cache digest frozen extent changed");
     if(!values.is_array() || start > values.size() || count > values.size() - start || count > std::numeric_limits<std::size_t>::max() - frozen)
       return invalid_shape_request("marker frozen item extent");
     std::string bytes;
     std::vector<MarkerOffset> offsets;
+    std::vector<MarkerDigestPoint> digests;
     offsets.reserve(possible.size());
+    digests.reserve(possible.size());
+    auto digest = frozen_digest_;
+    if(!removable) rollback_.clear();
     for(std::size_t i = 0; i < count; ++i) {
       if(frozen || i) bytes += ',';
       auto item = frozen + i;
+      if(removable) rollback_.push_back({item, digest});
       auto first = std::lower_bound(possible.begin(), possible.end(), item, [](auto const& path, auto value) { return path.item < value; });
       auto last = std::upper_bound(first, possible.end(), item, [](auto value, auto const& path) { return value < path.item; });
       if(auto error = append_marker_item(values[start + i], std::span(first, last), bytes, offsets)) return error;
+      if(auto error = digest_marker_item(values[start + i], std::span(first, last), item != 0, digest, digests)) return error;
     }
     auto sealed = storage.seal(std::move(bytes));
     if(!sealed) return failure(FailureKind::unavailable, Extent::not_submitted, "marker projection storage refused");
@@ -241,10 +348,87 @@ public:
       fragment_ = storage.seal(",\"prompt_cache_breakpoint\":{\"mode\":\"explicit\"}");
       if(!fragment_) return failure(FailureKind::unavailable, Extent::not_submitted, "marker wire fragment storage refused");
     }
-    for(auto const& site : offsets) sites_.push_back({site.path, chunks.size(), site.offset, sealed});
+    for(auto const& site : offsets) {
+      auto proof = std::find_if(digests.begin(), digests.end(), [&](auto const& point) { return point.path == site.path; });
+      if(proof == digests.end()) return invalid_shape_request("cache digest slot missing");
+      sites_.push_back({site.path, chunks.size(), site.offset, sealed, proof->digest});
+    }
     chunks.push_back(std::move(sealed));
     frozen += count;
+    frozen_digest_ = digest;
+    digest_items_ = frozen;
     return {};
+  }
+  ShapeResult<CacheMarkerEvidence> describe(ir::Json const& body, std::size_t frozen, bool instructions_suffix, bool placeholder) const {
+    if(!begun_ || digest_items_ != frozen || !body.contains("input") || !body.at("input").is_array() || !body.contains("prompt_cache_key") ||
+       !body.at("prompt_cache_key").is_string() || body.contains("include") != include_)
+      return invalid_shape_request("cache boundary root changed");
+    if(include_ && body.at("include") != ir::Json::array({"reasoning.encrypted_content"})) return invalid_shape_request("cache boundary include changed");
+    ir::Json suffix_fields = ir::Json::object();
+    for(auto it = body.begin(); it != body.end(); ++it) {
+      auto const& key = it.key();
+      if(key == "input" || key == "include" || key == "max_output_tokens" || key == "temperature" || key == "prompt_cache_key" || key == "session_id" ||
+         key == "prompt_cache_options" || (instructions_suffix && key == "instructions"))
+        continue;
+      if(key < "input") return invalid_shape_request("cache boundary unexpected leading field");
+      suffix_fields[key] = *it;
+    }
+    auto encoded_suffix = sorted_cache_json(suffix_fields);
+    if(auto* error = std::get_if<Failure>(&encoded_suffix)) return std::move(*error);
+    auto const& encoded = std::get<0>(encoded_suffix);
+    std::string suffix = "]";
+    if(encoded.size() > 2) {
+      suffix += ',';
+      suffix.append(encoded, 1, encoded.size() - 2);
+    }
+    suffix += '}';
+    auto selected = index_.select();
+    auto needed = selected;
+    if(auto frontier = index_.frontier(); frontier && !std::binary_search(needed.begin(), needed.end(), *frontier)) {
+      needed.push_back(*frontier);
+      std::sort(needed.begin(), needed.end());
+    }
+    auto rolling = frozen_digest_;
+    std::vector<MarkerDigestPoint> tail_points;
+    auto const& tail = body.at("input");
+    for(std::size_t i = 0; i < tail.size(); ++i) {
+      auto item = frozen + i;
+      auto first = std::lower_bound(needed.begin(), needed.end(), item, [](auto const& path, auto value) { return path.item < value; });
+      auto last = std::upper_bound(first, needed.end(), item, [](auto value, auto const& path) { return value < path.item; });
+      if(auto error = digest_marker_item(tail[i], std::span(first, last), item != 0, rolling, tail_points)) return std::move(*error);
+    }
+    if(!rolling.append(suffix)) return cache_digest_refused();
+    auto policy = index_.policy();
+    CacheMarkerEvidence result{policy.mode,
+                               policy.gateway,
+                               policy.limit,
+                               body.at("prompt_cache_key").get<std::string>(),
+                               0,
+                               placeholder ? 0 : rolling.token_estimate(),
+                               instructions_suffix,
+                               {}};
+    result.points.reserve(selected.size());
+    for(auto path : needed) {
+      std::optional<CacheDigest> digest;
+      if(path.item < frozen) {
+        auto found = std::find_if(sites_.begin(), sites_.end(), [&](auto const& point) { return point.path == path; });
+        if(found != sites_.end()) digest = found->digest;
+      } else {
+        auto found = std::find_if(tail_points.begin(), tail_points.end(), [&](auto const& point) { return point.path == path; });
+        if(found != tail_points.end()) digest = found->digest;
+      }
+      if(!digest || !digest->append(suffix)) return invalid_shape_request("cache boundary digest missing");
+      auto estimate = digest->token_estimate();
+      result.estimated_prefix_tokens = std::max(result.estimated_prefix_tokens, estimate);
+      if(!std::binary_search(selected.begin(), selected.end(), path)) continue;
+      auto owner = index_.owner(path);
+      if(!owner) return invalid_shape_request("cache boundary owner missing");
+      auto fingerprint = digest->hex();
+      if(auto* error = std::get_if<Failure>(&fingerprint)) return std::move(*error);
+      result.points.push_back({index_.label(path, selected.back()), path.lane, path.item, path.block, owner->position, owner->closed_anchor, owner->message_id,
+                               std::move(std::get<0>(fingerprint)), estimate});
+    }
+    return result;
   }
   // Apply only to a request-local projection. The stable cached state keeps
   // the canonical unmarked backing pins and the bounded candidate index.

@@ -481,10 +481,13 @@ public:
                                   });
   }
   template <class Validate>
-  ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate) {
+  ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate,
+                                    GenerationEvidence* evidence = nullptr) {
     return encode_with(config, request, storage, std::forward<Validate>(validate),
-                       [streaming, &request](EndpointConfig const& c, State& current, ir::Json& root) -> ShapeResult<http::Request> {
-                         if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root); }) {
+                       [streaming, &request, evidence](EndpointConfig const& c, State& current, ir::Json& root) -> ShapeResult<http::Request> {
+                         if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence); }) {
+                           if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence)) return std::move(*error);
+                         } else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root); }) {
                            if(auto error = Converter::finalize_projection_generation(c, request, current, root)) return std::move(*error);
                          } else if constexpr(requires { Converter::finalize_generation(c, request, root); }) {
                            if(auto error = Converter::finalize_generation(c, request, root)) return std::move(*error);

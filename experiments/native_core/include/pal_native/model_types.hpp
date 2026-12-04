@@ -60,9 +60,33 @@ struct Failure {
   ir::Json provider_detail = nullptr;
   std::optional<ir::ErrorKind> ir_error = {};
 };
+enum class CacheMarkerMode : std::uint8_t { explicit_tail, hybrid };
+enum class CacheMarkerLane : std::uint8_t { content, output };
+enum class CacheMarkerLabel : std::uint8_t { stable, anchor_fixed, tail_current, tail_previous };
+struct CacheMarkerPoint {
+  CacheMarkerLabel label;
+  CacheMarkerLane lane;
+  std::uint64_t item, block, message_position;
+  bool closed_anchor;
+  std::string message_id, fingerprint;
+  std::uint64_t prefix_tokens;
+};
+struct CacheMarkerEvidence {
+  CacheMarkerMode mode;
+  bool gateway;
+  std::uint64_t lookup_limit;
+  std::string cache_key;
+  std::uint64_t estimated_prefix_tokens, estimated_context_tokens;
+  bool instructions_are_suffix;
+  std::vector<CacheMarkerPoint> points;
+};
+struct GenerationEvidence {
+  std::optional<CacheMarkerEvidence> markers;
+};
 struct StreamOpened {
   StreamId id;
   std::uint64_t wire_bytes = 0;
+  GenerationEvidence evidence{};
 };
 using GenerateResult = std::variant<StreamOpened, Failure>;
 struct Activity {

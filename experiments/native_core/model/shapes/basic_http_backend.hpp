@@ -164,12 +164,16 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(auto failed = validate_basic(config, cmd.request, features)) return complete<GenerateResult>(done, std::move(*failed));
       if(!next_id || streams.size() + auxiliaries.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       ShapeResult<http::Request> prepared;
+      GenerationEvidence evidence;
       if(cmd.request->has_prefix()) {
         if(!wire_storage)
           return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection requires resident wire storage"));
-        prepared = projection.encode(config, *cmd.request, cmd.streaming, *wire_storage,
-                                     [&](ir::MessageRange segment) { return validate_messages(config, segment, features); });
-      } else prepared = Converter::encode(config, *cmd.request, cmd.streaming);
+        prepared = projection.encode(
+            config, *cmd.request, cmd.streaming, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+            &evidence);
+      } else if constexpr(requires { Converter::encode(config, *cmd.request, cmd.streaming, evidence); })
+        prepared = Converter::encode(config, *cmd.request, cmd.streaming, evidence);
+      else prepared = Converter::encode(config, *cmd.request, cmd.streaming);
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto request = std::move(std::get<http::Request>(prepared));
       request.timeout_ms = cmd.timeout_ms;
@@ -202,7 +206,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       (void)where;
       if(!inserted) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       ++next_id;
-      return complete<GenerateResult>(done, StreamOpened{{id}, wire_bytes});
+      return complete<GenerateResult>(done, StreamOpened{{id}, wire_bytes, std::move(evidence)});
     }
     template <class Done> portal::async_submission execute(Next cmd, Done done) {
       auto it = streams.find(cmd.id.value);

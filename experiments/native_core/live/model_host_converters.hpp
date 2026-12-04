@@ -938,8 +938,24 @@ template <> struct py_backend::converter<::pal::native_v1::model::MountReply> {
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerateResult const& value) {
     using namespace model_host_py_detail;
-    if(auto* opened = std::get_if<m::HostOpened>(&value))
-      return tagged(0, history_py_detail::checked(Py_BuildValue("(NNi)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd)));
+    if(auto* opened = std::get_if<m::HostOpened>(&value)) {
+      if(!opened->evidence.markers)
+        return tagged(0, history_py_detail::checked(Py_BuildValue("(NNi)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd)));
+      auto const& markers = *opened->evidence.markers;
+      auto points = history_py_detail::checked(PyTuple_New(static_cast<Py_ssize_t>(markers.points.size())));
+      for(std::size_t i = 0; i < markers.points.size(); ++i) {
+        auto const& point = markers.points[i];
+        PyTuple_SET_ITEM(
+            points, static_cast<Py_ssize_t>(i),
+            history_py_detail::checked(Py_BuildValue("(iiNNNiNNN)", static_cast<int>(point.label), static_cast<int>(point.lane), number(point.item),
+                                                     number(point.block), number(point.message_position), point.closed_anchor ? 1 : 0,
+                                                     text(ctx, point.message_id), text(ctx, point.fingerprint), number(point.prefix_tokens))));
+      }
+      auto evidence = history_py_detail::checked(
+          Py_BuildValue("(iiNNNNiN)", static_cast<int>(markers.mode), markers.gateway ? 1 : 0, number(markers.lookup_limit), text(ctx, markers.cache_key),
+                        number(markers.estimated_prefix_tokens), number(markers.estimated_context_tokens), markers.instructions_are_suffix ? 1 : 0, points));
+      return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, evidence)));
+    }
     if(auto* refused = std::get_if<m::MountReply>(&value)) return tagged(2, converter<m::MountReply>::to(ctx, *refused));
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }

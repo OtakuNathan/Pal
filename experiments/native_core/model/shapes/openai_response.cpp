@@ -35,6 +35,7 @@ struct ResponsesConverter {
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
     if(key == "cache_affinity") return cache_affinity_option(value);
     if(key == "cache_marker_policy") return parse_marker_policy(value).has_value();
+    if(key == "instructions_are_suffix") return value.is_boolean();
     if(key == "effort_updates" || key == "instructions" || key == "reasoning_context" || key == "send_store" || key == "send_include" ||
        key == "send_temperature")
       return value.is_boolean();
@@ -105,6 +106,7 @@ struct ResponsesConverter {
     // wire chunks are independently droppable from the *local* manifest.
     std::vector<std::shared_ptr<ir::Json const>> frozen_preamble;
     std::optional<MarkerProjection> markers;
+    bool placeholder = false;
   };
   static auto projection_key(ir::Request const& request) { return request.policy.thinking_level; }
   static ProjectionState projection_state(ir::Request const& request, bool omit_updates) {
@@ -180,7 +182,8 @@ struct ResponsesConverter {
         state.input.frozen_items -= remove_frozen;
         state.suppressible -= prefix->size();
         auto first_removed = state.input.frozen_items + items.size();
-        if(state.markers) state.markers->discard_from(first_removed);
+        if(state.markers)
+          if(auto error = state.markers->discard_from(first_removed, state.input.frozen_items)) return error;
         preserves_spans = output->size() >= prefix->size();
         if(preserves_spans)
           for(std::size_t i = 0; i < prefix->size(); ++i)
@@ -229,6 +232,7 @@ struct ResponsesConverter {
         auto policy = parse_marker_policy(*option);
         if(!policy) return invalid_shape_request("invalid responses marker policy");
         state.markers.emplace(*policy);
+        if(auto error = state.markers->begin(enabled(config, "send_include", true))) return error;
       }
     }
     auto& input = state.input.tail;
@@ -326,7 +330,7 @@ struct ResponsesConverter {
     } else if(auto error = freeze_array_values(wire.frozen, wire.frozen_items, wire.tail, count, storage)) return error;
     for(std::size_t i = count; i < wire.tail.size(); ++i) {
       if(state.markers) {
-        if(auto error = state.markers->freeze(wire.frozen, wire.frozen_items, wire.tail, i, 1, storage)) return error;
+        if(auto error = state.markers->freeze(wire.frozen, wire.frozen_items, wire.tail, i, 1, storage, true)) return error;
       } else {
         if(wire.frozen_items == std::numeric_limits<std::size_t>::max()) return invalid_shape_request("responses wire item count overflow");
         auto bytes = dump_wire(wire.tail[i]);
@@ -346,7 +350,8 @@ struct ResponsesConverter {
   static auto projection_splices(ProjectionState&& state) { return std::array{std::move(state.input).take_splice("input")}; }
   static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
     auto& input = state.input.tail;
-    if(state.input.empty()) input.push_back({{"role", "user"}, {"content", "Continue."}});
+    state.placeholder = state.input.empty();
+    if(state.placeholder) input.push_back({{"role", "user"}, {"content", "Continue."}});
     ir::Json body = {{"model", config.model_id}, {"input", std::move(state.input.tail)}, {"max_output_tokens", request.policy.max_output_tokens}};
     if(!request.request_instructions.empty()) {
       if(!enabled(config, "instructions")) return unsupported_request("responses request instructions policy");
@@ -394,7 +399,8 @@ struct ResponsesConverter {
   static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& request) {
     return compose_projection<ResponsesConverter>(config, request);
   }
-  static ShapeStatus finalize_projection_generation(EndpointConfig const& config, ir::Request const& request, ProjectionState& state, ir::Json& payload) {
+  static ShapeStatus finalize_projection_generation(EndpointConfig const& config, ir::Request const& request, ProjectionState& state, ir::Json& payload,
+                                                    GenerationEvidence* evidence) {
     if(auto error = apply_cache_affinity(config, request, payload)) return error;
     if(!state.markers) return {};
     auto policy = state.markers->index().policy();
@@ -404,6 +410,11 @@ struct ResponsesConverter {
       return invalid_shape_request("responses marker affinity mismatch");
     if(!policy.gateway || policy.mode == MarkerMode::explicit_tail)
       payload["prompt_cache_options"] = {{"mode", policy.mode == MarkerMode::explicit_tail ? "explicit" : "implicit"}, {"ttl", "30m"}};
+    if(evidence) {
+      auto receipt = state.markers->describe(payload, state.input.frozen_items, enabled(config, "instructions_are_suffix"), state.placeholder);
+      if(auto* error = std::get_if<Failure>(&receipt)) return std::move(*error);
+      evidence->markers.emplace(std::move(std::get<0>(receipt)));
+    }
     return state.markers->apply(payload.at("input"), state.input.frozen, state.input.frozen_items);
   }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
@@ -417,9 +428,10 @@ struct ResponsesConverter {
     }
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
-  static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming) {
-    auto body_result = compose_projection_with<ResponsesConverter>(
-        config, request, false, [&](ProjectionState& state, ir::Json& body) { return finalize_projection_generation(config, request, state, body); });
+  static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, GenerationEvidence& evidence) {
+    auto body_result = compose_projection_with<ResponsesConverter>(config, request, false, [&](ProjectionState& state, ir::Json& body) {
+      return finalize_projection_generation(config, request, state, body, &evidence);
+    });
     if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
     auto body = std::move(std::get<0>(body_result));
     auto lower = prepare_http(config, body, streaming);
