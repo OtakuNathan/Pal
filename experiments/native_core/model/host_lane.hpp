@@ -18,6 +18,7 @@
 #include <set>
 #include "async_observation.hpp"
 #include "delay_book.hpp"
+#include "retry_attempt.hpp"
 #include "left_table.hpp"
 #include "budget_book.hpp"
 #include "budget_policy.hpp"
@@ -116,10 +117,22 @@ public:
     if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
     return HostNumber{number};
   }
-  void publish(HostNumber number, StreamId lower) noexcept {
+  void publish(HostNumber number, StreamId lower, bool logical_retry = false) noexcept {
     auto found = entries_.find(number.value);
-    if(found == entries_.end() || !lower.value || !found->second.phase.dispatch<HostStreamMachine::Event::Publish>())
+    if(found == entries_.end() || (!lower.value && !logical_retry) || !found->second.phase.dispatch<HostStreamMachine::Event::Publish>())
       host_invariant("native model stream publication invariant");
+    found->second.lower = lower;
+  }
+  Observed retry_joined(HostNumber number, StreamId lower, std::unique_ptr<AttemptNotice> value) noexcept {
+    auto found = entries_.find(number.value);
+    if(found == entries_.end() || !value || !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>())
+      host_invariant("native logical retry observation join invariant");
+    found->second.lower = lower;
+    return Observed(std::move(value));
+  }
+  void replace_lower(HostNumber number, StreamId lower) noexcept {
+    auto found = entries_.find(number.value);
+    if(found == entries_.end() || found->second.phase.state() != HostStreamMachine::State::Pulling) host_invariant("native retry lower publication invariant");
     found->second.lower = lower;
   }
   void refuse(HostNumber number) noexcept {
@@ -280,6 +293,19 @@ class ModelHostState {
   execution::OwnerCell<PoolIndex> pools_;
   execution::OwnerCell<MountIndex> mounts_;
   Registry registry_;
+  struct RetrySlot {
+    retry::Attempt attempt;
+    std::unique_ptr<AttemptNotice> pending;
+    HostNumber timer{};
+    RetrySlot(BoundService service, Generate command, RetryOptions options) : attempt(std::move(service), std::move(command), options.limit, options.entropy) {}
+  };
+  std::map<std::uint64_t, RetrySlot> retries_; // sole FF owner; exact logical stream number
+  using RetryDone = std::function<void(Observed)>;
+  RetrySlot* retry_slot(HostNumber number) noexcept {
+    auto found = retries_.find(number.value);
+    return found == retries_.end() ? nullptr : &found->second;
+  }
+
   execution::OwnerCell<HostStreams> streams_;
   execution::OwnerCell<LeftTable> lefts_;
   execution::OwnerCell<budget::Book> budgets_;
@@ -591,7 +617,7 @@ public:
     return {};
   }
   RegistryJoin shutdown() {
-    if(!delays_.empty()) return {{RegistryCode::bound_with_work}, false};
+    if(!delays_.empty() || !retries_.empty()) return {{RegistryCode::bound_with_work}, false};
     abandon_keepalive();
     auto status = registry_.shutdown();
     if(status.joined && secrets_ && !secrets_->quiescent()) return {{RegistryCode::bound_with_work}, false};
@@ -673,6 +699,11 @@ public:
     return request;
   }
   template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
+    if(!input.retry.limit || input.retry.entropy > 1000000 ||
+       (input.retry.limit > 1 && (!input.poll || !input.expected_wire.empty() || (input.cache_scope && input.cache_scope->compact_token)))) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid logical retry admission")));
+      return;
+    }
     if(input.cache_scope && cache_turn_closed(input.cache_scope->turn)) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native cache turn retired")));
       return;
@@ -740,7 +771,7 @@ public:
     Generate command{std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected),
                      std::move(scope),   std::move(input.context)};
     if(claim) {
-      open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim);
+      open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim, input.retry);
       return;
     }
     if(capture) {
@@ -753,18 +784,19 @@ public:
       if(previous) {
         auto operation = previous->service.drop_keepalive({std::move(previous->ticket)});
         invoke(std::move(operation), Extent::not_submitted,
-               [this, service, endpoint = std::move(endpoint), command = std::move(command), poll = input.poll,
-                done = std::move(done)](CloseResult result) mutable noexcept {
+               [this, service, endpoint = std::move(endpoint), command = std::move(command), poll = input.poll, done = std::move(done),
+                options = input.retry](CloseResult result) mutable noexcept {
                  if(auto* error = std::get_if<Failure>(&result)) done(HostGenerateResult(std::move(*error)));
-                 else open_generation(std::move(service), std::move(endpoint), std::move(command), poll, true, std::move(done));
+                 else open_generation(std::move(service), std::move(endpoint), std::move(command), poll, true, std::move(done), {}, options);
                });
         return;
       }
     }
-    open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done));
+    open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done), {}, input.retry);
   }
   template <class Done>
-  void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {}) {
+  void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {},
+                       RetryOptions options = {}) {
     if(capture && (!registry_.bind(endpoint).same_generation(service) || (command.cache_scope && cache_turn_closed(command.cache_scope->turn)))) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native generation binding retired")));
       return;
@@ -792,15 +824,31 @@ public:
         if(claim) value.slot.reset();
       });
     if(claimed) command.cache_scope->compact_claim = claimed->ticket;
+    if(options.limit > 1) {
+      if(!retries_.try_emplace(number->value, service, command, options).second) host_invariant("logical retry stream reused");
+    }
     auto operation = service.generate(std::move(command));
     invoke(std::move(operation), Extent::not_submitted,
            [this, number = *number, claimed = std::move(claimed), done = std::move(done)](GenerateResult result) mutable noexcept {
              if(auto* opened = std::get_if<StreamOpened>(&result)) {
+               if(auto* slot = retry_slot(number)) slot->attempt.opened(opened->id);
                streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
                done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
              } else {
-               streams_.write([number](HostStreams& streams) { streams.refuse(number); });
                auto error = std::move(std::get<Failure>(result));
+               if(auto* slot = retry_slot(number)) {
+                 auto decision = slot->attempt.reject(error);
+                 if(decision.retry) {
+                   slot->pending = std::make_unique<AttemptNotice>(AttemptRejected{slot->attempt.response_id(), slot->attempt.index(), decision.delay_ms,
+                                                                                   static_cast<std::uint8_t>(decision.reason), std::move(error)});
+                   streams_.write([number](HostStreams& streams) { streams.publish(number, {0}, true); });
+                   done(HostGenerateResult(HostOpened{number, 0, -1, {}, {}, true}));
+                   return;
+                 }
+                 slot->attempt.retire(true);
+                 retries_.erase(number.value);
+               }
+               streams_.write([number](HostStreams& streams) { streams.refuse(number); });
                if(claimed) {
                  auto drop = claimed->service.drop_keepalive({std::move(claimed->ticket)});
                  invoke(std::move(drop), Extent::not_submitted, [error = std::move(error), done = std::move(done)](CloseResult released) mutable noexcept {
@@ -1016,8 +1064,7 @@ public:
       }
     });
   }
-  template <class Done> void finish_observation(HostNumber number, Observation value, Done done) {
-    auto joined = streams_.write([number, value = std::move(value)](HostStreams& streams) mutable { return streams.pull_joined(number, std::move(value)); });
+  template <class Done> void finish_joined(HostNumber number, Observed joined, Done done) {
     auto waiter = drain_waiter_.write([number](auto& slot) -> std::optional<DrainWaiter> {
       if(!slot || slot->number.value != number.value) return {};
       auto result = std::move(slot);
@@ -1026,6 +1073,150 @@ public:
     });
     done(std::move(joined));
     if(waiter) defer(std::move(waiter->resume));
+  }
+  template <class Done> void finish_observation(HostNumber number, Observation value, Done done) {
+    auto joined = streams_.write([number, value = std::move(value)](HostStreams& streams) mutable { return streams.pull_joined(number, std::move(value)); });
+    finish_joined(number, std::move(joined), std::move(done));
+  }
+  void finish_retry_notice(HostNumber number, std::unique_ptr<AttemptNotice> notice, RetryDone done) {
+    auto* slot = retry_slot(number);
+    if(!slot) host_invariant("native retry notice lost stream");
+    auto lower = slot->attempt.lower().value_or(StreamId{0});
+    auto joined = streams_.write(
+        [number, lower, notice = std::move(notice)](HostStreams& streams) mutable { return streams.retry_joined(number, lower, std::move(notice)); });
+    finish_joined(number, std::move(joined), std::move(done));
+  }
+  void retry_open(HostNumber number, RetryDone done) {
+    auto* slot = retry_slot(number);
+    if(!slot) host_invariant("native retry open lost stream");
+    auto command = slot->attempt.opening();
+    if(!command) {
+      finish_observation(number, host_failure(FailureKind::closed, Extent::not_submitted, "native retry opening refused"), std::move(done));
+      return;
+    }
+    invoke(std::move(*command), Extent::not_submitted, [this, number, done = std::move(done)](GenerateResult result) mutable noexcept {
+      auto* slot = retry_slot(number);
+      if(!slot) host_invariant("native retry open join lost stream");
+      auto& attempt = slot->attempt;
+      if(auto* opened = std::get_if<StreamOpened>(&result)) {
+        attempt.opened(opened->id);
+        if(attempt.cancelled()) {
+          streams_.write([number, lower = opened->id](HostStreams& streams) { streams.replace_lower(number, lower); });
+          attempt.complete();
+          finish_observation(number, Cancelled{}, std::move(done));
+          return;
+        }
+        finish_retry_notice(
+            number, std::make_unique<AttemptNotice>(AttemptOpened{attempt.response_id(), attempt.index(), opened->wire_bytes, std::move(opened->evidence)}),
+            std::move(done));
+      } else {
+        auto error = std::move(std::get<Failure>(result));
+        auto decision = attempt.reject(error);
+        // Even exhausted re-open refusals carry the exact new attempt ID.
+        // A zero delay declares a terminal refusal, never another send.
+        finish_retry_notice(number,
+                            std::make_unique<AttemptNotice>(AttemptRejected{attempt.response_id(), attempt.index(), decision.delay_ms,
+                                                                            static_cast<std::uint8_t>(decision.reason), std::move(error)}),
+                            std::move(done));
+      }
+    });
+  }
+  void retry_delay(HostNumber number, RetryDone done) {
+    auto* slot = retry_slot(number);
+    if(!slot || !slot->attempt.begin_delay()) host_invariant("native retry delay admission invariant");
+    auto delay = slot->attempt.delay_ms();
+    auto opened = delays_.begin({delay}, [this, number, done](HostNumber receipt, DelayTaken result) mutable noexcept {
+      auto* current = retry_slot(number);
+      if(!current || (current->timer.value && current->timer.value != receipt.value)) host_invariant("native retry timer receipt mismatch");
+      current->timer = {};
+      bool elapsed = result.status && result.outcome == DelayOutcome::elapsed;
+      auto turn = streams_.read([number](HostStreams const& streams) { return streams.cache_turn(number); });
+      if(cache_turn_closed(turn)) current->attempt.request_cancel();
+      if(current->attempt.delay_joined(elapsed)) {
+        retry_open(number, std::move(done));
+      } else if(current->attempt.cancelled() || result.outcome == DelayOutcome::cancelled) {
+        finish_observation(number, Cancelled{}, std::move(done));
+      } else {
+        finish_observation(
+            number, host_failure(FailureKind::unavailable, Extent::not_submitted, "native retry timer join failed; system=" + std::to_string(result.system)),
+            std::move(done));
+      }
+    });
+    if(!opened.status) {
+      if(slot->attempt.delay_joined(false)) host_invariant("native retry delay refused but advanced");
+      finish_observation(
+          number,
+          host_failure(FailureKind::unavailable, Extent::not_submitted, "native retry timer admission failed; system=" + std::to_string(opened.status.system)),
+          std::move(done));
+    } else if(slot->attempt.state() == retry::Attempt::State::Waiting) slot->timer = opened.id;
+  }
+  void retry_next(HostNumber number, bool presentation, RetryDone done) {
+    auto* slot = retry_slot(number);
+    if(!slot) host_invariant("native retry lost logical stream");
+    using State = retry::Attempt::State;
+    auto& attempt = slot->attempt;
+    if(slot->pending) {
+      finish_retry_notice(number, std::move(slot->pending), std::move(done));
+      return;
+    }
+    if(attempt.cancelled() && attempt.state() == State::Terminal) {
+      finish_observation(number, Cancelled{}, std::move(done));
+      return;
+    }
+    if(attempt.state() == State::Ready) {
+      retry_delay(number, std::move(done));
+      return;
+    }
+    if(attempt.state() != State::Active || !attempt.lower()) {
+      finish_observation(number, host_failure(FailureKind::closed, Extent::unknown, "native logical retry is not active"), std::move(done));
+      return;
+    }
+    auto operation = attempt.service().next({*attempt.lower()});
+    invoke(std::move(operation), Extent::unknown, [this, number, presentation, done = std::move(done)](Observation value) mutable noexcept {
+      auto* slot = retry_slot(number);
+      if(!slot) host_invariant("native retry pull join lost stream");
+      auto& attempt = slot->attempt;
+      attempt.observe(value);
+      if(auto* failure = std::get_if<Failure>(&value)) {
+        auto decision = attempt.reject(*failure);
+        if(!decision.retry) {
+          finish_observation(number, std::move(value), std::move(done));
+          return;
+        }
+        // No new lower request until the exact rejected carrier physically joins.
+        auto close = attempt.service().close({*attempt.lower(), GenerationDisposition::discard, false});
+        invoke(std::move(close), Extent::unknown,
+               [this, number, failure = std::move(*failure), decision, done = std::move(done)](CloseResult result) mutable noexcept {
+                 auto* current = retry_slot(number);
+                 if(!current) host_invariant("native rejected retry lost stream");
+                 auto& attempt = current->attempt;
+                 auto* error = std::get_if<Failure>(&result);
+                 attempt.rejected_joined(!error);
+                 if(error) {
+                   error->extent = Extent::unknown;
+                   finish_observation(number, std::move(*error), std::move(done));
+                   return;
+                 }
+                 if(attempt.cancelled()) {
+                   streams_.write([number](HostStreams& streams) { streams.replace_lower(number, {0}); });
+                   finish_observation(number, Cancelled{}, std::move(done));
+                   return;
+                 }
+                 finish_retry_notice(number,
+                                     std::make_unique<AttemptNotice>(AttemptRejected{attempt.response_id(), attempt.index(), decision.delay_ms,
+                                                                                     static_cast<std::uint8_t>(decision.reason), std::move(failure)}),
+                                     std::move(done));
+               });
+        return;
+      }
+      if(std::holds_alternative<Completed>(value) || std::holds_alternative<Cancelled>(value)) attempt.complete();
+      if(auto* activity = std::get_if<Activity>(&value); presentation && activity && !activity->http_status && activity->headers.empty() &&
+                                                         activity->evidence.empty() && !activity->wire_send && !activity->first_socket_frame) {
+        defer([this, number, done = std::move(done)]() mutable noexcept { retry_next(number, true, std::move(done)); });
+        return;
+      }
+      finish_observation(number, std::move(value), std::move(done));
+    });
   }
   template <class Done> void next_observed(HostNumber number, Done done, bool poll = false) {
     auto found = streams_.write([number, poll](HostStreams& streams) { return streams.begin_pull(number, poll); });
@@ -1040,6 +1231,10 @@ public:
         return;
       }
       streams_.write([number](HostStreams& streams) { streams.authorize_heartbeat(number); });
+    }
+    if(retry_slot(number)) {
+      retry_next(number, false, std::move(done));
+      return;
     }
     invoke(entry.service.next({entry.lower}), Extent::unknown,
            [this, number, done = std::move(done)](Observation value) mutable noexcept { finish_observation(number, std::move(value), std::move(done)); });
@@ -1088,6 +1283,10 @@ public:
       }
       streams_.write([number](HostStreams& streams) { streams.authorize_heartbeat(number); });
     }
+    if(retry_slot(number)) {
+      retry_next(number, true, [channel = std::move(channel), ticket](Observed joined) mutable noexcept { channel->complete(ticket, std::move(joined)); });
+      return;
+    }
     presentation_step(number, std::move(entry), std::move(channel), ticket);
   }
   template <class Done> void cancel(HostNumber number, Done done) {
@@ -1096,12 +1295,41 @@ public:
       done(CancelResult(host_failure(FailureKind::closed, Extent::unknown)));
       return;
     }
+    if(auto* slot = retry_slot(number)) {
+      using State = retry::Attempt::State;
+      slot->attempt.request_cancel();
+      auto state = slot->attempt.state();
+      if(state == State::Waiting && slot->timer.value) {
+        auto status = delays_.cancel(slot->timer);
+        if(!status) {
+          done(CancelResult(host_failure(FailureKind::unavailable, Extent::unknown, "native retry timer cancellation refused")));
+          return;
+        }
+      }
+      if(!slot->attempt.lower() || state == State::JoiningRejected) {
+        done(CancelResult(CancelSignalled{}));
+        return;
+      }
+    }
     invoke(entry->service.cancel({entry->lower}), Extent::unknown, std::move(done));
   }
   template <class Done> void close(HostNumber number, Done done, GenerationDisposition disposition = GenerationDisposition::discard) {
     auto entry = streams_.write([number](HostStreams& streams) { return streams.begin_close(number); });
     if(!entry) {
       done(CloseResult(host_failure(FailureKind::closed, Extent::unknown)));
+      return;
+    }
+    if(auto* slot = retry_slot(number); slot && !slot->attempt.lower()) {
+      if(disposition == GenerationDisposition::accept) {
+        streams_.write([number](HostStreams& streams) { streams.close_failed(number); });
+        done(CloseResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native retry has no accepted carrier")));
+        return;
+      }
+      slot->attempt.request_cancel();
+      slot->attempt.retire(true);
+      retries_.erase(number.value);
+      streams_.write([number](HostStreams& streams) { streams.join(number); });
+      done(CloseResult(Joined{}));
       return;
     }
     auto endpoint = disposition == GenerationDisposition::accept
@@ -1115,6 +1343,10 @@ public:
         std::move(operation), Extent::unknown,
         [this, number, endpoint = std::move(endpoint), service = std::move(service), authorize, done = std::move(done)](CloseResult result) mutable noexcept {
           if(auto* joined = std::get_if<Joined>(&result)) {
+            if(auto* slot = retry_slot(number)) {
+              slot->attempt.retire(true);
+              retries_.erase(number.value);
+            }
             streams_.write([number](HostStreams& streams) { streams.join(number); });
             if(joined->anthropic && joined->anthropic->keepalive_available) {
               bool current = authorize && registry_.bind(endpoint).same_generation(service) &&
@@ -1600,7 +1832,7 @@ public:
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
     return open_measured<HostGenerateResult>(
         std::move(value.opening),
-        HostGenerate{{}, std::move(value.response_id), value.stream, {}, {}, false, {}, std::move(value.cache_scope), std::move(value.context)},
+        HostGenerate{{}, std::move(value.response_id), value.stream, {}, {}, false, {}, std::move(value.cache_scope), std::move(value.context), value.retry},
         [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
           state.generate(std::move(input), std::move(done), std::move(right));
         });

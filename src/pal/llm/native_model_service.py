@@ -698,6 +698,26 @@ class NativeStreamReceipt:
     wire_description: NativeWireDescription | None = None
     compact_marker_count: int | None = None
     anthropic: NativeAnthropicEvidence | None = None
+    retry_pending: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAttemptRejected:
+    response_id: str
+    index: int
+    delay_ms: int
+    reason_code: int
+    failure: NativeFailure
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAttemptOpened:
+    response_id: str
+    index: int
+    wire_bytes: int
+    markers: NativeCacheMarkerEvidence | None
+    wire_description: NativeWireDescription | None
+    anthropic: NativeAnthropicEvidence | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -786,7 +806,7 @@ def read_native_preview_commits(pin: NativeIRPin) -> tuple[Mapping[str, Any], ..
     return tuple(items)
 
 
-NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeKeepaliveCompleted
+NativeObservation = NativeAttemptRejected | NativeAttemptOpened | NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeKeepaliveCompleted
 
 MessageSlot = tuple[int, str, object]
 InlineEnvelope = str | tuple[str, tuple[MessageSlot, ...]] | tuple[str, tuple[MessageSlot, ...], object]
@@ -821,7 +841,7 @@ class NativeModelBinding(Protocol):
     def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
-    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire]) -> Tagged: ...
+    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
     def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool] |
@@ -836,7 +856,7 @@ class NativeModelBinding(Protocol):
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
-    def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, CacheScopeWireValue] | tuple[OpeningValue, str, bool, CacheScopeWireValue | None, GenerationContextWire]) -> Tagged: ...
+    def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, CacheScopeWireValue] | tuple[OpeningValue, str, bool, CacheScopeWireValue | None, GenerationContextWire] | tuple[OpeningValue, str, bool, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]]) -> Tagged: ...
     def open_retained_count(self, value: OpeningValue) -> Tagged: ...
     def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str | tuple[str, tuple[MessageSlot, ...]]]) -> tuple[int, str, int, int]: ...
@@ -922,6 +942,7 @@ class NativeModelModule(Protocol):
     def compile_model_retry_policy(self, value: tuple[int, int, int, int, int, bool, bool, bool, int, int, int]) -> tuple[int, bool, bool, int]: ...
     MODEL_RETRY_POLICY_ENABLED: int
     MODEL_RETRY_DELAY_ENABLED: int
+    MODEL_LOGICAL_RETRY_ENABLED: int
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
@@ -1201,6 +1222,10 @@ class NativeModelHost:
             self.supports_retry_delay = binding_module.MODEL_RETRY_DELAY_ENABLED == 1
         except AttributeError:
             self.supports_retry_delay = False
+        try:
+            self.owns_logical_retry = binding_module.MODEL_LOGICAL_RETRY_ENABLED == 1
+        except AttributeError:
+            self.owns_logical_retry = False
         self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
             self.compile_policy = binding_module.compile_retained_request_policy
@@ -1688,7 +1713,11 @@ class NativeModelHost:
                  poll: bool = False, left: NativeLeftToken | None = None,
                  generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
                  cache_scope: NativeGenerationCacheScope | None = None,
-                 context: NativeGenerationContext | None = None) -> NativeStreamReceipt:
+                 context: NativeGenerationContext | None = None, retry_limit: int = 1, retry_entropy: int = 0) -> NativeStreamReceipt:
+        if type(retry_limit) is not int or not 1 <= retry_limit <= 0xffffffff or type(retry_entropy) is not int or not 0 <= retry_entropy <= 1_000_000:
+            raise LLMTransportError("invalid native logical retry policy")
+        if retry_limit > 1 and (not self.owns_logical_retry or not poll or expected_wire is not None):
+            raise LLMTransportError("native logical retry admission unavailable")
         if context is not None and not self.supports_generation_context:
             raise NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED,
                                                  "native generation context unavailable"))
@@ -1702,7 +1731,10 @@ class NativeModelHost:
                 raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
                                                      "retained generation cannot take a wire override"))
             opening = self._measured_opening(endpoint, request, generation_input, config, timeout_ms, poll, left, layout)
-            if context is not None:
+            if retry_limit > 1:
+                tagged = self._require().generate_retained((opening, response_id, stream,
+                    cache_scope.wire() if cache_scope is not None else None, (context or NativeGenerationContext()).wire(), (retry_limit, retry_entropy)))
+            elif context is not None:
                 tagged = self._require().generate_retained((opening, response_id, stream,
                     cache_scope.wire() if cache_scope is not None else None, context.wire()))
             elif cache_scope is None:
@@ -1714,7 +1746,10 @@ class NativeModelHost:
             access = left.access if left is not None else None
             proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             command = (self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll, access)
-            if context is not None:
+            if retry_limit > 1:
+                tagged = self._require().generate((*command, cache_scope.wire() if cache_scope is not None else None,
+                    (context or NativeGenerationContext()).wire(), (retry_limit, retry_entropy)))
+            elif context is not None:
                 tagged = self._require().generate((*command, cache_scope.wire() if cache_scope is not None else None, context.wire()))
             elif cache_scope is None:
                 tagged = self._require().generate(command)
@@ -1750,6 +1785,10 @@ class NativeModelHost:
         if len(value) not in (3, 4, 5, 6):
             raise LLMTransportError("invalid native model stream receipt")
         number, wire_bytes, fd = value[:3]
+        if len(value) == 4 and value[3] is True:
+            if not poll or type(number) is not int or number <= 0 or wire_bytes != 0 or type(fd) is not int or fd < 0:
+                raise LLMTransportError("invalid initial logical retry receipt")
+            return NativeStreamReceipt(number, 0, fd, retry_pending=True)
         anthropic = None
         if len(value) == 6:
             if value[3] is not None or value[4] is None:
@@ -1970,6 +2009,30 @@ class NativeModelHost:
     @staticmethod
     def _observation(value: Tagged) -> NativeObservation:
         kind, payload = value
+        if kind == 23:
+            if type(payload) is not tuple or len(payload) != 5:
+                raise LLMTransportError("invalid rejected attempt receipt")
+            response_id, index, delay, reason, raw = payload
+            failure = NativeModelHost._observation(raw)
+            if (type(response_id) is not str or not response_id or type(index) is not int or index < 0
+                    or type(delay) is not int or (delay != 0 and not 500 <= delay <= 40_000)
+                    or type(reason) is not int or not 0 <= reason <= 16 or not isinstance(failure, NativeFailure)):
+                raise LLMTransportError("invalid rejected attempt facts")
+            return NativeAttemptRejected(response_id, index, delay, reason, failure)
+        if kind == 24:
+            if type(payload) is not tuple or len(payload) != 6:
+                raise LLMTransportError("invalid opened attempt receipt")
+            response_id, index, wire_bytes, markers, description, economic = payload
+            if (type(response_id) is not str or not response_id or type(index) is not int or index <= 0
+                    or type(wire_bytes) is not int or wire_bytes <= 0 or (economic is not None and description is None)):
+                raise LLMTransportError("invalid opened attempt facts")
+            try:
+                wire = NativeWireDescription(NativeIRPin(NativeIRPinKind.WIRE_DESCRIPTION, description)) if description is not None else None
+            except (TypeError, ValueError) as exc:
+                raise LLMTransportError("invalid retry wire description") from exc
+            return NativeAttemptOpened(response_id, index, wire_bytes,
+                NativeCacheMarkerEvidence.read(markers) if markers is not None else None, wire,
+                NativeAnthropicEvidence.read(economic) if economic is not None else None)
         if kind == 22:
             base, capture = payload
             if type(base) is not tuple or len(base) != 2 or base[0] not in (5, 7, 14, 15):

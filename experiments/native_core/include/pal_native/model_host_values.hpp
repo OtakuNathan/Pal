@@ -254,7 +254,25 @@ struct HostOpened {
   int poll_fd = -1;
   GenerationEvidence evidence{};
   std::optional<std::uint64_t> compact_marker_count{};
+  bool retry_pending = false; // initial open was explicitly refused; first poll carries exact receipt
 };
+struct RetryOptions {
+  std::uint32_t limit = 1;
+  std::uint32_t entropy = 0;
+};
+struct AttemptRejected {
+  std::string response_id;
+  std::uint32_t index, delay_ms;
+  std::uint8_t reason;
+  Failure failure;
+};
+struct AttemptOpened {
+  std::string response_id;
+  std::uint32_t index;
+  std::uint64_t wire_bytes;
+  GenerationEvidence evidence;
+};
+using AttemptNotice = std::variant<AttemptRejected, AttemptOpened>;
 struct MountInput {
   std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
   std::vector<http::Header> headers;
@@ -343,6 +361,7 @@ struct HostGenerate {
   std::optional<LeftAccess> left{};
   std::optional<HostCacheScope> cache_scope{};
   GenerationContext context{};
+  RetryOptions retry{};
 };
 struct HostAux {
   HostRequest input;
@@ -388,6 +407,7 @@ struct RetainedGenerate {
   bool stream;
   std::optional<HostCacheScope> cache_scope{};
   GenerationContext context{};
+  RetryOptions retry{};
 };
 struct RetainedAux {
   GenerateOpening opening;
@@ -456,7 +476,8 @@ struct OwnedCompactProposal {
   ir::Json usage, diagnostics;
 };
 static_assert(sizeof(OwnedCompactProposal) <= sizeof(HostObservation), "owned compact receipt must not enlarge common observation storage");
-struct Observed : std::variant<HostObservation, budget::ProviderCount, budget::SourceTier, compact::CountReceipt, OwnedCompactProposal> {
+struct Observed
+    : std::variant<HostObservation, budget::ProviderCount, budget::SourceTier, compact::CountReceipt, OwnedCompactProposal, std::unique_ptr<AttemptNotice>> {
   using variant::variant;
   Observed(Failure failure) : variant(HostObservation(std::move(failure))) {}
   HostObservation raw() && {
@@ -468,7 +489,8 @@ struct Observed : std::variant<HostObservation, budget::ProviderCount, budget::S
       if(!proposal->output.value) return HostObservation(Failure{FailureKind::protocol, Extent::submitted, "missing owned compact output", {}, nullptr, {}});
       return HostObservation(CompactionProposal{*proposal->output.value, std::move(proposal->usage), std::move(proposal->diagnostics)});
     }
-    return HostObservation(Counted{std::get<compact::CountReceipt>(*this).input_tokens});
+    if(auto* count = std::get_if<compact::CountReceipt>(this)) return HostObservation(Counted{count->input_tokens});
+    return HostObservation(Failure{FailureKind::unsupported, Extent::unknown, "logical retry receipt requires typed observation", {}, nullptr, {}});
   }
 };
 struct ObservedPoll {

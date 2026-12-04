@@ -30,7 +30,7 @@ from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
 from pal.llm.native_model_service import (
-    AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
+    AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAttemptOpened, NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
@@ -570,6 +570,11 @@ class _Stream:
     presentation_id: str | None = None
     closed: bool = False
 
+    def rebind_presentation(self, response_id: str) -> None:
+        if self.presentation_id is None or not response_id:
+            raise LLMTransportError("native presentation rebind unavailable")
+        self.presentation_id = response_id
+
     def pull(self) -> NativeObservation:
         return self.host.next(self.number)
 
@@ -819,7 +824,7 @@ class NativeDelay:
                 raise LLMTransportError("native retry delay close unconfirmed")
 
 
-NativeUpdate = LLMResponseUpdate | NativePresentationUpdate | NativePull
+NativeUpdate = LLMResponseUpdate | NativePresentationUpdate | NativePull | NativeAttemptRejected
 NativeProgramItem = NativeUpdate | NativeDelay
 
 
@@ -832,7 +837,7 @@ def materialize_presentation(update: NativePresentationUpdate) -> LLMResponseIR:
     return LLMResponseIR(message, update.finish_reason, attempt_ids=(update.response_id,))
 
 
-def _failure(value: NativeFailure) -> BaseException:
+def _failure(value: NativeFailure) -> Exception:
     native = NativeModelError(value)
     if value.access is not None:
         from pal.llm.chatgpt import PROFILE, ChatGPTError
@@ -1306,7 +1311,11 @@ def iterate_native_model(
     keepalive_requested: bool = False,
     compact_token: NativeKeepaliveToken | None = None,
     on_failure_frames: Callable[[NativeDiagnosticFrames | None], None] | None = None,
+    retry_limit: int = 1, retry_entropy: int = 0,
+    on_retry_opened: Callable[[str, NativePreparedEvidence], None] | None = None,
 ) -> Iterator[NativeUpdate]:
+    if retry_limit > 1 and (on_retry_opened is None or not poll or encoded is not None or compact_token is not None):
+        raise LLMTransportError("native logical retry requires a prepared semantic observer")
     if (keepalive_requested or compact_token is not None) and (anthropic_policy is None or not anthropic_keepalive_supported(host, binding)):
         raise _unsupported("native Anthropic keepalive authority")
     if compact_token is not None and not keepalive_requested:
@@ -1352,6 +1361,7 @@ def iterate_native_model(
             receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
                                     expected_wire=proof, config=_native_config(host, bound, request, anthropic_policy=anthropic_policy), poll=poll, left=left,
                                     generation_input=generation_input, layout=layout, context=context,
+                                    retry_limit=retry_limit, retry_entropy=retry_entropy,
                                     cache_scope=NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
                                             str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None else None)
         except NativeModelError as exc:
@@ -1359,8 +1369,11 @@ def iterate_native_model(
                 raise _failure(exc.failure) from exc
             raise
     try:
-        on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
-                                           right_count, source, receipt.markers, left, receipt.wire_description, receipt.anthropic))
+        if not receipt.retry_pending:
+            on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
+                                               right_count, source, receipt.markers, left, receipt.wire_description, receipt.anthropic))
+        elif retry_limit <= 1:
+            raise LLMTransportError("unexpected logical retry admission")
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd, response_id if presentation else None)
         owner = FdLease(resource_kind="llm.native.model", _resource=resource,
                         closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())
@@ -1377,6 +1390,10 @@ def iterate_native_model(
     calls: dict[str, ToolCallIR] = {}
     accepted = False
     delta_sequence = 0
+    origin_response_id = response_id
+    attempt_index = 0
+    awaiting_retry = False
+    prepared_bytes = receipt.wire_bytes
     def preview(receipt: NativePreviewReceipt | None) -> LLMResponseIR:
         view = NativePreviewParts(receipt, read_native_preview) if receipt is not None else tuple(parts)
         metadata: Mapping[str, Any]
@@ -1419,6 +1436,38 @@ def iterate_native_model(
                 value = capability.call_sync(lambda x: x.pull())
             if control is not None:
                 control.raise_if_cancelled()
+            if isinstance(value, NativeAttemptRejected):
+                expected_id = origin_response_id if value.index == 0 else f"{origin_response_id}-retry-{value.index}"
+                expected_index = attempt_index + (1 if awaiting_retry else 0)
+                if (retry_limit <= 1 or value.index != expected_index or value.index >= retry_limit
+                        or value.response_id != expected_id or accepted or delta_sequence
+                        or value.delay_ms == 0 and not awaiting_retry):
+                    raise LLMProviderStartedError("invalid logical retry rejection receipt")
+                attempt_index = value.index
+                response_id = value.response_id
+                awaiting_retry = True
+                yield value
+                if not value.delay_ms:
+                    raise _failure(value.failure)
+                continue
+            if isinstance(value, NativeAttemptOpened):
+                expected_index = attempt_index + 1
+                if (retry_limit <= 1 or not awaiting_retry or value.index != expected_index or value.index >= retry_limit
+                        or value.response_id != f"{origin_response_id}-retry-{value.index}" or accepted or delta_sequence
+                        or on_retry_opened is None):
+                    raise LLMProviderStartedError("invalid logical retry opening receipt")
+                if (value.anthropic is not None and host.supports_anthropic_ledger_observation
+                        and value.anthropic.observation is None):
+                    raise LLMTransportError("native retry Anthropic ledger observation missing")
+                attempt_index = value.index
+                response_id = value.response_id
+                awaiting_retry = False
+                prepared_bytes = value.wire_bytes
+                if presentation:
+                    capability.call_sync(lambda current: current.rebind_presentation(response_id))
+                on_retry_opened(response_id, NativePreparedEvidence(value.wire_bytes, left.count if left is not None else 0,
+                                    right_count, source, value.markers, left, value.wire_description, value.anthropic))
+                continue
             if isinstance(value, NativeActivity):
                 if value.evidence is not None and on_evidence is not None:
                     on_evidence(value.evidence)
@@ -1426,7 +1475,7 @@ def iterate_native_model(
                     accepted = 200 <= value.http_status < 300
                     if control is not None and accepted:
                         control.mark_provider_started()
-                    wire_bytes = value.wire_bytes if value.wire_bytes is not None else receipt.wire_bytes
+                    wire_bytes = value.wire_bytes if value.wire_bytes is not None else prepared_bytes
                     if value.wire_bytes is not None and on_parent_head is not None:
                         on_parent_head(value.http_status, wire_bytes, value.previous_parent)
                     else:

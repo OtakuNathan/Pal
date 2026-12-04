@@ -31,8 +31,8 @@ from pal.llm.contracts import (
 from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem, materialize_presentation
-from pal.llm.native_model_service import NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation
+from pal.llm.native_model_service import NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
@@ -1617,6 +1617,7 @@ class LLMRuntime:
         if not endpoints:
             return _failure_result("Selected LLM endpoint is unavailable or not configured. Select one with /model.")
         last_error: Exception | None = None
+        last_error_kind: str | None = None
         failure_attempts: list[dict[str, Any]] = []
         for endpoint in endpoints:
             # F1: when the prepared plan resolved THIS endpoint, reuse its
@@ -1640,6 +1641,7 @@ class LLMRuntime:
                     last_error = exc
                     failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(exc)})
                     error_kind = self._record_failure(endpoint, exc, 0, provider_attempt=False)
+                    last_error_kind = error_kind
                     self._emit(
                         "llm_endpoint_exhausted",
                         endpoint=endpoint,
@@ -1720,6 +1722,7 @@ class LLMRuntime:
                     last_error = exc
                     failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(exc)})
                     error_kind = self._record_failure(endpoint, exc, attempt)
+                    last_error_kind = error_kind
                     self._emit(
                         "llm_endpoint_exhausted",
                         endpoint=endpoint,
@@ -1732,9 +1735,10 @@ class LLMRuntime:
                     decision = self._native_retry_decision(exc, attempt=attempt, limit=attempt_limit, accepted=False,
                                                           semantic=False) if self._native_model_required() else None
                     error_kind = self._record_failure(endpoint, exc, attempt, error_kind=decision.reason if decision is not None else None)
+                    last_error_kind = error_kind
                     if decision is not None and decision.provider_started:
                         self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)
-                        return _failure_result(_public_failure_text(exc), exc=exc, failure_attempts=failure_attempts)
+                        return _failure_result(_public_failure_text(exc, error_kind=error_kind), exc=exc, failure_attempts=failure_attempts, error_kind=error_kind)
                     retryable = decision.retry if decision is not None else _retryable_error_kind(error_kind) and attempt + 1 < attempt_limit
                     if retryable:
                         self._native_retry_delay(decision, attempt).execute_sync()
@@ -1750,9 +1754,10 @@ class LLMRuntime:
         )
         _log_decode_failure(last_error, endpoints[-1].endpoint_id if endpoints else "")
         return _failure_result(
-            _public_failure_text(last_error),
+            _public_failure_text(last_error, error_kind=last_error_kind),
             exc=last_error,
             failure_attempts=failure_attempts,
+            error_kind=last_error_kind,
         )
 
     def _projection_send_receipt(
@@ -1860,6 +1865,7 @@ class LLMRuntime:
             yield LLMResponseUpdate(response, delta_kind=LLMResponseDeltaKind.STATE)
             return
         last_error: Exception | None = None
+        last_error_kind: str | None = None
         failure_attempts: list[dict[str, Any]] = []
         for endpoint in endpoints:
             # F1: plan-prepared requests are reused verbatim on their
@@ -1884,6 +1890,7 @@ class LLMRuntime:
                     last_error = exc
                     failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(exc)})
                     error_kind = self._record_failure(endpoint, exc, 0, provider_attempt=False)
+                    last_error_kind = error_kind
                     self._emit(
                         "llm_endpoint_exhausted",
                         endpoint=endpoint,
@@ -1904,6 +1911,15 @@ class LLMRuntime:
                 return
             semantic_seen = False
             attempt_limit = 1 if effective.metadata.get("single_compaction_attempt") else self.endpoint_retry_attempts
+            invoker = self.endpoint_invoker
+            native_retry_limit = (attempt_limit if poll_native and self._native_model_required()
+                and isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_host is not None
+                and invoker.native_model_host.owns_logical_retry and not effective.metadata.get("keepalive_compact_epoch") else 1)
+            if native_retry_limit > 1:
+                # Physical attempts, backoff and the service/IR pin belong
+                # to the native logical generation. Only its receipts cross.
+                attempt_limit = 1
+            native_attempt_index = 0
             for attempt in range(attempt_limit):
                 last_update: LLMResponseUpdate | NativePresentationUpdate | None = None
                 attempt_projection = None
@@ -1927,6 +1943,8 @@ class LLMRuntime:
                             raise RuntimeError("native stream program lost its invoker")
                         if presentation:
                             invoke_kwargs["presentation"] = True
+                        if native_retry_limit > 1:
+                            invoke_kwargs["retry_limit"] = native_retry_limit
                         updates = invoker.native_update_program(endpoint, effective, **invoke_kwargs)
                     else:
                         updates = invoker.invoke_updates(endpoint, effective, **invoke_kwargs)
@@ -1934,6 +1952,16 @@ class LLMRuntime:
                         for update in updates:
                             if isinstance(update, NativePull):
                                 yield update
+                                continue
+                            if isinstance(update, NativeAttemptRejected):
+                                from pal.llm.native_retry import retry_reason
+                                if native_retry_limit <= 1 or not update.delay_ms or update.index != native_attempt_index:
+                                    raise RuntimeError("unexpected native logical retry settlement")
+                                error = native_failure_exception(update.failure)
+                                failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(error)})
+                                self._record_failure(endpoint, error, update.index, provider_attempt=False,
+                                                     error_kind=retry_reason(update.reason_code))
+                                native_attempt_index += 1
                                 continue
                             last_update = update
                             if isinstance(update, NativePresentationUpdate):
@@ -2027,6 +2055,7 @@ class LLMRuntime:
                     last_error = exc
                     failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(exc)})
                     error_kind = self._record_failure(endpoint, exc, attempt)
+                    last_error_kind = error_kind
                     self._emit(
                         "llm_endpoint_exhausted",
                         endpoint=endpoint,
@@ -2039,7 +2068,9 @@ class LLMRuntime:
                     accepted = bool(stream_control is not None and stream_control.provider_started)
                     decision = self._native_retry_decision(exc, attempt=attempt, limit=attempt_limit, accepted=accepted,
                                                           semantic=semantic_seen) if poll_native else None
-                    error_kind = self._record_failure(endpoint, exc, attempt, error_kind=decision.reason if decision is not None else None)
+                    error_kind = self._record_failure(endpoint, exc, attempt + native_attempt_index,
+                                                      error_kind=decision.reason if decision is not None else None)
+                    last_error_kind = error_kind
                     provider_started = decision.provider_started if decision is not None else (
                         semantic_seen or error_kind == "provider_started" or accepted)
                     if provider_started:
@@ -2048,13 +2079,14 @@ class LLMRuntime:
                             if isinstance(last_update, NativePresentationUpdate)
                             else last_update.response if last_update is not None
                             else _text_response(
-                                _public_failure_text(exc),
+                                _public_failure_text(exc, error_kind=error_kind),
                                 LLMFinishReason.ERROR,
                             )
                         )
                         error_response = _response_with_failure(
                             partial,
                             exc,
+                            error_kind=error_kind,
                             partial_output_chars=(
                                 len(str(partial.message.text or ""))
                                 if semantic_seen
@@ -2088,9 +2120,10 @@ class LLMRuntime:
         )
         _log_decode_failure(last_error, endpoints[-1].endpoint_id if endpoints else "")
         response = _failure_result(
-            _public_failure_text(last_error),
+            _public_failure_text(last_error, error_kind=last_error_kind),
             exc=last_error,
             failure_attempts=failure_attempts,
+            error_kind=last_error_kind,
         ).response
         yield LLMResponseUpdate(response, delta_kind=LLMResponseDeltaKind.STATE)
 
@@ -3455,12 +3488,13 @@ def _failure_result(
     *,
     exc: Exception | None = None,
     failure_attempts: list[dict[str, Any]] | None = None,
+    error_kind: str | None = None,
 ) -> LLMGenerationResult:
     detail = _llm_failure_reason(exc) if exc is not None else ""
     text = diagnostic_text(text, limit=None)
     if detail and detail not in text:
         text += "\n" + detail
-    metadata = _failure_metadata(exc)
+    metadata = _failure_metadata(exc, error_kind=error_kind)
     if failure_attempts:
         metadata["failure_attempts"] = failure_attempts
     return LLMGenerationResult(
@@ -3477,14 +3511,15 @@ def _response_with_failure(
     exc: Exception,
     *,
     partial_output_chars: int = 0,
+    error_kind: str | None = None,
 ) -> LLMResponseIR:
     response = replace(response, message=replace(
         response.message,
-        parts=(TextPartIR(_public_failure_text(exc) + "\n" + _llm_failure_reason(exc)),),
+        parts=(TextPartIR(_public_failure_text(exc, error_kind=error_kind) + "\n" + _llm_failure_reason(exc)),),
         replay=None,
     ))
     metadata = dict(response.message.metadata)
-    metadata.update(_failure_metadata(exc))
+    metadata.update(_failure_metadata(exc, error_kind=error_kind))
     if partial_output_chars > 0:
         metadata["partial_output_chars"] = int(partial_output_chars)
         metadata["failure_evidence"]["partial_output_chars"] = int(partial_output_chars)
@@ -3503,8 +3538,8 @@ def _log_decode_failure(exc: Exception | None, endpoint_id: str) -> None:
         )
 
 
-def _failure_metadata(exc: Exception | None) -> dict[str, Any]:
-    error_kind = _classify_retry_error(exc) if exc is not None else "unknown"
+def _failure_metadata(exc: Exception | None, *, error_kind: str | None = None) -> dict[str, Any]:
+    error_kind = error_kind if error_kind is not None else (_classify_retry_error(exc) if exc is not None else "unknown")
     subscription = exception_error(exc) if exc is not None else None
     return {
         **({"chatgpt_failure": subscription.to_dict(), "user_guidance": subscription.user_message}
@@ -3638,13 +3673,13 @@ def _retryable_error_kind(error_kind: str) -> bool:
     }
 
 
-def _public_failure_text(exc: Exception | None) -> str:
+def _public_failure_text(exc: Exception | None, *, error_kind: str | None = None) -> str:
     subscription = exception_error(exc) if exc is not None else None
     if subscription is not None:
         return subscription.user_message
     if exc is None:
         return "LLM invocation failed; no error detail was provided."
-    if _classify_retry_error(exc) == "item_conflict":
+    if (error_kind if error_kind is not None else _classify_retry_error(exc)) == "item_conflict":
         return "Provider rejected the replayed input (409 item_conflict). Repeating the unchanged request cannot resolve it."
     return "LLM invocation failed."
 

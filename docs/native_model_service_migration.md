@@ -743,3 +743,40 @@ receipt and abandoned timer) under unsuppressed Valgrind freed all
 1,380 allocations, zero bytes retained and zero errors. This does not
 yet move logical attempt orchestration, length recovery, or upper cache
 accounting out of Python. No live activation.
+
+### ABI 67: native logical generation attempt ownership
+
+A direct poll generation may now admit its bounded logical retry contract
+once, including the immutable projected request, erased model generation
+and initial response identity. Native owner state retains all three across
+attempts. The private continuation authority is minted only from an active
+binding; ordinary registry calls still refuse new work on a retired
+generation. Replacing the endpoint during a rejected attempt cannot
+redirect its retry to the replacement. No continuation is issued until
+both the rejected lower carrier and the native FF timer have physically
+joined. A receipt carries the exact rejected attempt identity and failure
+evidence, the next opened identity and wire/marker receipt, or an explicit
+terminal refusal. Zero delay in a re-open refusal does not authorize a send.
+No retry follows accepted activity or a semantic observation; cancellation
+at the delay boundary cannot submit again.
+
+Native retry scheduling uses the owner-local timer completion directly,
+without allocating a second consumer notification pipe. Portal exports
+typed observations; the Python application-side usage/cache diagnostics
+adapter settles each physical attempt once and changes presentation identity
+only on an exact native opening receipt. The regular strict async runtime
+makes one generation admission. It never calls the portable retry compiler,
+timer or provider transport to repeat a direct native generation. The
+synchronous compatibility API and the role-side logical retry boundary
+still require integration; this is not final LLM-service cutover.
+
+Verification: 26 dedicated Python policy/real rejected-provider
+tests, including all four frozen shape projections, exact exhausted attempt
+accounting, cancellation, and private presentation after retry. Three
+standalone native loopback driver cases prove pinned generation replacement,
+cancelled backoff and accepted failure fences; unsuppressed Valgrind shows
+zero retained bytes and zero errors in all three. CTest 48/48, mypy 102,
+formal inventory and actual TLC (62 safe checks and 194 expected mutant
+counterexamples). Combined native/runtime/model/role/architecture
+regression 533 passed; additional portable runtime/length/usage/history
+oracle 94 passed. Production not activated.

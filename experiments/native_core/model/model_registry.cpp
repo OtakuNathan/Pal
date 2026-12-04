@@ -232,6 +232,13 @@ struct RegistryData {
 #undef PAL_ADMISSION_start
 #undef PAL_ADMISSION_settle
 
+bool BoundService::admits_new() const noexcept { return generation_ && !detail::admission_error(*generation_, true); }
+BoundInvocation<GenerateResult> BoundService::continue_generation(Generate value) const {
+  // This port is private to a logical attempt admitted while active, with
+  // an immutable command and a physically joined rejected carrier.
+  return prepare<GenerateResult, Generate, &Service::generate>(generation_, status(), std::move(value), false);
+}
+
 struct Registry::State {
   const std::thread::id owner = std::this_thread::get_id();
   execution::OwnerCell<RegistryData> data;

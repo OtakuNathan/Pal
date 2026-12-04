@@ -8,7 +8,9 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model {
-struct DelayFlowError { int system; };
+struct DelayFlowError {
+  int system;
+};
 }
 namespace flux_foundry {
 template <> struct awaitable_creating_error<pal::native_v1::model::DelayFlowError> {
@@ -34,7 +36,8 @@ class DelayBook {
   using Event = DelayMachine::Event;
   struct Entry {
     DelayMachine phase;
-    PollWake wake;
+    std::optional<PollWake> wake;
+    std::function<void(HostNumber, DelayTaken)> completion;
     uv_timer_t* active = nullptr; // libuv handle borrowed only on its owner lane
     DelayOutcome outcome = DelayOutcome::failed;
     int system = 0;
@@ -130,30 +133,42 @@ class DelayBook {
     auto found = entries_.find(id);
     if(found == entries_.end()) std::terminate();
     auto* entry = found->second.get();
-    if(!value.has_value() && entry->phase.state() == State::Scheduled && !entry->active)
-      entry->close_as(DelayOutcome::failed, value.error().system);
+    if(!value.has_value() && entry->phase.state() == State::Scheduled && !entry->active) entry->close_as(DelayOutcome::failed, value.error().system);
     if(entry->active || !entry->phase.dispatch<Event::Join>()) std::terminate();
     if(value.has_value()) {
       if(value.value() != entry->outcome || entry->system) std::terminate();
     } else {
       if(entry->outcome != DelayOutcome::failed || entry->system != value.error().system) std::terminate();
     }
-    entry->wake.notify();
+    if(entry->completion) {
+      auto done = std::move(entry->completion);
+      DelayTaken result{{}, entry->outcome, entry->system};
+      if(!entry->phase.dispatch<Event::Consume>()) std::terminate();
+      entries_.erase(found);
+      done(HostNumber{id}, result);
+    } else {
+      if(!entry->wake) std::terminate();
+      entry->wake->notify();
+    }
     finish_drain();
   }
 
 public:
   DelayBook(uv_loop_t* loop, std::size_t capacity) : loop_(loop), capacity_(capacity) {}
   bool empty() const noexcept { return entries_.empty(); }
-  DelayOpened begin(DelayMilliseconds delay) {
+  DelayOpened begin(DelayMilliseconds delay, std::function<void(HostNumber, DelayTaken)> completion = {}) {
     if(draining_) return {{PollCode::unavailable}};
     if(!delay.value || delay.value > 40000) return {{PollCode::refused}};
     if(!next_ || entries_.size() >= capacity_) return {{PollCode::overflow}};
     auto entry = std::unique_ptr<Entry>(new(std::nothrow) Entry);
     if(!entry) return {{PollCode::unavailable}};
-    if(!entry->wake.status()) return {entry->wake.status()};
+    entry->completion = std::move(completion);
+    if(!entry->completion) {
+      entry->wake.emplace();
+      if(!entry->wake->status()) return {entry->wake->status()};
+    }
     auto* value = entry.get();
-    auto fd = value->wake.fd();
+    auto fd = value->wake ? value->wake->fd() : -1;
     auto id = next_++;
     entries_.emplace(id, std::move(entry));
     auto runner = flux_foundry::make_fast_runner_view(flow, Receiver{this, id});
@@ -172,7 +187,8 @@ public:
     if(found == entries_.end()) return {{PollCode::missing}};
     auto* entry = found->second.get();
     if(entry->phase.state() != State::Ready) return {{PollCode::busy}};
-    auto [status, signalled] = entry->wake.signal();
+    if(!entry->wake) return {{PollCode::refused}};
+    auto [status, signalled] = entry->wake->signal();
     if(!signalled) return {{PollCode::busy}};
     DelayTaken result{status, entry->outcome, entry->system};
     if(!entry->phase.dispatch<Event::Consume>()) std::terminate();

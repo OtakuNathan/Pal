@@ -15,6 +15,12 @@ _REASONS = (
     "timeout", "unknown", "local_state", "endpoint_spec_stale", "item_conflict", "provider_started",
     "subscription_usage_limit", "subscription_auth", "subscription_request", "bad_request",
 )
+def retry_reason(code: int) -> str:
+    if type(code) is not int or not 0 <= code < len(_REASONS):
+        raise ValueError("invalid native retry reason")
+    return _REASONS[code]
+
+
 RetryInput = tuple[int, int, int, int, int, bool, bool, bool, int, int, int]
 RetryWireDecision = tuple[int, bool, bool, int]
 RetryCompiler = Callable[[RetryInput], RetryWireDecision]

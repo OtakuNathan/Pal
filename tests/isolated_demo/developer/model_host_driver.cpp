@@ -67,6 +67,71 @@ int main(int argc, char** argv) {
     }
     return 0;
   }
+  if(argc == 5 && std::string_view(argv[1]) == "--retry") {
+    std::string request(std::istreambuf_iterator<char>(std::cin), {});
+    std::string mode = argv[4];
+    m::ModelHostLane host(4);
+    check(bool(host.status()));
+    check(bool(host.mount(mount(argv[2], std::string(argv[3]) + "/original/v1")).status));
+    m::HostGenerate input{{"endpoint", std::move(request), 3000}, "retry", false};
+    input.poll = true;
+    input.retry = {3, 0};
+    auto result = host.generate(std::move(input));
+    check(std::holds_alternative<m::HostOpened>(result));
+    auto opened = std::move(std::get<m::HostOpened>(result));
+    check(opened.poll_fd >= 0);
+    auto take = [&](m::PollAdmission admitted) {
+      check(bool(admitted.status));
+      pollfd fd{opened.poll_fd, POLLIN, 0};
+      check(::poll(&fd, 1, 5000) == 1);
+      auto joined = host.take_observed_poll({opened.id, admitted.ticket});
+      check(bool(joined.status) && bool(joined.value));
+      return std::move(*joined.value);
+    };
+    unsigned rejected = 0, retried = 0;
+    bool complete = false, cancelled = false, failed = false;
+    for(unsigned i = 0; i < 100; ++i) {
+      auto admitted = host.begin_presentation_poll(opened.id);
+      if(mode == "cancel" && rejected) check(std::holds_alternative<m::CancelSignalled>(host.cancel(opened.id)));
+      auto value = take(admitted);
+      if(auto* notice = std::get_if<std::unique_ptr<m::AttemptNotice>>(&value)) {
+        if(auto* failure = std::get_if<m::AttemptRejected>(notice->get())) {
+          ++rejected;
+          check(failure->failure.http_status == 429 && failure->response_id == "retry" && failure->index == 0 && failure->delay_ms == 500);
+          // Replacement publishes a different URL, but the logical attempt
+          // retains its original immutable service generation and IR.
+          check(bool(host.mount(mount(argv[2], std::string(argv[3]) + "/wrong/v1")).status));
+        } else {
+          auto& retry = std::get<m::AttemptOpened>(**notice);
+          ++retried;
+          check(retry.index == 1 && retry.response_id == "retry-retry-1" && retry.wire_bytes > 0);
+        }
+        continue;
+      }
+      auto raw = std::move(value).raw().value;
+      if(auto* terminal = std::get_if<m::Completed>(&raw)) {
+        complete = true;
+        check(terminal->response->message.message_id == "retry-retry-1");
+        break;
+      }
+      if(std::holds_alternative<m::Cancelled>(raw)) {
+        cancelled = true;
+        break;
+      }
+      if(auto* failure = std::get_if<m::Failure>(&raw)) {
+        std::cerr << "terminal failure=" << failure->diagnostic << " extent=" << static_cast<int>(failure->extent) << "\n";
+        failed = true;
+        break;
+      }
+    }
+    if(mode == "cancel") check(rejected == 1 && !retried && cancelled && !complete && !failed);
+    else if(mode == "accepted-failure") check(!rejected && !retried && failed && !complete && !cancelled);
+    else check(rejected == 1 && retried == 1 && complete && !cancelled && !failed);
+    check(bool(host.close_poll(opened.id)));
+    check(std::holds_alternative<m::Joined>(host.close(opened.id)));
+    check(bool(host.shutdown()));
+    return 0;
+  }
   if(argc == 7 && std::string_view(argv[1]) == "--api-key") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
     m::ModelHostLane host(8);

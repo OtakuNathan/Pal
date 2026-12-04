@@ -992,10 +992,20 @@ template <> struct py_backend::converter<::pal::native_v1::model::GenerationCont
     return m::GenerationContext{static_cast<m::GenerationPurpose>(*purpose), std::move(*scope)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::RetryOptions> {
+  static optional<::pal::native_v1::model::RetryOptions> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto limit = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto entropy = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    if(!limit || !*limit || *limit > 0xffffffffu || !entropy || *entropy > 1000000) return {};
+    return m::RetryOptions{static_cast<std::uint32_t>(*limit), static_cast<std::uint32_t>(*entropy)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
   static optional<::pal::native_v1::model::HostGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 7) && !tuple(value, 8) && !tuple(value, 9)) return {};
+    if(!tuple(value, 7) && !tuple(value, 8) && !tuple(value, 9) && !tuple(value, 10)) return {};
     auto request = converter<m::HostRequest>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto response = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto* stream = PyTuple_GET_ITEM(value, 2);
@@ -1024,13 +1034,19 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> 
       scope.emplace(std::move(*parsed));
     }
     m::GenerationContext generation;
-    if(tuple(value, 9)) {
+    if(PyTuple_GET_SIZE(value) >= 9) {
       auto parsed = converter<m::GenerationContext>::from(ctx, PyTuple_GET_ITEM(value, 8));
       if(!parsed) return {};
       generation = std::move(*parsed);
     }
-    return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected), std::move(mount),
-                           poll == Py_True,     std::move(left),      std::move(scope),  std::move(generation)};
+    m::RetryOptions retry;
+    if(tuple(value, 10)) {
+      auto parsed = converter<m::RetryOptions>::from(ctx, PyTuple_GET_ITEM(value, 9));
+      if(!parsed) return {};
+      retry = *parsed;
+    }
+    return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected),  std::move(mount),
+                           poll == Py_True,     std::move(left),      std::move(scope),  std::move(generation), retry};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostAux> {
@@ -1150,10 +1166,29 @@ inline PyObject* economic_evidence(py_backend::context_t& ctx, ac::Evidence cons
                                                   number(value.estimated_context_tokens), applied, probes, economic_observation(value.observation)));
 }
 }
+namespace model_host_py_detail {
+inline PyObject* marker_evidence(py_backend::context_t& ctx, m::CacheMarkerEvidence const& markers) {
+  auto points = history_py_detail::checked(PyTuple_New(static_cast<Py_ssize_t>(markers.points.size())));
+  for(std::size_t i = 0; i < markers.points.size(); ++i) {
+    auto const& point = markers.points[i];
+    PyTuple_SET_ITEM(points, static_cast<Py_ssize_t>(i),
+                     history_py_detail::checked(Py_BuildValue("(iiNNNiNNNNii)", static_cast<int>(point.label), static_cast<int>(point.lane), number(point.item),
+                                                              number(point.block), number(point.message_position), point.closed_anchor ? 1 : 0,
+                                                              text(ctx, point.message_id), text(ctx, point.fingerprint), number(point.prefix_tokens),
+                                                              text(ctx, point.parent_item_type), point.continuity_only ? 1 : 0, static_cast<int>(point.root))));
+  }
+  return history_py_detail::checked(Py_BuildValue("(iiNNNNiNi)", static_cast<int>(markers.mode), markers.gateway ? 1 : 0, number(markers.lookup_limit),
+                                                  text(ctx, markers.cache_key), number(markers.estimated_prefix_tokens),
+                                                  number(markers.estimated_context_tokens), markers.instructions_are_suffix ? 1 : 0, points,
+                                                  static_cast<int>(markers.root)));
+}
+}
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerateResult const& value) {
     using namespace model_host_py_detail;
     if(auto* opened = std::get_if<m::HostOpened>(&value)) {
+      if(opened->retry_pending)
+        return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiO)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, Py_True)));
       if(opened->evidence.anthropic)
         return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiONN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, Py_None,
                                                                   opened->evidence.wire_description
@@ -1162,20 +1197,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateRe
                                                                   economic_evidence(ctx, *opened->evidence.anthropic))));
       if(!opened->evidence.markers)
         return tagged(0, history_py_detail::checked(Py_BuildValue("(NNi)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd)));
-      auto const& markers = *opened->evidence.markers;
-      auto points = history_py_detail::checked(PyTuple_New(static_cast<Py_ssize_t>(markers.points.size())));
-      for(std::size_t i = 0; i < markers.points.size(); ++i) {
-        auto const& point = markers.points[i];
-        PyTuple_SET_ITEM(points, static_cast<Py_ssize_t>(i),
-                         history_py_detail::checked(Py_BuildValue(
-                             "(iiNNNiNNNNii)", static_cast<int>(point.label), static_cast<int>(point.lane), number(point.item), number(point.block),
-                             number(point.message_position), point.closed_anchor ? 1 : 0, text(ctx, point.message_id), text(ctx, point.fingerprint),
-                             number(point.prefix_tokens), text(ctx, point.parent_item_type), point.continuity_only ? 1 : 0, static_cast<int>(point.root))));
-      }
-      auto evidence = history_py_detail::checked(Py_BuildValue("(iiNNNNiNi)", static_cast<int>(markers.mode), markers.gateway ? 1 : 0,
-                                                               number(markers.lookup_limit), text(ctx, markers.cache_key),
-                                                               number(markers.estimated_prefix_tokens), number(markers.estimated_context_tokens),
-                                                               markers.instructions_are_suffix ? 1 : 0, points, static_cast<int>(markers.root)));
+      auto evidence = marker_evidence(ctx, *opened->evidence.markers);
       if(opened->evidence.wire_description)
         return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiNN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, evidence,
                                                                   converter<ir::WireDescriptionRef>::to(ctx, opened->evidence.wire_description))));
@@ -1371,7 +1393,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::RetainedAux> {
 template <> struct py_backend::converter<::pal::native_v1::model::RetainedGenerate> {
   static optional<::pal::native_v1::model::RetainedGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if((!tuple(value, 3) && !tuple(value, 4) && !tuple(value, 5)) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
+    if((!tuple(value, 3) && !tuple(value, 4) && !tuple(value, 5) && !tuple(value, 6)) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
     auto opening = read_opening<m::GenerateOpening>(ctx, PyTuple_GET_ITEM(value, 0), generation_seed);
     auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     if(!opening || !id) return {};
@@ -1382,12 +1404,18 @@ template <> struct py_backend::converter<::pal::native_v1::model::RetainedGenera
       scope.emplace(std::move(*parsed));
     }
     m::GenerationContext generation;
-    if(tuple(value, 5)) {
+    if(PyTuple_GET_SIZE(value) >= 5) {
       auto parsed = converter<m::GenerationContext>::from(ctx, PyTuple_GET_ITEM(value, 4));
       if(!parsed) return {};
       generation = std::move(*parsed);
     }
-    return m::RetainedGenerate{std::move(*opening), std::move(*id), PyTuple_GET_ITEM(value, 2) == Py_True, std::move(scope), std::move(generation)};
+    m::RetryOptions retry;
+    if(tuple(value, 6)) {
+      auto parsed = converter<m::RetryOptions>::from(ctx, PyTuple_GET_ITEM(value, 5));
+      if(!parsed) return {};
+      retry = *parsed;
+    }
+    return m::RetainedGenerate{std::move(*opening), std::move(*id), PyTuple_GET_ITEM(value, 2) == Py_True, std::move(scope), std::move(generation), retry};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetCount> {
@@ -1578,6 +1606,20 @@ template <> struct py_backend::converter<::pal::native_v1::model::Observed> {
     if(auto* proposal = std::get_if<m::OwnedCompactProposal>(&value))
       return compact_proposal(ctx, m::CompactionProposal{ir::Json::array(), std::move(proposal->usage), std::move(proposal->diagnostics)}, 16, 7,
                               std::move(proposal->marker), std::move(proposal->output));
+    if(auto* notice = std::get_if<std::unique_ptr<m::AttemptNotice>>(&value)) {
+      if(!*notice) return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::unknown, "missing logical retry receipt")));
+      if(auto* rejected = std::get_if<m::AttemptRejected>(notice->get()))
+        return tagged(23, history_py_detail::checked(Py_BuildValue("(NNNNN)", text(ctx, std::move(rejected->response_id)), number(rejected->index),
+                                                                   number(rejected->delay_ms), number(rejected->reason),
+                                                                   converter<m::HostObservation>::to(ctx, m::HostObservation(std::move(rejected->failure))))));
+      auto& opened = std::get<m::AttemptOpened>(**notice);
+      return tagged(24,
+                    history_py_detail::checked(Py_BuildValue(
+                        "(NNNNNN)", text(ctx, std::move(opened.response_id)), number(opened.index), number(opened.wire_bytes),
+                        opened.evidence.markers ? marker_evidence(ctx, *opened.evidence.markers) : Py_NewRef(Py_None),
+                        opened.evidence.wire_description ? converter<ir::WireDescriptionRef>::to(ctx, opened.evidence.wire_description) : Py_NewRef(Py_None),
+                        opened.evidence.anthropic ? economic_evidence(ctx, *opened.evidence.anthropic) : Py_NewRef(Py_None))));
+    }
     return converter<m::HostObservation>::to(ctx, std::move(std::get<m::HostObservation>(value)));
   }
 };

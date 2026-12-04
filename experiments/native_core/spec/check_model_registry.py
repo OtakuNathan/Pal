@@ -400,6 +400,40 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=delay_phase)
+        retry_phase = SPEC / "ModelRetryAttemptPhase.tla"
+        retry_safety = SPEC / "ModelRetryAttemptSafety.tla"
+        retry_emitter = work / retry_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="retry_attempt_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", retry_emitter)
+        run(sys.executable, tool, "generate", "--emitter", retry_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Retired"}')
+        check(retry_phase, retry_phase.stem)
+        check(retry_safety, retry_safety.stem, extra_support=retry_phase)
+        retry_mutants = (
+            ("retry_after_acceptance", r"MayRetry == ~cancelled /\ ~accepted /\ ~semantic /\ index+1<Limit",
+             r"MayRetry == ~cancelled /\ index+1<Limit", "NoRetryAfterAcceptance"),
+            ("retry_before_physical_close",
+             r"""Joined == /\ Next /\ event'="JoinedRejected" /\ lower /\ physical
+          /\ lower'=FALSE /\ physical'=TRUE""",
+             r"""Joined == /\ Next /\ event'="JoinedRejected" /\ lower
+          /\ lower'=FALSE /\ UNCHANGED physical""", "PhysicalBeforeRetry"),
+            ("retry_before_timer_join", r""" /\ event'="Elapsed" /\ ~delayActive /\ ~cancelled """.strip(),
+             r""" /\ event'="Elapsed" /\ ~cancelled """.strip(), "DelayBeforeOpen"),
+            ("retry_over_limit", r"/\ ~semantic /\ index+1<Limit", r"/\ ~semantic", "BoundedAttempts"),
+            ("retry_uses_replacement_generation", "actualPin'=pin", "actualPin'=published", "PinnedGeneration"),
+            ("retry_duplicate_issue", r'/\ index>0 /\ ~issued /\ ~cancelled',
+             r'/\ index>0 /\ ~cancelled', "ExactIssue"),
+        )
+        for name, before, after, invariant in retry_mutants:
+            path = work / name
+            path.mkdir()
+            source = retry_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / retry_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=retry_phase)
         access_phase = SPEC / "SubscriptionAccessPhase.tla"
         access_safety = SPEC / "SubscriptionAccessSafety.tla"
         access_emitter = work / access_phase.stem

@@ -72,8 +72,10 @@ def test_native_backoff_cap_and_limit(native_module):
     assert not result.retry and result.delay_ms == 0
 
 
-@pytest.mark.parametrize("cancel_retry", [False, True])
-def test_native_runtime_retries_one_explicit_rejection_without_python_policy(native_module, monkeypatch, tmp_path, cancel_retry):
+@pytest.mark.parametrize("cancel_retry,rejections,presentation", [
+    (False, 1, False), (True, 1, False), (False, 3, False), (False, 1, True),
+])
+def test_native_runtime_retries_one_explicit_rejection_without_python_policy(native_module, monkeypatch, tmp_path, cancel_retry, rejections, presentation):
     from pal.llm.contracts import collect_generation
     from pal.llm.endpoint import ShapeEndpointInvoker
     from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR
@@ -91,15 +93,31 @@ def test_native_runtime_retries_one_explicit_rejection_without_python_policy(nat
 
         def do_POST(self):
             seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            if len(seen) == 1:
+            if len(seen) <= rejections:
                 status, value = 429, {"error": {"code": "fixture_rate_limit"}}
             else:
                 status, value = 200, {"id": "accepted", "model": "vision", "status": "completed", "output": [
                     {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}],
                     "usage": {"input_tokens": 3, "output_tokens": 1}}
-            body = json.dumps(value).encode()
+            if presentation and status == 200:
+                value["output"][0].update(id="answer", status="completed")
+                events = [
+                    {"type":"response.created","response":{"id":"accepted","model":"vision","status":"in_progress","output":[]}},
+                    {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"answer","role":"assistant","status":"in_progress","content":[]}},
+                    {"type":"response.content_part.added","output_index":0,"item_id":"answer","content_index":0,"part":{"type":"output_text","text":""}},
+                    {"type":"response.output_text.delta","output_index":0,"item_id":"answer","content_index":0,"delta":"ok"},
+                    {"type":"response.output_text.done","output_index":0,"item_id":"answer","content_index":0,"text":"ok"},
+                    {"type":"response.content_part.done","output_index":0,"item_id":"answer","content_index":0,"part":{"type":"output_text","text":"ok"}},
+                    {"type":"response.output_item.done","output_index":0,"item":value["output"][0]},
+                    {"type":"response.completed","response":value},
+                ]
+                body = "".join("data: " + json.dumps(dict(event, sequence_number=i+1)) + "\n\n" for i, event in enumerate(events)).encode()
+                content_type = "text/event-stream"
+            else:
+                body = json.dumps(value).encode()
+                content_type = "application/json"
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -115,7 +133,7 @@ def test_native_runtime_retries_one_explicit_rejection_without_python_policy(nat
 
     host.configure_secrets(tmp_path)
     spec = endpoint("native-retry", "vision", transport="http", base_url=f"http://127.0.0.1:{server.server_port}/v1",
-                    credential_ref="PAL_NATIVE_RETRY_FIXTURE", supports_streaming=False)
+                    credential_ref="PAL_NATIVE_RETRY_FIXTURE", supports_streaming=presentation)
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host, native_model_auto=True, native_model_required=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
     runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings("native-retry"), endpoint_invoker=invoker)
@@ -124,15 +142,20 @@ def test_native_runtime_retries_one_explicit_rejection_without_python_policy(nat
         monkeypatch.setattr("pal.llm.runtime._retry_delay", forbidden)
         monkeypatch.setattr("pal.llm.runtime._classify_retry_error", forbidden)
         request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("fixture"),)),), (), GenerationPolicyIR(128))
+        opened = []
+        generate = host.generate
+        def generate_once(*args, **kwargs):
+            opened.append(kwargs["retry_limit"])
+            return generate(*args, **kwargs)
+        monkeypatch.setattr(host, "generate", generate_once)
+        monkeypatch.setattr(host, "begin_delay", forbidden)
         if cancel_retry:
             async def run():
                 admitted = asyncio.Event()
-                begin = host.begin_delay
-                def begin_delay(ms):
-                    ticket = begin(ms)
-                    admitted.set()
-                    return ticket
-                monkeypatch.setattr(host, "begin_delay", begin_delay)
+                def event(value):
+                    if value["phase"] == "llm_endpoint_attempt_failed":
+                        admitted.set()
+                runtime.event_sink = event
                 task = asyncio.create_task(collect_generation(runtime.generate(request)))
                 await asyncio.wait_for(admitted.wait(), 2)
                 task.cancel()
@@ -140,11 +163,29 @@ def test_native_runtime_retries_one_explicit_rejection_without_python_policy(nat
                     await asyncio.wait_for(task, 2)
             asyncio.run(run())
             assert len(seen) == 1
+        elif presentation:
+            from pal.llm.ir import NativePresentationUpdate, LLMResponseUpdate
+            async def run():
+                return [item async for item in runtime.generate_presentation(request)]
+            updates = asyncio.run(run())
+            previews = [item for item in updates if isinstance(item, NativePresentationUpdate)]
+            assert previews and all(item.response_id.endswith("-retry-1") for item in previews)
+            terminal = [item for item in updates if isinstance(item, LLMResponseUpdate)][-1]
+            assert terminal.response.text == "ok"
+            assert terminal.response.message.message_id.endswith("-retry-1")
+            assert len(seen) == 2 and seen[0] == seen[1]
         else:
             response = asyncio.run(collect_generation(runtime.generate(request))).response
-            assert response.text == "ok"
-            assert len(seen) == 2 and seen[0] == seen[1]
-        assert runtime.usage_ledger.snapshot()["failed_attempt_count"] == 1
+            if rejections == 3:
+                assert response.finish_reason.value == "error"
+                assert len(response.message.metadata["failure_attempts"]) == 3
+                assert len(seen) == 3 and seen[0] == seen[1] == seen[2]
+            else:
+                assert response.text == "ok"
+                assert len(seen) == 2 and seen[0] == seen[1]
+                assert response.message.message_id.endswith("-retry-1")
+        assert opened == [3]
+        assert runtime.usage_ledger.snapshot()["failed_attempt_count"] == rejections
     finally:
         runtime.close()
         server.shutdown()
@@ -212,3 +253,76 @@ def test_native_delay_async_cancellation_joins_before_return(native_module):
         assert host.shutdown()
     finally:
         host.close()
+
+
+@pytest.mark.parametrize("shape", ["openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"])
+def test_logical_retry_keeps_exact_frozen_projection_across_shapes(native_module, shape):
+    import select
+    from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, PromptRegionIR, TextPartIR
+    from pal.llm.native_model_service import (NativeAttemptOpened, NativeAttemptRejected, NativeComplete,
+                                              NativeEndpointConfig, NativeFailure, NativeModelHost)
+    request = LLMRequestIR((
+        LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("fixed instructions"),), message_id="fixed", prompt_region=PromptRegionIR.STABLE_SYSTEM),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("previous user"),), message_id="prior", prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("changed suffix"),), message_id="suffix", prompt_region=PromptRegionIR.ACTIVE_INPUT),
+    ), (), GenerationPolicyIR(128), logical_scope_id="retry-scope")
+    seen = []
+    if shape == "openai_completion":
+        response = {"id":"fixture","model":"vision","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":10,"completion_tokens":1}}
+    elif shape == "openai_response":
+        response = {"id":"fixture","model":"vision","status":"completed","output":[{"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":10,"output_tokens":1}}
+    elif shape == "anthropic_messages":
+        response = {"id":"fixture","model":"vision","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],
+                    "stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":1}}
+    else:
+        response = {"id":"fixture","model":"vision","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"ok"}]}],
+                    "usage":{"total_input_tokens":10,"total_output_tokens":1}}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append(self.rfile.read(int(self.headers["Content-Length"])))
+            status, payload = (429, {"error":{"code":"synthetic"}}) if len(seen) == 1 else (200, response)
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        cfg = NativeEndpointConfig("retry", "vision", f"http://127.0.0.1:{server.server_port}/v1", shape, "retry-scope", direct=True)
+        host.mount(cfg)
+        left = host.prepare_left("retry", request.logical_scope_id, request.messages[:2])
+        opened = host.generate("retry", replace(request, messages=request.messages[2:]), "response",
+                               stream=False, timeout_ms=3000, config=cfg, left=left, poll=True, retry_limit=2)
+        observed = []
+        for _ in range(50):
+            ticket = host.begin_poll(opened.stream_id)
+            assert select.select([opened.poll_fd], [], [], 3)[0] == [opened.poll_fd]
+            value, error = host.take_poll(opened.stream_id, ticket)
+            assert error is None
+            if isinstance(value, (NativeAttemptOpened, NativeAttemptRejected)):
+                observed.append(value)
+            if isinstance(value, (NativeComplete, NativeFailure)):
+                break
+        assert isinstance(value, NativeComplete), value
+        assert value.response.message.message_id == "response-retry-1"
+        assert [type(v) for v in observed] == [NativeAttemptRejected, NativeAttemptOpened]
+        assert len(seen) == 2 and seen[0] == seen[1]
+        host.close_poll(opened.stream_id)
+        host.close_stream(opened.stream_id)
+        assert host.shutdown()
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

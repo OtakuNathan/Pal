@@ -8,7 +8,7 @@ from threading import RLock
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from pal.foundation.fd_lease import FdCancellationControl, FdCapability, FdLeaseCancelledError
-from pal.llm.ir import WireShape
+from pal.llm.ir import WireShape, LLMUsageIR
 from pal.llm.response_lineage import ResponsePrefix
 from pal.llm.models import LLMEndpointModel
 if TYPE_CHECKING:
@@ -137,6 +137,12 @@ class LLMJSONTransportPort(Protocol):
 class LLMTransportAttemptReporter(Protocol):
     def report_attempt(self, endpoint: LLMEndpointModel, attempt: LLMAttemptResult) -> None:
         ...
+
+
+@runtime_checkable
+class LLMTransportUsageReporter(Protocol):
+    def report_usage(self, endpoint: LLMEndpointModel, *, request_id: str, usage: LLMUsageIR,
+                     provider_response_count: int) -> None: ...
 
 
 @runtime_checkable

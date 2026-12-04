@@ -1301,3 +1301,59 @@ def test_filtered_presentation_retains_one_ticket_over_network_activity(native_m
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("mode", ["success", "cancel", "accepted-failure"])
+def test_standalone_logical_retry_pins_original_model_and_joins_carriers(mode):
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    if not driver.is_file():
+        pytest.skip("native model host driver not built")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            seen.append((self.path, data))
+            if mode == "accepted-failure":
+                status, body = 200, b"{invalid"
+            elif len(seen) == 1:
+                status, body = 429, b'{"error":{"code":"synthetic_rejection"}}'
+            else:
+                status = 200
+                body = json.dumps({"id":"reply","model":"offline","choices":[{"index":0,
+                    "message":{"role":"assistant","content":"success"},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":10,"completion_tokens":3}}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        command = [str(driver), "--retry", str(root / "pal_model_openai_completion.so"),
+                   f"http://127.0.0.1:{server.server_port}", mode]
+        if log := os.environ.get("PAL_NATIVE_LOGICAL_RETRY_VALGRIND"):
+            command = ["valgrind", "--leak-check=full", "--show-leak-kinds=all",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--error-exitcode=99",
+                       f"--log-file={log}.{mode}", *command]
+        run = subprocess.run(command, input=json.dumps(request_to_payload(request()), ensure_ascii=False),
+                             text=True, capture_output=True, timeout=60)
+        assert run.returncode == 0, (run.stdout, run.stderr)
+        assert len(seen) == (2 if mode == "success" else 1)
+        assert all(path.startswith("/original/v1") for path, _ in seen)
+        if mode == "success":
+            assert seen[0] == seen[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
