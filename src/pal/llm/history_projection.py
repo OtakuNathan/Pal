@@ -580,9 +580,7 @@ class HistoryProjection:
         if continuity is None or not str((continuity.source_id if continuity is not None else '') or ""):
             return messages, coverage(messages)
         summary_turn_id = (turns.summary_turn_id if turns is not None else None)
-        if not summary_turn_id or not any(
-            turn.turn_id == summary_turn_id for turn in root.left_turns()
-        ):
+        if not summary_turn_id or not root.left_contains_turn(summary_turn_id):
             return messages, coverage(messages)
         if not any(
             message.message_id == continuity.source_id for message in messages
@@ -618,7 +616,7 @@ class HistoryProjection:
         summary_turn_id = (turns.summary_turn_id if turns is not None else None)
         if root is None or not summary_turn_id:
             return ids
-        if not any(turn.turn_id == summary_turn_id for turn in root.left_turns()):
+        if not root.left_contains_turn(summary_turn_id):
             return ids
         if continuity.source_id not in ids:
             return ids

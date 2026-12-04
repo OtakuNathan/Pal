@@ -364,6 +364,9 @@ class HistoryRootPort(Protocol):
     def all_turns(self) -> tuple[L1TurnIR, ...]:
         ...
 
+    def left_contains_turn(self, turn_id: str) -> bool:
+        ...
+
     def left_turns(self) -> tuple[L1TurnIR, ...]:
         ...
 

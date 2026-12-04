@@ -230,6 +230,10 @@ class HistoryRoot:
     def _ordered_turns(self) -> list[L1TurnIR]:
         return list(self.store.turns)
 
+    def left_contains_turn(self, turn_id: str) -> bool:
+        """Identity membership in the current cut, without reading record bodies."""
+        return self.store.prefix_contains_turn(turn_id, self._cut)
+
     def left_turns(self) -> tuple[L1TurnIR, ...]:
         return self._turns_through(self._cut)
 

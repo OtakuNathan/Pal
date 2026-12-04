@@ -583,3 +583,30 @@ def test_detached_stamp_draft_rejects_wrong_count_and_foreign_owner(mixed_root, 
     code, _, stamp, _, sealed = native_module.complete_frozen_source(draft, digests)
     assert code == TableCode.OK and stamp == left_span_stamp((record(),)) + "@suffix"
     assert table.validate_frozen_span(sealed, 1, 0, stamp)[2] is False
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_warm_continuity_id_mapping_uses_owner_cut_membership(native, native_module, monkeypatch):
+    from pal.llm.history_projection import HistoryProjection
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    memory = (MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))),
+                            history_owner_factory=native_history_owner_factory(native_module)) if native else MemoryService())
+    root = memory.history_root
+    seed = msg(MessageRole.ASSISTANT, "summary", "seed", semantic_kind="runtime_context_summary")
+    ordinary = msg(MessageRole.USER, "old conversation", "ordinary")
+    root.store.append(L1TurnIR("summary-turn", (seed,), L1TurnState.SETTLED))
+    root.store.append(L1TurnIR("ordinary-turn", (ordinary,), L1TurnState.SETTLED))
+    projection = HistoryProjection(None, [], lambda m, **_: m, lambda _: {})
+    ids = ("seed", "ordinary")
+    def forbidden(*_):
+        pytest.fail("warm continuity identity check read the history body")
+    with monkeypatch.context() as patch:
+        patch.setattr(root, "left_turns", forbidden)
+        patch.setattr(root.store, "get", forbidden)
+        assert projection.left_model_ids(memory, ids) == ids
+    root.promote()
+    with monkeypatch.context() as patch:
+        patch.setattr(root, "left_turns", forbidden)
+        patch.setattr(root.store, "get", forbidden)
+        assert projection.left_model_ids(memory, ids) == ("continuity:seed", "ordinary")
+        assert projection.left_model_ids(memory, ("ordinary",)) == ("ordinary",)
