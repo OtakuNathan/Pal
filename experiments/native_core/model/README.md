@@ -1238,3 +1238,27 @@ bound shape image, not an endpoint name rebound to a newer generation.
 Direct and retained `Generate` commands carry the same typed
 `GenerationCacheScope` separately from message metadata. Model ABI 36
 and host SO version 35 fence the changed service/host contract.
+
+### Anthropic provider accounting
+
+The low-level Anthropic decoder uses the shared field/alias accumulator
+with an exclusive-cache input convention. The normalized total is raw
+input plus cache read and cache write; the raw input remains the uncached
+amount. All arithmetic has explicit representable-extent checks.
+Partial/final usage follows the portable last-field authority, including
+negative/invalid counter diagnostics, cost, reasoning and reported zero.
+A provider rejection retains its original failure kind and detail even
+if its reported accounting is unrepresentable.
+
+Selective SSE parsing projects reporting identity, sequence, usage and
+the three allowlisted cache-diagnostic fields independently of block
+semantics. Nested evidence is observed before outer evidence, and stale
+provider sequence reports cannot revise counters. Malformed-event
+reporting is a cold path. The raw provider identity remains subject to
+the semantic stream guard; the accepted response publishes the normalized
+authoritative reporting identity. The final response owns usage rather
+than duplicating it in the terminal evidence envelope. A partial or failed
+response still publishes the latest valid usage receipt.
+
+Model ABI 37 and host SO version 36 fence the complete Anthropic provider
+evidence capability against old dynamic shape images.

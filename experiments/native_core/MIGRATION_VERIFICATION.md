@@ -6640,3 +6640,39 @@ Proof logs: `/var/tmp/pal-anthropic-accept.UDWgCj`.
 The production invoker must still bind its accepted-attempt outcome and
 native cache/diagnostic/provider receipts to this contract; default
 explicit Anthropic admission remains fenced. No live restart or push.
+
+## Anthropic native provider evidence and exclusive accounting
+
+The actual native endpoint now folds Anthropic provider usage on the
+shape side. Portable differential cases compare every usage field,
+raw aliases, anomalies, cost, identity and allowlisted diagnostics, plus
+the accepted semantic response's normalized identity. Cases cover
+missing/empty/partial usage, explicit zero, negative/invalid aliases,
+nested/outer identity, stale report sequence, terminal revisions,
+JSON/SSE provider and semantic failures, truncated SSE, and ordinary,
+poll and presentation consumers. The native endpoint oracle forbids
+Python request encoding. The exclusive cache arithmetic rejects
+unrepresentable extents; a provider rejection with an unrepresentable
+counter preserves its original failure kind and submitted extent.
+
+The full exception-disabled build and broad model/host/cache/usage
+regressions passed (440 passes, eight intentional non-Responses Compact
+skips). After the final ABI 37 fence and overflow-diagnostic refinement,
+all 91 focused provider/economic/ABI tests and 43 CTests passed, including
+same-exception-mode rejection of a previous ABI 36 image. Scalar,
+batch and available SIMD parser modes compare the expanded reporting
+projection. The native registry suite verified 37 safe configurations
+and detected 121 expected mutants; domain mypy passed in 102 files.
+
+Standalone final Memcheck freed every heap block with zero errors.
+Seven actual integrated Python-host provider cases also passed under
+Memcheck before the final ABI fence. Strict whole-process accounting
+returned 99 due to the same 240 definite bytes in three Pydantic import
+allocations, with zero indirect loss and no reported invalid accesses;
+a separate `import pydantic_core` reproduced those 240 bytes. This is
+not a whole-process leak-free claim. Proof:
+`/var/tmp/pal-anthropic-provider.squlJW`.
+
+The raw request diagnostics and accepted-attempt production bridge
+remain necessary before default explicit Anthropic admission. No push
+or live restart.

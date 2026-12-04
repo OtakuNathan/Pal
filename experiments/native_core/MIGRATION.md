@@ -1740,3 +1740,20 @@ yet the default endpoint invoker route. The next stage must connect
 the existing accepted-attempt outcome to the native close operation,
 and carry economic/raw diagnostic/provider receipts without rebuilding
 the request or maintaining a second Python economic book.
+
+## Anthropic native provider reporting
+
+The Anthropic decoder now owns the portable field-aware exclusive-cache
+usage fold (all supported aliases, raw counter presence/order, partial
+and final revisions, reasoning, cost and anomalies) over the actual JSON
+and selective SSE token projection. The same fold is reused with the
+explicit inclusive convention by the existing Responses/Chat shapes.
+Provider identity and allowlisted cache diagnostics are captured before
+semantic validation, including error and malformed-event receipts.
+Successful terminal accounting is owned by the semantic response;
+partial/failure evidence remains available to the attempt observer.
+The native reporting convention is validated at the typed host boundary.
+
+This supplies the provider-side evidence required for explicit
+Anthropic activation. Raw request diagnostic units and the production
+accepted-attempt connection to the economic owner are still outstanding.

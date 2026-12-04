@@ -1,6 +1,7 @@
 #pragma once
 #include "codec_values.hpp"
 #include "anthropic_event_parser.hpp"
+#include "responses_usage.hpp"
 #define SM_DEF "anthropic_block_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -97,7 +98,10 @@ class AnthropicDecoder final {
   using Phase = AnthropicBlockMachine;
   Phase phase;
   SemanticDraftCore draft;
-  StreamUsageCore usage{true};
+  ResponsesUsage usage;
+  ProviderResponseEvidence evidence;
+  std::int64_t provider_sequence = -1;
+  bool emit_evidence = false;
   ir::Json blocks = ir::Json::array();
   std::string tool_input;
   template <Phase::Event E> void transition() noexcept {
@@ -106,21 +110,104 @@ class AnthropicDecoder final {
       std::terminate();
     }
   }
-  ir::Status counters(ir::Json const& v) {
-    if(v.is_null()) return {};
-    ANTHROPIC_STATUS(require_fields_result(v, {"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"}));
-    ANTHROPIC_STATUS(usage.input_result(v, "input_tokens"));
-    ANTHROPIC_STATUS(usage.output_result(v, "output_tokens"));
-    ANTHROPIC_STATUS(usage.cached_result(v, "cache_read_input_tokens"));
-    return usage.write_result(v, "cache_creation_input_tokens");
+  bool admit_reporting(std::optional<std::int64_t> sequence) noexcept {
+    if(!sequence) return true;
+    if(*sequence <= provider_sequence) return false;
+    provider_sequence = *sequence;
+    return true;
   }
-  ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& event) {
+  void identity_fact(std::string_view value, std::optional<std::string>& slot) {
+    auto first = value.find_first_not_of(" \t\r\n\v\f");
+    if(first == value.npos) return;
+    value = value.substr(first, value.find_last_not_of(" \t\r\n\v\f") - first + 1);
+    if(!slot || *slot != value) {
+      slot = std::string(value);
+      emit_evidence = true;
+    }
+  }
+  void identity_facts(ProviderIdentity const& id) {
+    identity_fact(id.generation, evidence.generation_id);
+    identity_fact(id.model, evidence.returned_model);
+    identity_fact(id.provider, evidence.actual_provider);
+    identity_fact(id.tier, evidence.service_tier);
+  }
+  ir::Status report(ir::Json const& counters, ir::Json const& diagnostics, bool final) {
+    if(usage.observe(counters, final)) {
+      ANTHROPIC_TRY(snapshot, usage.exclusive_snapshot());
+      evidence.usage = std::move(snapshot);
+      emit_evidence = true;
+    }
+    if(diagnostics.is_object()) {
+      ir::Json safe = ir::Json::object();
+      for(auto key : {"type", "reason", "comparison_response_id"})
+        if(auto found = diagnostics.find(key); found != diagnostics.end()) safe[key] = *found;
+      evidence.cache_diagnostics = std::move(safe);
+      emit_evidence = true;
+    }
+    return {};
+  }
+  ir::Status report_object(ir::Json const& object, bool final, bool identity) {
+    if(!object.is_object()) return {};
+    if(identity) {
+      auto read = [&](char const* key, auto& slot) {
+        if(auto found = object.find(key); found != object.end() && found->is_string()) identity_fact(found->template get_ref<std::string const&>(), slot);
+      };
+      read("id", evidence.generation_id);
+      read("model", evidence.returned_model);
+      read("provider", evidence.actual_provider);
+      read("service_tier", evidence.service_tier);
+    }
+    auto counters = object.find("usage"), diagnostics = object.find("prompt_cache_diagnostics");
+    static const ir::Json absent;
+    return report(counters == object.end() ? absent : *counters, diagnostics == object.end() ? absent : *diagnostics, final);
+  }
+  ir::Status report_json(ir::Json const& object) {
+    if(!object.is_object()) return {};
+    std::optional<std::int64_t> sequence;
+    if(auto found = object.find("sequence_number"); found != object.end()) {
+      if(found->is_number_unsigned()) {
+        auto n = found->get<std::uint64_t>();
+        if(n <= std::uint64_t(std::numeric_limits<std::int64_t>::max())) sequence = static_cast<std::int64_t>(n);
+      } else if(found->is_number_integer()) sequence = found->get<std::int64_t>();
+      else if(found->is_boolean()) sequence = found->get<bool>() ? 1 : 0;
+    }
+    if(!admit_reporting(sequence)) return {};
+    auto type = object.find("type");
+    std::string_view name = type != object.end() && type->is_string() ? type->get_ref<std::string const&>() : std::string_view{};
+    bool final = name == "message_delta" || name == "message_stop" || (name == "message" && object.contains("content")) ||
+                 (name.empty() && (object.contains("content") || object.contains("output")));
+    auto nested = object.find("response");
+    if(nested == object.end()) nested = object.find("message");
+    if(nested != object.end()) ANTHROPIC_STATUS(report_object(*nested, final, true));
+    return report_object(object, final, object.contains("content") || object.contains("output") || object.contains("choices") || object.contains("steps"));
+  }
+  ir::Status report_wire(anthropic_wire::Event const& wire) {
+    if(!admit_reporting(wire.sequence)) return {};
+    bool final = wire.kind == anthropic_wire::Kind::message_delta || wire.kind == anthropic_wire::Kind::message_stop;
+    ANTHROPIC_STATUS(report_object(wire.report_payload ? wire.payload : wire.nested, final, true));
+    identity_facts(wire.identity);
+    return report(wire.usage, wire.diagnostics, final);
+  }
+  ProviderIdentity reporting_identity() const {
+    return {evidence.generation_id.value_or(""), evidence.returned_model.value_or(""), evidence.service_tier.value_or(""),
+            evidence.actual_provider.value_or("")};
+  }
+  Failure failed(Failure error, ir::Status reporting = {}) {
+    if(reporting) {
+      // Accounting refusal must not disguise a provider rejection or its
+      // submission extent. The typed counter error remains diagnostic evidence.
+      error.diagnostic = std::string(reporting->diagnostic);
+      error.ir_error = reporting->kind;
+    }
+    error.evidence = std::move(evidence);
+    return error;
+  }
+  ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& event, anthropic_wire::Event wire) {
     using enum anthropic_wire::Kind;
-    ANTHROPIC_TRY(wire, anthropic_wire::parse(event.data));
     ANTHROPIC_STATUS(event_identity_result(event, wire.name));
     if(wire.kind == error) {
       ANTHROPIC_TRY(value, ir::parse_json(event.data));
-      return ObservationBatchCore(provider_failure(std::move(value)));
+      return ObservationBatchCore(failed(provider_failure(std::move(value))));
     }
     if(wire.kind == ping) return ObservationBatchCore(Activity{});
     if(wire.kind == message_start) {
@@ -130,7 +217,6 @@ class AnthropicDecoder final {
                             msg.at("content").empty(),
                         "unsupported message start");
       ANTHROPIC_STATUS(draft.identity_result(msg));
-      if(auto it = msg.find("usage"); it != msg.end()) ANTHROPIC_STATUS(counters(*it));
       transition<Phase::Event::Start>();
       return ObservationBatchCore(Activity{});
     }
@@ -220,7 +306,6 @@ class AnthropicDecoder final {
         ANTHROPIC_TRY(reason, anthropic_finish(*wire.stop_reason, draft.has_tools()));
         ANTHROPIC_STATUS(draft.mark_result(reason));
       }
-      ANTHROPIC_STATUS(counters(wire.usage));
       transition<Phase::Event::Metadata>();
       return ObservationBatchCore(Activity{});
     }
@@ -240,38 +325,67 @@ class AnthropicDecoder final {
     }
     ANTHROPIC_TRY(matches, replay.matches_result(draft));
     ANTHROPIC_REQUIRE(matches, "messages replay semantics changed");
-    ANTHROPIC_TRY(accounting, usage.finish_result());
-    return std::move(draft).seal_result(config, {{"content", std::move(blocks)}}, std::move(accounting));
+    auto accounting = evidence.usage.value_or(ir::Usage{});
+    return std::move(draft).seal_result(config, {{"content", std::move(blocks)}}, std::move(accounting), {}, reporting_identity());
   }
-  static ir::Result<ir::ResponseRef> decode_result(EndpointConfig const& config, ir::Json value, std::string id) {
+  ir::Result<ir::ResponseRef> decode_result(EndpointConfig const& config, ir::Json value) {
     ANTHROPIC_REQUIRE(value.is_object() && value.contains("role") && value.at("role") == "assistant", "non-assistant response");
     ANTHROPIC_REQUIRE(value.contains("content") && value.at("content").is_array(), "invalid message content");
-    AnthropicDecoder decoder(std::move(id));
-    ANTHROPIC_STATUS(decoder.draft.identity_result(value));
+    ANTHROPIC_STATUS(draft.identity_result(value));
     auto const& content = value.at("content");
     for(std::size_t i = 0; i < content.size(); ++i) {
-      auto result = read_anthropic_block(decoder.draft, content[i], i);
+      auto result = read_anthropic_block(draft, content[i], i);
       if(auto* error = std::get_if<ir::Error>(&result)) return *error;
     }
     ANTHROPIC_TRY(raw, required_text(value, "stop_reason"));
-    ANTHROPIC_TRY(reason, anthropic_finish(raw, decoder.draft.has_tools()));
-    ANTHROPIC_STATUS(decoder.draft.mark_result(reason));
-    if(auto it = value.find("usage"); it != value.end()) ANTHROPIC_STATUS(decoder.counters(*it));
-    ANTHROPIC_TRY(accounting, decoder.usage.finish_result());
-    return std::move(decoder.draft).seal_result(config, {{"content", content}}, std::move(accounting));
+    ANTHROPIC_TRY(reason, anthropic_finish(raw, draft.has_tools()));
+    ANTHROPIC_STATUS(draft.mark_result(reason));
+    auto accounting = evidence.usage.value_or(ir::Usage{});
+    return std::move(draft).seal_result(config, {{"content", content}}, std::move(accounting), {}, reporting_identity());
   }
 
 public:
   explicit AnthropicDecoder(std::string id) : draft(std::move(id)) {}
   ObservationBatchCore feed(EndpointConfig const& config, http::SseEvent const& event) {
-    auto result = feed_result(config, event);
-    if(auto* error = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*error);
-    return std::move(std::get<0>(result));
+    emit_evidence = false;
+    auto parsed = anthropic_wire::parse(event.data);
+    if(auto* error = std::get_if<ir::Error>(&parsed)) {
+      // Only the cold malformed-event path inspects a full JSON object
+      // for already-reported accounting; semantic refusal is preserved.
+      auto raw = ir::parse_json(event.data);
+      if(auto* object = std::get_if<ir::Json>(&raw))
+        if(auto reporting = report_json(*object)) return failed(ir_protocol_failure(*reporting));
+      return failed(ir_protocol_failure(*error));
+    }
+    auto wire = std::move(std::get<0>(parsed));
+    if(auto error = report_wire(wire)) {
+      if(wire.kind == anthropic_wire::Kind::error) {
+        auto rejected = failure(FailureKind::provider, Extent::submitted);
+        attach_provider_detail(rejected, ir::parse_json(event.data));
+        return failed(std::move(rejected), error);
+      }
+      return failed(ir_protocol_failure(*error));
+    }
+    auto result = feed_result(config, event, std::move(wire));
+    if(auto* error = std::get_if<ir::Error>(&result)) return failed(ir_protocol_failure(*error));
+    auto batch = std::move(std::get<0>(result));
+    if(emit_evidence && !evidence.empty() && !semantic_terminal(batch.first)) {
+      if(!std::holds_alternative<Activity>(batch.first)) batch.tail.insert(batch.tail.begin(), std::move(batch.first));
+      batch.first = Activity{{}, {}, evidence};
+    }
+    return batch;
   }
-  Observation finish(EndpointConfig const& config) && { return response_observation(std::move(*this).finish_result(config), ReplayProof::exact); }
+  Observation finish(EndpointConfig const& config) && {
+    auto result = std::move(*this).finish_result(config);
+    return response_observation(std::move(result), ReplayProof::exact, std::move(evidence));
+  }
   static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
-    if(present(value, "error") || (present(value, "type") && value.at("type") == "error")) return provider_failure(std::move(value));
-    return response_observation(decode_result(config, std::move(value), std::move(id)), ReplayProof::exact);
+    AnthropicDecoder decoder(std::move(id));
+    auto reporting = decoder.report_json(value);
+    if(present(value, "error") || (present(value, "type") && value.at("type") == "error")) return decoder.failed(provider_failure(std::move(value)), reporting);
+    if(reporting) return decoder.failed(ir_protocol_failure(*reporting));
+    auto result = decoder.decode_result(config, std::move(value));
+    return response_observation(std::move(result), ReplayProof::exact, std::move(decoder.evidence));
   }
 };
 #undef ANTHROPIC_REQUIRE

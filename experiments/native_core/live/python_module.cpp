@@ -803,6 +803,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_COMPACT_REPLAY_OWNER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_ECONOMIC_WIRE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_ACCEPTANCE_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_MARKER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_PREPARE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SUBMIT_ENABLED", model_enabled) != 0 ||

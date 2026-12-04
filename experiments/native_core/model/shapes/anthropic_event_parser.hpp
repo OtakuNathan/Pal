@@ -1,12 +1,32 @@
 #pragma once
 #include "wire_dfa.hpp"
 #include "selective_event.hpp"
+#include "wire_identity.hpp"
 
 namespace pal::native_v1::model::shapes::anthropic_wire {
 using wire_dfa::Name;
 using wire_dfa::NameDfa;
 namespace sw = selective_wire;
-enum class Root : std::uint8_t { type, index, message, block, delta, usage, count };
+enum class Root : std::uint8_t {
+  type,
+  index,
+  message,
+  block,
+  delta,
+  usage,
+  diagnostics,
+  sequence,
+  response,
+  id,
+  model,
+  provider,
+  tier,
+  content,
+  output,
+  choices,
+  steps,
+  count
+};
 enum class Delta : std::uint8_t { type, text, thinking, signature, partial_json, stop_reason, stop_sequence, count };
 struct Traits {
   using Root = anthropic_wire::Root;
@@ -15,10 +35,16 @@ struct Traits {
   static constexpr auto delta_count = static_cast<std::size_t>(Delta::count);
   static constexpr Root delta_field = Root::delta;
   using RootDfa = NameDfa<Root, Name<"type", Root::type>, Name<"index", Root::index>, Name<"message", Root::message>, Name<"content_block", Root::block>,
-                          Name<"delta", Root::delta>, Name<"usage", Root::usage>>;
+                          Name<"delta", Root::delta>, Name<"usage", Root::usage>, Name<"prompt_cache_diagnostics", Root::diagnostics>,
+                          Name<"sequence_number", Root::sequence>, Name<"response", Root::response>, Name<"id", Root::id>, Name<"model", Root::model>,
+                          Name<"provider", Root::provider>, Name<"service_tier", Root::tier>, Name<"content", Root::content>, Name<"output", Root::output>,
+                          Name<"choices", Root::choices>, Name<"steps", Root::steps>>;
   using DeltaDfa = NameDfa<Delta, Name<"type", Delta::type>, Name<"text", Delta::text>, Name<"thinking", Delta::thinking>, Name<"signature", Delta::signature>,
                            Name<"partial_json", Delta::partial_json>, Name<"stop_reason", Delta::stop_reason>, Name<"stop_sequence", Delta::stop_sequence>>;
-  static constexpr bool retain_root(Root field) noexcept { return field == Root::message || field == Root::block || field == Root::usage; }
+  static constexpr bool retain_root(Root field) noexcept {
+    return field == Root::message || field == Root::block || field == Root::usage || field == Root::diagnostics || field == Root::sequence ||
+           field == Root::response;
+  }
   static constexpr bool retain_delta(Delta) noexcept { return false; }
 };
 enum class Kind : std::uint8_t { error, ping, message_start, block_start, block_delta, block_stop, message_delta, message_stop };
@@ -32,7 +58,12 @@ struct Event {
   Kind kind;
   std::string name;
   std::int64_t index = 0;
-  ir::Json payload, usage;
+  ir::Json payload, usage, diagnostics, nested;
+  // message_start already owns its nested message; use that value for
+  // reporting unless the provider supplies a response object instead.
+  bool report_payload = false;
+  ProviderIdentity identity;
+  std::optional<std::int64_t> sequence;
   std::optional<DeltaKind> delta_kind;
   std::string text;
   std::optional<std::string> stop_reason;
@@ -50,6 +81,27 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
   Event event{};
   event.kind = *kind;
   event.name = std::move(name.text);
+  event.usage = std::move(root.get(Root::usage).retained);
+  event.diagnostics = std::move(root.get(Root::diagnostics).retained);
+  auto const& sequence = root.get(Root::sequence).retained;
+  if(sequence.is_number_unsigned()) {
+    auto value = sequence.get<std::uint64_t>();
+    if(value <= std::uint64_t(std::numeric_limits<std::int64_t>::max())) event.sequence = static_cast<std::int64_t>(value);
+  } else if(sequence.is_number_integer()) event.sequence = sequence.get<std::int64_t>();
+  else if(sequence.is_boolean()) event.sequence = sequence.get<bool>() ? 1 : 0;
+  if(root.get(Root::response).type != sw::Type::absent) event.nested = std::move(root.get(Root::response).retained);
+  else if(*kind == Kind::message_start) event.report_payload = true;
+  else event.nested = std::move(root.get(Root::message).retained);
+  if(root.seen & sw::mask<Root, Root::content, Root::output, Root::choices, Root::steps>) {
+    auto read = [&](Root field, std::string& target) {
+      auto& slot = root.get(field);
+      if(slot.type == sw::Type::string) target = std::move(slot.text);
+    };
+    read(Root::id, event.identity.generation);
+    read(Root::model, event.identity.model);
+    read(Root::provider, event.identity.provider);
+    read(Root::tier, event.identity.tier);
+  }
   if(*kind == Kind::message_start) {
     if(root.get(Root::message).type != sw::Type::object) return sw::schema("invalid message start");
     event.payload = std::move(root.get(Root::message).retained);
@@ -83,7 +135,6 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
       if(stop.type != sw::Type::string) return sw::schema("missing or invalid provider text field");
       event.stop_reason = std::move(stop.text);
     }
-    event.usage = std::move(root.get(Root::usage).retained);
   }
   return event;
 }

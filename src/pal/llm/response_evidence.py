@@ -76,7 +76,7 @@ class NativeProviderEvidence:
                 or any(type(value[key]) is not int or value[key] < 0 for key in counts)
                 or any(type(value[key]) is not bool for key in flags)
                 or type(value["cost"]) not in (int, float) or not math.isfinite(value["cost"]) or value["cost"] < 0
-                or not isinstance(value["usage_anomaly"], str) or value["input_accounting"] != "inclusive_cache"
+                or not isinstance(value["usage_anomaly"], str) or value["input_accounting"] not in ("inclusive_cache", "exclusive_cache")
                 or not isinstance(value["reported_fields"], list) or not all(isinstance(key, str) and key in fields for key in value["reported_fields"])
                 or type(value["raw_input_tokens"]) is not int or value["raw_input_tokens"] < 0
                 or not isinstance(value["raw_counters"], list) or any(not isinstance(item, list) or len(item) != 2
@@ -102,10 +102,14 @@ class WireResponseEvidence:
     last_provider_sequence: int = -1
 
     def observe_native(self, facts: NativeProviderEvidence) -> None:
-        if (self.wire_shape not in {WireShape.OPENAI_RESPONSE, WireShape.OPENAI_COMPLETION}
-                or self.wire_shape is WireShape.OPENAI_COMPLETION and (facts.reasoning_context is not None
+        if (self.wire_shape not in {WireShape.OPENAI_RESPONSE, WireShape.OPENAI_COMPLETION, WireShape.ANTHROPIC_MESSAGES}
+                or self.wire_shape is not WireShape.OPENAI_RESPONSE and (facts.reasoning_context is not None
                     or facts.input_transformations is not None or facts.output_reasoning_ids is not None)):
             raise LLMTransportError("native provider evidence has incorrect wire shape")
+        if facts.usage is not None:
+            accounting = "exclusive_cache" if self.wire_shape is WireShape.ANTHROPIC_MESSAGES else "inclusive_cache"
+            if facts.usage.input_accounting != accounting:
+                raise LLMTransportError("native provider usage has incorrect accounting convention")
         if facts.reasoning_context is not None:
             self.reasoning_context = facts.reasoning_context
         if facts.input_transformations is not None:

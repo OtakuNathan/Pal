@@ -219,10 +219,19 @@ public:
     finish_ = value;
     return {};
   }
-  ir::Result<ir::ResponseRef> seal_result(EndpointConfig const& config, ir::Json replay, ir::Usage usage, std::optional<ir::Json> source = {}) && {
+  ir::Result<ir::ResponseRef> seal_result(EndpointConfig const& config, ir::Json replay, ir::Usage usage, std::optional<ir::Json> source = {},
+                                          std::optional<ProviderIdentity> reporting = {}) && {
     if(phase_.state() != SemanticDraftMachine::State::Finished || !finish_ || response.message.parts.empty())
       return terminal_refusal(semantic_error("stream has no completed assistant parts"));
     if(has_tools() != (*finish_ == ir::Finish::tool_calls)) return terminal_refusal(semantic_error("tool finish contradicts semantic parts"));
+    // Reporting identity may be normalized or supplied by a nested/outer
+    // provider receipt. It is not the semantic stream identity guard.
+    if(reporting) {
+      response.provider_generation_id = std::move(reporting->generation);
+      response.returned_model = std::move(reporting->model);
+      response.actual_provider = std::move(reporting->provider);
+      response.service_tier = std::move(reporting->tier);
+    }
     response.finish_reason = *finish_;
     response.message.state = ir::State::complete;
     response.message.replay = ir::Replay{config.shape, config.endpoint_id, config.model_id, std::move(replay), std::move(source)};

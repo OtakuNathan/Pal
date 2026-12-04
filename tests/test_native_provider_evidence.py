@@ -333,3 +333,218 @@ def test_chat_provider_receipts_preserve_portable_usage_and_diagnostics(native_m
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def _anthropic_evidence_source(case):
+    identity = {"id": " message-id ", "model": " claude-offline ", "provider": " gateway ", "service_tier": " priority "}
+    start = {"type": "message_start", "sequence_number": 1,
+             "message": {**identity, "role": "assistant", "content": [],
+                         "usage": {"input_tokens": "100", "prompt_tokens": 101, "cache_read_input_tokens": 12,
+                                   "cache_creation_input_tokens": -2, "input_tokens_details": {"cache_write_tokens": "bad"},
+                                   "cost": .0001},
+                         "prompt_cache_diagnostics": {"comparison_response_id": "old", "private": "discard"}},
+             "usage": {"cached_input_tokens": 30, "cache_read_input_tokens": 31}}
+    final = {"type": "message", **identity, "role": "assistant", "stop_reason": "end_turn",
+             "content": [{"type": "text", "text": "ok"}],
+             "usage": {"input_tokens": 120, "total_input_tokens": 121, "output_tokens": 4, "completion_tokens": 5,
+                       "cached_input_tokens": 80, "cache_read_input_tokens": 81, "total_cached_tokens": 82,
+                       "input_tokens_details": {"cached_tokens": 84, "cache_write_tokens": 5},
+                       "cache_creation_input_tokens": 3, "cache_write_input_tokens": 2,
+                       "reasoning_tokens": 1, "thinking_tokens": 2, "output_tokens_details": {"reasoning_tokens": 3},
+                       "cost": .0002, "total_cost": .0003},
+             "prompt_cache_diagnostics": {"type": "prefix", "reason": "fixture", "private": "discard"}}
+    if case.startswith("json"):
+        if case == "json_nested":
+            final["response"] = {"id": "nested-id", "usage": {"output_tokens": 15}, "prompt_cache_diagnostics": {"reason": "nested"}}
+        elif case == "json_empty":
+            final["usage"] = {}
+        elif case == "json_absent":
+            final.pop("usage")
+        elif case == "json_partial":
+            final["usage"] = {"cache_creation_input_tokens": 5, "cache_read_input_tokens": 0}
+        elif case == "json_anomaly":
+            final["usage"] = {"input_tokens": "1_0", "cache_read_input_tokens": 30, "cache_creation_input_tokens": -2,
+                              "output_tokens": "5_0", "reasoning_tokens": "bad", "cost": "+-1"}
+        elif case == "json_error":
+            final.update(type="error", error={"type": "overloaded_error", "message": "fixture"})
+            final.pop("content")
+        elif case == "json_protocol":
+            final["content"] = [{"type": "unsupported", "private": "not semantic content"}]
+        return [final]
+    frames = [start, {"type": "content_block_start", "index": 0, "sequence_number": 2,
+                      "content_block": {"type": "text", "text": ""}},
+              {"type": "content_block_delta", "index": 0, "sequence_number": 3,
+               "delta": {"type": "text_delta", "text": "ok"}, "usage": {"output_tokens": 1}},
+              {"type": "ping", "sequence_number": 2, "usage": {"input_tokens": 9999},
+               "prompt_cache_diagnostics": {"reason": "stale"}},
+              {"type": "content_block_stop", "index": 0, "sequence_number": 4}]
+    if case == "sse_error":
+        frames.append({"type": "error", "sequence_number": 5, "error": {"type": "overloaded_error", "message": "fixture"},
+                       "usage": {"cache_creation_input_tokens": 6, "output_tokens": 2},
+                       "prompt_cache_diagnostics": {"reason": "failure"}})
+    elif case == "sse_protocol":
+        frames.append({"type": "content_block_delta", "index": 0, "sequence_number": 5,
+                       "delta": {"type": "unsupported", "text": "bad"}, "usage": {"output_tokens": 2},
+                       "prompt_cache_diagnostics": {"reason": "bad event"}})
+    elif case != "sse_truncated":
+        frames.extend([{"type": "message_delta", "sequence_number": 5, "delta": {"stop_reason": "end_turn"},
+                        "usage": final["usage"] if case == "sse_aliases" else {"output_tokens": 3},
+                        "prompt_cache_diagnostics": final["prompt_cache_diagnostics"]},
+                       {"type": "ping", "sequence_number": 6, "usage": {"output_tokens": 9999}},
+                       {"type": "message_stop", "sequence_number": 7,
+                        **({"usage": {"output_tokens": 2, "total_cost": .0004}} if case == "sse_stop" else {})}])
+        if case == "sse_outer":
+            frames[-3].update(content=None, id=" outer-id ", model="outer-model", provider="outer-provider",
+                service_tier="outer-tier", response={"id": "nested-id", "usage": {"input_tokens": 45}})
+    return frames
+
+
+@pytest.mark.parametrize("case", [
+    "json_aliases", "json_nested", "json_empty", "json_absent", "json_partial", "json_anomaly", "json_error", "json_protocol",
+    "sse_aliases", "sse_partial", "sse_stop", "sse_outer", "sse_error", "sse_protocol", "sse_truncated",
+])
+def test_anthropic_provider_receipts_preserve_portable_attempt_settlement(native_module, monkeypatch, case):
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.shapes.anthropic_messages import AnthropicMessagesCodec
+
+    if not getattr(native_module, "MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED", False):
+        pytest.skip("native Anthropic provider evidence required")
+    source = _anthropic_evidence_source(case)
+    stream = case.startswith("sse")
+    fail = case.endswith(("error", "protocol", "truncated"))
+    oracle = WireResponseEvidence(WireShape.ANTHROPIC_MESSAGES)
+    for index, frame in enumerate(source):
+        oracle.observe(_JSONFrame(index, frame))
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = (b"".join(f"event: {value['type']}\ndata: {json.dumps(value)}\n\n".encode() for value in source)
+                    if stream else json.dumps(source[0]).encode())
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        ep = endpoint("fixture", "claude-offline", provider="anthropic", transport="http", wire_shape="anthropic_messages",
+                      base_url=f"http://127.0.0.1:{server.server_port}/v1", capabilities_blob={"prompt_cache": {"enabled": False}},
+                      supports_response_continuation=False)
+        attempts = []
+        invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+            native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True), native_model_auto=True,
+            attempt_sink=attempts.append)
+        req = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hi"),), message_id="u", prompt_region=PromptRegionIR.ACTIVE_INPUT),),
+                           (), GenerationPolicyIR(16), logical_scope_id="pal:resident")
+        assert invoker.native_direct_for(ep, req)
+        monkeypatch.setattr(AnthropicMessagesCodec, "encode", lambda *_: pytest.fail("native endpoint re-encoded the prompt"))
+        if fail:
+            with pytest.raises(LLMTransportError):
+                invoker.invoke(ep, req, stream=stream, timeout_seconds=4)
+        else:
+            response, _ = invoker.invoke(ep, req, stream=stream, timeout_seconds=4)
+            assert response.message.text == "ok"
+            assert response.usage == oracle.usage
+            assert (response.provider_generation_id, response.returned_model, response.actual_provider, response.service_tier) == (
+                oracle.provider_generation_id, oracle.returned_model, oracle.actual_provider, oracle.service_tier)
+        assert len(attempts) == len(seen) == 1
+        attempt = attempts[0]
+        assert attempt.status == ("failed" if fail else "success")
+        assert attempt.usage == oracle.usage
+        assert (attempt.provider_generation_id, attempt.returned_model, attempt.actual_provider, attempt.service_tier) == (
+            oracle.provider_generation_id, oracle.returned_model, oracle.actual_provider, oracle.service_tier)
+        observed = invoker.prompt_cache.snapshot()["recent_attempts"][-1]
+        assert observed["prompt_cache_diagnostics"] == oracle.prompt_cache_diagnostics
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize("mode", ["poll", "presentation"])
+@pytest.mark.parametrize("case", ["sse_stop", "sse_error", "sse_truncated"])
+def test_anthropic_provider_receipts_on_native_poll(native_module, mode, case):
+    if not getattr(native_module, "MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED", False):
+        pytest.skip("native Anthropic provider evidence required")
+    source = _anthropic_evidence_source(case)
+    oracle = WireResponseEvidence(WireShape.ANTHROPIC_MESSAGES)
+    for index, frame in enumerate(source):
+        oracle.observe(_JSONFrame(index, frame))
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = b"".join(f"event: {value['type']}\ndata: {json.dumps(value)}\n\n".encode() for value in source)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        ep = endpoint("fixture", "claude-offline", provider="anthropic", transport="http", wire_shape="anthropic_messages",
+                      base_url=f"http://127.0.0.1:{server.server_port}/v1", capabilities_blob={"prompt_cache": {"enabled": False}},
+                      supports_response_continuation=False)
+        binding = DirectEndpointTransport(credential_resolver=lambda _: "offline").bind(ep)
+        req = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hi"),), message_id="u", prompt_region=PromptRegionIR.ACTIVE_INPUT),),
+                           (), GenerationPolicyIR(16), logical_scope_id="poll-evidence")
+        actual = WireResponseEvidence(WireShape.ANTHROPIC_MESSAGES)
+        updates = iterate_native_model(host, binding, req, None, stream=True, timeout_seconds=4,
+            response_id="response", chain=False, control=None, on_head=lambda *_: None, on_prepared=lambda _: None,
+            admission=lambda _: nullcontext(), poll=True, presentation=mode == "presentation",
+            projection_bridge=NativeProjectionBridge(host, direct=True), on_evidence=actual.observe_native)
+
+        async def consume():
+            last = None
+            for value in updates:
+                if isinstance(value, NativePull):
+                    await value.execute()
+                elif isinstance(value, LLMResponseUpdate):
+                    last = value.response
+            return last
+
+        if case == "sse_stop":
+            response = asyncio.run(consume())
+            assert response is not None and response.message.text == "ok"
+            # Successful terminal usage is owned by the semantic response,
+            # not a duplicated provider evidence payload.
+            actual.usage = response.usage
+        else:
+            with pytest.raises(LLMTransportError):
+                asyncio.run(consume())
+        assert actual.usage == oracle.usage
+        assert (actual.provider_generation_id, actual.returned_model, actual.actual_provider, actual.service_tier) == (
+            oracle.provider_generation_id, oracle.returned_model, oracle.actual_provider, oracle.service_tier)
+        assert actual.prompt_cache_diagnostics == oracle.prompt_cache_diagnostics
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_native_provider_evidence_refuses_cross_shape_accounting():
+    from pal.llm.usage_normalization import usage_from_mapping
+    exclusive = usage_from_mapping({"input_tokens": 5}, input_accounting="exclusive_cache")
+    inclusive = usage_from_mapping({"input_tokens": 5}, input_accounting="inclusive_cache")
+    with pytest.raises(LLMTransportError, match="accounting convention"):
+        WireResponseEvidence(WireShape.OPENAI_COMPLETION).observe_native(NativeProviderEvidence(usage=exclusive))
+    with pytest.raises(LLMTransportError, match="accounting convention"):
+        WireResponseEvidence(WireShape.ANTHROPIC_MESSAGES).observe_native(NativeProviderEvidence(usage=inclusive))
+    with pytest.raises(LLMTransportError, match="incorrect wire shape"):
+        WireResponseEvidence(WireShape.ANTHROPIC_MESSAGES).observe_native(NativeProviderEvidence(reasoning_context="response-only"))

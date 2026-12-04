@@ -118,6 +118,11 @@ void three_parser_contract() {
   auto metadata = aw::parse(R"({"type":"message_delta","delta":{"stop_reason":null,"stop_sequence":[],"future":{}},"usage":{"output_tokens":3}})");
   auto* am = std::get_if<aw::Event>(&metadata);
   check(am && !am->stop_reason && am->usage.at("output_tokens") == 3);
+  auto evidence = aw::parse(R"({"type":"message_delta","delta":{},"content":null,"id":"outer","sequence_number":3,
+                               "response":{"id":"nested"},"usage":{"output_tokens":9},"prompt_cache_diagnostics":{"reason":"x"}})");
+  auto* receipt = std::get_if<aw::Event>(&evidence);
+  check(receipt && receipt->sequence == 3 && receipt->identity.generation == "outer" && receipt->nested.at("id") == "nested" &&
+        receipt->usage.at("output_tokens") == 9 && receipt->diagnostics.at("reason") == "x");
   auto block = aw::parse(R"({"content_block":{"type":"tool_use","id":"x","name":"f","input":{"a":[1,2]}},"index":0,"type":"content_block_start"})");
   auto* ab = std::get_if<aw::Event>(&block);
   check(ab && ab->payload.at("input").at("a").at(1) == 2);
@@ -215,7 +220,10 @@ constexpr std::array scanner_modes{ScanMode::reference, ScanMode::scalar, ScanMo
 constexpr std::array scanner_names{"reference", "scalar", "scalar_batch", "avx2", "avx512", "automatic"};
 bool equal_wire(aw::Event const& a, aw::Event const& b) {
   return a.kind == b.kind && a.name == b.name && a.index == b.index && a.payload.dump() == b.payload.dump() && a.usage.dump() == b.usage.dump() &&
-         a.delta_kind == b.delta_kind && a.text == b.text && a.stop_reason == b.stop_reason;
+         a.delta_kind == b.delta_kind && a.text == b.text && a.stop_reason == b.stop_reason && a.report_payload == b.report_payload &&
+         a.diagnostics.dump() == b.diagnostics.dump() && a.nested.dump() == b.nested.dump() && a.sequence == b.sequence &&
+         a.identity.generation == b.identity.generation && a.identity.model == b.identity.model && a.identity.provider == b.identity.provider &&
+         a.identity.tier == b.identity.tier;
 }
 bool equal_wire(gw::Event const& a, gw::Event const& b) {
   return a.kind == b.kind && a.name == b.name && a.index == b.index && a.payload.dump() == b.payload.dump() && a.delta_kind == b.delta_kind && a.text == b.text;
@@ -254,6 +262,11 @@ void three_scanner_contract() {
   };
   constexpr std::array samples{
       std::string_view(R"({"type":"content_block_delta","index":0,"delta":{"text":"hello \uD83C\uDF31","type":"text_delta"},"other":[1,{"x":null}]})"),
+      std::string_view(R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"sequence_number":7,"content":null,"id":"outer",
+                         "response":{"id":"nested","usage":{"input_tokens":"1_0","cache_read_input_tokens":2}},
+                         "usage":{"output_tokens":3},"prompt_cache_diagnostics":{"reason":"fixture"}})"),
+      std::string_view(R"({"type":"message_start","message":{"id":"nested","role":"assistant","content":[],"usage":{"input_tokens":10}},
+                         "usage":{"cache_read_input_tokens":12}})"),
       std::string_view(R"({"event_type":"step.delta","index":1,"delta":{"type":"thought_summary","content":{"type":"text","text":"thinking"}}})"),
       std::string_view(
           R"({"id":"g","choices":[{"delta":{"content":"hello","reasoning_content":null,"extra":[]},"finish_reason":"stop"}],"usage":{"prompt_tokens":3}})"),
@@ -982,6 +995,16 @@ int main(int argc, char** argv) {
       invalid.feed(config2, frame(R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}})"));
       check(protocol(invalid.feed(config2, frame(bad)).first));
     }
+    auto overflow = s::AnthropicDecoder::decode(config2, parse(R"({"role":"assistant","content":[{"type":"text","text":"x"}],"stop_reason":"end_turn",
+                    "usage":{"input_tokens":9223372036854775807,"cache_read_input_tokens":1}})"),
+                                                "assistant");
+    check(protocol(overflow));
+    auto rejected = s::AnthropicDecoder::decode(
+        config2, parse(R"({"type":"error","error":{"type":"overloaded_error"},"usage":{"input_tokens":9223372036854775807,"cache_read_input_tokens":1}})"),
+        "assistant");
+    auto* provider = std::get_if<m::Failure>(&rejected);
+    check(provider && provider->kind == m::FailureKind::provider && provider->extent == m::Extent::submitted && provider->ir_error &&
+          provider->provider_detail.at("error").at("type") == "overloaded_error");
     for(auto bad : {R"(null)", R"({"role":"assistant","content":null})",
                     R"({"role":"assistant","content":[{"type":"thinking","thinking":"ok"}],"stop_reason":"end_turn"})",
                     R"({"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":[]}],"stop_reason":"tool_use"})"})

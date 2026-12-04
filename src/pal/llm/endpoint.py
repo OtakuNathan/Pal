@@ -863,7 +863,8 @@ class ShapeEndpointInvoker:
                     if response.usage.reported:
                         evidence.usage = response.usage
                     prefer_wire = (shape is WireShape.OPENAI_RESPONSE and native_host.supports_complete_provider_evidence
-                                   or shape is WireShape.OPENAI_COMPLETION and native_host.supports_completion_provider_evidence)
+                                   or shape is WireShape.OPENAI_COMPLETION and native_host.supports_completion_provider_evidence
+                                   or shape is WireShape.ANTHROPIC_MESSAGES and native_host.supports_anthropic_provider_evidence)
                     if response.provider_generation_id and (not prefer_wire or not evidence.provider_generation_id):
                         evidence.provider_generation_id = response.provider_generation_id
                     if response.returned_model and (not prefer_wire or not evidence.returned_model):

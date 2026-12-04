@@ -6,7 +6,7 @@
 #include <limits>
 
 namespace pal::native_v1::model::shapes {
-// Exact Responses accounting vocabulary. The first valid alias in each
+// Shared exact provider accounting vocabulary. Shape chooses input convention. The first valid alias in each
 // observation owns that field; every valid raw alias remains in its original
 // first-observed order. A later partial snapshot cannot erase an untouched
 // counter or an anomaly. No exception-based numeric conversions.
@@ -111,8 +111,8 @@ class ResponsesUsage {
   }
 
 public:
-  void observe(ir::Json const& value, bool terminal) {
-    if(!value.is_object() || (final_ && !terminal)) return;
+  bool observe(ir::Json const& value, bool terminal) {
+    if(!value.is_object() || (final_ && !terminal)) return false;
     reported_ = true;
     final_ |= terminal;
     std::array<bool, static_cast<std::size_t>(Kind::count)> seen{};
@@ -154,14 +154,16 @@ public:
     std::erase_if(anomalies_, [&](auto const& anomaly) { return seen[index(anomaly.kind)]; });
     for(auto& item : next)
       if(std::none_of(anomalies_.begin(), anomalies_.end(), [&](auto const& old) { return old.text == item.text; })) anomalies_.push_back(std::move(item));
+    return true;
   }
   bool reported() const noexcept { return reported_; }
-  ir::Usage snapshot() const {
+
+private:
+  ir::Usage snapshot_fields() const {
     ir::Usage usage;
     if(!reported_) return usage;
     usage.reported = true;
     usage.final = final_;
-    usage.input_accounting = "inclusive_cache";
     usage.input_tokens = counts_[index(Kind::input)];
     usage.output_tokens = counts_[index(Kind::output)];
     usage.cached_input_tokens = counts_[index(Kind::read)];
@@ -178,10 +180,34 @@ public:
       usage.usage_anomaly += message;
     };
     for(auto const& anomaly : anomalies_) append(anomaly.text);
+    return usage;
+  }
+
+public:
+  ir::Usage snapshot() const {
+    auto usage = snapshot_fields();
+    if(!usage.reported) return usage;
+    usage.input_accounting = "inclusive_cache";
+    auto append = [&](std::string_view message) {
+      if(!usage.usage_anomaly.empty()) usage.usage_anomaly += ',';
+      usage.usage_anomaly += message;
+    };
     // Compare in two steps so even hostile but representable counters cannot overflow.
     if(usage.cached_input_tokens > usage.input_tokens || usage.cache_write_input_tokens > usage.input_tokens - usage.cached_input_tokens) {
       if(present_[index(Kind::input)]) append("input_lt_read_write");
     } else usage.uncached_input_tokens = usage.input_tokens - usage.cached_input_tokens - usage.cache_write_input_tokens;
+    return usage;
+  }
+  ir::Result<ir::Usage> exclusive_snapshot() const {
+    auto usage = snapshot_fields();
+    if(!usage.reported) return usage;
+    usage.input_accounting = "exclusive_cache";
+    auto limit = std::numeric_limits<std::int64_t>::max();
+    if(usage.cache_write_input_tokens > limit - usage.cached_input_tokens ||
+       usage.input_tokens > limit - usage.cached_input_tokens - usage.cache_write_input_tokens)
+      return semantic_error("exclusive usage token extent");
+    usage.uncached_input_tokens = usage.input_tokens;
+    usage.input_tokens += usage.cached_input_tokens + usage.cache_write_input_tokens;
     return usage;
   }
 };
