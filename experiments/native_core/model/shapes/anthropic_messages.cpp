@@ -5,8 +5,22 @@ namespace pal::native_v1::model::shapes {
 struct AnthropicConverter {
   static constexpr char const* shape = "anthropic_messages";
   static constexpr SemanticFeatures features{true, true, false, true};
-  static bool validate_model_option(std::string_view key, ir::Json const& value) { return key == "instructions" && value.is_boolean(); }
+  static bool validate_model_option(std::string_view key, ir::Json const& value) { return generation_option(key, value, true); }
 
+  // Native model strategy. Canonicalize only the name comparison, not the
+  // actual upstream ID, and do not construct a temporary normalized string.
+  static bool always_adaptive(std::string_view model) noexcept {
+    auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 'a' - 'A') : c; };
+    constexpr std::string_view prefix = "anthropic/";
+    if(model.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), model.begin(), [&](char a, char b) { return a == lower(b); }))
+      model.remove_prefix(prefix.size());
+    if(model.size() >= 9 && (model[model.size() - 9] == '-' || model[model.size() - 9] == '.') &&
+       std::all_of(model.end() - 8, model.end(), [](char c) { return c >= '0' && c <= '9'; }))
+      model.remove_suffix(9);
+    constexpr std::string_view target = "claude-opus-5-5";
+    return model.size() == target.size() &&
+           std::equal(target.begin(), target.end(), model.begin(), [&](char a, char b) { return a == (b == '.' ? '-' : lower(b)); });
+  }
   struct ProjectionState {
     WireArray messages, system;
   };
@@ -75,25 +89,30 @@ struct AnthropicConverter {
     if(!state.system.empty()) body["system"] = std::move(state.system.tail);
     auto const& policy = r.policy;
     bool thinking = policy.thinking_level && *policy.thinking_level != ir::Thinking::off;
-    if(policy.temperature && !thinking) body["temperature"] = *policy.temperature;
+    bool const adaptive = always_adaptive(config.model_id);
+    if(!adaptive && allows_temperature(config, policy, true)) body["temperature"] = *policy.temperature;
     if(policy.thinking_level == ir::Thinking::minimal) return unsupported_request("messages minimal thinking");
     if(policy.thinking_budget_tokens && (!thinking || *policy.thinking_budget_tokens < 1024 || *policy.thinking_budget_tokens >= policy.max_output_tokens))
       return unsupported_request("messages manual thinking budget");
+    if(adaptive && (policy.thinking_level == ir::Thinking::off || policy.thinking_budget_tokens))
+      return unsupported_request("always adaptive messages thinking");
     if(policy.thinking_level == ir::Thinking::off) body["thinking"] = {{"type", "disabled"}};
     else if(thinking) {
       auto effort = thinking_wire(*policy.thinking_level);
       if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
       body["output_config"] = {{"effort", std::get<0>(effort)}};
-      if(policy.thinking_budget_tokens) body["thinking"] = {{"type", "enabled"}, {"budget_tokens", *policy.thinking_budget_tokens}};
-      else body["thinking"] = {{"type", "adaptive"}};
+      if(!adaptive) {
+        if(policy.thinking_budget_tokens) body["thinking"] = {{"type", "enabled"}, {"budget_tokens", *policy.thinking_budget_tokens}};
+        else body["thinking"] = {{"type", "adaptive"}};
+      }
     }
     if(!ir::tool_definitions(r.tools).empty()) {
       body["tools"] = ir::Json::array();
       for(auto const& tool : ir::tool_definitions(r.tools))
         body["tools"].push_back({{"name", tool.name}, {"description", tool.description}, {"input_schema", tool.input_schema}});
       if(policy.tool_choice != "auto" && policy.tool_choice != "omit") {
-        if(thinking && policy.tool_choice == "required") return unsupported_request("required tool choice with thinking");
-        body["tool_choice"] = {{"type", policy.tool_choice == "required" ? "any" : policy.tool_choice}};
+        auto const choice = policy.tool_choice == "required" ? "any" : policy.tool_choice;
+        if(!thinking || choice != "any") body["tool_choice"] = {{"type", choice}};
       }
     }
     return body;

@@ -1499,3 +1499,26 @@ receipt claims projection cleanup exactly once; it cannot retire a
 successor's draft. Portable and older images use the same resource port
 with the portable owner. The native FF TurnProgram remains the scheduler;
 the resource is a local lifecycle contract, not another turn schedule.
+
+## Shape-owned generation policy (image ABI 19)
+
+The live model host declares `MODEL_SHAPE_POLICY_ENABLED`. Current
+images admit ordinary non-off efforts in Completion, Messages and
+Interactions, including valid manual thinking budgets for Messages.
+Cold endpoint compilation sends declared capability facts and explicit
+sampling overrides, not the resolved model strategy. The shape images
+interpret those facts and own exact-model OpenAI sampling defaults,
+Messages' always-adaptive Opus 5.5 behavior, and suppression of forced
+tool choice during reasoning. The four images preserve the original
+temperature/effort wire combinations, including the explicit OpenAI
+`none` reasoning effort required when sampling without reasoning.
+
+Interactions also consumes the bound full-replay store policy: full
+continuation mode sends `store: false`. Before this change the native
+converter always stored, even for a full-replay route. The previous
+image is not admitted to that direct route. Invalid model policy is
+refused before submission, not recovered by a second provider send.
+Turn-scoped instruction/effort-update protocols, provider hooks,
+OAuth and explicit cache marker dialects remain separately negotiated
+capabilities. Model image ABI 19 and host soname 17 fence earlier images;
+IR soname 17 is unchanged.

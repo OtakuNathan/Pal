@@ -6,7 +6,9 @@ namespace pal::native_v1::model::shapes {
 struct GeminiConverter {
   static constexpr char const* shape = "gemini_interactions";
   static constexpr SemanticFeatures features{true, true, false, true};
-  static bool validate_model_option(std::string_view key, ir::Json const& value) { return key == "instructions" && value.is_boolean(); }
+  static bool validate_model_option(std::string_view key, ir::Json const& value) {
+    return (key == "store" && value.is_boolean()) || generation_option(key, value, true);
+  }
   struct ProjectionState {
     WireArray steps;
     WireString system;
@@ -71,12 +73,15 @@ struct GeminiConverter {
       if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
       generation["thinking_level"] = std::get<0>(effort);
     }
-    if(request.policy.temperature && !thinking) generation["temperature"] = *request.policy.temperature;
+    if(allows_temperature(config, request.policy, true)) generation["temperature"] = *request.policy.temperature;
     if(!ir::tool_definitions(request.tools).empty() && request.policy.tool_choice != "omit")
       generation["tool_choice"] = request.policy.tool_choice == "required" ? "any" : request.policy.tool_choice;
-    // Preserve the existing codec's default store policy; this bounded
-    // converter does full replay and does not claim parent-prefix authority.
-    ir::Json body = {{"model", config.model_id}, {"input", std::move(state.steps.tail)}, {"generation_config", std::move(generation)}, {"store", true}};
+    // The endpoint declares its store policy. This converter does full replay
+    // and does not claim parent-prefix authority.
+    ir::Json body = {{"model", config.model_id},
+                     {"input", std::move(state.steps.tail)},
+                     {"generation_config", std::move(generation)},
+                     {"store", model_boolean(config, "store", true)}};
     if(!request.request_instructions.empty()) {
       if(!root_instructions_enabled(config)) return unsupported_request("interaction request instructions policy");
       state.system.append(request.request_instructions);

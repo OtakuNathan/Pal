@@ -50,10 +50,6 @@ struct ResponsesConverter {
     auto it = config.model_options.find(key);
     return it == config.model_options.end() ? fallback : it->is_boolean() && it->get<bool>();
   }
-  static bool sampling_is(EndpointConfig const& config, char const* value) {
-    auto it = config.model_options.find("sampling_policy");
-    return it != config.model_options.end() && *it == value;
-  }
   static bool declared(EndpointConfig const& config, ir::Json const& value) {
     auto it = config.model_options.find("thinking_levels");
     return known_effort(value) && (it == config.model_options.end() || std::find(it->begin(), it->end(), value) != it->end());
@@ -295,16 +291,14 @@ struct ResponsesConverter {
     if(enabled(config, "send_store", true)) body["store"] = false;
     if(enabled(config, "send_include", true)) body["include"] = ir::Json::array({"reasoning.encrypted_content"});
     if(request.policy.thinking_budget_tokens) return unsupported_request("responses thinking budget");
-    if(request.policy.temperature && enabled(config, "send_temperature", true) && !sampling_is(config, "unsupported") &&
-       (!sampling_is(config, "requires_no_reasoning") || request.policy.thinking_level == ir::Thinking::off))
-      body["temperature"] = *request.policy.temperature;
+    if(allows_temperature(config, request.policy)) body["temperature"] = *request.policy.temperature;
     if(request.policy.thinking_level) {
       auto effort = thinking_wire(*request.policy.thinking_level);
       if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
       auto value = std::get<0>(effort);
       if(!declared(config, value)) return unsupported_request("responses thinking policy");
       if(value != "off") body["reasoning"] = {{"effort", value}};
-      else if(sampling_is(config, "requires_no_reasoning")) body["reasoning"] = {{"effort", "none"}};
+      else if(sampling_policy(config) == SamplingPolicy::requires_no_reasoning) body["reasoning"] = {{"effort", "none"}};
     }
     if(request.policy.reasoning_context) {
       if(!enabled(config, "reasoning_context")) return unsupported_request("responses reasoning context policy");

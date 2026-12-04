@@ -266,6 +266,14 @@ def request_parameter_supported(
             return False
         if sampling_policy == "requires_no_reasoning" and thinking_level != ThinkingLevel.OFF:
             return False
+    return request_parameter_declared(context, normalized)
+
+
+def request_parameter_declared(context: ShapeContext, parameter: str) -> bool:
+    """Endpoint declaration only; model sampling semantics belong to the codec."""
+    normalized = parameter.strip().lower()
+    if not normalized:
+        return False
     explicit = context.capabilities.get(f"supports_{normalized}")
     if isinstance(explicit, bool):
         return explicit

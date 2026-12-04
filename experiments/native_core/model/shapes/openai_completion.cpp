@@ -5,7 +5,7 @@ namespace pal::native_v1::model::shapes {
 struct CompletionConverter {
   static constexpr char const* shape = "openai_completion";
   static constexpr SemanticFeatures features{true, true, false, true};
-  static bool validate_model_option(std::string_view key, ir::Json const& value) { return key == "instructions" && value.is_boolean(); }
+  static bool validate_model_option(std::string_view key, ir::Json const& value) { return generation_option(key, value); }
 
   static ShapeResult<ir::Json> call_wire(ir::ToolCall const& call) {
     auto argument = argument_string(call.arguments);
@@ -162,12 +162,13 @@ struct CompletionConverter {
       state.head.tail = ir::Json::array();
     }
     ir::Json body = {{"model", config.model_id}, {"messages", std::move(state.messages.tail)}, {"max_tokens", r.policy.max_output_tokens}};
-    if(r.policy.temperature) body["temperature"] = *r.policy.temperature;
+    if(allows_temperature(config, r.policy)) body["temperature"] = *r.policy.temperature;
     if(r.policy.thinking_level && *r.policy.thinking_level != ir::Thinking::off) {
       auto effort = thinking_wire(*r.policy.thinking_level);
       if(auto* error = std::get_if<Failure>(&effort)) return std::move(*error);
       body["reasoning_effort"] = std::get<0>(effort);
-    }
+    } else if(r.policy.thinking_level == ir::Thinking::off && sampling_policy(config) == SamplingPolicy::requires_no_reasoning)
+      body["reasoning_effort"] = "none";
     if(!ir::tool_definitions(r.tools).empty()) {
       body["tools"] = ir::Json::array();
       for(auto const& tool : ir::tool_definitions(r.tools))

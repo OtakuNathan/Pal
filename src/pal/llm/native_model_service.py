@@ -626,6 +626,7 @@ class NativeModelModule(Protocol):
     MODEL_BUDGET_POLICY_ENABLED: int
     MODEL_SERVICE_ENABLED: int
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
+    MODEL_SHAPE_POLICY_ENABLED: int
     __file__: str
     def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
     def ModelHost(self, capacity: int) -> NativeModelBinding: ...
@@ -658,6 +659,10 @@ class NativeModelHost:
             self.supports_root_instructions = binding_module.MODEL_ROOT_INSTRUCTIONS_ENABLED == 1
         except AttributeError:
             self.supports_root_instructions = False
+        try:
+            self.supports_shape_policy = binding_module.MODEL_SHAPE_POLICY_ENABLED == 1
+        except AttributeError:
+            self.supports_shape_policy = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}

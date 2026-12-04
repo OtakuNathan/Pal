@@ -218,14 +218,18 @@ _RESPONSE_POLICY_FIELDS = _LOCAL_POLICY_FIELDS | frozenset({
 })
 
 
-def _supports_native_policy(binding: LLMEndpoint) -> bool:
+def _supports_native_policy(binding: LLMEndpoint, *, shape_policy: bool = False) -> bool:
     spec = binding.spec
     if binding.response_hooks.provider or binding.response_hooks.endpoint:
         return False
     if binding.context.wire_shape == WireShape.OPENAI_RESPONSE:
         return not (set(spec.capabilities_blob) - _RESPONSE_POLICY_FIELDS)
+    if not shape_policy and binding.context.capabilities.get("sampling_policy") is not None:
+        return False
     common = _LOCAL_POLICY_FIELDS
-    if binding.context.wire_shape == WireShape.GEMINI_INTERACTIONS and spec.capabilities_blob.get("continuation_mode") == "full":
+    if shape_policy:
+        common = common | {"sampling_policy", "supports_temperature", "unsupported_request_parameters"}
+    if shape_policy and binding.context.wire_shape == WireShape.GEMINI_INTERACTIONS and spec.capabilities_blob.get("continuation_mode") == "full":
         common = common | {"continuation_mode"}
     return not (set(spec.capabilities_blob) - common)
 
@@ -258,13 +262,14 @@ class NativeRouteAdmission:
     """
 
     @staticmethod
-    def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False) -> NativeRouteReason:
+    def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False,
+               shape_policy: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
         if spec.transport != "http" or spec.auth_kind != "api_key_ref" or binding.auth.force_stream or spec.supports_response_continuation:
             return NativeRouteReason.ACCESS
-        if not _supports_native_policy(binding):
+        if not _supports_native_policy(binding, shape_policy=shape_policy):
             return NativeRouteReason.EXTENSION
         adapter = binding.adapter
         if adapter is not None and (adapter.hook.adjust_messages is not None or adapter.hook.adjust_tools is not None
@@ -276,7 +281,7 @@ class NativeRouteAdmission:
         context = binding.context
         responses = context.wire_shape == WireShape.OPENAI_RESPONSE
         if (supports_turn_scoped_instructions(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
-                or (not responses and (any(level != "off" for level in spec.thinking_levels_blob)
+                or (not responses and ((not shape_policy and any(level != "off" for level in spec.thinking_levels_blob))
                     or supports_effort_updates(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)))):
             return NativeRouteReason.WIRE_POLICY
         if request is not None:
@@ -302,10 +307,11 @@ class NativeRouteAdmission:
             return NativeRouteReason.DIRECT
         policy = request.policy
         if (set(request.metadata) - _LOCAL_REQUEST or policy.thinking_selection != "configured"
-                or policy.thinking_budget_tokens is not None or policy.tool_choice not in {"auto", "omit", "required", "none"}
+                or (policy.thinking_budget_tokens is not None and not (shape_policy and context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
+                or policy.tool_choice not in {"auto", "omit", "required", "none"}
                 or (request.request_instructions and not _native_request_instructions(binding, root_instructions))
                 or (not responses and (policy.reasoning_context is not None
-                    or policy.thinking_level not in {None, ThinkingLevel.OFF}))):
+                    or (not shape_policy and policy.thinking_level not in {None, ThinkingLevel.OFF})))):
             return NativeRouteReason.REQUEST
         from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
         accepted = {(context.wire_shape.value, spec.endpoint_id, spec.model_id)}
@@ -363,13 +369,14 @@ class NativeRouteAdmission:
 
 
 def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,
-           chain: bool, split: bool = False, retained: bool = False, root_instructions: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
+           chain: bool, split: bool = False, retained: bool = False, root_instructions: bool = False,
+           shape_policy: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
     if not isinstance(binding, LLMEndpoint):
         raise _unsupported("unbound endpoint")
     spec = binding.spec
     if spec.transport != "http" or spec.auth_kind != "api_key_ref" or chain:
         raise _unsupported("endpoint access or continuation policy")
-    if not _supports_native_policy(binding):
+    if not _supports_native_policy(binding, shape_policy=shape_policy):
         raise _unsupported("endpoint-specific policy")
     if encoded is not None and (encoded.extra_body or encoded.applied_cache_breakpoint_message_ids):
         raise _unsupported("wire extension or explicit cache marker")
@@ -378,9 +385,9 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
         from pal.llm.ir import ThinkingLevel
         responses = binding.context.wire_shape == WireShape.OPENAI_RESPONSE
         if (not split or binding.auth.force_stream or spec.supports_response_continuation
-                or request.policy.thinking_budget_tokens is not None
+                or (request.policy.thinking_budget_tokens is not None and not (shape_policy and binding.context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
                 or supports_turn_scoped_instructions(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
-                or (not responses and (request.policy.thinking_level not in {None, ThinkingLevel.OFF}
+                or (not responses and ((not shape_policy and request.policy.thinking_level not in {None, ThinkingLevel.OFF})
                     or request.policy.reasoning_context is not None
                     or supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)))):
             raise _unsupported("native direct model policies")
@@ -541,6 +548,16 @@ def _failure(value: NativeFailure) -> BaseException:
     return native
 
 
+def _sampling_option(value: object) -> str:
+    # "supported" is the documented endpoint spelling of the image's
+    # standard sampler. Unknown spellings still reach mount validation.
+    if value is None or value == "supported":
+        return "standard"
+    if not isinstance(value, str):
+        raise _unsupported("sampling policy")
+    return value
+
+
 def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR) -> EndpointConfiguration:
     key = bound.auth.resolve()
     spec = bound.spec
@@ -590,8 +607,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             options["compact"] = True
     if bound.context.wire_shape == WireShape.OPENAI_RESPONSE:
         from pal.llm.cache_capabilities import supports_effort_updates, supports_response_instructions
-        from pal.llm.ir import ThinkingLevel
-        from pal.llm.shapes.base import request_parameter_supported
+        from pal.llm.shapes.base import request_parameter_declared, request_parameter_supported
         context = bound.context
         options.update(
             native_origin=native_origin(spec),
@@ -601,11 +617,24 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             reasoning_context=request_parameter_supported(context, "reasoning.context"),
             send_store=request_parameter_supported(context, "store"),
             send_include=request_parameter_supported(context, "include"),
-            send_temperature=request_parameter_supported(context, "temperature", thinking_level=ThinkingLevel.OFF),
-            sampling_policy=context.capabilities.get("sampling_policy") or "standard",
+            send_temperature=(request_parameter_declared(context, "temperature") if host.supports_shape_policy
+                              else request_parameter_supported(context, "temperature", thinking_level=ThinkingLevel.OFF)),
         )
-    elif host.supports_root_instructions:
-        options["instructions"] = _native_request_instructions(bound, True)
+        if not host.supports_shape_policy:
+            options["sampling_policy"] = _sampling_option(context.capabilities.get("sampling_policy"))
+    else:
+        if host.supports_root_instructions:
+            options["instructions"] = _native_request_instructions(bound, True)
+        if host.supports_shape_policy:
+            from pal.llm.shapes.base import request_parameter_declared
+            context = bound.context
+            options["send_temperature"] = request_parameter_declared(context, "temperature")
+            if context.wire_shape in {WireShape.ANTHROPIC_MESSAGES, WireShape.GEMINI_INTERACTIONS}:
+                options["temperature_with_reasoning"] = context.capabilities.get("supports_temperature") is True
+            if context.wire_shape == WireShape.GEMINI_INTERACTIONS:
+                options["store"] = context.capabilities.get("continuation_mode") != "full"
+    if host.supports_shape_policy and spec.capabilities_blob.get("sampling_policy") is not None:
+        options["sampling_policy"] = _sampling_option(spec.capabilities_blob["sampling_policy"])
     config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
                                   scope, ((header, prefix + key),), options=options)
     return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings))
@@ -652,7 +681,7 @@ def iterate_native_auxiliary(
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
     spec = binding.spec
-    if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or not _supports_native_policy(binding)):
+    if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or not _supports_native_policy(binding, shape_policy=host.supports_shape_policy)):
         raise _unsupported("native auxiliary endpoint-specific policy")
     if (kind is NativeAuxKind.COUNT and binding.adapter.input_counter is None
             or kind in (NativeAuxKind.COMPACT, NativeAuxKind.DESCRIBE_COMPACT)
@@ -781,7 +810,7 @@ def iterate_native_model(
         raise LLMTransportError("native presentation requires its admitted poll projection")
     bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
                                            split=projection_bridge is not None, retained=generation_input is not None,
-                                           root_instructions=host.supports_root_instructions)
+                                           root_instructions=host.supports_root_instructions, shape_policy=host.supports_shape_policy)
     if control is not None:
         control.raise_if_cancelled()
     spec = bound.spec

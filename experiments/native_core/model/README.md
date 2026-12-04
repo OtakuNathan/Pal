@@ -970,3 +970,13 @@ and withdrawal preserve sealed chronological wire chunks. Both
 contiguous and detached/active projections participate in the same shape
 contract; provider-side token cache invalidation is not claimed absent.
 The model host soname is 16 and IR soname remains 17.
+
+### Generation strategy image ABI 19
+
+The ordinary shape converters own non-off generation policy. Cold mount
+options distinguish authored temperature support and explicit sampling
+override from the exact-model default; the image applies the latter.
+Messages owns always-adaptive effort and manual-budget validation, and
+Interactions consumes its explicit store policy. These are payload
+guards and pure codec policy, not new state transitions. ABI 19 rejects
+pre-policy images and the host has soname 17.
