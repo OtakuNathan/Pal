@@ -106,11 +106,12 @@ template <> struct py_backend::converter<::pal::native_v1::live::EffectReceiptVa
 #endif
     }
     case 11: {
-      if(size != 3) return {};
+      if(size != 3 && size != 4) return {};
       auto id = string(0);
       auto ok = flag(1), stop = flag(2);
-      if(!id || !ok || !stop) return {};
-      return make(RecordedResult{CallId{std::move(*id)}, *ok, *stop});
+      auto finalize = size == 4 ? flag(3) : optional<bool>{false};
+      if(!id || !ok || !stop || !finalize) return {};
+      return make(RecordedResult{CallId{std::move(*id)}, *ok, *stop, *finalize ? ToolLoopAdvice::finalize : ToolLoopAdvice::continue_loop});
     }
     case 12:
       if(size == 0) return make(UpdatePresented{});

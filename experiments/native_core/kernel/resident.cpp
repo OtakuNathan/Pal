@@ -22,6 +22,8 @@
 #include "foreground.hpp"
 #define SM_DEF "turn_program_phase.inc"
 #include "jacquard/machine.hpp"
+#define SM_DEF "tool_loop_mode.inc"
+#include "jacquard/machine.hpp"
 #define SM_DEF "timer_transfer_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -691,12 +693,24 @@ private:
   using Stage = ProgramPhase::State;
   using ProgramEvent = ProgramPhase::Event;
 
+  struct LoopMode final : jacquard::ToolLoopMode::Machine<LoopMode> {
+    struct Rulebook {
+      template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, LoopMode&) const noexcept { return true; }
+    };
+    using Hooks = jacquard::overload<Rulebook, jacquard::allow_all, jacquard::ignore_illegal>;
+    RoundMode mode() const noexcept { return state() == State::Finalization ? RoundMode::finalization : RoundMode::ordinary; }
+    void finalize() noexcept {
+      if(state() == State::Looping && !dispatch<Event::Finalize>()) std::terminate();
+    }
+  };
+  static_assert(LoopMode::validate_rulebook());
   struct Program {
     Lease lease;
     std::variant<UserInput, BackgroundInput> opening;
     ReceiptSink<BackgroundReceipt> background_receipt;
     std::uint64_t round = 1;
     ProgramPhase stage;
+    LoopMode loop_mode;
     template <ProgramEvent E> void advance() noexcept {
       if(!stage.template dispatch<E>()) std::terminate();
     }
@@ -1213,6 +1227,19 @@ private:
     bool const cancelled = outstanding_->cancel_requested;
     outstanding_.reset();
 
+    // All effect ports, not only Portal, must obey the setting captured
+    // by this exact outstanding accept. A finalization batch is uncertain
+    // publication evidence, never authority to execute another tool.
+    if(!done.fault && program_) {
+      if(done.op == TraceOp::accept && program_->loop_mode.mode() == RoundMode::finalization &&
+         std::holds_alternative<Batch>(std::get<AcceptResult>(done.value)))
+        done.fault = Fault{FaultKind::schema, Extent::uncertain, "finalization cannot accept another tool batch"};
+      else if(done.op == TraceOp::invoke) {
+        auto advice = std::get<RecordedResult>(done.value).advice;
+        if(advice != ToolLoopAdvice::continue_loop && advice != ToolLoopAdvice::finalize)
+          done.fault = Fault{FaultKind::schema, Extent::uncertain, "invalid tool-loop advice"};
+      }
+    }
     CompletionCode code;
     if(done.fault) {
       code = FailureCode{done.fault->kind, done.fault->extent};
@@ -1341,6 +1368,7 @@ private:
     case TraceOp::invoke: {
       RecordedResult const recorded = std::get<RecordedResult>(done.value);
       emit(TraceEvent<Mark::result_recorded, TraceEffect, RecordedResult>{TraceEffect{ticket, op}, recorded}, round_for(op));
+      if(recorded.advice == ToolLoopAdvice::finalize) program_->loop_mode.finalize();
       if(recorded.stop_after_batch) latch_stop();
       ++program_->next_call;
       if(program_->next_call < program_->batch.ordered_calls.size()) program_->advance<ProgramEvent::CallsReady>();
@@ -1492,15 +1520,15 @@ private:
       if(auto const* chat = std::get_if<UserInput>(&program_->opening)) { return launch(Open{*chat}, TraceOp::open); }
       return launch(OpenBackground{std::get<BackgroundInput>(program_->opening)}, TraceOp::open);
     case Stage::Preflight:
-      return launch(Preflight{}, TraceOp::preflight);
+      return launch(Preflight{program_->loop_mode.mode()}, TraceOp::preflight);
     case Stage::Interject:
       return launch(Interject{user_prefix(limits_.queued_users)}, TraceOp::interject);
     case Stage::Generate:
-      return launch(Generate{}, TraceOp::generate);
+      return launch(Generate{program_->loop_mode.mode()}, TraceOp::generate);
     case Stage::Compact:
       return launch(Compact{program_->compaction_budget, program_->compaction_generations >= 3}, TraceOp::compact);
     case Stage::Accept:
-      return launch(Accept{program_->draft}, TraceOp::accept);
+      return launch(Accept{program_->draft, program_->loop_mode.mode()}, TraceOp::accept);
     case Stage::Invoke:
       if(program_->next_call >= program_->batch.ordered_calls.size()) {
         emit_failure(program_->lease, FaultKind::schema, Extent::not_applied, program_->round, "invalid accepted call extent");

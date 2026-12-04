@@ -215,6 +215,54 @@ def test_live_owner_two_rounds_and_background_priority(native_module):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("refuse_batch", [False, True])
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("typed", [False, True])
+def test_native_finalization_latches_after_first_result(native_module, refuse_batch, compact, typed):
+    if not getattr(native_module, "TURN_FINALIZATION_OWNER_ENABLED", False):
+        pytest.skip("native finalization mode required")
+
+    class Owner(AsyncOwner):
+        async def execute_effect(self, operation, args):
+            if compact and operation == "generate" and args[3] == 2:
+                self.operations.append((operation, args))
+                return dict(status="ok", advice="needs_compaction", target_input_budget=8192,
+                            reserved_output_tokens=1024)
+            if operation == "compact":
+                self.operations.append((operation, args))
+                return dict(status="ok", kind="installed")
+            result = await super().execute_effect(operation, args)
+            if operation == "invoke":
+                result["finalization_required"] = args[-1] == "a"
+            if operation == "accept" and args[3] == (3 if compact else 2) and refuse_batch:
+                return dict(status="ok", kind="batch", batch="93", calls=["forbidden"], mid_text=None)
+            return result
+
+    async def run():
+        owner = Owner()
+        owner.use_tools = True
+        bridge = NativeResidentBridge(owner)
+        bridge._typed_notices = typed
+        try:
+            assert bridge.post_user("chat", "hello", "binding") == "queued"
+            await asyncio.wait_for(owner.closed.wait(), 5)
+            await until(bridge, lambda view: view["phase"] == "idle")
+            assert [args[-1] for op, args in owner.operations if op == "invoke"] == ["a", "b"]
+            for operation in ("preflight", "generate", "accept"):
+                expected = [False, True, True] if compact and operation != "accept" else [False, True]
+                assert [args[-1] for op, args in owner.operations if op == operation] == expected
+            assert [args[3] for op, args in owner.operations if op == "close_turn"] == [
+                "aborted" if refuse_batch else "completed"]
+            assert sum(op == "reply" for op, _ in owner.operations) == (0 if refuse_batch else 1)
+        finally:
+            report = await asyncio.wait_for(bridge.close(), 5)
+            assert report["clean"] is not refuse_batch
+            assert [(fault["kind"], fault["extent"]) for fault in report["unresolved"]] == (
+                [("schema", "uncertain")] if refuse_batch else [])
+
+    asyncio.run(run())
+
+
 def test_duplicate_user_does_not_transfer_or_consume_capacity(native_module):
     async def run():
         owner = AsyncOwner()

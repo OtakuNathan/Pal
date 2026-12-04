@@ -59,7 +59,8 @@ template <class T> bool valid(T const&) noexcept { return true; }
 
 template <class Op, class T> bool operation_valid(Op const& op, T const& value) noexcept {
   if constexpr(std::is_same_v<Op, Interject> && std::is_same_v<T, Merged>) return value.acknowledged_prefix <= op.prefix.size();
-  else if constexpr(std::is_same_v<Op, Invoke> && std::is_same_v<T, RecordedResult>) return value.id.value == op.id.value;
+  else if constexpr(std::is_same_v<Op, Invoke> && std::is_same_v<T, RecordedResult>)
+    return value.id.value == op.id.value && (value.advice == ToolLoopAdvice::continue_loop || value.advice == ToolLoopAdvice::finalize);
   else return valid(value);
 }
 // Any malformed receipt is uncertainty, never a fabricated not-applied

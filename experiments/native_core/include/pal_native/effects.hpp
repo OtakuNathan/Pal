@@ -90,7 +90,10 @@ struct OpenBackground {
   BackgroundInput opening;
   using Result = Point;
 };
+enum class RoundMode : std::uint8_t { ordinary, finalization };
+enum class ToolLoopAdvice : std::uint8_t { continue_loop, finalize };
 struct Preflight {
+  RoundMode mode = RoundMode::ordinary;
   using Result = std::variant<Prepared, NeedsCompaction, TerminalFailure>;
 };
 struct Interject {
@@ -100,6 +103,7 @@ struct Interject {
 // Return only after transport/stream teardown, codec validation and response
 // hooks. A draft is private: not L1 truth, not permission to execute a call.
 struct Generate {
+  RoundMode mode = RoundMode::ordinary;
   using Result = std::variant<DraftRef, NeedsCompaction, TerminalFailure>;
 };
 // Only a closed/unpublished round may compact. The resident decides the
@@ -123,6 +127,7 @@ struct Answer {
 };
 struct Accept {
   DraftRef draft;
+  RoundMode mode = RoundMode::ordinary;
   using Result = std::variant<Batch, Answer>;
 };
 // Issue only the named next call of a published batch. A domain error is a
@@ -134,6 +139,7 @@ struct RecordedResult {
   // Business stop advice cannot abandon an accepted batch; the reducer
   // drains all remaining members and seals it before interrupting.
   bool stop_after_batch = false;
+  ToolLoopAdvice advice = ToolLoopAdvice::continue_loop;
 };
 struct Invoke {
   BatchRef batch;

@@ -63,6 +63,11 @@ def main() -> int:
         premature.write_text(replace_one(handoff.read_text(), 'state = "Returned"', 'state = "Driving"'))
         (work / "ForegroundHandoff.cfg").write_text((SPEC / "ForegroundHandoff.cfg").read_text())
         check(premature, "early-foreground-join", foreground, "JoinAfterReturn")
+        mode_emitter = work / "mode-emitter"
+        emit(DSL.parent, mode_emitter, "tool_loop_mode.inc")
+        run(sys.executable, tool, "generate", "--emitter", mode_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Finalization"}')
+        check(SPEC / "ToolLoopMode.tla", "tool-loop-mode")
         emit(DSL.parent, emitter)
         terminals = '{"Released"}'
         run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,
@@ -89,6 +94,10 @@ def main() -> int:
             check(safety, name, mutant / phase.name, invariant)
 
         for name, original, replacement, invariant in (
+            ("finalization_accepts_batch", '  /\\ (state = "Accept" /\\ finalizing => event\' = "SealReady" /\\ answer\')\n',
+             "", "NoFinalizationBatch"),
+            ("finalization_reset", 'ELSE {finalizing}\n  /\\ finalizeSeen',
+             'ELSE IF event\' = "NextRound" THEN {FALSE} ELSE {finalizing}\n  /\\ finalizeSeen', "FinalizationIsSticky"),
             ("success_without_receipt", '/\\ state \\in Active /\\ state # "Reply" /\\ outstanding = state',
              '/\\ state \\in Active /\\ state # "Reply"', "NoUnjoinedAdvance"),
             ("launch_after_stop", '  /\\ ~stopPending\n  /\\ (~stopLatched',

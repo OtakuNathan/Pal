@@ -674,9 +674,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EFFECT_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_CONTROL_FACTS_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "RESIDENT_VIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "NOTICE_VALUES_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "OWNER_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "EFFECT_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_FINALIZATION_OWNER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_CONTROL_FACTS_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_VIEW_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "NOTICE_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "OWNER_VALUES_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }

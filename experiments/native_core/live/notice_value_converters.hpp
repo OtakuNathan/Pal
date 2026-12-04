@@ -169,13 +169,16 @@ inline void effect(py_backend::context_t& ctx, Dict& d, EffectNoticeValue const&
         } else if constexpr(std::is_same_v<Op, OpenBackground>) {
           d.str("operation", "open_background");
           args.push(number(op.opening.reference));
-        } else if constexpr(std::is_same_v<Op, Preflight>) d.str("operation", "preflight");
-        else if constexpr(std::is_same_v<Op, Interject>) {
+        } else if constexpr(std::is_same_v<Op, Preflight>) {
+          d.str("operation", "preflight");
+          args.push(PyBool_FromLong(op.mode == RoundMode::finalization));
+        } else if constexpr(std::is_same_v<Op, Interject>) {
           d.str("operation", "interject");
           append_prefix(args, op, value.ticket.owner.turn_id);
         } else if constexpr(std::is_same_v<Op, Generate>) {
           d.str("operation", "generate");
           args.push(number(value.round));
+          args.push(PyBool_FromLong(op.mode == RoundMode::finalization));
         } else if constexpr(std::is_same_v<Op, Compact>) {
           d.str("operation", "compact");
           args.push(number(value.round));
@@ -186,6 +189,7 @@ inline void effect(py_backend::context_t& ctx, Dict& d, EffectNoticeValue const&
           d.str("operation", "accept");
           args.push(number(value.round));
           args.push(identity(op.draft.value));
+          args.push(PyBool_FromLong(op.mode == RoundMode::finalization));
         } else if constexpr(std::is_same_v<Op, Invoke>) {
           d.str("operation", "invoke");
           args.push(number(value.round));

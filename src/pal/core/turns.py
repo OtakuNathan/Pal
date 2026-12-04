@@ -60,6 +60,7 @@ class EffectResult:
     status: str
     payload: Any = None
     text: str = ""
+    finalization_required: bool = False
 
 
 @dataclass(frozen=True)

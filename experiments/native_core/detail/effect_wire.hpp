@@ -176,16 +176,16 @@ template <class Op> EncodedEffect encode(Op const& op, Ticket const& t, std::uin
   } else if constexpr(std::is_same_v<Op, OpenBackground>) {
     return {"open_background", payload(t, {std::to_string(op.opening.reference)})};
   } else if constexpr(std::is_same_v<Op, Preflight>) {
-    return {"preflight", payload(t, {})};
+    return {"preflight", payload(t, {op.mode == RoundMode::finalization ? "true" : "false"})};
   } else if constexpr(std::is_same_v<Op, Interject>) {
     return {"interject", payload(t, {ingress(op.prefix)})};
   } else if constexpr(std::is_same_v<Op, Generate>) {
-    return {"generate", payload(t, {std::to_string(round)})};
+    return {"generate", payload(t, {std::to_string(round), op.mode == RoundMode::finalization ? "true" : "false"})};
   } else if constexpr(std::is_same_v<Op, Compact>) {
     return {"compact", payload(t, {std::to_string(round), std::to_string(op.budget.target_input_budget), std::to_string(op.budget.reserved_output_tokens),
                                    op.limit_reached ? "true" : "false"})};
   } else if constexpr(std::is_same_v<Op, Accept>) {
-    return {"accept", payload(t, {std::to_string(round), quote(std::to_string(op.draft.value))})};
+    return {"accept", payload(t, {std::to_string(round), quote(std::to_string(op.draft.value)), op.mode == RoundMode::finalization ? "true" : "false"})};
   } else if constexpr(std::is_same_v<Op, Invoke>) {
     return {"invoke", payload(t, {std::to_string(round), quote(std::to_string(op.batch.value)), quote(op.id.value)})};
   } else if constexpr(std::is_same_v<Op, SealRound>) {
@@ -278,7 +278,8 @@ template <class Op> typename Op::Result decode_result(Op const& op, JsonValue co
   } else if constexpr(std::is_same_v<Op, Invoke>) {
     auto const& id = text(r, "call_id");
     if(id != op.id.value) malformed("call_id");
-    return {CallId{id}, boolean(r, "tool_ok"), has_field(r, "stop_after_batch") && boolean(r, "stop_after_batch")};
+    return {CallId{id}, boolean(r, "tool_ok"), has_field(r, "stop_after_batch") && boolean(r, "stop_after_batch"),
+            has_field(r, "finalization_required") && boolean(r, "finalization_required") ? ToolLoopAdvice::finalize : ToolLoopAdvice::continue_loop};
   } else if constexpr(std::is_same_v<Op, Reply>) {
     if(has_field(r, "delivery_rejected")) {
       auto const& reason = text(r, "delivery_rejected");

@@ -41,7 +41,7 @@ def _inline_payload(envelope):
     ("legacy", True, True, True, True, True, True, True, True, True, False), ("payload", True, True, True, True, True, True, True, True, True, False),
     ("legacy", True, True, True, True, True, True, True, True, True, True), ("payload", True, True, True, True, True, True, True, True, True, True),
 ])
-def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False, default_provider="test", native_tool_round=False, native_tool_context=False, native_tool_text=""):
+def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, history_mode, execution_pilot, gate_pilot, registry_pilot, worker_pilot, result_pilot, output_pilot, catalog_pilot, rank_pilot, logical_pilot, snapshot_pilot, native_streaming=False, capture_wire=None, native_second_turn=False, default_profile=False, default_provider="test", native_tool_round=False, native_tool_context=False, native_tool_text="", native_stagnation=False):
     history_cut = history_mode != "legacy"
     history_payload = history_mode == "payload"
     if not getattr(native_module, "HTTP_ENABLED", False):
@@ -152,6 +152,8 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     async def run():
         wizard = WizardService()
         provisioned = wizard.provision_stub_runtime(tmp_path / "runtime")
+        if native_stagnation:
+            (tmp_path / "runtime" / "config.toml").write_text("[stagnation]\nrepeat_threshold = 1\n")
         repo = LLMEndpointRepository()
         repo.upsert(endpoint_id=f"{default_provider}-local", provider=default_provider, model_id="local",
                     display_name="Loopback", wire_shape="openai_completion",
@@ -986,7 +988,8 @@ def test_oauth_http_assembly_is_above_generic_port():
 
 
 @pytest.mark.parametrize("mid_text", ["", "收到\0🙂"])
-def test_default_native_real_tool_round_publishes_exact_result_pin(native_module, tmp_path, monkeypatch, mid_text):
+@pytest.mark.parametrize("stagnation", [False, True], ids=["acceptance-only", "stagnation"])
+def test_default_native_real_tool_round_publishes_exact_result_pin(native_module, tmp_path, monkeypatch, mid_text, stagnation):
     """Native SSE -> native accepted IR -> decorated Facade -> native result and snapshot owner."""
     from pal.memory.native_turn_storage import NativeTurnTable
     from pal.memory.service import MemoryService
@@ -999,6 +1002,9 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     from pal.core.native_effect_values import ReceiptKind
     import pal.core.native_bridge as native_bridge
     pinned_output = bool(getattr(native_module, "NATIVE_ACCEPTED_OUTPUT_ENABLED", False))
+    native_finalization = bool(getattr(native_module, "TURN_FINALIZATION_OWNER_ENABLED", False))
+    if stagnation and not native_finalization:
+        pytest.skip("native finalization owner required")
     presentations = []
     if pinned_output:
         from pal.foundation.native_ir_pin import NativeIRPin
@@ -1019,16 +1025,23 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         finalize = TurnExecutor._finalize_accepted_contribution
         async def final_round(executor, continuation, outcome):
             if continuation.tool_observations:
-                continuation.finalization_only = True
+                if stagnation:
+                    assert continuation.finalization_only
+                else:
+                    continuation.finalization_only = True
             return await finalize(executor, continuation, outcome)
         monkeypatch.setattr(TurnExecutor, "_finalize_accepted_contribution", final_round)
     receipts = []
+    advice = []
     original_receipt = native_bridge.effect_receipt
     old_ids = LLMMessageIR.tool_call_ids.fget
     def native_receipt(operation, terminal):
         receipt = original_receipt(operation, terminal)
         if operation == "accept":
             receipts.append(receipt[0])
+        if operation == "invoke" and native_finalization:
+            advice.append(terminal["finalization_required"])
+            assert receipt[1][-1] is stagnation
         return receipt
     def no_native_ids(message):
         if native_batch_pins and type(message.parts) is NativeTerminalParts and message.native_response_pin is not None:
@@ -1103,15 +1116,26 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     wire = []
     test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True,
-        native_streaming=True, native_tool_round=True, native_tool_text=mid_text, default_profile=True, capture_wire=wire)
+        native_streaming=True, native_tool_round=True, native_tool_text=mid_text, default_profile=True, capture_wire=wire,
+        native_stagnation=stagnation)
+    if native_finalization:
+        assert advice == [stagnation]
+    if stagnation:
+        assert "Tool execution has been terminated." in json.dumps(wire[1], ensure_ascii=False)
     assert len(observed) == 1 and observed[0][0] is not None
     assert reads == ["native-call"]
     if pinned_output:
-        assert receipts == [ReceiptKind.NATIVE_ACCEPTED, ReceiptKind.NATIVE_ACCEPTED]
-        assert presentations[-1] == (True, ("native curl response", "stop"))
-        assert all(item == (False, (mid_text, "tool_calls")) for item in presentations[:-1])
-        if mid_text:
-            assert len(presentations) == 2
+        if stagnation:
+            # Completion root instructions are selected as a portable shape
+            # policy before submission, not retried after a native failure.
+            assert receipts == [ReceiptKind.NATIVE_ACCEPTED, ReceiptKind.ANSWER]
+            assert all(item == (False, (mid_text, "tool_calls")) for item in presentations)
+        else:
+            assert receipts == [ReceiptKind.NATIVE_ACCEPTED, ReceiptKind.NATIVE_ACCEPTED]
+            assert presentations[-1] == (True, ("native curl response", "stop"))
+            assert all(item == (False, (mid_text, "tool_calls")) for item in presentations[:-1])
+            if mid_text:
+                assert len(presentations) == 2
     else:
         assert receipts == [ReceiptKind.NATIVE_BATCH if native_batch_pins else ReceiptKind.BATCH, ReceiptKind.ANSWER]
     result = observed[0][1]

@@ -187,8 +187,11 @@ def effect_receipt(operation: str, terminal: Mapping[str, Any]) -> Receipt:
         return _receipt(ReceiptKind.BATCH, _handle(terminal.get("batch"), "batch"), calls,
                         0 if mid is None else _handle(mid, "mid_text"))
     if operation == "invoke":
-        return _receipt(ReceiptKind.RECORDED_RESULT, _text(terminal.get("call_id"), "call_id"),
-                        _bool(terminal.get("tool_ok"), "tool_ok"), _bool(terminal.get("stop_after_batch", False), "stop_after_batch"))
+        fields = (_text(terminal.get("call_id"), "call_id"),
+                  _bool(terminal.get("tool_ok"), "tool_ok"), _bool(terminal.get("stop_after_batch", False), "stop_after_batch"))
+        if "finalization_required" in terminal:
+            return _receipt(ReceiptKind.RECORDED_RESULT, *fields, _bool(terminal["finalization_required"], "finalization_required"))
+        return _receipt(ReceiptKind.RECORDED_RESULT, *fields)
     if operation == "present_update":
         if _bool(terminal.get("presented"), "presented"):
             return _receipt(ReceiptKind.PRESENTED)

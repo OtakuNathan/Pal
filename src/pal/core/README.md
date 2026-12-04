@@ -21,7 +21,10 @@ Owns:
   revoked and returned tool calls are replaced by a text fallback
   Native resident and transient native turns own their bounded result-digest
   stagnation windows in C++; the Facade submits canonical authored facts
-  and receives repeat advice in the same typed verdict.
+  and receives repeat advice in the same typed verdict. Current resident
+  images latch a termination recommendation only on a joined tool-result
+  receipt in the generated TurnProgram; the effect Facade consumes its
+  round mode for the prompt and fallback, without owning the transition.
 - module runtime-state orchestration: deterministic snapshot/restore order,
   reverse-order whole-runtime reset, exact incarnation checks, and encrypted
   composite envelopes

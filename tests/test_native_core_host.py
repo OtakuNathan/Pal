@@ -173,6 +173,7 @@ def test_native_invoke_defers_revoked_alias_to_execution():
     async def run():
         effects = object.__new__(NativeRoundEffects)
         effects._batch = "batch-1"
+        effects._native_finalization = False
         call = ToolCallIR(name="withdrawn", arguments={}, call_id="call-1")
         ctx = SimpleNamespace(llm_round_index=1, accepted_tool_batch_open=True, stop_after_tool_batch=False,
                               pending_tool_results=[], pending_tool_call_batch=[call])

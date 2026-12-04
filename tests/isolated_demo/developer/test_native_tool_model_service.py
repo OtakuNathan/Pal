@@ -574,7 +574,7 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
                     if operation == "accept" and not any(op == "accept" for op, _ in self.operations):
                         self.operations.append((operation, args))
                         if typed is not None:
-                            return {"status": "ok", "kind": "native_accepted", "reference": "999" if stale else args[-1],
+                            return {"status": "ok", "kind": "native_accepted", "reference": "999" if stale else args[4],
                                     "response_pin": terminal.message.native_response_pin, "stream_active": False}
                         return {"status": "ok", "kind": "native_batch", "batch": "90",
                                 "response_pin": terminal.message.native_response_pin, "mid_text": "91"}

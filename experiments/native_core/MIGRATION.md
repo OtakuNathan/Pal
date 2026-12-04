@@ -1346,3 +1346,32 @@ images retain their explicit contiguous active-batch path. This does
 not claim constant-time descriptor scans or that arbitrary changed
 interior R content can preserve its old wire suffix without reencoding.
 See [MIGRATION_VERIFICATION.md](MIGRATION_VERIFICATION.md).
+
+## Native ownership of tool-loop finalization
+
+An image declaring `TURN_FINALIZATION_OWNER_ENABLED` retains a generated
+Jacquard ToolLoopMode alongside the resident TurnProgram. An exact matching
+recorded tool result can advise finalization after result and context
+publication. The mode is sticky for that turn, including through compaction
+and subsequent results of its already-accepted batch. The scheduler drains
+that batch and seals it under the original authority; it does not revoke a
+published call because an earlier member requested termination.
+
+Preflight, Generate and Accept receive the native mode. The Python business
+Facade consumes it for request reminders and authored fallback text; it no
+longer latches the state from its own result callback on the current image.
+The portable scheduler and earlier images retain their prior behavior. The
+native reducer rejects any further accepted batch in finalization, including
+one returned by a non-Portal effect port, as uncertain schema evidence. No
+additional Invoke may follow. The generated relation and its guarded
+TurnProgramSafety integration check sticky ownership and reject another
+batch; the actual bridge tests exercise both typed and JSON notices,
+continuing members, compaction, and maliciously inconsistent receipts.
+
+The real loopback stagnation test now requests termination from the actual
+native guard rather than assigning the flag at acceptance. It exposes the
+preexisting root-instruction strategy limitation: Completion and Messages
+request-local root instructions are still compatibility shape policies
+chosen before submission. This does not constitute a failed-native retry.
+The root-instruction encode and cache ownership remain a follow-up native
+model-shape task.

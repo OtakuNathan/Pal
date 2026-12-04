@@ -108,6 +108,7 @@ class NativeRoundEffects:
         self._read_registered_body = module.__dict__.get("read_interjection_body")
         self._native_output = module.__dict__.get("NATIVE_ACCEPTED_OUTPUT_ENABLED", 0) == 1
         self._native_batch_pins = module.__dict__.get("NATIVE_BATCH_PIN_ENABLED", 0) == 1
+        self._native_finalization = module.__dict__.get("TURN_FINALIZATION_OWNER_ENABLED", 0) == 1
         self._preview_factory = module.ChannelPreview if module.__dict__.get("CHANNEL_PREVIEW_ENABLED", 0) == 1 else None
         self._texts: dict[str, tuple[str, int, str | NativeIndexedTerminalReceipt, str]] = {}
 
@@ -233,6 +234,12 @@ class NativeRoundEffects:
         if active is None:
             return _fault("stale", "not_applied", "effect belongs to an unbound generation")
         ctx = active.context
+        if self._native_finalization and operation in {"preflight", "generate", "accept"}:
+            expected = {"preflight": 1, "generate": 2, "accept": 3}[operation]
+            if len(fields) != expected or type(fields[-1]) is not bool:
+                return _fault("schema", "not_applied", "invalid native round mode")
+            # This is a read-only business view of the mode owned by TurnProgram.
+            ctx.finalization_only = fields.pop()
         if operation == "preflight":
             effect = LLMPreflightEffect(assembly_context=active.assembly,
                 max_output_tokens=self.executor.llm.current.resolve_output_budget(preferred_endpoint_id=ctx.preferred_llm_endpoint_id))
@@ -524,6 +531,11 @@ class NativeRoundEffects:
         # A withdrawn/unknown tool is a domain rejection, not an effect
         # transport failure. Execution resolves its captured generation and
         # appends the paired rejection exactly as on the Python resident.
+        if self._native_finalization:
+            result = await self.executor.invoke_tool_effect(ToolCallEffect(tool_call=call), ctx,
+                                                            deferred_seal=True, native_finalization=True)
+            return _ok(call_id=call_id, tool_ok=bool(result.payload.ok), stop_after_batch=bool(ctx.stop_after_tool_batch),
+                       finalization_required=result.finalization_required)
         result = await self.executor.invoke_tool_effect(ToolCallEffect(tool_call=call), ctx, deferred_seal=True)
         return _ok(call_id=call_id, tool_ok=bool(result.payload.ok), stop_after_batch=bool(ctx.stop_after_tool_batch))
 

@@ -763,7 +763,8 @@ class TurnExecutor:
     async def _handle_tool_call(self, effect, continuation):
         return await self.invoke_tool_effect(effect, continuation)
 
-    async def invoke_tool_effect(self, effect: ToolCallEffect, continuation: Any, *, deferred_seal: bool = False):
+    async def invoke_tool_effect(self, effect: ToolCallEffect, continuation: Any, *, deferred_seal: bool = False,
+                                 native_finalization: bool = False):
         """Invoke through Execution and commit its result to the published batch.
 
         An external scheduler can keep the completed batch open until its own
@@ -887,10 +888,12 @@ class TurnExecutor:
             )
             continuation.tool_batch_count += 1
             verdict = guard.observe_batch(continuation.turn_id, [record])
-        if verdict.recommended_action == GuardAction.TERMINATE_TOOL_LOOP:
+        finalization_required = verdict.recommended_action == GuardAction.TERMINATE_TOOL_LOOP
+        if finalization_required:
             LOGGER.info("tool loop finalization turn=%s tool=%s status=%s sequence=%d",
                         continuation.turn_id, execution_call.name, verdict.status, sequence)
-            continuation.finalization_only = True
+            if not native_finalization:
+                continuation.finalization_only = True
         if (execution_call.name == "search_tools"
                 and verdict.last_repeated):
             # The guard fingerprints the owner's observation before this hint.
@@ -927,6 +930,7 @@ class TurnExecutor:
             status=RuntimeStatus.OK if tool_result.ok else RuntimeStatus.ERROR,
             payload=tool_result,
             text=tool_result.text,
+            finalization_required=finalization_required,
         )
 
     async def seal_completed_tool_batch(self, continuation: Any) -> bool | None:
