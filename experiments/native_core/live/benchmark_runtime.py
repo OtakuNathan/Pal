@@ -28,12 +28,13 @@ from pal.tty.session import SocketSession
 from pal.wizard import WizardService
 
 
-def process_metrics(pid: int) -> tuple[float, int]:
+def process_metrics(pid: int) -> tuple[float, int, int]:
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     cpu_seconds = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
-    pss = next(int(line.split()[1]) for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines()
-               if line.startswith("Pss:"))
-    return cpu_seconds, pss
+    memory = dict((line.split()[0], int(line.split()[1]))
+                  for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines()
+                  if line.startswith(("Pss:", "Rss:")))
+    return cpu_seconds, memory["Pss:"], memory["Rss:"]
 
 
 def provision(root: Path, provider_url: str | None = None) -> None:
@@ -62,9 +63,10 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
     provision(root, provider_url)
     socket = default_socket_path(root)
     latencies: list[float] = []
-    samples: list[int] = []
+    pss_samples: list[int] = []
+    rss_samples: list[int] = []
     with (root / "benchmark.log").open("w") as log:
-        flags = [] if backend == "native" else ["--python-core"]
+        flags = ["--native-core"] if backend == "native" else ["--python-core"]
         from pal.core.native_profile import _PILOTS
         environment = {name: value for name, value in os.environ.items() if name not in _PILOTS.values()}
         environment.update(PAL_BENCHMARK_LOCAL_KEY="local-only-benchmark", NO_PROXY="127.0.0.1,localhost",
@@ -101,12 +103,15 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
             # The first request warms lazy imports and provider/tokenizer caches.
             await ask("warmup")
             await asyncio.sleep(1)
-            cpu_start, pss_start = process_metrics(child.pid)
-            samples.append(pss_start)
+            cpu_start, pss_start, rss_start = process_metrics(child.pid)
+            pss_samples.append(pss_start)
+            rss_samples.append(rss_start)
 
             async def sample() -> None:
                 while True:
-                    samples.append(process_metrics(child.pid)[1])
+                    _, pss, rss = process_metrics(child.pid)
+                    pss_samples.append(pss)
+                    rss_samples.append(rss)
                     await asyncio.sleep(0.25)
 
             sampler = asyncio.create_task(sample())
@@ -116,8 +121,9 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
                     await ask(f"offline local resident benchmark {index}")
                     latencies.append((time.perf_counter() - start) * 1000)
                 await asyncio.sleep(1)
-                cpu_end, pss_end = process_metrics(child.pid)
-                samples.append(pss_end)
+                cpu_end, pss_end, rss_end = process_metrics(child.pid)
+                pss_samples.append(pss_end)
+                rss_samples.append(rss_end)
             finally:
                 sampler.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -150,7 +156,8 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
     return dict(backend=backend, messages=messages, root=str(root), workload="sse" if provider_url else "stub",
                 response_ms=latencies, median_response_ms=statistics.median(latencies), p95_response_ms=p95,
                 resident_cpu_seconds=cpu_end-cpu_start, idle_pss_kib=pss_start,
-                settled_pss_kib=pss_end, sampled_peak_pss_kib=max(samples),
+                settled_pss_kib=pss_end, sampled_peak_pss_kib=max(pss_samples),
+                idle_rss_kib=rss_start, settled_rss_kib=rss_end, sampled_peak_rss_kib=max(rss_samples),
                 checkpoint_memory_keys=sorted(memory), history_turns=turns)
 
 
