@@ -5969,3 +5969,33 @@ schedule. The FF continuation's capture is statically checked to fit
 its SBO storage. This is not a claim that every component of a lower
 Portal invocation is allocation-free. Proof:
 `/var/tmp/pal-filtered-presentation.r7zdqC/benchmark.log`.
+
+## HTTP inactivity ownership (167251cc)
+
+The typed timeout contract distinguishes an overall bound from a progress
+inactivity bound. The transport pool owns the inactivity deadline and
+rearms it on actual progress, not on an unrelated model policy timer.
+Seventeen private loopback cases passed; the focused suite returned 76
+passes and eight driver-dependent skips. All 42 CTests, formal inventory,
+and the 102-file contract mypy check passed. Actual HTTP-pool TLC passed
+six safe configurations and detected 13 expected mutants after correcting
+the receiver-retention model.
+
+All eight full detached local batches passed: 9,516 native passes / 99
+skips, 8,624 portable passes / 991 skips. Installed-image CPython 3.12
+verification passed 65 and skipped 26 standalone-driver-dependent cases.
+The isolated unsuppressed pool driver freed all 4,547 allocations and
+reported zero errors. Four integrated cases passed Memcheck with zero
+invalid-access contexts; the process reported 2,664 definite and 1,264
+possible bytes, zero indirectly lost. This is not whole-process leak
+freedom. Proof: `/var/tmp/pal-http-idle.b5xZLW`.
+
+## Filtered resident presentation (d3ad0dd5)
+
+All 42 CTests and 93 focused cases passed (one standalone driver skip).
+Actual model-registry TLC passed 35 safe configurations and detected
+115 expected mutants. All eight full detached local batches returned
+zero failures: 9,518 native passes / 99 skips, 8,624 portable passes /
+993 skips. The installed-image and integrated Memcheck checks are tracked
+separately; the same-image CPU and poll-ticket benchmark above does not
+substitute for them. Proof: `/var/tmp/pal-filtered-presentation.r7zdqC`.
