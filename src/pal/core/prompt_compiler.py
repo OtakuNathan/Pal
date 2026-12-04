@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pal.memory.contracts import MEMORY
-from pal.core.native_prompt_layout import LayoutError, PromptLayoutPort
+from pal.core.native_prompt_layout import CandidateKind, LayoutError, PromptLayoutPort, SurfacePlacement
 
 from typing import Any
 from dataclasses import replace
@@ -87,19 +87,7 @@ class PromptCompiler:
         assembly_context = self._ensure_memory_pack(assembly_context)
         fragments = self.collect_prompt_fragments(assembly_context)
         if self._layout is not None:
-            try:
-                system, developer, user, reminder = self._layout.compile(fragments, self._build_runtime_overlay_blocks(assembly_context))
-            except LayoutError as refusal:
-                # Format the existing public validation diagnostic on the
-                # refusal path only; never retry a native plan in Python.
-                if 0 <= refusal.ordinal < len(fragments):
-                    fragment = fragments[refusal.ordinal]
-                    self._validate_prompt_target(fragment, normalized_section=self._normalize_prompt_section(fragment.section),
-                                                 prompt_target=self._prompt_target(fragment))
-                raise
-            return PromptIR(system_blocks=system, developer_blocks=developer, user_context_blocks=user,
-                            runtime_reminder_blocks=reminder, primary_input=self._extract_primary_input_text(assembly_context),
-                            turn_kind=assembly_context.turn_kind)
+            return self._native_prompt_ir(assembly_context, fragments)[0]
         system_blocks: list[PromptIRBlock] = []
         developer_blocks: list[PromptIRBlock] = []
         user_context_blocks: list[PromptIRBlock] = []
@@ -178,6 +166,28 @@ class PromptCompiler:
             turn_kind=assembly_context.turn_kind,
         )
 
+    def _native_prompt_ir(self, context: PromptAssemblyContext, fragments: list[PromptFragment],
+                          *, freeze_persona: bool | None = None) -> tuple[PromptIR, tuple[SurfacePlacement, ...] | None]:
+        assert self._layout is not None
+        overlays = self._build_runtime_overlay_blocks(context)
+        try:
+            if freeze_persona is None:
+                groups = self._layout.compile(fragments, overlays)
+                surface = None
+            else:
+                groups, surface = self._layout.compile_surface(fragments, overlays, freeze_persona=freeze_persona)
+        except LayoutError as refusal:
+            # Format the original public validation error only on refusal.
+            if 0 <= refusal.ordinal < len(fragments):
+                fragment = fragments[refusal.ordinal]
+                self._validate_prompt_target(fragment, normalized_section=self._normalize_prompt_section(fragment.section),
+                                             prompt_target=self._prompt_target(fragment))
+            raise
+        system, developer, user, reminder = groups
+        return PromptIR(system_blocks=system, developer_blocks=developer, user_context_blocks=user,
+                        runtime_reminder_blocks=reminder, primary_input=self._extract_primary_input_text(context),
+                        turn_kind=context.turn_kind), surface
+
     def build_canonical_prompt(
         self,
         assembly_context: PromptAssemblyContext,
@@ -187,11 +197,34 @@ class PromptCompiler:
     ):
         from pal.llm.conversions import request_ir_from_prompt
 
-        prompt_ir = self.build_prompt_ir(assembly_context)
+        freeze_persona = bool(assembly_context.metadata.get("prompt_epoch_pinned"))
+        native_surface = self._layout is not None and self._layout.supports_surface
+        surface = None
+        if native_surface and assembly_context.turn_kind != "failure":
+            context = self._ensure_memory_pack(assembly_context)
+            prompt_ir, surface = self._native_prompt_ir(context, self.collect_prompt_fragments(context),
+                                                        freeze_persona=freeze_persona)
+        else:
+            prompt_ir = self.build_prompt_ir(assembly_context)
+        native_l1 = assembly_context.native_l1_surface
+        if native_l1 and (not native_surface or not assembly_context.metadata.get("active_l1_owns_primary_input")
+                          or prompt_ir.primary_input):
+            raise RuntimeError("native L1 prompt surface requires the admitted input owner")
         messages = self._resolve_artifact_images(
             normalize_prompt_messages(self._compile_prompt_ir_messages(prompt_ir,
-                include_stable=not bool(assembly_context.metadata.get("prompt_epoch_warm"))))
+                include_stable=not bool(assembly_context.metadata.get("prompt_epoch_warm")),
+                include_context=not native_l1))
         )
+        if native_surface:
+            assert self._layout is not None
+            if surface is None:
+                # Failure repair authors its own special prompt; the normal
+                # layout already returned both receipts in one invocation.
+                surface = self._layout.plan_surface(prompt_ir, freeze_persona=freeze_persona)
+            candidates, reminder_text = self._native_surface_values(surface)
+        else:
+            candidates = self._context_candidates(prompt_ir, freeze_persona=freeze_persona)
+            reminder_text = self._render_final_runtime_reminder(prompt_ir.runtime_reminder_blocks)
         return request_ir_from_prompt(
             messages=messages,
             max_output_tokens=max_output_tokens,
@@ -211,10 +244,8 @@ class PromptCompiler:
                                    for block in prompt_ir.runtime_reminder_blocks
                                    if "history_state" in block.metadata},
                 "prompt_ir": self._prompt_ir_debug_dict(prompt_ir),
-                "context_candidates": self._context_candidates(prompt_ir, freeze_persona=bool(assembly_context.metadata.get("prompt_epoch_pinned"))),
-                "runtime_reminder_text": self._render_final_runtime_reminder(
-                    prompt_ir.runtime_reminder_blocks
-                ),
+                "context_candidates": candidates,
+                "runtime_reminder_text": reminder_text,
                 **{
                     key: assembly_context.metadata[key]
                     for key in ("preferred_endpoint_id", "preferred_model_id")
@@ -642,7 +673,8 @@ class PromptCompiler:
             ),
         )
 
-    def _compile_prompt_ir_messages(self, prompt_ir: PromptIR, *, include_stable: bool = True) -> list[dict[str, Any]]:
+    def _compile_prompt_ir_messages(self, prompt_ir: PromptIR, *, include_stable: bool = True,
+                                    include_context: bool = True) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
         if include_stable:
             system_content = self._render_system_blocks(prompt_ir.system_blocks)
@@ -651,6 +683,8 @@ class PromptCompiler:
             developer_content = self._render_system_blocks(prompt_ir.developer_blocks)
             if developer_content:
                 messages.append({"role": "developer", "content": developer_content})
+        if not include_context:
+            return messages
         final_user_parts: list[dict[str, Any]] = []
         summary_parts: list[dict[str, Any]] = []
         for block in prompt_ir.user_context_blocks:
@@ -674,6 +708,33 @@ class PromptCompiler:
                 index = next((i for i, m in enumerate(messages) if m["role"] not in {"system", "developer"}), len(messages))
                 messages.insert(index, {"role": "user", "content": self._coerce_message_content(summary_parts)})
         return messages
+
+    def _native_surface_values(self, surface: tuple[SurfacePlacement, ...]) -> tuple[list[dict[str, Any]], str]:
+        """Author payload only for the exact native candidate manifest."""
+        assert self._layout is not None
+        candidates: list[dict[str, Any]] = []
+        sections = []
+        for entry in surface:
+            block = entry.block
+            if entry.kind is CandidateKind.INSTRUCTION:
+                candidates.append({"key": entry.key, "role": "developer", "title": block.title,
+                                   "content": self._project_llm_text(block.content), "instruction": True})
+            elif entry.kind is CandidateKind.REFERENCE:
+                candidates.append({"key": entry.key, "role": "user", "title": block.title,
+                                   "parts": self._resolve_artifact_images([
+                                       {"role": "user", "content": self._render_user_context_parts(block)}])[0]["content"]})
+            else:
+                body = self._project_llm_text(block.content)
+                candidates.append({"key": entry.key, "role": "developer", "title": block.title, "content": body,
+                                   "coverage_kind": block.metadata.get("coverage_kind", ""),
+                                   "source_revision": block.metadata.get("source_revision"),
+                                   **({"kind": "event", "event_id": block.metadata["event_id"]} if block.metadata.get("event_id") else {})})
+                stripped = block.content.strip()
+                content = body if stripped == block.content else self._project_llm_text(stripped)
+                if content:
+                    sections.append((entry.reminder_tag, content))
+        guidance = self._layout.render_sections(tuple(sections))
+        return candidates, render_runtime_reminder(self._project_llm_text(guidance)) if guidance else ""
 
     def _context_candidates(self, prompt_ir, *, freeze_persona: bool = False):
         candidates = []
@@ -943,11 +1004,4 @@ class PromptCompiler:
             })
         metadata = dict(assembly_context.metadata)
         metadata["memory_pack"] = pack
-        return PromptAssemblyContext(
-            event=assembly_context.event,
-            core_mode=assembly_context.core_mode,
-            turn_kind=assembly_context.turn_kind,
-            task_id=assembly_context.task_id,
-            work_order_id=assembly_context.work_order_id,
-            metadata=metadata,
-        )
+        return replace(assembly_context, metadata=metadata)

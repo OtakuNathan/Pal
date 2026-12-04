@@ -369,6 +369,14 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     selected_requests, selected_reads, settled_reads = [], [], []
     native_closures, native_replies = [], []
     native_context_plans, portable_context_plans = [], []
+    native_prompt_surfaces = []
+    from pal.core.prompt_compiler import PromptCompiler
+    original_compile_messages = PromptCompiler._compile_prompt_ir_messages
+    def compile_messages(compiler, prompt_ir, **kwargs):
+        if kwargs.get("include_context") is False:
+            native_prompt_surfaces.append(prompt_ir.turn_kind)
+        return original_compile_messages(compiler, prompt_ir, **kwargs)
+    monkeypatch.setattr(PromptCompiler, "_compile_prompt_ir_messages", compile_messages)
     active_reads, active_materializations, active_records = [], [], []
     right_reads, right_budgets, right_sends = [], [], []
     submitted, submission_reads, accepted_proofs = [], [], []
@@ -807,6 +815,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             assert not settled_reads, "\n".join(trace for _, trace in settled_reads)
         if getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
             assert len(native_context_plans) >= 2 and not portable_context_plans
+            if getattr(native_module, "PROMPT_SURFACE_ENABLED", False):
+                assert len(native_prompt_surfaces) >= 2
         if getattr(native_module, "HISTORY_RECORD_ACTION_ENABLED", False):
             assert len(native_closures) == 2 and all(kind is L1CloseKind.SETTLE for _, kind in native_closures)
             assert native_replies  # delivered output was recorded without reconstructing L1

@@ -1437,3 +1437,29 @@ joined invocation count. Generated Jacquard phase/mode are unchanged.
 The historical embedded experiment adapter explicitly selects its old
 JSON wire contract; the actual live Portal and live JSON notice contracts
 both carry the new owner values.
+
+## Native prompt surface placement and admitted L1 assembly
+
+The current prompt-layout image declares `PROMPT_SURFACE_ENABLED`.
+Normal fragment compilation returns both the exact ordered block layout
+and its candidate/reminder surface in one typed Portal call. The C++
+planner uses its already-resolved block IDs, titles and regions locally:
+persona pinning, default-instruction eligibility, exclusion of historical
+conversation and checklist facts, candidate keys, reminder tags and order
+are no longer re-derived by the Python compiler. It does not resend the
+native layout back through the facade to obtain the second receipt.
+The special cold failure-prompt author retains its explicit layout path.
+
+An admitted native active L1 record selects the internal typed
+`PromptAssemblyContext.native_l1_surface` contract. The prompt compiler
+then emits only a cold stable preamble candidate, or no duplicate
+message list at all in a warmed epoch. User input, settled and active
+history remain native-owned. Dynamic reference bodies and artifact
+resolution are authored only for the actual context candidate once;
+the portable intermediate user projection that TurnExecutor would
+discard is never produced. Authored plugin content, projection of tool
+names and rich artifact payload processing remain facade responsibilities.
+Existing public/portable prompt construction and earlier images retain
+their explicit full-output contract. The native table still consumes
+authored candidates through its typed value boundary; diagnostic metadata
+retains the existing shape.

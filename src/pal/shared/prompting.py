@@ -53,6 +53,9 @@ class PromptAssemblyContext:
     task_id: str | None = None
     work_order_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Internal compilation contract: an admitted native L1 owner consumes
+    # the candidate surface, not a second assembled user-message projection.
+    native_l1_surface: bool = False
 
 
 class PromptFragmentProvider(Protocol):

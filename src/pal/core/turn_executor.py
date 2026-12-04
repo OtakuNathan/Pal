@@ -1496,8 +1496,11 @@ class TurnExecutor:
                     **metadata.get("memory_context_errors", {}),
                     "active_turn": exception_summary(exc),
                 }
+        native_l1_surface = False
         if active_turn is not None:
             metadata["active_l1_owns_primary_input"] = True
+            native_l1_surface = (isinstance(active_turn, NativeActiveTurn) and assembly_context.turn_kind != "failure"
+                    and self.context.prompt_layout is not None and self.context.prompt_layout.supports_surface)
             if (logical_scope_id == "pal:resident" and assembly_context.core_mode != "bunshin"
                     and EFFORT_PIN in active_turn.metadata):
                 snapshot_think_levels = generation_think_levels(
@@ -1554,6 +1557,7 @@ class TurnExecutor:
             task_id=assembly_context.task_id,
             work_order_id=assembly_context.work_order_id,
             metadata=metadata,
+            native_l1_surface=native_l1_surface,
         )
         prompt = self._build_canonical_prompt(
             prompt_context,

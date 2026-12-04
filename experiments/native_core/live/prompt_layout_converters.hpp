@@ -49,6 +49,76 @@ template <> struct py_backend::converter<::pal::native_v1::prompt::Plan> {
     return history_py_detail::checked(Py_BuildValue("(iKN)", static_cast<int>(plan.code), static_cast<unsigned long long>(plan.ordinal), blocks.release()));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::prompt::SurfaceManifest> {
+  static optional<::pal::native_v1::prompt::SurfaceManifest> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::prompt;
+    using namespace catalog_py_detail;
+    if(!tuple(value, 2) || !PyBool_Check(PyTuple_GET_ITEM(value, 0))) return {};
+    auto* rows = PyTuple_GET_ITEM(value, 1);
+    if(!PyTuple_CheckExact(rows)) return {};
+    ::pal::native_v1::prompt::SurfaceManifest manifest{PyTuple_GET_ITEM(value, 0) == Py_True, {}};
+    manifest.blocks.reserve(PyTuple_GET_SIZE(rows));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+      auto* row = PyTuple_GET_ITEM(rows, i);
+      if(!tuple(row, 6)) return {};
+      auto* region = PyTuple_GET_ITEM(row, 0);
+      auto* state = PyTuple_GET_ITEM(row, 5);
+      if(!PyLong_CheckExact(region) || !PyBool_Check(state)) return {};
+      auto r = PyLong_AsLong(region);
+      if(PyErr_Occurred() || r < 1 || r > 4) return {};
+      std::array<std::string, 4> fields;
+      for(unsigned j = 0; j < fields.size(); ++j) {
+        auto item = text(ctx, PyTuple_GET_ITEM(row, 1 + j));
+        if(!item) return {};
+        fields[j] = std::move(*item);
+      }
+      manifest.blocks.push_back(
+          {static_cast<Region>(r), std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3]), state == Py_True});
+    }
+    return optional<::pal::native_v1::prompt::SurfaceManifest>(std::move(manifest));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::prompt::SurfacePlan> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::SurfacePlan const& plan) {
+    py_backend::object_ref entries(history_py_detail::checked(PyTuple_New(plan.entries.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < plan.entries.size(); ++i) {
+      auto const& entry = plan.entries[i];
+      PyTuple_SET_ITEM(entries.get(), i,
+                       history_py_detail::checked(Py_BuildValue("(KiNN)", static_cast<unsigned long long>(entry.ordinal), static_cast<int>(entry.kind),
+                                                                history_py_detail::checked(converter<std::string>::to(ctx, entry.key)),
+                                                                history_py_detail::checked(converter<std::string>::to(ctx, entry.reminder_tag)))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(iKN)", static_cast<int>(plan.code), static_cast<unsigned long long>(plan.ordinal), entries.release()));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::prompt::SurfaceCompileInput> {
+  static optional<::pal::native_v1::prompt::SurfaceCompileInput> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::prompt;
+    using namespace catalog_py_detail;
+    if(!tuple(value, 3) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
+    auto layout = converter<::pal::native_v1::prompt::Manifest>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto* rows = PyTuple_GET_ITEM(value, 1);
+    if(!layout || !PyTuple_CheckExact(rows)) return {};
+    ::pal::native_v1::prompt::SurfaceCompileInput result{std::move(*layout), {}, PyTuple_GET_ITEM(value, 2) == Py_True};
+    result.facts.reserve(PyTuple_GET_SIZE(rows));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+      auto* row = PyTuple_GET_ITEM(rows, i);
+      if(!tuple(row, 4)) return {};
+      auto provider = text(ctx, PyTuple_GET_ITEM(row, 0)), tag = text(ctx, PyTuple_GET_ITEM(row, 1));
+      auto* authored = PyTuple_GET_ITEM(row, 2);
+      auto* state = PyTuple_GET_ITEM(row, 3);
+      if(!provider || !tag || !PyBool_Check(authored) || !PyBool_Check(state)) return {};
+      result.facts.push_back({std::move(*provider), std::move(*tag), authored == Py_True, state == Py_True});
+    }
+    return optional<::pal::native_v1::prompt::SurfaceCompileInput>(std::move(result));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::prompt::CompiledSurface> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::CompiledSurface const& result) {
+    return history_py_detail::checked(Py_BuildValue("(NN)", history_py_detail::checked(converter<::pal::native_v1::prompt::Plan>::to(ctx, result.layout)),
+                                                    history_py_detail::checked(converter<::pal::native_v1::prompt::SurfacePlan>::to(ctx, result.surface))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::prompt::RenderBlocks> {
   static optional<::pal::native_v1::prompt::RenderBlocks> from(context_t& ctx, PyObject* value) {
     using namespace catalog_py_detail;

@@ -1,15 +1,37 @@
 """Typed fragment placement receipt; authored plugin text stays at the facade."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import IntEnum
 from typing import Callable, Protocol, cast
 
-from pal.shared.prompting import PromptFragment, PromptIRBlock
+from pal.shared.prompting import PromptFragment, PromptIR, PromptIRBlock
 
 FragmentRow = tuple[str, str, str, str, int, int, bool, bool, bool]
 BlockReceipt = tuple[int, int, str, str]
 Groups = tuple[tuple[PromptIRBlock, ...], tuple[PromptIRBlock, ...],
                tuple[PromptIRBlock, ...], tuple[PromptIRBlock, ...]]
+
+
+SurfaceRow = tuple[int, str, str, str, str, bool]
+SurfaceReceipt = tuple[int, int, str, str]
+LayoutReceipt = tuple[int, int, tuple[BlockReceipt, ...]]
+SurfaceReply = tuple[int, int, tuple[SurfaceReceipt, ...]]
+SurfaceFacts = tuple[str, str, bool, bool]
+
+
+class CandidateKind(IntEnum):
+    INSTRUCTION = 1
+    REFERENCE = 2
+    RUNTIME = 3
+
+
+@dataclass(frozen=True, slots=True)
+class SurfacePlacement:
+    kind: CandidateKind
+    block: PromptIRBlock
+    key: str
+    reminder_tag: str
 
 
 class LayoutCode(IntEnum):
@@ -26,19 +48,26 @@ class LayoutError(ValueError):
 
 
 class PromptLayoutPort(Protocol):
+    supports_surface: bool
+    def plan_surface(self, prompt_ir: PromptIR, *, freeze_persona: bool) -> tuple[SurfacePlacement, ...]: ...
+    def compile_surface(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock],
+                        *, freeze_persona: bool) -> tuple[Groups, tuple[SurfacePlacement, ...]]: ...
     def compile(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock]) -> Groups: ...
     def render_system(self, blocks: tuple[PromptIRBlock, ...], project: Callable[[str], str]) -> str: ...
     def render_sections(self, sections: tuple[tuple[str, str], ...]) -> str: ...
 
 
 class NativeLayoutBinding(Protocol):
-    def compile(self, rows: tuple[FragmentRow, ...]) -> tuple[int, int, tuple[BlockReceipt, ...]]: ...
+    def plan_surface(self, manifest: tuple[bool, tuple[SurfaceRow, ...]]) -> SurfaceReply: ...
+    def compile_surface(self, manifest: tuple[tuple[FragmentRow, ...], tuple[SurfaceFacts, ...], bool]) -> tuple[LayoutReceipt, SurfaceReply]: ...
+    def compile(self, rows: tuple[FragmentRow, ...]) -> LayoutReceipt: ...
     def group(self, rows: tuple[tuple[str, str, str], ...]) -> tuple[tuple[str, str], ...]: ...
     def render(self, groups: tuple[tuple[str, str], ...]) -> tuple[int, int, str]: ...
 
 
 class NativeLayoutModule(Protocol):
     PROMPT_LAYOUT_ENABLED: int
+    PROMPT_SURFACE_ENABLED: int
     PromptLayout: Callable[[int], NativeLayoutBinding]
 
 
@@ -48,10 +77,46 @@ class NativePromptLayout:
         if binding.PROMPT_LAYOUT_ENABLED != 1:
             raise RuntimeError("native prompt layout capability unavailable")
         self._native = binding.PromptLayout(1)
+        self.supports_surface = getattr(binding, "PROMPT_SURFACE_ENABLED", 0) == 1
 
-    def compile(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock]) -> Groups:
+    def plan_surface(self, prompt_ir: PromptIR, *, freeze_persona: bool) -> tuple[SurfacePlacement, ...]:
+        if not self.supports_surface:
+            raise RuntimeError("native prompt surface contract unavailable")
+        blocks: list[tuple[int, PromptIRBlock]] = []
+        rows: list[SurfaceRow] = []
+        for region, group in ((2, prompt_ir.developer_blocks), (3, prompt_ir.user_context_blocks),
+                              (4, prompt_ir.runtime_reminder_blocks)):
+            for block in group:
+                blocks.append((region, block))
+                rows.append((region, block.block_id, block.title, str(block.metadata.get("source_provider", "")),
+                             str(block.block_id or "runtime_guidance").strip() if region == 4 else "",
+                             "history_state" in block.metadata))
+        return self._decode_surface(self._native.plan_surface((freeze_persona, tuple(rows))), blocks)
+
+    @staticmethod
+    def _decode_surface(reply: SurfaceReply, blocks: list[tuple[int, PromptIRBlock]]) -> tuple[SurfacePlacement, ...]:
+        raw_code, ordinal, entries = reply
+        code = LayoutCode(raw_code)
+        if code is not LayoutCode.OK:
+            raise LayoutError(code, ordinal)
+        result = []
+        previous = -1
+        for ordinal, raw_kind, key, tag in entries:
+            if not previous < ordinal < len(blocks):
+                raise RuntimeError("native prompt surface changed block order")
+            kind = CandidateKind(raw_kind)
+            if blocks[ordinal][0] != int(kind) + 1 or not key or bool(tag) != (kind is CandidateKind.RUNTIME):
+                raise RuntimeError("native prompt surface changed block identity")
+            result.append(SurfacePlacement(kind, blocks[ordinal][1], key, tag))
+            previous = ordinal
+        return tuple(result)
+
+    @staticmethod
+    def _compile_input(fragments: list[PromptFragment], overlays: list[PromptIRBlock],
+                       *, surface: bool) -> tuple[list[FragmentRow], list[str], list[SurfaceFacts]]:
         rows: list[FragmentRow] = []
         bodies = []
+        facts: list[SurfaceFacts] = []
         for fragment in fragments:
             metadata = fragment.metadata or {}
             section = str(fragment.section or "").strip().lower()
@@ -62,18 +127,31 @@ class NativePromptLayout:
             keep_protocol = ((role == "assistant" and bool(metadata.get("tool_calls"))) or
                              (role == "tool" and bool(str(metadata.get("tool_call_id") or "").strip())))
             reminder_priority = int(metadata.get("source_priority", 1000) or 1000) if target == "runtime_reminder" and (body or keep_protocol) else 1000
-            rows.append((section, target, str(fragment.title or ""), str(metadata.get("block_id") or ""),
+            block_id = str(metadata.get("block_id") or "")
+            rows.append((section, target, str(fragment.title or ""), block_id,
                          fragment.priority, reminder_priority, bool(body), keep_protocol, False))
+            if surface:
+                facts.append((str(metadata.get("source_provider", "")), block_id.strip(), bool(block_id),
+                              "history_state" in metadata))
         rows.extend(("", "", block.title, block.block_id, 0, int(block.metadata.get("source_priority", 1000) or 1000),
                      True, False, True) for block in overlays)
-        raw_code, ordinal, placements = self._native.compile(tuple(rows))
+        if surface:
+            facts.extend((str(block.metadata.get("source_provider", "")), block.block_id.strip(), bool(block.block_id),
+                          "history_state" in block.metadata) for block in overlays)
+        return rows, bodies, facts
+
+    @staticmethod
+    def _decode_layout(reply: LayoutReceipt, fragments: list[PromptFragment], overlays: list[PromptIRBlock],
+                       bodies: list[str]) -> tuple[Groups, list[tuple[int, PromptIRBlock]]]:
+        raw_code, ordinal, placements = reply
         code = LayoutCode(raw_code)
         if code is not LayoutCode.OK:
             raise LayoutError(code, ordinal)
         groups: list[list[PromptIRBlock]] = [[], [], [], []]
+        ordered: list[tuple[int, PromptIRBlock]] = []
         seen = set()
         for ordinal, region, block_id, title in placements:
-            if ordinal in seen or not 0 <= ordinal < len(rows) or not 1 <= region <= 4:
+            if ordinal in seen or not 0 <= ordinal < len(fragments) + len(overlays) or not 1 <= region <= 4:
                 raise RuntimeError("native prompt layout receipt has invalid identities")
             seen.add(ordinal)
             if ordinal >= len(fragments):
@@ -87,9 +165,23 @@ class NativePromptLayout:
                     metadata["source_priority"] = fragment.priority
                 block = PromptIRBlock(block_id=block_id, title=title, content=bodies[ordinal], metadata=metadata)
             groups[region - 1].append(block)
+            ordered.append((region, block))
         if any(len(fragments) + i not in seen for i in range(len(overlays))):
             raise RuntimeError("native prompt layout omitted an overlay")
-        return tuple(groups[0]), tuple(groups[1]), tuple(groups[2]), tuple(groups[3])
+        return (tuple(groups[0]), tuple(groups[1]), tuple(groups[2]), tuple(groups[3])), ordered
+
+    def compile(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock]) -> Groups:
+        rows, bodies, _ = self._compile_input(fragments, overlays, surface=False)
+        return self._decode_layout(self._native.compile(tuple(rows)), fragments, overlays, bodies)[0]
+
+    def compile_surface(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock],
+                        *, freeze_persona: bool) -> tuple[Groups, tuple[SurfacePlacement, ...]]:
+        if not self.supports_surface:
+            raise RuntimeError("native prompt surface contract unavailable")
+        rows, bodies, facts = self._compile_input(fragments, overlays, surface=True)
+        layout, surface = self._native.compile_surface((tuple(rows), tuple(facts), freeze_persona))
+        groups, ordered = self._decode_layout(layout, fragments, overlays, bodies)
+        return groups, self._decode_surface(surface, ordered)
 
     def render_sections(self, sections: tuple[tuple[str, str], ...]) -> str:
         normalized = tuple((str(tag or "").strip(), str(body or "").strip()) for tag, body in sections)

@@ -76,3 +76,70 @@ def test_native_layout_public_validation_matches_portable(layout, section, targe
         assert str(actual.value) == str(expected.value)
     finally:
         context.execution_runtime.shutdown()
+
+
+@pytest.mark.parametrize("freeze", [False, True])
+def test_native_surface_candidates_and_reminder_match_portable(layout, freeze, monkeypatch):
+    if not layout.supports_surface:
+        pytest.skip("native prompt surface contract required")
+    context = context_for([
+        fragment("identity", "system", "identity"),
+        fragment("persona", "developer", "persona"),
+        fragment("tool_routing", "developer", "routing"),
+        fragment("output_contract", "developer", "contract"),
+        fragment("memory", "user_context", "summary", block_id="memory_current_summary"),
+        fragment("memory", "user_context", "recent", block_id="l1_recent_context_one"),
+        fragment("artifact", "user_context", "reference", content="authored reference 继续",
+                 block_id="artifact-ref", raw_user_context=True),
+        fragment("runtime", "runtime_reminder", "guide", content="guide", block_id="memory_guide"),
+        fragment("runtime", "runtime_reminder", "state", history_state={"active": True}),
+        fragment("runtime", "runtime_reminder", "event", block_id="event", event_id="e",
+                 coverage_kind="event", source_revision=7),
+    ])
+    try:
+        assembly = PromptAssemblyContext(metadata={"prompt_epoch_pinned": freeze,
+            "observation_blocks": ["observation"], "finalization_directive": "finish"})
+        portable = PromptCompiler(context).build_canonical_prompt(assembly)
+        compiler = PromptCompiler(context, layout)
+        def forbidden(*args, **kwargs):
+            pytest.fail("native surface used portable classification")
+        monkeypatch.setattr(compiler, "_context_candidates", forbidden)
+        monkeypatch.setattr(compiler, "_render_runtime_reminder_guidance", forbidden)
+        monkeypatch.setattr(layout, "plan_surface", forbidden)  # no resend of native-owned placement
+        actual = compiler.build_canonical_prompt(assembly)
+        assert actual.metadata == portable.metadata
+        assert [(m.role, m.parts) for m in actual.messages] == [(m.role, m.parts) for m in portable.messages]
+    finally:
+        context.execution_runtime.shutdown()
+
+
+def test_admitted_native_l1_does_not_render_discarded_user_projection(layout, monkeypatch):
+    if not layout.supports_surface:
+        pytest.skip("native prompt surface contract required")
+    context = context_for([
+        fragment("identity", "system", "identity"),
+        fragment("memory", "user_context", "summary", block_id="memory_current_summary"),
+        fragment("memory", "user_context", "recent", block_id="l1_recent_context_one"),
+        fragment("artifact", "user_context", "reference", content="authored reference",
+                 block_id="artifact-ref", raw_user_context=True),
+    ])
+    try:
+        compiler = PromptCompiler(context, layout)
+        metadata = {"active_l1_owns_primary_input": True, "prompt_epoch_warm": True, "prompt_epoch_pinned": True}
+        oracle = compiler.build_canonical_prompt(PromptAssemblyContext(metadata=metadata))
+        original = compiler._render_user_context_parts
+        reads = []
+        def read(block):
+            reads.append(block.block_id)
+            return original(block)
+        def no_recent(*args):
+            pytest.fail("native L1 rebuilt recent conversation")
+        monkeypatch.setattr(compiler, "_render_user_context_parts", read)
+        monkeypatch.setattr(compiler, "_render_l1_context_message", no_recent)
+        actual = compiler.build_canonical_prompt(PromptAssemblyContext(metadata=metadata, native_l1_surface=True))
+        assert actual.metadata == oracle.metadata
+        assert reads == ["artifact-ref"] and not actual.messages
+        with pytest.raises(RuntimeError, match="admitted input owner"):
+            compiler.build_canonical_prompt(PromptAssemblyContext(native_l1_surface=True))
+    finally:
+        context.execution_runtime.shutdown()
