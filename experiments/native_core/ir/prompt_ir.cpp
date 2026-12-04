@@ -1168,6 +1168,7 @@ Json encode_usage(Usage const& u) {
           {"final", u.final}};
 }
 } // namespace
+Json encode_usage_facts(Usage const& usage) { return encode_usage(usage); }
 namespace {
 Status validate_response(Response const& response) {
   IR_STATUS(validate_message(response.message));

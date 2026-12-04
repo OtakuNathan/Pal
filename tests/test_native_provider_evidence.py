@@ -115,3 +115,131 @@ def test_native_provider_evidence_matches_portable(native_module, mode, terminal
 def test_native_provider_facts_refuse_invalid_boundary(bad):
     with pytest.raises(LLMTransportError, match="invalid native provider evidence"):
         NativeProviderEvidence.read(bad)
+
+
+@pytest.mark.parametrize("case", ["json_failure", "json_bare_error", "json_anomaly", "sse_failure", "sse_truncated", "sse_aliases", "sse_partial", "sse_delta_outer"])
+def test_native_complete_evidence_preserves_provider_attempt_settlement(native_module, monkeypatch, case):
+    """Exercise the actual endpoint owner, including physical/semantic failure joins."""
+    if not getattr(native_module, "MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED", False):
+        pytest.skip("complete native provider evidence image required")
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.shapes.openai_response import OpenAIResponseCodec
+
+    removal = [{"id": "old", "type": "reasoning", "action": "removed", "reason": "prefix_mismatch"}]
+    output = [{"type": "message", "id": "answer", "role": "assistant", "status": "completed",
+               "content": [{"type": "output_text", "text": "ok"}]}]
+    first = {"id": "provider-id", "model": "fixture-model", "provider": "fixture", "service_tier": "default",
+             "status": "in_progress", "output": [], "reasoning": {"context": "current_turn"},
+             "input_transformations": removal, "usage": {"input_tokens": "100", "prompt_tokens": 101,
+                "cached_input_tokens": "invalid", "input_tokens_details": {"cached_tokens": 30, "cache_write_tokens": -2},
+                "cost": .0001, "total_cost": .00011}}
+    result = {"id": "provider-id", "model": "fixture-model", "provider": "fixture", "status": "completed", "output": output,
+              "reasoning": {"context": "all_turns"}, "input_transformations": [], "usage": {
+                  "input_tokens": 120, "total_input_tokens": 121, "output_tokens": 4, "completion_tokens": 5,
+                  "cached_input_tokens": 80, "cache_read_input_tokens": 81, "total_cached_tokens": 82,
+                  "prompt_tokens_details": {"cached_tokens": 83, "cache_write_tokens": 4},
+                  "input_tokens_details": {"cached_tokens": 84, "cache_write_tokens": 5},
+                  "cache_creation_input_tokens": 3, "cache_write_input_tokens": 2,
+                  "reasoning_tokens": 1, "thinking_tokens": 2, "output_tokens_details": {"reasoning_tokens": 3},
+                  "cost": .0002, "total_cost": .0003}}
+    fail = case in {"json_failure", "json_bare_error", "sse_failure", "sse_truncated", "sse_delta_outer"}
+    stream = case.startswith("sse_")
+    if case == "json_failure":
+        result.update(status="failed", output=[], error={"code": "offline_refusal"}, input_transformations=removal)
+        source = [result]
+    elif case == "json_bare_error":
+        result.update(status="failed", error={"code": "offline_refusal"})
+        result.pop("output")
+        source = [result]
+    elif case == "json_anomaly":
+        result["usage"] = {"input_tokens": "1_0", "cached_input_tokens": 30, "cache_write_input_tokens": -2,
+                           "input_tokens_details": {"cached_tokens": "bad"}, "output_tokens": "5_0", "cost": "+-1"}
+        source = [result]
+    else:
+        source = [{"type": "response.created", "sequence_number": 1, "response": first},
+                  {"type": "response.in_progress", "sequence_number": 2, "response": {"id": "provider-id", "status": "in_progress"},
+                   "input_transformations": [], "prompt_cache_diagnostics": {"comparison_response_id": "earlier"},
+                   "usage": {"cached_input_tokens": 40, "cache_read_input_tokens": 41, "output_tokens": 0}}]
+        if case == "sse_failure":
+            result.update(status="failed", output=[], error={"code": "offline_refusal"})
+            source.append({"type": "response.failed", "sequence_number": 3, "response": result,
+                           "output": [], "id": "outer-id", "model": "outer-model", "provider": "outer-provider",
+                           "input_transformations": removal, "usage": {"output_tokens": 6, "reasoning_tokens": 2},
+                           "prompt_cache_diagnostics": {"reason": "outer-failure"}})
+        elif case == "sse_delta_outer":
+            source.extend([{"type": "response.output_item.added", "sequence_number": 3, "output_index": 0,
+                            "item": {"type": "message", "id": "answer", "role": "assistant", "status": "in_progress", "content": []}},
+                           {"type": "response.content_part.added", "sequence_number": 4, "output_index": 0, "item_id": "answer",
+                            "content_index": 0, "part": {"type": "output_text", "text": ""}},
+                           {"type": "response.output_text.delta", "sequence_number": 5, "output_index": 0, "item_id": "answer",
+                            "content_index": 0, "delta": "partial", "input_transformations": removal,
+                            "usage": {"output_tokens": 2, "completion_tokens": 3}, "reasoning": {"context": "all_turns"}}])
+        elif case != "sse_truncated":
+            if case == "sse_partial":
+                result.pop("usage")
+            outer = {"type": "response.completed", "sequence_number": 3, "response": result}
+            if case == "sse_aliases":
+                outer.update({"output": [], "id": "outer-id", "model": "outer-model", "provider": "outer-provider",
+                              "reasoning": {"context": "current_turn"}, "input_transformations": removal,
+                              "usage": {"total_output_tokens": 6, "total_cost": .0004},
+                              "prompt_cache_diagnostics": {"type": "outer"}})
+            source.append(outer)
+    expected = WireResponseEvidence(WireShape.OPENAI_RESPONSE)
+    for ix, payload in enumerate(source):
+        expected.observe(_JSONFrame(ix, payload))
+    sent = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+
+        def do_POST(self):
+            sent.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = (b"".join(f"event: {value['type']}\ndata: {json.dumps(value)}\n\n".encode() for value in source)
+                    if stream else json.dumps(source[0]).encode())
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        ep = endpoint("fixture", "gpt-6-astra", provider="openai", transport="http", wire_shape="openai_response",
+                      base_url=f"http://127.0.0.1:{server.server_port}/v1", capabilities_blob={"prompt_cache": {"enabled": False}},
+                      supports_response_continuation=False)
+        attempts = []
+        invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+            native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True), native_model_auto=True,
+            attempt_sink=attempts.append)
+        req = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hi"),), message_id="u", prompt_region=PromptRegionIR.ACTIVE_INPUT),),
+                           (), GenerationPolicyIR(16), logical_scope_id="pal:resident")
+        assert invoker.native_direct_for(ep, req)
+        def forbidden(*args, **kwargs):
+            pytest.fail("native endpoint cannot encode a compatibility payload")
+        monkeypatch.setattr(OpenAIResponseCodec, "encode", forbidden)
+        if fail:
+            with pytest.raises(LLMTransportError):
+                invoker.invoke(ep, req, stream=stream, timeout_seconds=4)
+        else:
+            response, _ = invoker.invoke(ep, req, stream=stream, timeout_seconds=4)
+            assert response.message.text == "ok"
+            assert response.usage == expected.usage
+        assert len(attempts) == len(sent) == 1
+        attempt = attempts[0]
+        assert attempt.status == ("failed" if fail else "success")
+        assert attempt.usage == expected.usage
+        assert (attempt.provider_generation_id, attempt.returned_model, attempt.actual_provider, attempt.service_tier) == (
+                expected.provider_generation_id, expected.returned_model, expected.actual_provider, expected.service_tier)
+        observed = invoker.prompt_cache.snapshot()["recent_attempts"][-1]
+        assert observed["input_transformations"] == expected.input_transformations
+        assert observed["reasoning_context"] == expected.reasoning_context
+        assert observed["prompt_cache_diagnostics"] == expected.prompt_cache_diagnostics
+        assert observed["output_reasoning_ids"] == list(expected.output_reasoning_ids)
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

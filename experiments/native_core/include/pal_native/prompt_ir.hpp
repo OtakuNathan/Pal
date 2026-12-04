@@ -388,6 +388,7 @@ struct Usage {
   std::string input_accounting = "unknown";
   bool final = false;
 };
+[[nodiscard]] Json encode_usage_facts(Usage const&);
 struct Response {
   Message message;
   Finish finish_reason = Finish::error;

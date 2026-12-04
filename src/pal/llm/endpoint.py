@@ -273,10 +273,10 @@ class ShapeEndpointInvoker:
                             raise RuntimeError("unexpected native keepalive update")
                         response = update.response
                         evidence.usage = response.usage
-                        evidence.provider_generation_id = response.provider_generation_id
-                        evidence.returned_model = response.returned_model
-                        evidence.actual_provider = response.actual_provider
-                        evidence.service_tier = response.service_tier
+                        evidence.provider_generation_id = evidence.provider_generation_id or response.provider_generation_id
+                        evidence.returned_model = evidence.returned_model or response.returned_model
+                        evidence.actual_provider = evidence.actual_provider or response.actual_provider
+                        evidence.service_tier = evidence.service_tier or response.service_tier
                         if response.reasoning_context:
                             evidence.reasoning_context = response.reasoning_context
                         accepted = head_accepted and response.message.state is MessageState.COMPLETE and response.finish_reason is not LLMFinishReason.ERROR
@@ -834,11 +834,17 @@ class ShapeEndpointInvoker:
                     continue
                 response = replace(update.response, attempt_ids=(request_id,))
                 if native_host is not None:
-                    evidence.usage = response.usage
-                    evidence.provider_generation_id = response.provider_generation_id
-                    evidence.returned_model = response.returned_model
-                    evidence.actual_provider = response.actual_provider
-                    evidence.service_tier = response.service_tier
+                    if response.usage.reported:
+                        evidence.usage = response.usage
+                    prefer_wire = shape is WireShape.OPENAI_RESPONSE and native_host.supports_complete_provider_evidence
+                    if response.provider_generation_id and (not prefer_wire or not evidence.provider_generation_id):
+                        evidence.provider_generation_id = response.provider_generation_id
+                    if response.returned_model and (not prefer_wire or not evidence.returned_model):
+                        evidence.returned_model = response.returned_model
+                    if response.actual_provider and (not prefer_wire or not evidence.actual_provider):
+                        evidence.actual_provider = response.actual_provider
+                    if response.service_tier and (not prefer_wire or not evidence.service_tier):
+                        evidence.service_tier = response.service_tier
                     if response.reasoning_context:
                         evidence.reasoning_context = response.reasoning_context
                 if response.message.has_certified_native_replay:

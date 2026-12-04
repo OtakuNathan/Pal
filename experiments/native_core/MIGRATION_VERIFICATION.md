@@ -6203,3 +6203,36 @@ SSE evidence and raw alias accounting, full native wire component drift
 comparison, and opening/testing the actual automatic route selection for
 explicit/hybrid policy. This is not yet a claim of resident marker-route
 completion.
+
+## Complete Responses provider observations (ABI 27 / host SO 26)
+
+The Responses decoder now retains selected outer SSE reporting fields in its
+compiled event schema, while ordinary deltas still bypass an event DOM.
+Provider failure, malformed semantic terminal and truncated stream receipts
+carry the facts already observed; the endpoint facade no longer erases the
+reported counters or identity on an intermediate semantic preview. Valid
+numeric aliases are accumulated in a typed, field-prioritized Responses
+usage book, retaining all raw alias observations and explicit zero/missing
+semantics. Anomalies remain visible, including contradictory partitions,
+instead of silently reporting a successful cache read. Nonterminal partial
+usage remains partial even when the transport or provider subsequently fails.
+
+Eight real endpoint-owner cases exercise successful alias/outer reporting,
+provider refusals (including a bare failure without terminal usage), partial
+and truncated SSE, evidence on an actual text delta, and anomalous counters.
+The portable observer is the oracle for exact attempt metadata and raw counter
+order; Python codec encoding is forbidden in those native test cases.
+The final focused image passed 34 cases, including all eight retained-prefix
+heartbeat cases. Before two final numeric/bare-error edge corrections, the
+broader native/cache/boundary suite passed 190 cases, actual runtime and
+standalone service regression passed 64, all 42 exception-disabled CTests
+passed, and the 102-file mypy was clean. Actual model-registry TLC passed 35
+safe configurations and detected all 115 expected mutants. Default-allocator
+integrated Memcheck passed 33 cases with zero access errors, 240 definite
+bytes in three Pydantic allocations, 1,216 possible, and zero indirect.
+The final edge corrections were rebuilt and compared in the 34-case run.
+Proof: `/var/tmp/pal-provider-complete.3TodPw`.
+
+The remaining Responses route fence is full incremental wire component drift
+comparison and final automatic explicit/hybrid admission; the evidence path
+no longer needs to reparse provider response bodies in Python.

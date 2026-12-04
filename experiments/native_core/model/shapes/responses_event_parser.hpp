@@ -15,14 +15,64 @@ using wire_dfa::Literal;
 using wire_dfa::Name;
 using wire_dfa::NameDfa;
 
-enum class Field : std::uint8_t { type, sequence, output, item_id, content, summary, delta, text, arguments, response, item, part, unknown };
+enum class Field : std::uint8_t {
+  type,
+  sequence,
+  output,
+  item_id,
+  content,
+  summary,
+  delta,
+  text,
+  arguments,
+  response,
+  item,
+  part,
+  reasoning,
+  transformations,
+  diagnostics,
+  usage,
+  output_items,
+  provider_id,
+  model,
+  provider,
+  service_tier,
+  unknown
+};
 using Mask = std::uint32_t;
 constexpr Mask bit(Field value) noexcept { return Mask{1} << static_cast<unsigned>(value); }
 template <Field... Fields> inline constexpr Mask fields = (Mask{0} | ... | bit(Fields));
 using FieldDfa =
     NameDfa<Field, Name<"type", Field::type>, Name<"sequence_number", Field::sequence>, Name<"output_index", Field::output>, Name<"item_id", Field::item_id>,
             Name<"content_index", Field::content>, Name<"summary_index", Field::summary>, Name<"delta", Field::delta>, Name<"text", Field::text>,
-            Name<"arguments", Field::arguments>, Name<"response", Field::response>, Name<"item", Field::item>, Name<"part", Field::part>>;
+            Name<"arguments", Field::arguments>, Name<"response", Field::response>, Name<"item", Field::item>, Name<"part", Field::part>,
+            Name<"reasoning", Field::reasoning>, Name<"input_transformations", Field::transformations>, Name<"prompt_cache_diagnostics", Field::diagnostics>,
+            Name<"usage", Field::usage>, Name<"output", Field::output_items>, Name<"id", Field::provider_id>, Name<"model", Field::model>,
+            Name<"provider", Field::provider>, Name<"service_tier", Field::service_tier>>;
+constexpr std::string_view evidence_key(Field field) noexcept {
+  switch(field) {
+  case Field::reasoning:
+    return "reasoning";
+  case Field::transformations:
+    return "input_transformations";
+  case Field::diagnostics:
+    return "prompt_cache_diagnostics";
+  case Field::usage:
+    return "usage";
+  case Field::output_items:
+    return "output";
+  case Field::provider_id:
+    return "id";
+  case Field::model:
+    return "model";
+  case Field::provider:
+    return "provider";
+  case Field::service_tier:
+    return "service_tier";
+  default:
+    return {};
+  }
+}
 
 enum class Kind {
   created,
@@ -103,7 +153,8 @@ struct Event {
   std::optional<std::string> item_id;
   std::int64_t output = 0, content = 0, summary = 0;
   std::string delta, text, arguments;
-  ir::Json payload; // response, item or part, depending on event contract
+  ir::Json payload;  // response, item or part, depending on event contract
+  ir::Json evidence; // only selected outer reporting subtrees; null for ordinary deltas
 };
 inline ir::Error syntax(std::string_view why) { return {ir::ErrorKind::syntax, why}; }
 inline ir::Error schema(std::string_view why) { return {ir::ErrorKind::schema, why}; }
@@ -140,6 +191,10 @@ class Sink final : public ir::JsonTokenSink {
   bool nested_value(Json value) {
     if(nested_.empty()) {
       mark(false, true);
+      if(auto key = evidence_key(field_); !key.empty()) {
+        if(value.is_object() || value.is_array()) event_.evidence[std::string(key)] = std::move(value);
+        return true;
+      }
       if(value.is_object()) {
         switch(field_) {
         case Field::response:
@@ -221,8 +276,11 @@ class Sink final : public ir::JsonTokenSink {
     }
     if(nested_.size() + 1 >= 128) return refuse(limit("IR JSON depth limit"));
     if(!node()) return false;
-    const bool retained =
-        nested_.empty() ? (field_ == Field::response || field_ == Field::item || field_ == Field::part) && object : nested_.back().value.has_value();
+    const bool retained = nested_.empty()
+                              ? ((field_ == Field::response || field_ == Field::item || field_ == Field::part) && object) ||
+                                    (!evidence_key(field_).empty() && (field_ == Field::reasoning || field_ == Field::diagnostics || field_ == Field::usage ||
+                                                                       field_ == Field::transformations || field_ == Field::output_items))
+                              : nested_.back().value.has_value();
     std::optional<Json> value;
     if(retained) value.emplace(object ? Json::object() : Json::array());
     nested_.push_back({std::move(value), object, {}, {}});
@@ -252,6 +310,11 @@ public:
   bool string(string_t& value) override {
     if(!scalar_root()) return false;
     if(!nested_.empty()) return !nested_.back().value || nested_value(Json(std::move(value)));
+    if(field_ == Field::provider_id || field_ == Field::model || field_ == Field::provider || field_ == Field::service_tier) {
+      event_.evidence[std::string(evidence_key(field_))] = std::move(value);
+      mark(true, true);
+      return true;
+    }
     bool valid = true;
     switch(field_) {
     case Field::type:

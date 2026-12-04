@@ -268,6 +268,7 @@ class NativeFailure:
     http_status: int | None = None
     provider_detail: Any = field(default=None, repr=False)
     ir_error: int | None = None
+    evidence: NativeProviderEvidence | None = None
 
 
 class NativeModelError(LLMTransportError):
@@ -712,14 +713,18 @@ class NativeModelModule(Protocol):
     MODEL_AUTOMATIC_CACHE_ENABLED: int
     MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED: int
     MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED: int
+    MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED: int
     __file__: str
     def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
     def ModelHost(self, capacity: int) -> NativeModelBinding: ...
 
 
-def _failure(value: tuple[int, int, str, int | None, str, int | None]) -> NativeFailure:
-    kind, extent, diagnostic, status, detail, ir_error = value
-    return NativeFailure(FailureKind(kind), SubmissionExtent(extent), diagnostic, status, json.loads(detail), ir_error)
+def _failure(value: tuple[Any, ...]) -> NativeFailure:
+    if len(value) not in (6, 7):
+        raise LLMTransportError("invalid native failure receipt")
+    kind, extent, diagnostic, status, detail, ir_error = value[:6]
+    evidence = NativeProviderEvidence.read(json.loads(value[6])) if len(value) == 7 else None
+    return NativeFailure(FailureKind(kind), SubmissionExtent(extent), diagnostic, status, json.loads(detail), ir_error, evidence)
 
 
 def _tagged(value: Tagged) -> Any:
@@ -764,6 +769,10 @@ class NativeModelHost:
             self.supports_provider_evidence = binding_module.MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_provider_evidence = False
+        try:
+            self.supports_complete_provider_evidence = binding_module.MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED == 1
+        except AttributeError:
+            self.supports_complete_provider_evidence = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}

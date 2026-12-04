@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any, Mapping
 
 from pal.llm.ir import LLMUsageIR, WireShape
@@ -28,13 +29,19 @@ class NativeProviderEvidence:
     input_transformations: tuple[NativeInputTransformation, ...] | None = None
     output_reasoning_ids: tuple[str, ...] | None = None
     prompt_cache_diagnostics: Mapping[str, Any] | None = None
+    provider_generation_id: str | None = None
+    returned_model: str | None = None
+    actual_provider: str | None = None
+    service_tier: str | None = None
+    usage: LLMUsageIR | None = None
 
     @classmethod
     def read(cls, value: Any) -> NativeProviderEvidence:
         def invalid() -> LLMTransportError:
             return LLMTransportError("invalid native provider evidence receipt")
         if not isinstance(value, dict) or not set(value) <= {"reasoning_context", "input_transformations",
-                "output_reasoning_ids", "prompt_cache_diagnostics"}:
+                "output_reasoning_ids", "prompt_cache_diagnostics", "provider_generation_id", "returned_model",
+                "actual_provider", "service_tier", "usage"}:
             raise invalid()
         context = value.get("reasoning_context")
         transformations = value.get("input_transformations")
@@ -51,8 +58,31 @@ class NativeProviderEvidence:
         if "prompt_cache_diagnostics" in value and (not isinstance(diagnostics, dict) or not set(diagnostics) <= {
                 "type", "reason", "comparison_response_id"}):
             raise invalid()
+        identity = tuple(value.get(key) for key in ("provider_generation_id", "returned_model", "actual_provider", "service_tier"))
+        if any(item is not None and (not isinstance(item, str) or not item.strip()) for item in identity):
+            raise invalid()
+        usage = cls._read_usage(value["usage"]) if "usage" in value else None
         return cls(context, None if transformations is None else tuple(NativeInputTransformation(**item) for item in transformations),
-                   None if ids is None else tuple(ids), None if diagnostics is None else freeze_json_mapping(diagnostics))
+                   None if ids is None else tuple(ids), None if diagnostics is None else freeze_json_mapping(diagnostics),
+                   *identity, usage)
+
+    @staticmethod
+    def _read_usage(value: Any) -> LLMUsageIR:
+        counts = ("input_tokens", "uncached_input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_tokens")
+        flags = ("reasoning_tokens_reported", "reported", "final")
+        fields = {"input_tokens", "output_tokens", "cached_input_tokens", "cache_write_input_tokens", "reasoning_tokens", "cost"}
+        if (not isinstance(value, dict) or set(value) != set(counts) | set(flags) | {"cost", "usage_anomaly", "reported_fields",
+                    "raw_counters", "raw_input_tokens", "input_accounting"}
+                or any(type(value[key]) is not int or value[key] < 0 for key in counts)
+                or any(type(value[key]) is not bool for key in flags)
+                or type(value["cost"]) not in (int, float) or not math.isfinite(value["cost"]) or value["cost"] < 0
+                or not isinstance(value["usage_anomaly"], str) or value["input_accounting"] != "inclusive_cache"
+                or not isinstance(value["reported_fields"], list) or not all(isinstance(key, str) and key in fields for key in value["reported_fields"])
+                or type(value["raw_input_tokens"]) is not int or value["raw_input_tokens"] < 0
+                or not isinstance(value["raw_counters"], list) or any(not isinstance(item, list) or len(item) != 2
+                    or not isinstance(item[0], str) or type(item[1]) not in (int, float) or not math.isfinite(item[1]) for item in value["raw_counters"])):
+            raise LLMTransportError("invalid native provider usage receipt")
+        return LLMUsageIR(**value)
 
 
 @dataclass
@@ -82,6 +112,16 @@ class WireResponseEvidence:
             self.output_reasoning_ids = facts.output_reasoning_ids
         if facts.prompt_cache_diagnostics is not None:
             self.prompt_cache_diagnostics = thaw_json(facts.prompt_cache_diagnostics)
+        if facts.provider_generation_id is not None:
+            self.provider_generation_id = facts.provider_generation_id
+        if facts.returned_model is not None:
+            self.returned_model = facts.returned_model
+        if facts.actual_provider is not None:
+            self.actual_provider = facts.actual_provider
+        if facts.service_tier is not None:
+            self.service_tier = facts.service_tier
+        if facts.usage is not None:
+            self.usage = facts.usage
 
     def observe(self, frame: Any) -> None:
         if frame.sequence <= self.last_sequence:

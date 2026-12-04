@@ -1039,6 +1039,8 @@ def iterate_native_model(
             elif isinstance(value, NativeCancelled):
                 raise LLMStreamCancelledError("native model cancelled")
             elif isinstance(value, NativeFailure):
+                if value.evidence is not None and on_evidence is not None:
+                    on_evidence(value.evidence)
                 raise _failure(value)
             else:
                 raise LLMProviderStartedError("invalid native model observation")

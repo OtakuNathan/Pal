@@ -52,6 +52,22 @@ struct PrepareAux {
 };
 enum class FailureKind { invalid_request, unsupported, unavailable, closed, transport, provider, protocol };
 enum class Extent { not_submitted, unknown, submitted };
+// Provider-reported facts only. Missing evidence is not a negative report.
+struct InputTransformation {
+  std::optional<std::string> id, action, reason, type;
+};
+struct ProviderResponseEvidence {
+  std::optional<std::string> reasoning_context;
+  std::optional<std::vector<InputTransformation>> input_transformations;
+  std::optional<std::vector<std::string>> output_reasoning_ids;
+  std::optional<ir::Json> cache_diagnostics;
+  std::optional<std::string> generation_id, returned_model, actual_provider, service_tier;
+  std::optional<ir::Usage> usage;
+  bool empty() const noexcept {
+    return !reasoning_context && !input_transformations && !output_reasoning_ids && !cache_diagnostics && !generation_id && !returned_model &&
+           !actual_provider && !service_tier && !usage;
+  }
+};
 struct Failure {
   FailureKind kind;
   Extent extent;
@@ -59,6 +75,7 @@ struct Failure {
   std::optional<unsigned> http_status;
   ir::Json provider_detail = nullptr;
   std::optional<ir::ErrorKind> ir_error = {};
+  ProviderResponseEvidence evidence{};
 };
 enum class CacheMarkerMode : std::uint8_t { explicit_tail, hybrid };
 enum class CacheMarkerLane : std::uint8_t { content, output };
@@ -89,17 +106,6 @@ struct StreamOpened {
   GenerationEvidence evidence{};
 };
 using GenerateResult = std::variant<StreamOpened, Failure>;
-// Provider-reported facts only. Missing evidence is not a negative report.
-struct InputTransformation {
-  std::optional<std::string> id, action, reason, type;
-};
-struct ProviderResponseEvidence {
-  std::optional<std::string> reasoning_context;
-  std::optional<std::vector<InputTransformation>> input_transformations;
-  std::optional<std::vector<std::string>> output_reasoning_ids;
-  std::optional<ir::Json> cache_diagnostics;
-  bool empty() const noexcept { return !reasoning_context && !input_transformations && !output_reasoning_ids && !cache_diagnostics; }
-};
 struct Activity {
   // Generic lower HTTP admission evidence, not provider semantic output.
   std::optional<unsigned> http_status{};

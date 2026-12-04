@@ -114,11 +114,20 @@ inline ir::Json provider_evidence(m::ProviderResponseEvidence const& value) {
   }
   if(value.output_reasoning_ids) result["output_reasoning_ids"] = *value.output_reasoning_ids;
   if(value.cache_diagnostics) result["prompt_cache_diagnostics"] = *value.cache_diagnostics;
+  if(value.generation_id) result["provider_generation_id"] = *value.generation_id;
+  if(value.returned_model) result["returned_model"] = *value.returned_model;
+  if(value.actual_provider) result["actual_provider"] = *value.actual_provider;
+  if(value.service_tier) result["service_tier"] = *value.service_tier;
+  if(value.usage) result["usage"] = ir::encode_usage_facts(*value.usage);
   return result;
 }
 inline PyObject* failure(py_backend::context_t& ctx, m::Failure const& value) {
   auto* http = value.http_status ? number(*value.http_status) : Py_NewRef(Py_None);
   auto* ir_kind = value.ir_error ? number(static_cast<unsigned>(*value.ir_error)) : Py_NewRef(Py_None);
+  if(!value.evidence.empty())
+    return history_py_detail::checked(Py_BuildValue("(iiNNNNN)", static_cast<int>(value.kind), static_cast<int>(value.extent), text(ctx, value.diagnostic),
+                                                    http, text(ctx, value.provider_detail.dump()), ir_kind,
+                                                    text(ctx, provider_evidence(value.evidence).dump())));
   return history_py_detail::checked(Py_BuildValue("(iiNNNN)", static_cast<int>(value.kind), static_cast<int>(value.extent), text(ctx, value.diagnostic), http,
                                                   text(ctx, value.provider_detail.dump()), ir_kind));
 }

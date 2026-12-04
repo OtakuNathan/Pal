@@ -71,7 +71,12 @@ inline ir::Result<std::string> required_text(ir::Json const& object, char const*
   return found->get<std::string>();
 }
 inline Observation response_observation(ir::Result<ir::ResponseRef> result, ReplayProof proof, ProviderResponseEvidence evidence = {}) {
-  if(auto* error = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*error);
+  if(auto* error = std::get_if<ir::Error>(&result)) {
+    auto failure = ir_protocol_failure(*error);
+    failure.evidence = std::move(evidence);
+    return failure;
+  }
+  evidence.usage.reset(); // terminal semantic response owns the exact same usage snapshot
   return Completed{std::move(std::get<0>(result)), proof, std::move(evidence)};
 }
 inline ir::Result<ir::Json> decode_arguments_result(ir::Json const& wire) {

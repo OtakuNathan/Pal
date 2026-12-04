@@ -1,5 +1,6 @@
 #pragma once
 #include "codec_values.hpp"
+#include "responses_usage.hpp"
 #include "responses_event_parser.hpp"
 #define SM_DEF "responses_item_phase.inc"
 #include "jacquard/machine.hpp"
@@ -155,8 +156,9 @@ class ResponsesDecoder final {
   using Phase = ResponsesItemMachine;
   Phase phase;
   SemanticDraftCore draft;
-  StreamUsageCore usage{false};
+  ResponsesUsage usage;
   ProviderResponseEvidence evidence;
+  bool emit_evidence_ = false;
   ir::Json items = ir::Json::array();
   std::optional<ir::Json> active;
   std::optional<std::int64_t> sequence;
@@ -170,7 +172,21 @@ class ResponsesDecoder final {
     auto s = phase.state();
     return s == Phase::State::ItemOpen || s == Phase::State::BlockOpen || s == Phase::State::BlockTextDone || s == Phase::State::ArgumentsDone;
   }
-  ir::Status observe_evidence(ir::Json const& value, bool final) {
+  ir::Status observe_evidence(ir::Json const& value, bool final, bool identity) {
+    if(!value.is_object()) return {};
+    if(identity) {
+      auto read = [&](char const* key, std::optional<std::string>& target) {
+        auto found = value.find(key);
+        if(found == value.end() || !found->is_string()) return;
+        auto const& raw = found->get_ref<std::string const&>();
+        auto first = raw.find_first_not_of(" \t\r\n\v\f");
+        if(first != std::string::npos) target = raw.substr(first, raw.find_last_not_of(" \t\r\n\v\f") - first + 1);
+      };
+      read("id", evidence.generation_id);
+      read("model", evidence.returned_model);
+      read("provider", evidence.actual_provider);
+      read("service_tier", evidence.service_tier);
+    }
     if(auto reasoning = value.find("reasoning"); reasoning != value.end() && reasoning->is_object()) {
       if(auto mode = reasoning->find("context"); mode != reasoning->end() && mode->is_string()) {
         auto const& raw = mode->get_ref<std::string const&>();
@@ -212,38 +228,34 @@ class ResponsesDecoder final {
     }
     return {};
   }
+  ir::Status observe_reporting(ir::Json const& value, bool final, bool identity) {
+    RESP_STATUS(observe_evidence(value, final, identity));
+    if(auto found = value.find("usage"); found != value.end() && found->is_object()) {
+      usage.observe(*found, final);
+      evidence.usage = usage.snapshot();
+    }
+    return {};
+  }
   ir::Status observe(ir::Json const& value, bool final = false) {
     RESP_STATUS(draft.identity_result(value));
-    RESP_STATUS(observe_evidence(value, final));
-    auto it = value.find("usage");
-    if(it == value.end() || it->is_null()) return {};
-    auto const& v = *it;
-    RESP_STATUS(require_fields_result(v, {"input_tokens", "output_tokens", "total_tokens", "input_tokens_details", "output_tokens_details",
-                                          "cached_input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "cache_write_input_tokens",
-                                          "reasoning_tokens", "cost", "total_cost"}));
-    RESP_STATUS(usage.input_result(v, "input_tokens"));
-    RESP_STATUS(usage.output_result(v, "output_tokens"));
-    if(present(v, "input_tokens_details")) {
-      auto const& details = v.at("input_tokens_details");
-      RESP_STATUS(require_fields_result(details, {"cached_tokens", "cache_write_tokens"}));
-      if(!present(v, "cached_input_tokens") && !present(v, "cache_read_input_tokens"))
-        RESP_STATUS(usage.cached_result(details, "cached_tokens", "input_tokens_details.cached_tokens"));
-      if(!present(v, "cache_creation_input_tokens") && !present(v, "cache_write_input_tokens"))
-        RESP_STATUS(usage.write_result(details, "cache_write_tokens", "input_tokens_details.cache_write_tokens"));
+    return observe_reporting(value, final, true);
+  }
+  ir::Status observe_outer(ir::Json const& value, bool final) {
+    if(!value.is_object()) return {};
+    return observe_reporting(value, final, value.contains("output"));
+  }
+  Failure failed(Failure failure) {
+    failure.evidence = std::move(evidence);
+    return failure;
+  }
+  Failure provider_failed(ir::Json value, bool final) {
+    // Retain the original provider refusal even when its optional reporting
+    // fields are malformed; observed facts never turn failure into success.
+    if(auto nested = value.find("response"); nested != value.end() && nested->is_object()) {
+      if(auto error = observe_reporting(*nested, final, true)) return failed(ir_protocol_failure(*error));
     }
-    if(present(v, "cached_input_tokens")) RESP_STATUS(usage.cached_result(v, "cached_input_tokens"));
-    else RESP_STATUS(usage.cached_result(v, "cache_read_input_tokens"));
-    if(present(v, "cache_creation_input_tokens")) RESP_STATUS(usage.write_result(v, "cache_creation_input_tokens"));
-    else RESP_STATUS(usage.write_result(v, "cache_write_input_tokens"));
-    if(present(v, "output_tokens_details")) {
-      auto const& details = v.at("output_tokens_details");
-      RESP_STATUS(require_fields_result(details, {"reasoning_tokens"}));
-      if(!present(v, "reasoning_tokens")) RESP_STATUS(usage.reasoning_result(details, "reasoning_tokens", "output_tokens_details.reasoning_tokens"));
-    }
-    RESP_STATUS(usage.reasoning_result(v, "reasoning_tokens"));
-    if(present(v, "cost")) RESP_STATUS(usage.cost_result(v, "cost"));
-    else RESP_STATUS(usage.cost_result(v, "total_cost"));
-    return {};
+    if(auto error = observe_outer(value, final)) return failed(ir_protocol_failure(*error));
+    return failed(provider_failure(std::move(value)));
   }
   ir::Status index_check(responses_wire::Event const& event) const {
     RESP_REQUIRE(item_open() && active && std::uint64_t(event.output) == items.size(), "responses event outside active item");
@@ -260,8 +272,9 @@ class ResponsesDecoder final {
     RESP_REQUIRE(!array.empty() && std::uint64_t(index) == array.size() - 1, "responses event outside active block");
     return {};
   }
-  ir::Result<ir::ResponseRef> settle(EndpointConfig const& config, ir::Json const& response, ir::Finish finish) {
+  ir::Result<ir::ResponseRef> settle(EndpointConfig const& config, ir::Json const& response, ir::Finish finish, ir::Json const& outer = nullptr) {
     RESP_STATUS(observe(response, true));
+    RESP_STATUS(observe_outer(outer, true));
     RESP_REQUIRE(!item_open() && !active && (phase.state() == Phase::State::Waiting || phase.state() == Phase::State::BetweenItems),
                  "responses terminal with unclosed item");
     if(present(response, "output")) {
@@ -290,7 +303,7 @@ class ResponsesDecoder final {
         RESP_REQUIRE(!present(item, "status") || item.at("status") == "completed", "incomplete response item in successful terminal");
     if(finish == ir::Finish::stop && draft.has_tools()) finish = ir::Finish::tool_calls;
     RESP_STATUS(draft.mark_result(finish));
-    RESP_TRY(accounting, usage.finish_result());
+    auto accounting = usage.snapshot();
     auto result = std::move(draft).seal_result(config, {{"output", std::move(items)}}, std::move(accounting));
     if(std::holds_alternative<ir::ResponseRef>(result)) transition<Phase::Event::Settle>();
     return result;
@@ -308,8 +321,10 @@ class ResponsesDecoder final {
     // the legacy bare terminal object. No retry on a refused typed parse.
     if(kind == bare) {
       RESP_TRY(value, ir::parse_json(frame.data));
-      if(present(value, "error") || (present(value, "status") && value.at("status") == "failed"))
-        return ObservationBatchCore(provider_failure(std::move(value)));
+      if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) {
+        bool final = value.contains("output") || value.contains("content");
+        return ObservationBatchCore(provider_failed(std::move(value), final));
+      }
       RESP_TRY(status, required_text(value, "status"));
       RESP_REQUIRE(status == "completed" || status == "incomplete", "unsupported responses terminal status");
       RESP_REQUIRE(status != "completed" || !responses_evidence(value, "incomplete_details"), "contradictory response status");
@@ -319,13 +334,14 @@ class ResponsesDecoder final {
     RESP_REQUIRE(frame.event.empty() || frame.event == "message" || frame.event == event.name, "SSE event identity mismatch");
     auto provider_error = [&]() -> ir::Result<ObservationBatchCore> {
       RESP_TRY(value, ir::parse_json(frame.data));
-      return ObservationBatchCore(provider_failure(std::move(value)));
+      return ObservationBatchCore(provider_failed(std::move(value), kind == failed || kind == completed || kind == incomplete));
     };
     if(kind == error || kind == failed) return provider_error();
     if(kind == created || kind == progress) {
       RESP_REQUIRE((kind != created || phase.state() == Phase::State::Waiting) && phase.state() != Phase::State::Settled, "invalid response start");
       auto const& response = event.payload;
       RESP_STATUS(observe(response));
+      RESP_STATUS(observe_outer(event.evidence, false));
       RESP_REQUIRE(!responses_evidence(response, "output") && (!present(response, "status") || response.at("status") == "in_progress"),
                    "unsupported response start");
       if(kind == created) transition<Phase::Event::Start>();
@@ -338,10 +354,14 @@ class ResponsesDecoder final {
       if(present(response, "error")) return provider_error();
       RESP_REQUIRE(!present(response, "status") || response.at("status") == status, "responses terminal status mismatch");
       RESP_REQUIRE(kind != completed || !responses_evidence(response, "incomplete_details"), "contradictory response status");
-      auto result = settle(config, response, kind == completed ? ir::Finish::stop : ir::Finish::length);
+      auto result = settle(config, response, kind == completed ? ir::Finish::stop : ir::Finish::length, event.evidence);
       return ObservationBatchCore(response_observation(std::move(result), ReplayProof::exact, std::move(evidence)));
     }
     RESP_REQUIRE(phase.state() != Phase::State::Waiting && phase.state() != Phase::State::Settled, "responses item event outside active response");
+    if(event.evidence.is_object()) {
+      RESP_STATUS(observe_outer(event.evidence, false));
+      emit_evidence_ = true;
+    }
     if(kind == item_added) {
       RESP_REQUIRE(phase.state() == Phase::State::BetweenItems && !active && std::uint64_t(event.output) == items.size(), "invalid responses item start");
       RESP_TRY(observed, read_response_item(draft, event.payload, items.size(), false, true));
@@ -453,13 +473,23 @@ class ResponsesDecoder final {
 public:
   explicit ResponsesDecoder(std::string id) : draft(std::move(id)) {}
   ObservationBatchCore feed(EndpointConfig const& config, http::SseEvent const& frame) {
+    emit_evidence_ = false;
     auto result = feed_result(config, frame);
-    if(auto* error = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*error);
-    return std::move(std::get<0>(result));
+    if(auto* error = std::get_if<ir::Error>(&result)) return failed(ir_protocol_failure(*error));
+    auto batch = std::move(std::get<0>(result));
+    if(emit_evidence_ && !evidence.empty() && !semantic_terminal(batch.first)) {
+      if(!std::holds_alternative<Activity>(batch.first)) batch.tail.insert(batch.tail.begin(), std::move(batch.first));
+      batch.first = Activity{{}, {}, evidence};
+    }
+    return batch;
   }
-  Observation finish(EndpointConfig const&) && { return ir_protocol_failure(semantic_error("responses stream missing semantic terminal")); }
+  Observation finish(EndpointConfig const&) && { return failed(ir_protocol_failure(semantic_error("responses stream missing semantic terminal"))); }
   static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
-    if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) return provider_failure(std::move(value));
+    if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) {
+      ResponsesDecoder decoder(std::move(id));
+      bool final = value.contains("output") || value.contains("content");
+      return decoder.provider_failed(std::move(value), final);
+    }
     auto result = decode_result(config, std::move(value), std::move(id));
     if(auto* failed = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*failed);
     return std::move(std::get<Observation>(result));
