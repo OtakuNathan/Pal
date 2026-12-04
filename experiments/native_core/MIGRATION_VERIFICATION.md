@@ -6455,3 +6455,34 @@ lifecycle topology was introduced. Proof: `/var/tmp/pal-chat-prefix.DvLvGS`.
 Default Completion explicit/hybrid remains gated pending raw merged-row
 wire diagnostics and resident plan admission parity. No live runtime was
 activated; all checks were local.
+
+## Native Chat raw wire diagnostics (ABI 33 / host SO 32)
+
+Chat's raw diagnostic units now originate in the native merged-row fold.
+The first array row owns the envelope and its blocks; appended blocks union
+that owner and the appending semantic region. The indivisible string row
+keeps the original and mixed-region group SHA states across merge seams.
+Raw replay controls, ordered JSON and root guidance are preserved in this
+view independently of the normalized marker wire. Frozen units are sealed
+as reusable immutable pins, and the prepared receipt owns the description.
+
+The expanded matrix compares exact native and portable unit hashes,
+component bytes/hashes, ordered parameter hash, marker paths/fingerprints,
+and context estimates, including mixed system claims, Unicode and empty
+seams, replay controls and guidance insertion. The original 27 cases and
+six mixed/pin cases passed; the additional same-message dual-marker order
+case passed. A 512-row retained history proved at least 1,024 shared unit
+skips and fewer than 16 individually compared units on warm updates.
+The 1.83 MB fixture measured 18.37–18.92 ms CPU for contiguous wire +
+fingerprints + diagnostics, 101–223 us on warm requests, and 13.07 ms
+when changed head guidance required rehashing while reusing upload pins.
+These are preparation measurements, not whole-turn or network timings.
+
+The 97 host receipt/accounting regressions, 250 broader cases, eight
+private runtime HTTP cases, 42 exception-disabled CTests and 102-file
+mypy passed. Actual TLC passed 35 safe models and detected 115 expected
+mutants. Four standalone large-projection Memcheck cases freed all heap
+blocks and reported zero errors. No new lifecycle topology was introduced.
+Proof: `/var/tmp/pal-chat-diagnostics.Cc5ONm`.
+The default Chat marker route remains fenced for complete provider response
+evidence and resident admission parity. No live runtime was activated.

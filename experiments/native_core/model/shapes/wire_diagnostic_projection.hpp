@@ -47,38 +47,40 @@ inline ir::WireComponent diagnostic_region(ir::Region region) noexcept {
   if(region == ir::Region::active_dynamic) return ir::WireComponent::dynamic;
   return ir::WireComponent::history;
 }
+struct DiagnosticGroup {
+  CacheDigest digest;
+  std::uint64_t bytes = 0, count = 0;
+  bool fragment(std::string_view value) noexcept {
+    if(value.size() > std::numeric_limits<std::uint64_t>::max() - bytes || !digest.append(value)) return false;
+    bytes += value.size();
+    return true;
+  }
+  bool start_value() noexcept {
+    if(count == std::numeric_limits<std::uint64_t>::max() || (count && !fragment(","))) return false;
+    ++count;
+    return true;
+  }
+  bool append(std::string_view value) noexcept { return start_value() && fragment(value); }
+  bool begin() noexcept {
+    bytes = 1;
+    count = 0;
+    digest = CacheDigest{};
+    return digest.initialize() && digest.append("[");
+  }
+  ShapeResult<ir::WireDigest> finish() const {
+    auto state = digest;
+    if(bytes == std::numeric_limits<std::uint64_t>::max() || !state.append("]")) return cache_digest_refused();
+    ir::WireDigest result;
+    result.bytes = bytes + 1;
+    if(SHA256_Final(result.hash.data(), &state.state) != 1) return cache_digest_refused();
+    return result;
+  }
+};
 class WireDiagnosticProjection {
   using Component = ir::WireComponent;
   static constexpr std::size_t region_count = static_cast<std::size_t>(Component::tools);
   static constexpr std::size_t index(Component c) noexcept { return static_cast<std::size_t>(c); }
-  struct Group {
-    CacheDigest digest;
-    std::uint64_t bytes = 0, count = 0;
-    bool append(std::string_view value) noexcept {
-      if(bytes > std::numeric_limits<std::uint64_t>::max() - (count != 0) || value.size() > std::numeric_limits<std::uint64_t>::max() - bytes - (count != 0) ||
-         count == std::numeric_limits<std::uint64_t>::max())
-        return false;
-      if(count && !digest.append(",")) return false;
-      if(!digest.append(value)) return false;
-      bytes += value.size() + (count != 0);
-      ++count;
-      return true;
-    }
-    bool begin() noexcept {
-      bytes = 1;
-      count = 0;
-      digest = CacheDigest{};
-      return digest.initialize() && digest.append("[");
-    }
-    ShapeResult<ir::WireDigest> finish() const {
-      auto state = digest;
-      if(bytes == std::numeric_limits<std::uint64_t>::max() || !state.append("]")) return cache_digest_refused();
-      ir::WireDigest result;
-      result.bytes = bytes + 1;
-      if(SHA256_Final(result.hash.data(), &state.state) != 1) return cache_digest_refused();
-      return result;
-    }
-  };
+  using Group = DiagnosticGroup;
   struct Snapshot {
     std::array<Group, region_count> groups;
     Group all;

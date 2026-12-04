@@ -1664,3 +1664,14 @@ Raw span size accounting and normalized fingerprint accounting preserve the
 portable planner's distinct estimate rules. The default Chat marker route
 remains fenced until raw diagnostic attribution and resident accounting
 are verified together.
+
+## Native Chat raw wire diagnostic receipts (ABI 33 / host SO 32)
+
+Chat's raw merged-row attribution, unit hashes, region component hashes and
+ordered parameter hash now have a native owner. String seam group membership
+can change without reading frozen text; array seams retain the first row
+claim while attributing only appended blocks. Frozen diagnostic unit pins
+are shared with later attempts, independently of the upload chunk pins.
+The actual ABI exposes this capability separately from Responses. Native
+provider-response evidence and resident automatic marker admission remain
+the next required integration, not silently enabled by this milestone.

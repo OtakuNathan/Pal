@@ -560,7 +560,7 @@ def chat_marker_wire(request, context):
     return chat_marker_oracle(request, context)[0]
 
 
-def assert_chat_marker_evidence(row, plan, request):
+def assert_chat_marker_evidence(row, plan, request, context):
     from pal.llm.cache_wire import boundary_at
     from pal.llm.native_model_service import MarkerLabel
     evidence = row["markers"]
@@ -579,11 +579,20 @@ def assert_chat_marker_evidence(row, plan, request):
         assert boundary is not None
         assert actual["fingerprint"] == boundary.fingerprint
         assert actual["tokens"] == boundary.coordinate == expected.prefix_tokens
+    from pal.llm.cache_diagnostics import describe_request
+    from pal.llm.prompt_cache import PromptCacheCoordinator
+    raw = codec_for_shape(WireShape.OPENAI_COMPLETION).encode(request, context)
+    encoded = PromptCacheCoordinator().inject(raw, plan)
+    portable = describe_request(request, raw, encoded)
+    actual = row["description"]
+    assert actual["_items"] == [list(item) for item in portable["_items"]]
+    assert actual["components"] == portable["components"]
+    assert actual["parameters_hash"] == portable["parameters_hash"]
 
 
 @pytest.mark.parametrize("mode", ["explicit", "hybrid"])
 @pytest.mark.parametrize("gateway", [False, True])
-@pytest.mark.parametrize("head_kind", ["merged", "array", "empty", "unicode", "none"])
+@pytest.mark.parametrize("head_kind", ["merged", "array", "empty", "unicode", "mixed", "none"])
 def test_completion_marker_wire_parity_at_every_merge_cut(build, mode, gateway, head_kind):
     from pal.llm.ir import ReplayEnvelope
     shape = WireShape.OPENAI_COMPLETION
@@ -598,6 +607,10 @@ def test_completion_marker_wire_parity_at_every_merge_cut(build, mode, gateway, 
     elif head_kind == "array":
         head = (LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("block0"), TextPartIR("block1")), message_id="s0", prompt_region=stable),
                 text(MessageRole.DEVELOPER, "developer", "s1", region=stable))
+    elif head_kind == "mixed":
+        head = (text(MessageRole.SYSTEM, "stable \u3000", "s0", region=stable),
+                text(MessageRole.DEVELOPER, "  retained", "s1", region=settled),
+                text(MessageRole.SYSTEM, " \u2007", "s2", region=dynamic))
     elif head_kind == "empty":
         head = (text(MessageRole.SYSTEM, "", "s0", region=stable), text(MessageRole.DEVELOPER, "", "s1", region=stable))
     elif head_kind == "unicode":
@@ -647,7 +660,7 @@ def test_completion_marker_wire_parity_at_every_merge_cut(build, mode, gateway, 
     for index, raw in enumerate(seen):
         assert json.loads(raw) == expected, index
         assert raw == seen[0], index
-        assert_chat_marker_evidence(metrics[index], plan, complete)
+        assert_chat_marker_evidence(metrics[index], plan, complete, context)
     assert all(row["admissions"] == 1 for row in metrics)
 
 
@@ -671,13 +684,15 @@ def test_completion_marker_reuses_frozen_string_and_array_seams(build, mode):
     oracles = [chat_marker_oracle(value, chat_marker_context(mode, False)) for value in requests]
     assert [json.loads(raw) for raw in seen] == [payload for payload, _ in oracles]
     for index, complete, (_, plan) in zip((0, 1, 2, 4, 5, 6), requests, oracles):
-        assert_chat_marker_evidence(metrics[index], plan, complete)
+        assert_chat_marker_evidence(metrics[index], plan, complete, chat_marker_context(mode, False))
     assert seen[0] == seen[1]
     assert metrics[3]["admissions"] == 0
     for index in (2, 4, 5, 6):
         assert metrics[index]["reused"] > 1_000_000
         assert metrics[index]["sealed"] < 4096
     assert metrics[5]["markers"] == metrics[6]["markers"] != metrics[4]["markers"]
+    assert metrics[2]["description"]["shared"] >= 4
+    assert metrics[6]["description"]["shared"] >= 4
     print("chat marker seam metrics:", json.dumps(metrics, separators=(",", ":")))
 
 
@@ -703,7 +718,7 @@ def test_completion_marker_empty_and_dynamic_only_wire(build, mode):
     metrics, seen = exchange(build, shape, steps, marker="marker-" + mode)
     assert [json.loads(raw) for raw in seen] == expected
     for row, (complete, plan) in zip(metrics, plans):
-        assert_chat_marker_evidence(row, plan, complete)
+        assert_chat_marker_evidence(row, plan, complete, ctx)
 
 
 @pytest.mark.parametrize("mode", ["explicit", "hybrid"])
@@ -729,7 +744,7 @@ def test_completion_marker_reuses_active_array_seam_extension(build, mode):
     oracles = [chat_marker_oracle(value, ctx) for value in requests]
     assert [json.loads(raw) for raw in seen] == [payload for payload, _ in oracles]
     for row, complete, (_, plan) in zip(metrics, requests, oracles):
-        assert_chat_marker_evidence(row, plan, complete)
+        assert_chat_marker_evidence(row, plan, complete, ctx)
     assert metrics[1]["reused"] > 700_000
     assert metrics[2]["reused"] > 1_500_000 and metrics[2]["sealed"] < 4096
 
@@ -751,3 +766,50 @@ def test_completion_marker_late_system_seam_and_root_guidance(build):
     want = chat_marker_wire(complete, chat_marker_context("explicit", False))
     assert [json.loads(raw) for raw in seen] == [want] * len(steps)
     assert all(raw == seen[0] for raw in seen)
+
+
+@pytest.mark.parametrize("mode", ["explicit", "hybrid"])
+def test_completion_raw_diagnostics_reuse_retained_unit_pins(build, mode):
+    shape = WireShape.OPENAI_COMPLETION
+    ctx = chat_marker_context(mode, False)
+    left = (text(MessageRole.SYSTEM, "head", "stable", region=PromptRegionIR.STABLE_SYSTEM),
+            *(text(MessageRole.USER if i % 2 == 0 else MessageRole.ASSISTANT,
+                   f"retained row {i}", f"settled-{i}", region=PromptRegionIR.SETTLED_HISTORY) for i in range(512)))
+    first = (text(MessageRole.USER, "active", "active", region=PromptRegionIR.ACTIVE_INPUT),)
+    second = (*first, text(MessageRole.DEVELOPER, "dynamic suffix", "dynamic", region=PromptRegionIR.ACTIVE_DYNAMIC))
+    req = lambda values: replace(tool_request(), messages=tuple(values), logical_scope_id="chat-unit-pins")
+    metrics, seen = exchange(build, shape, [entry("seal", req(first), segment=left, left_stamp=stamp(1)),
+        entry("reuse", req(second)), entry("reuse", req(first))], marker="marker-" + mode)
+    assert len(seen) == 3
+    for row, raw, right in zip(metrics, seen, (first, second, first)):
+        complete = req(left + right)
+        expected, plan = chat_marker_oracle(complete, ctx)
+        assert json.loads(raw) == expected
+        assert_chat_marker_evidence(row, plan, complete, ctx)
+    for row in metrics[1:]:
+        assert row["description"]["shared"] >= 1024
+        assert row["description"]["compared"] < 16
+
+
+def test_completion_dual_marker_same_message_orders_interior_before_last(build):
+    from pal.llm.cache_diagnostics import describe_request
+    from pal.llm.prompt_cache import PromptCacheCoordinator
+    shape = WireShape.OPENAI_COMPLETION
+    ctx = chat_marker_context("explicit", False)
+    stable = text(MessageRole.SYSTEM, "root", "stable", region=PromptRegionIR.STABLE_SYSTEM)
+    multi = LLMMessageIR(MessageRole.USER, (TextPartIR("first"), TextPartIR("last")), message_id="multi",
+        prompt_region=PromptRegionIR.ACTIVE_INPUT, metadata={"continuity_part_index": 0})
+    complete = replace(tool_request(), messages=(stable, multi), logical_scope_id="chat-dual-marker")
+    expected, plan = chat_marker_oracle(complete, ctx)
+    metrics, seen = exchange(build, shape, [entry("full", complete),
+        entry("seal", replace(complete, messages=(multi,)), segment=(stable,), left_stamp=stamp(1))], marker="marker-explicit")
+    assert [json.loads(raw) for raw in seen] == [expected, expected]
+    for row in metrics:
+        assert_chat_marker_evidence(row, plan, complete, ctx)
+    raw = codec_for_shape(shape).encode(complete, ctx)
+    portable = describe_request(complete, raw, PromptCacheCoordinator().inject(raw, plan))
+    points = sorted(metrics[0]["markers"]["points"], key=lambda p: (p["position"], p["item"], p["block"]))
+    applied = [{"path": ["messages", p["item"], "content", p["block"], "prompt_cache_breakpoint"],
+                "message_id": p["id"], "parent_item_type": p["parent"]} for p in points]
+    assert [p["id"] for p in points] == ["stable", "multi", "multi"]
+    assert applied == portable["applied_marker_paths"]

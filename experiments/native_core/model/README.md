@@ -1115,3 +1115,24 @@ raw span estimate but never enter the clean fingerprint.
 Default Completion marker admission is still fenced: the raw merged-row
 diagnostic description and its component attribution are a separate
 required proof, not inferred from the bounded cache-marker receipt.
+
+### Chat raw wire diagnostics (image ABI 33)
+
+The same native Chat audit row emitter now owns the portable diagnostic
+unit description as well. An authored array row emits its envelope and
+blocks once; an appended block combines the first row owner's region and
+its own semantic region. A merged system string is one unit. Two candidate
+group digests (original region and mixed/unknown) retain its ordered JSON
+seam, so attribution can change even when the text merge keeps all its old
+bytes. Separate start/trimmed/current states permit whitespace replacement
+without retaining or rescanning the original string. Root guidance follows
+the actual raw row's ownership, including unclaimed inserted rows. Replay
+controls are present in this raw diagnostic view, even when they are absent
+from the clean upload and normalized prefix fingerprints.
+
+Frozen unit descriptions use immutable `WireUnitSlice` pins; the comparison
+skips shared prefixes instead of walking their individual records. The
+shape returns both marker and diagnostic receipts before the first pull.
+The resident automatic marker route remains fenced until the Chat provider
+response evidence and plan/admission integration are verified against the
+portable route. Shape admission is not inferred solely from wire receipts.

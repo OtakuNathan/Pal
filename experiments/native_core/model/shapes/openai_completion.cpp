@@ -270,8 +270,9 @@ struct CompletionConverter {
         if(m.role == ir::Role::tool)
           if(auto error = audit.leave_head()) return error;
         MarkerTargets targets;
-        if(auto error = render_message(config, audit.leading(), m,
-                                       [&](ir::Json row, bool mergeable, ir::Json const* raw = nullptr) { return audit.row(row, mergeable, targets, raw); }))
+        if(auto error = render_message(config, audit.leading(), m, [&](ir::Json row, bool mergeable, ir::Json const* raw = nullptr) {
+             return audit.row(row, mergeable, targets, m.prompt_region, raw);
+           }))
           return error;
         audit.observe(m, targets);
       }
@@ -279,7 +280,7 @@ struct CompletionConverter {
     }
     static ShapeStatus freeze_projection(ProjectionState& state, WireStorage&) {
       state.freeze();
-      return {};
+      return state.freeze_units();
     }
     static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState&) {
       auto value = generation_root(config, request, ir::Json::array());
@@ -294,11 +295,11 @@ struct CompletionConverter {
   static ShapeStatus prepare_evidence(EvidenceCache& cache, EndpointConfig const& config, ir::Request const& request,
                                       std::shared_ptr<WireStorage> const& storage, GenerationEvidence& evidence) {
     if(!config.model_options.contains("cache_marker_policy")) return {};
-    ShapeResult<CacheMarkerEvidence> value;
+    ShapeResult<GenerationEvidence> value;
     auto finish = [](ChatPrefixAudit& state, ir::Json const& root) { return state.finish(root); };
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("missing chat audit storage");
-      value = cache.template project<CacheMarkerEvidence>(
+      value = cache.template project<GenerationEvidence>(
           config, request, *storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
           finish);
     } else {
@@ -309,7 +310,7 @@ struct CompletionConverter {
       value = finish(state, std::get<0>(root));
     }
     if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
-    evidence.markers.emplace(std::move(std::get<0>(value)));
+    evidence = std::move(std::get<0>(value));
     return {};
   }
   static ShapeStatus finalize_projection_generation(EndpointConfig const& config, ir::Request const& request, ProjectionState& state, ir::Json& payload,

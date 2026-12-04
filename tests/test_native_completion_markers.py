@@ -108,6 +108,13 @@ def test_completion_marker_receipt_retains_exact_raw_span_and_normalized_boundar
             try:
                 evidence = receipt.markers
                 assert evidence is not None and evidence.root is MarkerRoot.MESSAGES
+                if host.supports_completion_wire_diagnostics:
+                    from pal.llm.cache_diagnostics import describe_request
+                    from pal.llm.native_model_service import NativeWireDescription
+                    portable = describe_request(current, raw, encoded)
+                    assert receipt.wire_description is not None
+                    assert receipt.wire_description.to_portable() == {key: portable[key] for key in ("_items", "components", "parameters_hash")}
+                    assert receipt.wire_description.compare(NativeWireDescription.from_portable(portable)).reason.name == "UNCHANGED"
                 assert evidence.estimated_prefix_tokens == plan.estimated_prefix_tokens
                 assert evidence.estimated_context_tokens == max(s.estimated_cache_prefix_tokens for s in raw.message_spans)
                 assert len(evidence.points) == len(plan.breakpoints)

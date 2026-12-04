@@ -1,4 +1,5 @@
 #include "pal_native/model_registry.hpp"
+#include "pal_native/wire_diagnostics.hpp"
 #include "ir_test_support.hpp"
 #include <portal/extensions/flux_foundry/async.h>
 #include <executor/uv_executor.h>
@@ -19,6 +20,34 @@ void check(bool b, std::source_location loc = std::source_location::current()) {
     std::cerr << "check failed " << loc.line() << "\n";
     std::abort();
   }
+}
+std::string diagnostic_hex(ir::WireHash const& value) {
+  constexpr char digits[] = "0123456789abcdef";
+  std::string result;
+  result.reserve(value.size() * 2);
+  for(auto byte : value) {
+    result += digits[byte >> 4];
+    result += digits[byte & 15];
+  }
+  return result;
+}
+ir::Json describe(ir::WireDescriptionRef const& value) {
+  auto exported = value->read([](ir::WireDescriptionData const& data) {
+    ir::WireDescriptionExport result{{data.components, data.parameters, data.count, data.non_dynamic}, {}};
+    result.units.reserve(data.count);
+    for(auto const& slice : data.slices)
+      for(auto i = slice.begin; i < slice.end; ++i) result.units.push_back(slice.at(i));
+    return result;
+  });
+  constexpr std::string_view names[] = {"stable", "history", "dynamic", "unknown", "tools"};
+  ir::Json units = ir::Json::array(), components = ir::Json::object();
+  for(auto const& unit : exported.units)
+    units.push_back(ir::Json::array({names[static_cast<unsigned>(unit.region)], diagnostic_hex(unit.digest.hash), unit.digest.bytes}));
+  for(std::size_t i = 0; i < exported.summary.components.size(); ++i) {
+    auto const& d = exported.summary.components[i];
+    components[std::string(names[i])] = {{"hash", diagnostic_hex(d.hash)}, {"bytes", d.bytes}};
+  }
+  return {{"_items", std::move(units)}, {"components", std::move(components)}, {"parameters_hash", diagnostic_hex(exported.summary.parameters)}};
 }
 struct Storage final : m::WireStorage {
   // Test-only tracking of the identities sealed during this prepare.
@@ -205,6 +234,7 @@ int main(int argc, char** argv) {
       std::shared_ptr<std::optional<m::Observation>> first;
     };
     std::vector<Pending> pending;
+    ir::WireDescriptionRef prior_description;
     for(auto& step : steps) {
       http->reset();
       auto action = step.at("action").get<std::string>();
@@ -265,7 +295,7 @@ int main(int argc, char** argv) {
       }
       auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
       std::uint64_t prepare_wall_ns = 0, prepare_cpu_ns = 0;
-      ir::Json markers = nullptr;
+      ir::Json markers = nullptr, description = nullptr;
       if(action == "count_refused") {
         auto counted = run(loop, service.count({bound, 3000}));
         check(std::get<m::Failure>(counted).kind == m::FailureKind::unsupported);
@@ -306,6 +336,13 @@ int main(int argc, char** argv) {
                                 {"continuity", p.continuity_only}});
             markers = {{"points", std::move(points)}, {"prefix", e->estimated_prefix_tokens}, {"context", e->estimated_context_tokens}, {"key", e->cache_key}};
           }
+          if(config.shape.value == "openai_completion" && opened->evidence.wire_description) {
+            description = describe(opened->evidence.wire_description);
+            auto comparison = ir::compare_wire_descriptions(prior_description, opened->evidence.wire_description);
+            description["shared"] = comparison.shared_units_skipped;
+            description["compared"] = comparison.compared_units;
+            prior_description = opened->evidence.wire_description;
+          }
           if(step.value("defer", false)) {
             // Generate now owns a staged request, not a submitted exchange.
             // Start the first pull (the submission authority) and keep its
@@ -323,6 +360,7 @@ int main(int argc, char** argv) {
       row["prepare_wall_ns"] = prepare_wall_ns;
       row["prepare_cpu_ns"] = prepare_cpu_ns;
       if(!markers.is_null()) row["markers"] = std::move(markers);
+      if(!description.is_null()) row["description"] = std::move(description);
       metrics.push_back(std::move(row));
     }
     for(auto const& item : pending) {

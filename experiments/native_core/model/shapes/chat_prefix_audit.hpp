@@ -1,5 +1,6 @@
 #pragma once
 #include "chat_marker_projection.hpp"
+#include "chat_wire_diagnostics.hpp"
 
 namespace pal::native_v1::model::shapes {
 
@@ -34,6 +35,7 @@ class ChatPrefixAudit {
     std::optional<std::size_t> item;
     std::string role, suffix;
     bool array, mergeable;
+    ir::WireComponent region;
     CacheDigest start, digest, trimmed;
     std::size_t blocks = 0;
     bool nonempty = false, nonblank = false, string_candidate = false;
@@ -43,6 +45,7 @@ class ChatPrefixAudit {
   CacheDigest rolling_;
   std::optional<OpenRow> open_;
   std::vector<MarkerDigestPoint> points_;
+  ChatWireDiagnostics diagnostics_;
   struct SpanEnd {
     std::size_t item;
     std::uint64_t raw_characters;
@@ -106,6 +109,7 @@ class ChatPrefixAudit {
   }
   static bool claimed(MarkerPath path, ChatMarkerTargets const& targets) noexcept { return targets.first == path || targets.last == path; }
   ShapeStatus close_row() {
+    if(auto error = diagnostics_.close()) return error;
     if(!open_) return {};
     auto& row = *open_;
     if(!row.array && row.item) {
@@ -151,13 +155,16 @@ class ChatPrefixAudit {
     row.digest = base;
     return {};
   }
-  ShapeStatus begin_row(ir::Json const& row, std::optional<std::size_t> item, bool mergeable, ChatMarkerTargets const& targets, ir::Json const* raw = nullptr) {
+  ShapeStatus begin_row(ir::Json const& row, std::optional<std::size_t> item, bool mergeable, ChatMarkerTargets const& targets, ir::Json const* raw = nullptr,
+                        ir::WireComponent region = ir::WireComponent::history) {
     if(auto error = close_row()) return error;
     if(!row.is_object() || actual_rows_ == std::numeric_limits<std::size_t>::max()) return invalid_shape_request("chat audit row extent");
     if(actual_rows_++)
       if(auto error = append(rolling_, ",")) return error;
     if(auto error = account_controls(raw)) return error;
     auto content = row.find("content");
+    bool string_seam = mergeable && row.at("role") == "system" && content != row.end() && content->is_string();
+    if(auto error = diagnostics_.row(raw ? *raw : row, region, string_seam)) return error;
     if(content == row.end() || (!content->is_array() && !content->is_string())) return append_json(rolling_, row);
     // Split the sorted row at content. Every truncated candidate retains
     // exactly the other fields of the completed provider row.
@@ -187,7 +194,7 @@ class ChatPrefixAudit {
     auto parent = marker_parent_type(row);
     if(content->is_array()) {
       if(auto error = append(base, "[")) return error;
-      open_.emplace(OpenRow{item, std::move(parent), "]" + std::move(after), true, mergeable, base, base, base});
+      open_.emplace(OpenRow{item, std::move(parent), "]" + std::move(after), true, mergeable, region, base, base, base});
       auto raw_content = raw ? raw->find("content") : row.end();
       std::size_t block_index = 0;
       for(auto const& block : *content) {
@@ -201,7 +208,7 @@ class ChatPrefixAudit {
       if(extra > std::numeric_limits<std::uint64_t>::max() - normalization_extra_) return invalid_shape_request("chat normalization extent");
       normalization_extra_ += extra;
       if(auto error = append(base, "[{\"text\":\"")) return error;
-      open_.emplace(OpenRow{item, std::move(parent), "\",\"type\":\"text\"}]" + std::move(after), false, mergeable, base, base, base});
+      open_.emplace(OpenRow{item, std::move(parent), "\",\"type\":\"text\"}]" + std::move(after), false, mergeable, region, base, base, base});
       auto const& value = content->get_ref<std::string const&>();
       if(auto error = set_text(base, value)) return error;
       open_->nonempty = !value.empty();
@@ -226,7 +233,12 @@ class ChatPrefixAudit {
       prepended_ = true;
       return begin_row(ir::Json{{"role", "system"}, {"content", guidance_}}, {}, false, {});
     }
-    if(open_->array) return append_block(ir::Json{{"type", "text"}, {"text", guidance_}}, {});
+    if(open_->array) {
+      ir::Json block = {{"type", "text"}, {"text", guidance_}};
+      if(auto error = diagnostics_.guidance_block(block, open_->region)) return error;
+      return append_block(block, {});
+    }
+    if(auto error = diagnostics_.guidance_text(guidance_, open_->nonempty)) return error;
     if(open_->nonempty)
       if(auto error = append(open_->digest, "\\n\\n")) return error;
     if(auto error = append_text(open_->digest, guidance_)) return error;
@@ -241,6 +253,7 @@ public:
     if(index_) return {};
     index_.emplace(policy);
     if(!rolling_.initialize()) return cache_digest_refused();
+    if(auto error = diagnostics_.begin()) return error;
     return append(rolling_, "{\"messages\":[");
   }
   ShapeStatus leave_head() {
@@ -250,7 +263,8 @@ public:
     leading_ = false;
     return {};
   }
-  ShapeStatus row(ir::Json const& row, bool mergeable, ChatMarkerTargets& targets, ir::Json const* raw = nullptr) {
+  ShapeStatus row(ir::Json const& row, bool mergeable, ChatMarkerTargets& targets, ir::Region prompt_region, ir::Json const* raw = nullptr) {
+    auto region = diagnostic_region(prompt_region);
     auto role = row.find("role");
     if(role == row.end() || !role->is_string()) return invalid_shape_request("chat audit row role");
     if(*role != "system")
@@ -266,8 +280,10 @@ public:
           targets.add(*merged.first);
           targets.add(*merged.last);
         }
-        for(auto const& block : *content)
+        for(auto const& block : *content) {
+          if(auto error = diagnostics_.merged_block(block, open_->region, region)) return error;
           if(auto error = append_block(block, merged)) return error;
+        }
         return span_end(*open_->item, merged, false);
       }
       if(*role == "system" && !open_->array && content->is_string()) {
@@ -275,14 +291,16 @@ public:
         if(!ir::valid_utf8(right)) return request_ir_failure({ir::ErrorKind::schema, "invalid chat audit merge UTF-8"});
         auto begin = seam_trim_begin(right);
         if(open_->nonblank && begin < right.size()) {
+          if(auto error = diagnostics_.merge_text(region, ChatWireDiagnostics::TextEdit::append_trimmed, std::string_view(right).substr(begin))) return error;
           auto base = open_->trimmed;
           if(auto error = append(base, "\\n\\n")) return error;
           if(auto error = set_text(base, std::string_view(right).substr(begin))) return error;
         } else if(!open_->nonempty) {
+          if(auto error = diagnostics_.merge_text(region, ChatWireDiagnostics::TextEdit::replace_empty, right)) return error;
           if(auto error = set_text(open_->start, right)) return error;
           open_->nonempty = !right.empty();
           open_->nonblank = begin < right.size();
-        }
+        } else if(auto error = diagnostics_.merge_text(region, ChatWireDiagnostics::TextEdit::retain, {})) return error;
         ChatMarkerTargets merged;
         merged.add({*open_->item, MarkerLane::content, 0});
         targets.add(*merged.last);
@@ -295,7 +313,7 @@ public:
     chat_row_targets(row, item, row_targets);
     if(row_targets.first) targets.add(*row_targets.first);
     if(row_targets.last) targets.add(*row_targets.last);
-    if(auto error = begin_row(row, item, mergeable, row_targets, raw)) return error;
+    if(auto error = begin_row(row, item, mergeable, row_targets, raw, region)) return error;
     return span_end(item, row_targets, true);
   }
   void observe(ir::MessageView message, ChatMarkerTargets targets) {
@@ -311,7 +329,8 @@ public:
     auto candidates = index_->possible_paths();
     std::erase_if(points_, [&](auto const& point) { return !std::binary_search(candidates.begin(), candidates.end(), point.path); });
   }
-  ShapeResult<CacheMarkerEvidence> finish(ir::Json const& body) {
+  ShapeStatus freeze_units() { return diagnostics_.freeze(); }
+  ShapeResult<GenerationEvidence> finish(ir::Json const& body) {
     if(!index_ || !body.contains("prompt_cache_key") || !body.at("prompt_cache_key").is_string()) return invalid_shape_request("chat audit missing affinity");
     if(auto error = leave_head()) return std::move(*error);
     if(!logical_rows_) {
@@ -371,7 +390,9 @@ public:
                                  owner->closed_anchor, owner->message_id, std::move(std::get<0>(fingerprint)), estimate, found->parent_type,
                                  owner->continuity_only, CacheMarkerRoot::messages});
     }
-    return evidence;
+    auto description = diagnostics_.finish(body, actual_rows_);
+    if(auto* error = std::get_if<Failure>(&description)) return std::move(*error);
+    return GenerationEvidence{std::move(evidence), std::move(std::get<0>(description))};
   }
 };
 }
