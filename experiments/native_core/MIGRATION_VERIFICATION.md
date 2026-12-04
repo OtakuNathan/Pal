@@ -5930,3 +5930,29 @@ access errors. This is not whole-process leak freedom.
 Resident ELF .text grew from 3,520,824 to 3,540,152 bytes, including
 the Portal class binding; no hardware I-cache counters were sampled.
 Proof logs: `/var/tmp/pal-round-resource.JXKVHW`.
+
+## Shape-owned generation policy (8ca63d36)
+
+The actual loopback wire comparison exposed the old Interactions
+full-replay `store: true` defect. The corrected image supplied the
+explicit store policy and all 188 final focused cases passed, including
+ordinary effort/manual budget, exact model sampling defaults and overrides,
+always-adaptive refusal before send, and earlier-image route refusal.
+The first all-target build exhausted /tmp tmpfs. Rebuilding with disk
+temporary files completed; the first CTest rerun then exceeded the UNIX
+socket path bound. With a short disk-backed temp root all 42 CTests
+passed. Model-registry TLC was retried after Java's temporary-directory
+failure; all 35 safe configurations and 113 expected mutants passed
+in the corrected environment. No topology was changed in this slice.
+
+All eight full local batches passed from the detached business commit:
+9,506 native passes / 99 skips, 8,623 portable passes / 982 skips, zero
+failures/errors. The installed CPython 3.12 wheel passed 238 focused
+cases. Contract mypy and formal inventory passed.
+
+Twenty-one integrated real wire/resident cases passed Memcheck
+(no invalid accesses). The process reported the previously observed
+2,664 definite and 1,264 possible bytes in extension/loader paths,
+zero indirectly lost; loss contexts were not counted as access errors.
+This is not whole-process leak freedom. Proof:
+`/var/tmp/pal-shape-policy.g61DX7`.
