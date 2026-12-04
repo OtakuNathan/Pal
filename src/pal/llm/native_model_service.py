@@ -402,6 +402,11 @@ class MarkerLane(IntEnum):
     OUTPUT = 1
 
 
+class MarkerRoot(IntEnum):
+    INPUT = 0
+    MESSAGES = 1
+
+
 class MarkerLabel(IntEnum):
     STABLE = 0
     ANCHOR_FIXED = 1
@@ -422,10 +427,11 @@ class NativeCacheMarkerPoint:
     prefix_tokens: int
     parent_item_type: str = ""
     continuity_only: bool = False
+    root: MarkerRoot = MarkerRoot.INPUT
 
     @property
     def path(self) -> tuple[str | int, ...]:
-        return "input", self.item, self.lane.name.lower(), self.block
+        return self.root.name.lower(), self.item, self.lane.name.lower(), self.block
 
 
 @dataclass(frozen=True, slots=True)
@@ -438,36 +444,48 @@ class NativeCacheMarkerEvidence:
     estimated_context_tokens: int
     instructions_are_suffix: bool
     points: tuple[NativeCacheMarkerPoint, ...]
+    root: MarkerRoot = MarkerRoot.INPUT
 
     @classmethod
     def read(cls, value: Any) -> NativeCacheMarkerEvidence:
         try:
-            mode, gateway, limit, key, prefix, context, suffix, raw = value
+            if len(value) not in (8, 9):
+                raise ValueError("marker evidence extent")
+            mode, gateway, limit, key, prefix, context, suffix, raw = value[:8]
+            raw_root = value[8] if len(value) == 9 else 0
+            if type(raw_root) is not int:
+                raise ValueError("marker root")
+            evidence_root = MarkerRoot(raw_root)
             mode = MarkerMode(mode)
             if (type(gateway) is not int or gateway not in (0, 1) or type(suffix) is not int or suffix not in (0, 1)
                     or type(limit) is not int or limit not in ((4, 52) if mode is MarkerMode.EXPLICIT else (2,))
                     or not isinstance(key, str) or not re.fullmatch(r"pal-[0-9a-f]{48}", key)
-                    or type(prefix) is not int or type(context) is not int or not 0 <= prefix <= context
+                    or type(prefix) is not int or type(context) is not int or min(prefix, context) < 0
+                    or evidence_root is MarkerRoot.INPUT and prefix > context
+                    or evidence_root is MarkerRoot.MESSAGES and (suffix or limit > 4)
                     or not isinstance(raw, tuple) or len(raw) > limit):
                 raise ValueError("marker evidence header")
             points = []
             for row in raw:
-                if len(row) not in (9, 11):
+                if len(row) not in (9, 11, 12):
                     raise ValueError("marker evidence point extent")
                 label, lane, item, block, position, closed, message, fingerprint, tokens = row[:9]
-                parent, continuity = row[9:] if len(row) == 11 else ("", 0)
-                if (not isinstance(parent, str) or len(row) == 11 and not parent
+                parent, continuity = row[9:11] if len(row) >= 11 else ("", 0)
+                root = row[11] if len(row) == 12 else 0
+                if (type(root) is not int or not isinstance(parent, str) or len(row) >= 11 and not parent
                         or type(continuity) is not int or continuity not in (0, 1) or any(type(n) is not int or n < 0 for n in (item, block, position))
                         or type(closed) is not int or closed not in (0, 1)
                         or not isinstance(message, str) or not message or not isinstance(fingerprint, str)
                         or not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or type(tokens) is not int or not 0 < tokens <= prefix):
                     raise ValueError("marker evidence point")
                 points.append(NativeCacheMarkerPoint(MarkerLabel(label), MarkerLane(lane), item, block, position,
-                                                     bool(closed), message, fingerprint, tokens, parent, bool(continuity)))
+                                                     bool(closed), message, fingerprint, tokens, parent, bool(continuity), MarkerRoot(root)))
             paths = tuple(point.path for point in points)
-            if tuple(sorted(set(paths))) != paths:
+            if (any(point.root is not evidence_root for point in points)
+                    or any(point.root is MarkerRoot.MESSAGES and point.lane is not MarkerLane.CONTENT for point in points)
+                    or tuple(sorted(set(paths))) != paths):
                 raise ValueError("marker evidence order")
-            return cls(mode, bool(gateway), limit, key, prefix, context, bool(suffix), tuple(points))
+            return cls(mode, bool(gateway), limit, key, prefix, context, bool(suffix), tuple(points), evidence_root)
         except (TypeError, ValueError) as exc:
             raise LLMTransportError("invalid native cache marker evidence") from exc
 

@@ -53,6 +53,12 @@ static_assert(ShapeStreamMachine::validate_rulebook());
   std::fputs("native shape stream phase invariant violated\n", stderr);
   std::terminate();
 }
+template <class Converter, class = void> struct GenerationEvidenceCache {
+  struct type {};
+};
+template <class Converter> struct GenerationEvidenceCache<Converter, std::void_t<typename Converter::EvidenceCache>> {
+  using type = typename Converter::EvidenceCache;
+};
 template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
   struct Pull final : http::Receiver {
     std::function<void(http::Observation&&)> callback;
@@ -92,6 +98,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::shared_ptr<HttpIo> io;
     std::shared_ptr<WireStorage> wire_storage;
     ProjectionCache<Converter> projection;
+    [[no_unique_address]] typename GenerationEvidenceCache<Converter>::type generation_evidence_cache;
     ProjectionCache<Converter> compact_projection;
     // Allocate a separate raw Count projection only for divergent wire or
     // a cold Count preceding any compatible generation prefix.
@@ -202,6 +209,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           return complete<GenerateResult>(
               done, failure(FailureKind::unsupported, Extent::not_submitted, "native wire projection differs from the compatibility proof"));
       }
+      if constexpr(requires { Converter::prepare_evidence(generation_evidence_cache, config, *cmd.request, wire_storage, evidence); })
+        if(auto error = Converter::prepare_evidence(generation_evidence_cache, config, *cmd.request, wire_storage, evidence))
+          return complete<GenerateResult>(done, std::move(*error));
       // Prepare the entire stream slot before issuing external I/O.
       auto id = next_id;
       // Construct the immovable semantic writer in its stable owner slot.

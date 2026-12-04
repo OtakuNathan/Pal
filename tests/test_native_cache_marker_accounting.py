@@ -10,7 +10,7 @@ from pal.llm.ir import (
     NativeHistoryBatch, NativeHistoryFacts, NativeHistoryProjection, NativeProjectedMessages,
     PromptRegionIR, TextPartIR, WireShape,
 )
-from pal.llm.native_model_service import NativeCacheMarkerEvidence, NativeCacheMarkerPoint, MarkerMode, MarkerLane, MarkerLabel
+from pal.llm.native_model_service import NativeCacheMarkerEvidence, NativeCacheMarkerPoint, MarkerMode, MarkerLane, MarkerLabel, MarkerRoot
 from pal.llm.prompt_cache import PromptCacheCoordinator
 from pal.llm.shapes import codec_for_shape
 from tests.test_cache_tail import context
@@ -91,7 +91,7 @@ def test_frozen_anchor_receipt_is_bounded_and_materializes_only_on_cold_reader()
     assert anchor["request"].messages == req.messages[:2] and reads == [True]
 
 
-@pytest.mark.parametrize("bad", ["missing", "mode", "gateway", "limit", "key", "identity", "position"])
+@pytest.mark.parametrize("bad", ["missing", "mode", "gateway", "limit", "key", "identity", "position", "root"])
 def test_mismatched_marker_receipt_refuses_before_submission(bad):
     req, ctx = request(), context()
     evidence = oracle(req, ctx)
@@ -103,6 +103,8 @@ def test_mismatched_marker_receipt_refuses_before_submission(bad):
         other = replace(evidence, gateway=not evidence.gateway)
     elif bad == "limit":
         other = replace(evidence, lookup_limit=99)
+    elif bad == "root":
+        other = replace(evidence, root=MarkerRoot.MESSAGES)
     elif bad == "key":
         other = replace(evidence, cache_key="pal-" + "0" * 48)
     else:
@@ -176,3 +178,25 @@ def test_authored_continuity_evidence_survives_native_bridge_without_local_metad
     assert _sanitize_message(value, marker_evidence=True).metadata == {"continuity_part_index": 0}
     non_anchor = replace(value, metadata={"continuity_part_index": 1})
     assert _sanitize_message(non_anchor, marker_evidence=True).metadata == {}
+
+
+def test_marker_receipt_root_contract_retains_legacy_responses_and_rejects_mixed_roots():
+    from pal.llm.transport_contracts import LLMTransportError
+    key = "pal-" + "a" * 48
+    fingerprint = "b" * 64
+    legacy = (0, 0, 0, 0, 0, 1, "m", fingerprint, 9)
+    header = (0, 0, 4, key, 9, 12, 0)
+    assert NativeCacheMarkerEvidence.read((*header, (legacy,))).points[0].path == ("input", 0, "content", 0)
+    enriched = (*legacy, "user", 0)
+    assert NativeCacheMarkerEvidence.read((*header, (enriched,))).root is MarkerRoot.INPUT
+    chat = (*legacy, "user", 0, int(MarkerRoot.MESSAGES))
+    normalized_larger = (0, 0, 4, key, 9, 7, 0)
+    evidence = NativeCacheMarkerEvidence.read((*normalized_larger, (chat,), int(MarkerRoot.MESSAGES)))
+    assert evidence.estimated_prefix_tokens == 9 and evidence.estimated_context_tokens == 7
+    assert evidence.points[0].path == ("messages", 0, "content", 0)
+    with pytest.raises(LLMTransportError):
+        NativeCacheMarkerEvidence.read((*header, (chat,), int(MarkerRoot.INPUT)))
+    with pytest.raises(LLMTransportError):
+        NativeCacheMarkerEvidence.read((*header, (legacy,), int(MarkerRoot.MESSAGES)))
+    with pytest.raises(LLMTransportError):
+        NativeCacheMarkerEvidence.read((*normalized_larger, (legacy,)))

@@ -545,7 +545,7 @@ def chat_marker_context(mode, gateway):
         base_url="http://127.0.0.1:1/v1")
 
 
-def chat_marker_wire(request, context):
+def chat_marker_oracle(request, context):
     from pal.llm.prompt_cache import PromptCacheCoordinator
     from pal.shared.json_values import thaw_json
     codec = codec_for_shape(WireShape.OPENAI_COMPLETION)
@@ -553,7 +553,32 @@ def chat_marker_wire(request, context):
     coordinator = PromptCacheCoordinator()
     plan = coordinator.plan(request, context, raw)
     encoded = coordinator.inject(raw, plan)
-    return {**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)}
+    return {**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)}, plan
+
+
+def chat_marker_wire(request, context):
+    return chat_marker_oracle(request, context)[0]
+
+
+def assert_chat_marker_evidence(row, plan, request):
+    from pal.llm.cache_wire import boundary_at
+    from pal.llm.native_model_service import MarkerLabel
+    evidence = row["markers"]
+    assert evidence["key"] == plan.cache_key
+    assert evidence["prefix"] == plan.estimated_prefix_tokens
+    assert evidence["context"] == max((span.estimated_cache_prefix_tokens for span in plan.prepared_encoded.message_spans), default=0)
+    assert len(evidence["points"]) == len(plan.breakpoints)
+    for actual, expected in zip(evidence["points"], plan.breakpoints):
+        assert actual["root"] == 1
+        assert ("messages", actual["item"], "content", actual["block"]) == expected.path
+        assert actual["lane"] == 0
+        assert actual["id"] == expected.message_id
+        assert actual["position"] == next(i for i, m in enumerate(request.messages) if m.message_id == expected.message_id)
+        assert MarkerLabel(actual["label"]).name.lower() == expected.label
+        boundary = boundary_at(plan.prepared_encoded, expected.message_id, expected.path)
+        assert boundary is not None
+        assert actual["fingerprint"] == boundary.fingerprint
+        assert actual["tokens"] == boundary.coordinate == expected.prefix_tokens
 
 
 @pytest.mark.parametrize("mode", ["explicit", "hybrid"])
@@ -581,9 +606,11 @@ def test_completion_marker_wire_parity_at_every_merge_cut(build, mode, gateway, 
                 text(MessageRole.SYSTEM, "\u2003", "s2", region=stable))
     else:
         head = ()
+    replay_content = ([{"type": "text", "text": "old answer", "cache_control": {"type": "ephemeral"}}]
+                      if head_kind == "array" else "old answer")
     replay = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("old answer"),), message_id="old-answer",
         prompt_region=settled, replay=ReplayEnvelope(shape, "endpoint", "offline",
-            {"message": {"role": "assistant", "content": "old answer"}}))
+            {"message": {"role": "assistant", "content": replay_content, "prompt_cache_breakpoint": {"mode": "explicit"}}}))
     multi = LLMMessageIR(MessageRole.USER, (TextPartIR("active one"), TextPartIR("active two")), message_id="active",
                          prompt_region=active, metadata={"continuity_part_index": 0})
     calls = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("call"), ToolCallIR("a", "tool", {}), ToolCallIR("b", "tool", {})),
@@ -599,7 +626,7 @@ def test_completion_marker_wire_parity_at_every_merge_cut(build, mode, gateway, 
     complete = replace(tool_request(), messages=messages, logical_scope_id="chat-marker",
                        request_instructions="root suffix } \" 中文")
     context = chat_marker_context(mode, gateway)
-    expected = chat_marker_wire(complete, context)
+    expected, plan = chat_marker_oracle(complete, context)
     steps = [entry("full", complete)]
     calls_at = messages.index(calls)
     leaf = 0
@@ -620,6 +647,7 @@ def test_completion_marker_wire_parity_at_every_merge_cut(build, mode, gateway, 
     for index, raw in enumerate(seen):
         assert json.loads(raw) == expected, index
         assert raw == seen[0], index
+        assert_chat_marker_evidence(metrics[index], plan, complete)
     assert all(row["admissions"] == 1 for row in metrics)
 
 
@@ -634,17 +662,22 @@ def test_completion_marker_reuses_frozen_string_and_array_seams(build, mode):
     r2 = (*r1, text(MessageRole.USER, "tail two", "r2", region=PromptRegionIR.ACTIVE_HISTORY))
     r3 = (*r2, text(MessageRole.ASSISTANT, "closed", "r3", region=PromptRegionIR.ACTIVE_HISTORY))
     req = lambda values: replace(base, messages=tuple(values), logical_scope_id="chat-marker-reuse", request_instructions="root tail")
+    changed = lambda values: replace(req(values), request_instructions="changed root guidance")
     steps = [entry("full", req(left + r1)), entry("seal", req(r1), segment=left, left_stamp=stamp(1)),
              entry("reuse", req(r2)), entry("storage_refused", req(r2), segment=left, left_stamp=stamp(2, 1)),
-             entry("reuse", req(r3))]
+             entry("reuse", req(r3)), entry("reuse", changed(r3)), entry("reuse", changed(r3))]
     metrics, seen = exchange(build, shape, steps, marker="marker-" + mode)
-    expected = [chat_marker_wire(req(left + right), chat_marker_context(mode, False)) for right in (r1, r1, r2, r3)]
-    assert [json.loads(raw) for raw in seen] == expected
+    requests = [req(left + right) for right in (r1, r1, r2, r3)] + [changed(left + r3)] * 2
+    oracles = [chat_marker_oracle(value, chat_marker_context(mode, False)) for value in requests]
+    assert [json.loads(raw) for raw in seen] == [payload for payload, _ in oracles]
+    for index, complete, (_, plan) in zip((0, 1, 2, 4, 5, 6), requests, oracles):
+        assert_chat_marker_evidence(metrics[index], plan, complete)
     assert seen[0] == seen[1]
     assert metrics[3]["admissions"] == 0
-    for index in (2, 4):
+    for index in (2, 4, 5, 6):
         assert metrics[index]["reused"] > 1_000_000
         assert metrics[index]["sealed"] < 4096
+    assert metrics[5]["markers"] == metrics[6]["markers"] != metrics[4]["markers"]
     print("chat marker seam metrics:", json.dumps(metrics, separators=(",", ":")))
 
 
@@ -653,19 +686,24 @@ def test_completion_marker_empty_and_dynamic_only_wire(build, mode):
     shape = WireShape.OPENAI_COMPLETION
     cases = [((), ""), ((), "prepend guidance"),
              ((text(MessageRole.USER, "", "empty", region=PromptRegionIR.ACTIVE_INPUT),), ""),
+             ((LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("one"), TextPartIR("two")), message_id="head-array", prompt_region=PromptRegionIR.STABLE_SYSTEM),), "long unclaimed guidance" * 30),
              ((text(MessageRole.DEVELOPER, "context only", "dynamic", region=PromptRegionIR.ACTIVE_DYNAMIC),), ""),
              ((text(MessageRole.SYSTEM, "", "blank system", region=PromptRegionIR.STABLE_SYSTEM),
                text(MessageRole.DEVELOPER, "", "blank merged", region=PromptRegionIR.STABLE_SYSTEM)), "")]
-    steps, expected = [], []
+    steps, expected, plans = [], [], []
     ctx = chat_marker_context(mode, False)
     for i, (messages, instructions) in enumerate(cases):
         complete = replace(tool_request(), messages=messages, logical_scope_id="chat-empty", request_instructions=instructions)
         steps += [entry("full", complete),
                   entry("seal", replace(complete, messages=()), segment=messages, left_stamp=stamp(i + 1)),
                   entry("reuse", replace(complete, messages=()))]
-        expected.extend([chat_marker_wire(complete, ctx)] * 3)
-    _, seen = exchange(build, shape, steps, marker="marker-" + mode)
+        payload, plan = chat_marker_oracle(complete, ctx)
+        expected.extend([payload] * 3)
+        plans.extend([(complete, plan)] * 3)
+    metrics, seen = exchange(build, shape, steps, marker="marker-" + mode)
     assert [json.loads(raw) for raw in seen] == expected
+    for row, (complete, plan) in zip(metrics, plans):
+        assert_chat_marker_evidence(row, plan, complete)
 
 
 @pytest.mark.parametrize("mode", ["explicit", "hybrid"])
@@ -686,9 +724,12 @@ def test_completion_marker_reuses_active_array_seam_extension(build, mode):
     d["active_order"] = [0]
     metrics, seen = exchange(build, shape, [a,b,c,d], marker="marker-" + mode)
     ctx = chat_marker_context(mode, False)
-    expected = [chat_marker_wire(req(values), ctx) for values in ((stable,first),(stable,first,second),
-                                                                 (stable,first,second,tail),(stable,first,tail))]
-    assert [json.loads(raw) for raw in seen] == expected
+    requests = [req(values) for values in ((stable, first), (stable, first, second),
+                                          (stable, first, second, tail), (stable, first, tail))]
+    oracles = [chat_marker_oracle(value, ctx) for value in requests]
+    assert [json.loads(raw) for raw in seen] == [payload for payload, _ in oracles]
+    for row, complete, (_, plan) in zip(metrics, requests, oracles):
+        assert_chat_marker_evidence(row, plan, complete)
     assert metrics[1]["reused"] > 700_000
     assert metrics[2]["reused"] > 1_500_000 and metrics[2]["sealed"] < 4096
 

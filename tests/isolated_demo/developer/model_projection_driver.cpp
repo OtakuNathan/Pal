@@ -265,6 +265,7 @@ int main(int argc, char** argv) {
       }
       auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
       std::uint64_t prepare_wall_ns = 0, prepare_cpu_ns = 0;
+      ir::Json markers = nullptr;
       if(action == "count_refused") {
         auto counted = run(loop, service.count({bound, 3000}));
         check(std::get<m::Failure>(counted).kind == m::FailureKind::unsupported);
@@ -288,6 +289,23 @@ int main(int argc, char** argv) {
         } else {
           auto* opened = std::get_if<m::StreamOpened>(&generated);
           check(opened);
+          if(auto const& e = opened->evidence.markers) {
+            ir::Json points = ir::Json::array();
+            for(auto const& p : e->points)
+              points.push_back({{"label", static_cast<unsigned>(p.label)},
+                                {"root", static_cast<unsigned>(p.root)},
+                                {"lane", static_cast<unsigned>(p.lane)},
+                                {"item", p.item},
+                                {"block", p.block},
+                                {"position", p.message_position},
+                                {"closed", p.closed_anchor},
+                                {"id", p.message_id},
+                                {"fingerprint", p.fingerprint},
+                                {"tokens", p.prefix_tokens},
+                                {"parent", p.parent_item_type},
+                                {"continuity", p.continuity_only}});
+            markers = {{"points", std::move(points)}, {"prefix", e->estimated_prefix_tokens}, {"context", e->estimated_context_tokens}, {"key", e->cache_key}};
+          }
           if(step.value("defer", false)) {
             // Generate now owns a staged request, not a submitted exchange.
             // Start the first pull (the submission authority) and keep its
@@ -304,6 +322,7 @@ int main(int argc, char** argv) {
       auto row = http->metrics();
       row["prepare_wall_ns"] = prepare_wall_ns;
       row["prepare_cpu_ns"] = prepare_cpu_ns;
+      if(!markers.is_null()) row["markers"] = std::move(markers);
       metrics.push_back(std::move(row));
     }
     for(auto const& item : pending) {

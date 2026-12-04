@@ -730,9 +730,9 @@ class PromptCacheCoordinator:
             return plan
         if (evidence is None or plan.native_markers is not None or policy != native_response_marker_policy(context)
                 or evidence.mode.name.lower() != policy.mode or evidence.gateway != policy.gateway
-                or evidence.lookup_limit != policy.lookup_limit or evidence.cache_key != plan.cache_key
+                or evidence.root.name.lower() != "input" or evidence.lookup_limit != policy.lookup_limit or evidence.cache_key != plan.cache_key
                 or plan.scope_key != _tail_scope_key(request, context, plan.dialect, plan.mode)
-                or any(point.message_position >= len(request.messages) or request.message_id_at(point.message_position) != point.message_id
+                or any(point.path[0] != "input" or point.message_position >= len(request.messages) or request.message_id_at(point.message_position) != point.message_id
                        for point in evidence.points)):
             raise CacheProfileError("native cache marker receipt does not match admitted request")
         points = tuple(PromptCacheBreakpoint(point.label.name.lower(), point.message_id, "30m",

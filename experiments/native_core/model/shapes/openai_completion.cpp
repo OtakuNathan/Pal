@@ -3,6 +3,7 @@
 #include "tool_wire.hpp"
 #include "completion_decoder.hpp"
 #include "chat_marker_projection.hpp"
+#include "chat_prefix_audit.hpp"
 namespace pal::native_v1::model::shapes {
 struct CompletionConverter {
   static constexpr char const* shape = "openai_completion";
@@ -28,29 +29,121 @@ struct CompletionConverter {
     std::size_t marker_original_head = 0;
   };
   static std::size_t rows(WireArray const& lane) noexcept { return lane.frozen_items + lane.tail.size(); }
-  struct MarkerTargets {
-    std::optional<MarkerPath> first, last;
-    void add(MarkerPath path) noexcept {
-      if(!first) first = path;
-      last = path;
-    }
-  };
-  static void replay_targets(ir::Json const& row, std::size_t item, MarkerTargets& targets) {
-    auto content = row.find("content");
-    if(content == row.end()) return;
-    if(content->is_string()) {
-      if(!content->get_ref<std::string const&>().empty()) targets.add({item, MarkerLane::content, 0});
-    } else if(content->is_array())
-      for(std::size_t i = 0; i < content->size(); ++i) {
-        auto const& block = (*content)[i];
-        if(!block.is_object()) continue;
-        auto type = block.find("type");
-        if(type != block.end() && (*type == "text" || *type == "image_url" || *type == "input_audio" || *type == "file" || *type == "refusal"))
-          targets.add({item, MarkerLane::content, i});
+  using MarkerTargets = ChatMarkerTargets;
+  // Both the wire and evidence owner use the same semantic row compiler.
+  // The callback is synchronous; no message borrow or row escapes it.
+  template <class Emit> static ShapeStatus render_message(EndpointConfig const& config, bool leading, ir::MessageView m, Emit emit) {
+    if(m.role == ir::Role::tool) {
+      for(auto const& part : m.parts) {
+        auto const& result = std::get<ir::ToolResult>(part);
+        if(auto error =
+               emit(ir::Json{{"role", "tool"}, {"tool_call_id", result.call_id}, {"content", ir::Json::array({{{"type", "text"}, {"text", result.content}}})}},
+                    false))
+          return error;
       }
+      return {};
+    }
+    std::string role;
+    switch(m.role) {
+    case ir::Role::system:
+      role = "system";
+      break;
+    case ir::Role::developer:
+      role = m.prompt_region == ir::Region::stable_system || (leading && m.prompt_region != ir::Region::active_dynamic) ? "system" : "user";
+      break;
+    case ir::Role::user:
+      role = "user";
+      break;
+    case ir::Role::assistant:
+      role = "assistant";
+      break;
+    default:
+      return unsupported_request("invalid completion role");
+    }
+    if(m.replay) {
+      auto const& payload = m.replay->payload;
+      if(!payload.is_object() || payload.size() != 1) return unsupported_request("completion replay envelope");
+      SemanticDraftCore replay(m.message_id);
+      auto emit_replay = [&](ir::Json const& raw) -> ShapeStatus {
+        auto emitted = raw;
+        strip_cache_envelope(config, emitted);
+        if(auto error = read_completion_message(replay, emitted)) return request_ir_failure(*error);
+        if constexpr(requires { emit(std::move(emitted), false, &raw); }) return emit(std::move(emitted), false, &raw);
+        else return emit(std::move(emitted), false);
+      };
+      if(auto batch = payload.find("messages"); batch != payload.end() && batch->is_array() && !batch->empty()) {
+        for(auto const& message : *batch)
+          if(auto error = emit_replay(message)) return error;
+      } else if(auto message = payload.find("message"); message != payload.end()) {
+        if(auto error = emit_replay(*message)) return error;
+      } else return unsupported_request("completion replay envelope");
+      auto matched = replay.matches_result(m.parts);
+      if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+      if(!std::get<0>(matched)) return unsupported_request("completion replay semantics");
+      return {};
+    }
+    ir::Json blocks = ir::Json::array(), calls = ir::Json::array();
+    for(auto const& p : m.parts) {
+      if(auto* text = std::get_if<ir::Text>(&p)) {
+        if(!text->text.empty()) blocks.push_back({{"type", "text"}, {"text", text->text}});
+      } else if(auto* call = std::get_if<ir::ToolCall>(&p)) {
+        auto encoded = call_wire(*call);
+        if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+        calls.push_back(std::move(std::get<0>(encoded)));
+      } else return unsupported_request("completion part without native replay");
+    }
+    ir::Json content = std::move(blocks);
+    if(role != "user") {
+      if(content.empty()) content = "";
+      else if(content.size() == 1) {
+        auto rendered_text = std::move(content[0]["text"]);
+        content = std::move(rendered_text);
+      }
+    }
+    ir::Json message = {{"role", role}, {"content", std::move(content)}};
+    if(!calls.empty()) message["tool_calls"] = std::move(calls);
+    return emit(std::move(message), true);
   }
-  static void observe(ProjectionState& state, ir::MessageView message, MarkerTargets targets) {
-    if(state.markers) state.markers->index().observe(message, targets.last, message.metadata.continuity_start() ? targets.first : std::nullopt);
+  static ShapeStatus append_wire_row(ProjectionState& state, ir::Json row, bool mergeable, MarkerTargets& targets) {
+    auto const& role = row.at("role");
+    if(role != "system") state.leading = false;
+    auto& lane = state.leading ? state.head : state.messages;
+    auto& messages = lane.tail;
+    auto base = state.leading ? std::size_t{0} : rows(state.head);
+    auto content = row.find("content");
+    if(mergeable && !messages.empty() && messages.back()["role"] == role && role == "user" && content != row.end() && content->is_array() &&
+       messages.back()["content"].is_array()) {
+      if(state.markers && !content->empty()) {
+        auto start = messages.back()["content"].size();
+        if(messages.size() == 1 && lane.seam && lane.seam->kind == SpliceKind::array) start += lane.seam->blocks;
+        auto item = base + rows(lane) - 1;
+        targets.add({item, MarkerLane::content, start});
+        targets.add({item, MarkerLane::content, start + content->size() - 1});
+      }
+      for(auto& block : *content) messages.back()["content"].push_back(std::move(block));
+    } else if(mergeable && !messages.empty() && messages.back()["role"] == role && role == "system" && content != row.end() && content->is_string() &&
+              messages.back()["content"].is_string()) {
+      auto& left = messages.back()["content"].get_ref<std::string&>();
+      auto right = std::move(content->get_ref<std::string&>());
+      bool frozen_seam = messages.size() == 1 && lane.seam && lane.seam->kind == SpliceKind::string;
+      auto left_end = seam_trim_end(left);
+      auto right_begin = seam_trim_begin(right);
+      bool is_blank = left_end == 0 && (!frozen_seam || !lane.seam->nonblank);
+      bool is_empty = left.empty() && (!frozen_seam || (lane.seam->frozen.empty() && !lane.seam->trailing));
+      if(!is_blank && right_begin < right.size()) {
+        if(frozen_seam) lane.seam->trailing.reset();
+        left.erase(left_end);
+        right.erase(0, right_begin);
+        left += "\n\n";
+        left += right;
+      } else if(is_empty) left = std::move(right);
+      else if(!ir::valid_utf8(right)) return request_ir_failure({ir::ErrorKind::schema, "invalid chat merge UTF-8"});
+      if(state.markers) targets.add({base + rows(lane) - 1, MarkerLane::content, 0});
+    } else {
+      if(state.markers) chat_row_targets(row, base + rows(lane), targets);
+      messages.push_back(std::move(row));
+    }
+    return {};
   }
   static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
     if(!state.markers) {
@@ -61,118 +154,13 @@ struct CompletionConverter {
         state.markers.emplace(*policy);
       }
     }
-    auto& leading = state.leading;
-    for(auto const& m : batch) {
+    for(auto m : batch) {
+      if(m.role == ir::Role::tool) state.leading = false;
       MarkerTargets targets;
-      if(m.role == ir::Role::tool) {
-        leading = false;
-        auto& messages = state.messages.tail;
-        for(auto const& part : m.parts) {
-          auto const& result = std::get<ir::ToolResult>(part);
-          if(state.markers) targets.add({rows(state.head) + rows(state.messages), MarkerLane::content, 0});
-          messages.push_back(
-              {{"role", "tool"}, {"tool_call_id", result.call_id}, {"content", ir::Json::array({{{"type", "text"}, {"text", result.content}}})}});
-        }
-        observe(state, m, targets);
-        continue;
-      }
-      std::string role;
-      switch(m.role) {
-      case ir::Role::system:
-        role = "system";
-        break;
-      case ir::Role::developer:
-        role = m.prompt_region == ir::Region::stable_system || (leading && m.prompt_region != ir::Region::active_dynamic) ? "system" : "user";
-        break;
-      case ir::Role::user:
-        role = "user";
-        break;
-      case ir::Role::assistant:
-        role = "assistant";
-        break;
-      default:
-        return unsupported_request("invalid completion role");
-      }
-      if(role != "system") leading = false;
-      auto& lane = leading ? state.head : state.messages;
-      auto& messages = lane.tail;
-      auto base = leading ? std::size_t{0} : rows(state.head);
-      if(m.replay) {
-        auto const& payload = m.replay->payload;
-        if(!payload.is_object() || payload.size() != 1) return unsupported_request("completion replay envelope");
-        SemanticDraftCore replay(m.message_id);
-        if(auto batch = payload.find("messages"); batch != payload.end() && batch->is_array() && !batch->empty()) {
-          for(auto const& message : *batch) {
-            auto emitted = message;
-            strip_cache_envelope(config, emitted);
-            if(auto error = read_completion_message(replay, emitted)) return request_ir_failure(*error);
-            if(state.markers) replay_targets(emitted, base + rows(lane), targets);
-            messages.push_back(std::move(emitted));
-          }
-        } else if(auto message = payload.find("message"); message != payload.end()) {
-          auto emitted = *message;
-          strip_cache_envelope(config, emitted);
-          if(auto error = read_completion_message(replay, emitted)) return request_ir_failure(*error);
-          if(state.markers) replay_targets(emitted, base + rows(lane), targets);
-          messages.push_back(std::move(emitted));
-        } else return unsupported_request("completion replay envelope");
-        auto matched = replay.matches_result(m.parts);
-        if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
-        if(!std::get<0>(matched)) return unsupported_request("completion replay semantics");
-        observe(state, m, targets);
-        continue;
-      }
-      ir::Json blocks = ir::Json::array(), calls = ir::Json::array();
-      for(auto const& p : m.parts) {
-        if(auto* text = std::get_if<ir::Text>(&p)) {
-          if(!text->text.empty()) blocks.push_back({{"type", "text"}, {"text", text->text}});
-        } else if(auto* call = std::get_if<ir::ToolCall>(&p)) {
-          auto encoded = call_wire(*call);
-          if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
-          calls.push_back(std::move(std::get<0>(encoded)));
-        } else return unsupported_request("completion part without native replay");
-      }
-      ir::Json content = std::move(blocks);
-      if(role != "user") {
-        if(content.empty()) content = "";
-        else if(content.size() == 1) {
-          auto text = std::move(content[0]["text"]);
-          content = std::move(text);
-        }
-      }
-      if(!messages.empty() && messages.back()["role"] == role && role == "user" && content.is_array() && messages.back()["content"].is_array()) {
-        if(state.markers && !content.empty()) {
-          auto start = messages.back()["content"].size();
-          if(messages.size() == 1 && lane.seam && lane.seam->kind == SpliceKind::array) start += lane.seam->blocks;
-          auto item = base + rows(lane) - 1;
-          targets.add({item, MarkerLane::content, start});
-          targets.add({item, MarkerLane::content, start + content.size() - 1});
-        }
-        for(auto& b : content) messages.back()["content"].push_back(std::move(b));
-      } else if(!messages.empty() && messages.back()["role"] == role && role == "system" && content.is_string() && messages.back()["content"].is_string()) {
-        auto& left = messages.back()["content"].get_ref<std::string&>();
-        auto right = content.get<std::string>();
-        bool frozen_seam = messages.size() == 1 && lane.seam && lane.seam->kind == SpliceKind::string;
-        auto left_end = seam_trim_end(left);
-        auto right_begin = seam_trim_begin(right);
-        bool is_blank = left_end == 0 && (!frozen_seam || !lane.seam->nonblank);
-        bool is_empty = left.empty() && (!frozen_seam || (lane.seam->frozen.empty() && !lane.seam->trailing));
-        if(!is_blank && right_begin < right.size()) {
-          if(frozen_seam) lane.seam->trailing.reset();
-          left.erase(left_end);
-          right.erase(0, right_begin);
-          left += "\n\n";
-          left += right;
-        } else if(is_empty) left = std::move(right);
-        else if(!ir::valid_utf8(right)) return request_ir_failure({ir::ErrorKind::schema, "invalid chat merge UTF-8"});
-        if(state.markers) targets.add({base + rows(lane) - 1, MarkerLane::content, 0});
-      } else {
-        ir::Json message = {{"role", role}, {"content", std::move(content)}};
-        if(!calls.empty()) message["tool_calls"] = std::move(calls);
-        if(state.markers) replay_targets(message, base + rows(lane), targets);
-        messages.push_back(std::move(message));
-      }
-      observe(state, m, targets);
+      if(auto error =
+             render_message(config, state.leading, m, [&](ir::Json row, bool mergeable) { return append_wire_row(state, std::move(row), mergeable, targets); }))
+        return error;
+      if(state.markers) state.markers->index().observe(m, targets.last, m.metadata.continuity_start() ? targets.first : std::nullopt);
     }
     return {};
   }
@@ -234,9 +222,10 @@ struct CompletionConverter {
       messages = std::move(head);
       state.head.tail = ir::Json::array();
     }
-    ir::Json body = {{"model", config.model_id},
-                     {"messages", state.markers ? ir::Json::array() : std::move(state.messages.tail)},
-                     {"max_tokens", r.policy.max_output_tokens}};
+    return generation_root(config, r, state.markers ? ir::Json::array() : std::move(state.messages.tail));
+  }
+  static ShapeResult<ir::Json> generation_root(EndpointConfig const& config, ir::Request const& r, ir::Json messages) {
+    ir::Json body = {{"model", config.model_id}, {"messages", std::move(messages)}, {"max_tokens", r.policy.max_output_tokens}};
     if(allows_temperature(config, r.policy)) body["temperature"] = *r.policy.temperature;
     if(r.policy.thinking_level && *r.policy.thinking_level != ir::Thinking::off) {
       auto effort = thinking_wire(*r.policy.thinking_level);
@@ -253,16 +242,74 @@ struct CompletionConverter {
     }
     return body;
   }
-  static ShapeStatus finalize_generation(EndpointConfig const& config, ir::Request const& request, ProjectionState& state, ir::Json& payload) {
+  static ShapeStatus finalize_marker_root(EndpointConfig const& config, ir::Request const& request, std::optional<MarkerPolicy> marker, ir::Json& payload) {
     if(auto error = apply_cache_affinity(config, request, payload)) return error;
-    if(!state.markers) return {};
-    auto policy = state.markers->policy();
+    if(!marker) return {};
+    auto policy = *marker;
     if(!payload.contains("prompt_cache_key") ||
        (policy.gateway && (!payload.contains("session_id") || payload.at("session_id") != payload.at("prompt_cache_key"))) ||
        (!policy.gateway && payload.contains("session_id")))
       return invalid_shape_request("chat marker affinity mismatch");
     if(!policy.gateway || policy.mode == MarkerMode::explicit_tail)
       payload["prompt_cache_options"] = {{"mode", policy.mode == MarkerMode::explicit_tail ? "explicit" : "implicit"}, {"ttl", "30m"}};
+    return {};
+  }
+  static ShapeStatus finalize_generation(EndpointConfig const& config, ir::Request const& request, ProjectionState& state, ir::Json& payload) {
+    return finalize_marker_root(config, request, state.markers ? std::optional(state.markers->policy()) : std::nullopt, payload);
+  }
+  struct AuditConverter {
+    using ProjectionState = ChatPrefixAudit;
+    static std::string projection_key(ir::Request const& request) { return request.request_instructions; }
+    static ProjectionState projection_state(ir::Request const& request, bool) { return ProjectionState(request.request_instructions); }
+    static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& audit, ir::MessageRange batch) {
+      auto option = config.model_options.find("cache_marker_policy");
+      auto policy = option != config.model_options.end() ? parse_marker_policy(*option) : std::nullopt;
+      if(!policy || policy->limit > 4) return invalid_shape_request("missing chat audit marker policy");
+      if(auto error = audit.begin(*policy)) return error;
+      for(auto m : batch) {
+        if(m.role == ir::Role::tool)
+          if(auto error = audit.leave_head()) return error;
+        MarkerTargets targets;
+        if(auto error = render_message(config, audit.leading(), m,
+                                       [&](ir::Json row, bool mergeable, ir::Json const* raw = nullptr) { return audit.row(row, mergeable, targets, raw); }))
+          return error;
+        audit.observe(m, targets);
+      }
+      return {};
+    }
+    static ShapeStatus freeze_projection(ProjectionState& state, WireStorage&) {
+      state.freeze();
+      return {};
+    }
+    static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState&) {
+      auto value = generation_root(config, request, ir::Json::array());
+      if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
+      auto& root = std::get<0>(value);
+      auto option = config.model_options.find("cache_marker_policy");
+      if(auto error = finalize_marker_root(config, request, parse_marker_policy(*option), root)) return std::move(*error);
+      return value;
+    }
+  };
+  using EvidenceCache = ProjectionCache<AuditConverter>;
+  static ShapeStatus prepare_evidence(EvidenceCache& cache, EndpointConfig const& config, ir::Request const& request,
+                                      std::shared_ptr<WireStorage> const& storage, GenerationEvidence& evidence) {
+    if(!config.model_options.contains("cache_marker_policy")) return {};
+    ShapeResult<CacheMarkerEvidence> value;
+    auto finish = [](ChatPrefixAudit& state, ir::Json const& root) { return state.finish(root); };
+    if(request.has_prefix()) {
+      if(!storage) return invalid_shape_request("missing chat audit storage");
+      value = cache.template project<CacheMarkerEvidence>(
+          config, request, *storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
+          finish);
+    } else {
+      auto state = AuditConverter::projection_state(request, false);
+      if(auto error = AuditConverter::append_projection(config, state, *request.messages)) return error;
+      auto root = AuditConverter::projection_payload(config, request, state);
+      if(auto* error = std::get_if<Failure>(&root)) return std::move(*error);
+      value = finish(state, std::get<0>(root));
+    }
+    if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
+    evidence.markers.emplace(std::move(std::get<0>(value)));
     return {};
   }
   static ShapeStatus finalize_projection_generation(EndpointConfig const& config, ir::Request const& request, ProjectionState& state, ir::Json& payload,

@@ -1653,3 +1653,14 @@ This is the shape wire milestone; exact cache-prefix fingerprints, raw
 diagnostic attribution for merged rows, and resident automatic admission
 remain separate required work. The existing compatibility route remains
 selected for those profiles until the complete evidence contract is met.
+
+## Native Chat prefix evidence (image ABI 32 / host SO 31)
+
+The Completion shape emits typed marker receipts with explicit Chat root
+coordinates. Its prefix audit caches fixed-size digest states and bounded
+marker snapshots across both L and pinned active R, with a separate key for
+request guidance. The wire cache remains independent of guidance changes.
+Raw span size accounting and normalized fingerprint accounting preserve the
+portable planner's distinct estimate rules. The default Chat marker route
+remains fenced until raw diagnostic attribution and resident accounting
+are verified together.

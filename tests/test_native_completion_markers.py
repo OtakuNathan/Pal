@@ -69,3 +69,55 @@ def test_completion_marker_lower_wire_does_not_claim_default_admission(native_mo
         assert not invoker.native_direct_for(ep, request())
     finally:
         host.close()
+
+
+@pytest.mark.parametrize("mode", ["explicit", "hybrid"])
+def test_completion_marker_receipt_retains_exact_raw_span_and_normalized_boundary(native_module, mode):
+    from dataclasses import replace
+    from pal.llm import cache_wire
+    from pal.llm.ir import WireShape
+    from pal.llm.native_model_service import MarkerRoot
+    from pal.llm.prompt_cache import PromptCacheCoordinator
+    from pal.llm.shapes import codec_for_shape
+    from pal.shared.json_values import thaw_json
+
+    if not getattr(native_module, "MODEL_COMPLETION_MARKER_EVIDENCE_ENABLED", False):
+        pytest.skip("native Chat evidence image required")
+    current = replace(request(), messages=(LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("root"),),
+        message_id="s", prompt_region=PromptRegionIR.STABLE_SYSTEM), *request().messages),
+        logical_scope_id="chat-receipt", request_instructions="guidance")
+    # The wire-only configuration deliberately does not claim default admission.
+    from tests.isolated_demo.developer.test_native_lr_projection import chat_marker_context
+    context = replace(chat_marker_context(mode, False), endpoint_id="marker")
+    raw = codec_for_shape(WireShape.OPENAI_COMPLETION).encode(current, context)
+    coordinator = PromptCacheCoordinator()
+    plan = coordinator.plan(current, context, raw)
+    encoded = coordinator.inject(raw, plan)
+    expected = {**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)}
+    host = NativeModelHost(native_module)
+    try:
+        config = NativeEndpointConfig("marker", "offline", "http://127.0.0.1:1/v1", "openai_completion", "offline",
+            options={"instructions": True, "cache_affinity": {"kind": "key", "profile": ""},
+                     "cache_marker_policy": {"mode": mode, "gateway": False, "lookup_limit": 4 if mode == "explicit" else 2}})
+        host.mount(config)
+        left = host.prepare_left("marker", current.logical_scope_id, current.messages[:1])
+        for split in (False, True):
+            receipt = host.generate("marker", replace(current, messages=current.messages[1:]) if split else current,
+                                    "answer", stream=False, timeout_ms=1000, config=config,
+                                    left=left if split else None, expected_wire=expected)
+            try:
+                evidence = receipt.markers
+                assert evidence is not None and evidence.root is MarkerRoot.MESSAGES
+                assert evidence.estimated_prefix_tokens == plan.estimated_prefix_tokens
+                assert evidence.estimated_context_tokens == max(s.estimated_cache_prefix_tokens for s in raw.message_spans)
+                assert len(evidence.points) == len(plan.breakpoints)
+                for point, portable in zip(evidence.points, plan.breakpoints, strict=True):
+                    assert point.root is MarkerRoot.MESSAGES
+                    boundary = cache_wire.boundary_at(plan.prepared_encoded, portable.message_id, portable.path)
+                    assert boundary is not None
+                    assert (point.path, point.message_id, point.fingerprint, point.prefix_tokens) == (
+                        portable.path, portable.message_id, boundary.fingerprint, boundary.coordinate)
+            finally:
+                host.close_stream(receipt.stream_id)
+    finally:
+        host.close()

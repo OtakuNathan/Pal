@@ -1091,3 +1091,27 @@ inputs. Default Chat marker admission remains fenced until it also
 publishes exact prefix fingerprint and raw wire diagnostic receipts.
 No synthetic estimate or missing evidence is treated as a successful
 resident cache plan.
+
+### Chat marker prefix evidence (image ABI 32)
+
+The same row emitter now feeds an independent, retained prefix-audit view.
+It stores rolling canonical SHA-256 states at the bounded candidate sites,
+not a second materialized history. Array appends extend a single open-row
+digest; the open string keeps start, trimmed and complete digest states so
+Python's whitespace merge semantics do not require reading the old text.
+The selected fingerprints include all completed provider row fields and
+exactly the prefix of the selected content array. The root guidance is part
+of the audit cache key, unlike the independently retained wire body. A
+changed head necessarily invalidates the sequential content digest; the
+actual frozen upload pins are still reused.
+
+The evidence contract distinguishes `input` and `messages` roots, including
+empty receipts, and preserves raw pre-normalization span lengths separately
+from normalized cache-boundary token estimates. In Chat these estimates
+can legitimately differ, even with the normalized boundary larger than the
+raw context. Wire controls removed from replay contribute to the original
+raw span estimate but never enter the clean fingerprint.
+
+Default Completion marker admission is still fenced: the raw merged-row
+diagnostic description and its component attribution are a separate
+required proof, not inferred from the bounded cache-marker receipt.

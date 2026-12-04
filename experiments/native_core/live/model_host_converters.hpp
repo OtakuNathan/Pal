@@ -975,13 +975,14 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateRe
         auto const& point = markers.points[i];
         PyTuple_SET_ITEM(points, static_cast<Py_ssize_t>(i),
                          history_py_detail::checked(Py_BuildValue(
-                             "(iiNNNiNNNNi)", static_cast<int>(point.label), static_cast<int>(point.lane), number(point.item), number(point.block),
+                             "(iiNNNiNNNNii)", static_cast<int>(point.label), static_cast<int>(point.lane), number(point.item), number(point.block),
                              number(point.message_position), point.closed_anchor ? 1 : 0, text(ctx, point.message_id), text(ctx, point.fingerprint),
-                             number(point.prefix_tokens), text(ctx, point.parent_item_type), point.continuity_only ? 1 : 0)));
+                             number(point.prefix_tokens), text(ctx, point.parent_item_type), point.continuity_only ? 1 : 0, static_cast<int>(point.root))));
       }
-      auto evidence = history_py_detail::checked(
-          Py_BuildValue("(iiNNNNiN)", static_cast<int>(markers.mode), markers.gateway ? 1 : 0, number(markers.lookup_limit), text(ctx, markers.cache_key),
-                        number(markers.estimated_prefix_tokens), number(markers.estimated_context_tokens), markers.instructions_are_suffix ? 1 : 0, points));
+      auto evidence = history_py_detail::checked(Py_BuildValue("(iiNNNNiNi)", static_cast<int>(markers.mode), markers.gateway ? 1 : 0,
+                                                               number(markers.lookup_limit), text(ctx, markers.cache_key),
+                                                               number(markers.estimated_prefix_tokens), number(markers.estimated_context_tokens),
+                                                               markers.instructions_are_suffix ? 1 : 0, points, static_cast<int>(markers.root)));
       if(opened->evidence.wire_description)
         return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiNN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, evidence,
                                                                   converter<ir::WireDescriptionRef>::to(ctx, opened->evidence.wire_description))));

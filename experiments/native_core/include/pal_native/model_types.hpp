@@ -79,6 +79,7 @@ struct Failure {
 };
 enum class CacheMarkerMode : std::uint8_t { explicit_tail, hybrid };
 enum class CacheMarkerLane : std::uint8_t { content, output };
+enum class CacheMarkerRoot : std::uint8_t { input, messages };
 enum class CacheMarkerLabel : std::uint8_t { stable, anchor_fixed, tail_current, tail_previous };
 struct CacheMarkerPoint {
   CacheMarkerLabel label;
@@ -89,6 +90,7 @@ struct CacheMarkerPoint {
   std::uint64_t prefix_tokens;
   std::string parent_item_type;
   bool continuity_only = false;
+  CacheMarkerRoot root = CacheMarkerRoot::input;
 };
 struct CacheMarkerEvidence {
   CacheMarkerMode mode;
@@ -98,6 +100,7 @@ struct CacheMarkerEvidence {
   std::uint64_t estimated_prefix_tokens, estimated_context_tokens;
   bool instructions_are_suffix;
   std::vector<CacheMarkerPoint> points;
+  CacheMarkerRoot root = CacheMarkerRoot::input;
 };
 struct GenerationEvidence {
   std::optional<CacheMarkerEvidence> markers;

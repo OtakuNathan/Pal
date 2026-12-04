@@ -6421,3 +6421,37 @@ Default Completion explicit/hybrid admission still requires native
 prefix fingerprint and raw merged-row diagnostic evidence. Lower wire
 parity alone does not grant admission or imply end-to-end cache-plan
 parity.
+
+## Native Chat prefix evidence (ABI 32 / host SO 31)
+
+The common Chat row emitter drives both the wire compiler and a separately
+retained digest view. The latter maintains canonical sorted JSON SHA-256
+states for closed rows and the open string/array seam, and snapshots only
+bounded candidate paths. A root-guidance change invalidates the sequential
+fingerprint lineage without invalidating the immutable wire pins. The typed
+receipt carries `messages` or `input` as an explicit root at both header and
+point level. It distinguishes the portable pre-normalization raw span
+estimate from the normalized boundary estimate, including original replay
+controls, unclaimed guidance, empty requests and legacy receipt decoding.
+
+The 20 direct/gateway × explicit/hybrid × head-case matrix compares exact
+wire, point paths/owners/labels, SHA-256 fingerprints, prefix estimates and
+context estimates across every legal L or active cut. The 27 focused
+projection cases passed, including changed-head reuse; the additional two
+active-array receipt checks passed. On the 1.83 MB fixture the complete
+wire + prefix evidence preparation cost 12.1–12.5 ms CPU contiguous and
+95–198 us when warm, with 788–865 newly sealed bytes. Changing head guidance
+cost 6.85–6.93 ms to rehash the prefix while reusing the original upload
+pins; repeating that guidance returned to the warm path. These are local
+preparation measurements, not model or full-turn latency measurements.
+
+All 96 native receipt/accounting cases, 244 broader route/shape/cache cases,
+15 root/receipt-contract cases, eight private runtime HTTP cases, 42 native
+exception-disabled CTests and 102-file mypy passed. Actual TLC passed 35
+safe models and detected 115 expected mutants. Four standalone large
+projection Memcheck cases freed all heap blocks with zero errors. No new
+lifecycle topology was introduced. Proof: `/var/tmp/pal-chat-prefix.DvLvGS`.
+
+Default Completion explicit/hybrid remains gated pending raw merged-row
+wire diagnostics and resident plan admission parity. No live runtime was
+activated; all checks were local.
