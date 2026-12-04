@@ -19,18 +19,24 @@ namespace pal::native_v1::model::shapes {
   if(auto* error = std::get_if<ir::Error>(&name##_result)) return *error;                                                                                      \
   auto name = std::move(std::get<0>(name##_result))
 
-inline ir::Result<ir::ToolCall> anthropic_call(ir::Json const& block) {
+inline ir::Result<ir::ToolCall> anthropic_call(EndpointConfig const& config, ir::Json const& block) {
   ANTHROPIC_STATUS(require_fields_result(block, {"type", "id", "name", "input"}));
   ANTHROPIC_REQUIRE(block.contains("type") && block.at("type") == "tool_use" && block.contains("input"), "invalid tool block");
   ANTHROPIC_TRY(id, required_text(block, "id"));
   ANTHROPIC_TRY(name, required_text(block, "name"));
-  return typed_call_result(std::move(id), std::move(name), block.at("input"));
+  auto input = block.at("input");
+  if(config.response_hooks) {
+    ANTHROPIC_TRY(normalized, (*config.response_hooks)->normalize_tool_input(name, std::move(input)));
+    input = std::move(normalized);
+  }
+  return typed_call_result(std::move(id), std::move(name), std::move(input));
 }
-inline ir::Status anthropic_thinking(ir::Json const& block, bool open = false) {
+inline ir::Status anthropic_thinking(EndpointConfig const& config, ir::Json const& block, bool open = false) {
   ANTHROPIC_STATUS(require_fields_result(block, {"type", "thinking", "signature"}));
   ANTHROPIC_REQUIRE(block.contains("thinking") && block.at("thinking").is_string(), "invalid thinking text");
   ANTHROPIC_REQUIRE(!present(block, "signature") || block.at("signature").is_string(), "invalid thinking signature");
-  ANTHROPIC_REQUIRE(open || (present(block, "signature") && !blank(block.at("signature").get_ref<std::string const&>())),
+  ANTHROPIC_REQUIRE(open || (config.response_hooks && !(*config.response_hooks)->requires_reasoning_signature()) ||
+                        (present(block, "signature") && !blank(block.at("signature").get_ref<std::string const&>())),
                     "thinking block has no provider signature");
   return {};
 }
@@ -40,7 +46,8 @@ inline ir::Status anthropic_redacted(ir::Json const& block) {
   ANTHROPIC_REQUIRE(!blank(data), "empty redacted thinking");
   return {};
 }
-inline ir::Result<ObservationBatchCore> read_anthropic_block(SemanticDraftCore& draft, ir::Json const& block, std::size_t index, bool commit = true) {
+inline ir::Result<ObservationBatchCore> read_anthropic_block(EndpointConfig const& config, SemanticDraftCore& draft, ir::Json const& block, std::size_t index,
+                                                             bool commit = true) {
   ANTHROPIC_TRY(type, required_text(block, "type"));
   ObservationBatchCore observations;
   ItemKind kind;
@@ -52,7 +59,7 @@ inline ir::Result<ObservationBatchCore> read_anthropic_block(SemanticDraftCore& 
     ANTHROPIC_STATUS(observations.add_result(std::move(observed)));
     kind = ItemKind::message;
   } else if(type == "thinking") {
-    ANTHROPIC_STATUS(anthropic_thinking(block));
+    ANTHROPIC_STATUS(anthropic_thinking(config, block));
     ANTHROPIC_TRY(observed, draft.reason_result(block.at("thinking").get<std::string>()));
     ANTHROPIC_STATUS(observations.add_result(std::move(observed)));
     kind = ItemKind::reasoning;
@@ -62,7 +69,7 @@ inline ir::Result<ObservationBatchCore> read_anthropic_block(SemanticDraftCore& 
     ANTHROPIC_STATUS(observations.add_result(std::move(observed)));
     kind = ItemKind::reasoning;
   } else if(type == "tool_use") {
-    ANTHROPIC_TRY(call, anthropic_call(block));
+    ANTHROPIC_TRY(call, anthropic_call(config, block));
     call_id = call.call_id;
     ANTHROPIC_TRY(observed, draft.call_result(std::move(call)));
     ANTHROPIC_STATUS(observations.add_result(std::move(observed)));
@@ -232,14 +239,14 @@ class AnthropicDecoder final {
         ANTHROPIC_REQUIRE(block.contains("text") && block.at("text").is_string() && block.at("text").get_ref<std::string const&>().empty(),
                           "unsupported text start");
       } else if(kind == "thinking") {
-        ANTHROPIC_STATUS(anthropic_thinking(block, true));
+        ANTHROPIC_STATUS(anthropic_thinking(config, block, true));
         ANTHROPIC_REQUIRE(block.at("thinking").get_ref<std::string const&>().empty(), "unsupported thinking start");
       } else if(kind == "redacted_thinking") {
         ANTHROPIC_STATUS(anthropic_redacted(block));
         ANTHROPIC_TRY(observed, draft.reason_result("", true));
         ANTHROPIC_STATUS(observations.add_result(std::move(observed)));
       } else if(kind == "tool_use") {
-        auto parsed = anthropic_call(block);
+        auto parsed = anthropic_call(config, block);
         if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
         tool_input.clear();
       } else return semantic_error("unsupported block start");
@@ -279,10 +286,19 @@ class AnthropicDecoder final {
       ANTHROPIC_TRY(id, item_identity_result(draft, block, blocks.size() - 1));
       if(kind == "tool_use") {
         if(!tool_input.empty()) {
-          ANTHROPIC_TRY(args, parse_arguments_result(tool_input));
-          block["input"] = std::move(args);
+          if(config.response_hooks) {
+            // The model hook may accept a provider-specific non-JSON input.
+            // Retain the original wire value; semantic reading applies the
+            // same hook both at item closure and at replay verification.
+            auto parsed = ir::parse_json(tool_input);
+            if(auto* object = std::get_if<ir::Json>(&parsed); object && object->is_object()) block["input"] = std::move(*object);
+            else block["input"] = tool_input;
+          } else {
+            ANTHROPIC_TRY(args, parse_arguments_result(tool_input));
+            block["input"] = std::move(args);
+          }
         }
-        ANTHROPIC_TRY(call, anthropic_call(block));
+        ANTHROPIC_TRY(call, anthropic_call(config, block));
         auto call_id = call.call_id;
         ANTHROPIC_TRY(value, draft.call_result(std::move(call)));
         ANTHROPIC_STATUS(observations.add_result(std::move(value)));
@@ -290,7 +306,7 @@ class AnthropicDecoder final {
         ANTHROPIC_STATUS(observations.add_result(std::move(committed)));
         tool_input.clear();
       } else if(kind == "thinking" || kind == "redacted_thinking") {
-        if(kind == "thinking") ANTHROPIC_STATUS(anthropic_thinking(block));
+        if(kind == "thinking") ANTHROPIC_STATUS(anthropic_thinking(config, block));
         ANTHROPIC_TRY(committed, draft.commit_result(std::move(id), ItemKind::reasoning));
         ANTHROPIC_STATUS(observations.add_result(std::move(committed)));
       } else {
@@ -320,7 +336,7 @@ class AnthropicDecoder final {
     ANTHROPIC_REQUIRE(phase.state() == Phase::State::Stopped, "missing message stop");
     SemanticDraftCore replay(draft.message_id());
     for(std::size_t i = 0; i < blocks.size(); ++i) {
-      auto result = read_anthropic_block(replay, blocks[i], i, false);
+      auto result = read_anthropic_block(config, replay, blocks[i], i, false);
       if(auto* error = std::get_if<ir::Error>(&result)) return *error;
     }
     ANTHROPIC_TRY(matches, replay.matches_result(draft));
@@ -334,7 +350,7 @@ class AnthropicDecoder final {
     ANTHROPIC_STATUS(draft.identity_result(value));
     auto const& content = value.at("content");
     for(std::size_t i = 0; i < content.size(); ++i) {
-      auto result = read_anthropic_block(draft, content[i], i);
+      auto result = read_anthropic_block(config, draft, content[i], i);
       if(auto* error = std::get_if<ir::Error>(&result)) return *error;
     }
     ANTHROPIC_TRY(raw, required_text(value, "stop_reason"));

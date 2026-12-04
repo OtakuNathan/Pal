@@ -1,0 +1,396 @@
+"""Drive the model-owned DeepSeek hook through the real native host/shape/HTTP lane."""
+from __future__ import annotations
+
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from pal.llm.endpoint import ShapeEndpointInvoker
+from pal.llm.ir import LLMResponseDeltaKind, ThinkingLevel
+from pal.llm.native_model_service import (
+    NativeComplete, NativeEndpointConfig, NativeFailure, NativeModelHost,
+    NativeReasoning, NativeText, NativeTool,
+)
+from pal.llm.response_hook_contracts import ProviderResponseHookError
+from tests.test_llm_response_hooks import (
+    _dsml_call, _endpoint, _request, _FramesTransport,
+)
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+def frames_for(content, *, streaming, finish="end_turn"):
+    if not streaming:
+        return [{"id": "offline", "model": "deepseek-v4-flash", "role": "assistant",
+                 "content": content, "stop_reason": finish,
+                 "usage": {"input_tokens": 4, "output_tokens": 8}}]
+    frames = [{"type": "message_start", "message": {
+        "id": "offline", "model": "deepseek-v4-flash", "role": "assistant",
+        "content": [], "usage": {"input_tokens": 4, "output_tokens": 0},
+    }}]
+    for i, block in enumerate(content):
+        kind = block["type"]
+        if kind == "text":
+            start, delta = {"type": kind, "text": ""}, "text_delta"
+            sequence = ({"type": delta, "text": char} for char in block["text"])
+        elif kind == "thinking":
+            start, delta = {"type": kind, "thinking": ""}, "thinking_delta"
+            sequence = ({"type": delta, "thinking": char} for char in block["thinking"])
+        elif kind == "redacted_thinking":
+            start, sequence = block, ()
+        else:
+            start = {**block, "input": {}}
+            raw = block["input"] if isinstance(block["input"], str) else json.dumps(block["input"])
+            sequence = ({"type": "input_json_delta", "partial_json": char} for char in raw)
+        frames.append({"type": "content_block_start", "index": i, "content_block": start})
+        frames.extend({"type": "content_block_delta", "index": i, "delta": item} for item in sequence)
+        frames.append({"type": "content_block_stop", "index": i})
+    frames.extend([
+        {"type": "message_delta", "delta": {"stop_reason": finish}, "usage": {"output_tokens": 8}},
+        {"type": "message_stop"},
+    ])
+    return frames
+
+
+def exchange(native_module, frames, request, *, streaming, assembly="deepseek_assembly", through_binding=False, split_at=0):
+    if not (Path(native_module.__file__).parent / f"pal_model_{assembly}.so").is_file():
+        pytest.skip("model image required")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if streaming:
+                body = "".join(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n" for frame in frames).encode()
+            else:
+                body = json.dumps(frames[0]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream" if streaming else "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    observations = []
+    try:
+        config = NativeEndpointConfig(
+            "deepseek-endpoint", "deepseek-v4-flash", f"http://127.0.0.1:{server.server_port}/v1",
+            "anthropic_messages", "offline", direct=True,
+            model_assembly=assembly,
+        )
+        expected_wire = None
+        if through_binding:
+            from pal.llm.native_model_invocation import NativeRouteAdmission, NativeRouteReason, _native_config, _admit
+            from pal.llm.transport import DirectEndpointTransport
+            from pal.llm.prompt_cache import PromptCacheCoordinator
+            from pal.shared.json_values import thaw_json
+            spec = _endpoint()
+            spec.base_url = config.base_url
+            binding = DirectEndpointTransport(credential_resolver=lambda _: "offline").bind(spec)
+            assert binding.response_hooks.native_assembly == "deepseek_assembly"
+            assert NativeRouteAdmission.select(binding, request, shape_policy=True,
+                                               root_instructions=True, anthropic_scope=True,
+                                               automatic_cache=True) is NativeRouteReason.DIRECT
+            config = _native_config(host, binding, request)
+            raw = binding.codec.encode(request, binding.context)
+            coordinator = PromptCacheCoordinator()
+            encoded = coordinator.inject(raw, coordinator.plan(request, binding.context, raw))
+            expected_wire = {**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)}
+            if streaming:
+                expected_wire["stream"] = True
+            _, request, _ = _admit(binding, request, None, stream=streaming, chain=False, split=True,
+                                   root_instructions=True, shape_policy=True, anthropic_scope=True)
+        left = None
+        if split_at:
+            host.mount(config)
+            left = host.prepare_left("deepseek-endpoint", request.logical_scope_id, request.messages[:split_at])
+            request = replace(request, messages=request.messages[split_at:])
+        receipt = host.generate("deepseek-endpoint", request, "hook-response", stream=streaming,
+                                timeout_ms=5000, config=config, expected_wire=expected_wire, left=left)
+        try:
+            for _ in range(len(frames) * 3 + 20):
+                value = host.next(receipt.stream_id)
+                observations.append(value)
+                if isinstance(value, (NativeComplete, NativeFailure)):
+                    break
+            else:
+                pytest.fail("native stream never settled")
+        finally:
+            host.close_stream(receipt.stream_id)
+        assert len(seen) == 1
+        if expected_wire is not None:
+            assert seen == [expected_wire]
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+    return observations
+
+
+def body(value):
+    return {"type": "text", "text": value}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("text,thinking", [
+    ("ordinary answer", ThinkingLevel.OFF),
+    (_dsml_call(), ThinkingLevel.OFF),
+    ("visible prefix\n" + _dsml_call(token="｜｜dsml｜｜"), ThinkingLevel.OFF),
+    ("a thought</think>visible answer\n" + _dsml_call(), ThinkingLevel.HIGH),
+    ("Inline `" + _dsml_call() + "`.", ThinkingLevel.OFF),
+    ("```xml\n" + _dsml_call() + "\n```", ThinkingLevel.OFF),
+    ("~~~xml\n" + _dsml_call() + "\n~~~", ThinkingLevel.OFF),
+    ("    " + _dsml_call().replace("\n", "\n    "), ThinkingLevel.OFF),
+    ("> " + _dsml_call().replace("\n", "\n> "), ThinkingLevel.OFF),
+    ("`multiline code\n" + _dsml_call() + "\n`", ThinkingLevel.OFF),
+    ("```xml\n" + _dsml_call(name="example") + "\n```\nThen:\n" + _dsml_call(), ThinkingLevel.OFF),
+])
+def test_native_model_hook_matches_python_text_oracle(native_module, streaming, text, thinking):
+    request = _request(thinking=thinking)
+    frames = frames_for([body(text)], streaming=streaming)
+    oracle, updates = ShapeEndpointInvoker(
+        credential_resolver=lambda _: "offline", transport=_FramesTransport(frames),
+    ).invoke(_endpoint(), request)
+    observed = exchange(native_module, frames, request, streaming=streaming)
+    assert isinstance(observed[-1], NativeComplete), observed[-1]
+    response = observed[-1].response
+    assert response.finish_reason == oracle.finish_reason
+    assert response.text == oracle.text
+    assert response.reasoning_text == oracle.reasoning_text
+    assert [(call.name, call.args) for call in response.tool_calls] == [
+        (call.name, call.args) for call in oracle.tool_calls
+    ]
+    assert response.message.replay is None
+    assert response.usage.input_tokens == oracle.usage.input_tokens
+    assert response.usage.output_tokens == oracle.usage.output_tokens
+    if streaming and not oracle.tool_calls:
+        assert "".join(value.text for value in observed if isinstance(value, NativeText)) == text
+    if streaming and oracle.tool_calls:
+        safe = "".join(value.text for value in observed if isinstance(value, NativeText))
+        assert safe.rstrip() == oracle.text
+        tools = [value.call for value in observed if isinstance(value, NativeTool)]
+        assert tools == list(response.tool_calls)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("raw", [
+    {"namespace": "introspection", "top_k": 3},
+    _dsml_call(),
+    '<｜DSML｜parameter name="x" string="false">{"ok":true}</｜DSML｜parameter>',
+])
+def test_native_model_hook_normalizes_native_tool_input(native_module, streaming, raw):
+    request = _request()
+    frames = frames_for([{"type": "tool_use", "id": "native-id", "name": "search_tools", "input": raw}],
+                        streaming=streaming, finish="tool_use")
+    oracle, _ = ShapeEndpointInvoker(
+        credential_resolver=lambda _: "offline", transport=_FramesTransport(frames),
+    ).invoke(_endpoint(), request)
+    observed = exchange(native_module, frames, request, streaming=streaming)
+    assert isinstance(observed[-1], NativeComplete), observed[-1]
+    assert observed[-1].response.tool_calls == oracle.tool_calls
+    assert observed[-1].response.message.replay is None
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("raw", [
+    _dsml_call().split("</｜DSML｜tool_calls>")[0],
+    _dsml_call(parameters=(("x", True, "one"), ("x", True, "two"))),
+    _dsml_call(parameters=(("x", False, "not-json"),)),
+    _dsml_call() + "unexpected trailing text",
+])
+def test_native_model_hook_refuses_malformed_protocol(native_module, streaming, raw):
+    request = _request()
+    frames = frames_for([body(raw)], streaming=streaming)
+    with pytest.raises(ProviderResponseHookError):
+        ShapeEndpointInvoker(
+            credential_resolver=lambda _: "offline", transport=_FramesTransport(frames),
+        ).invoke(_endpoint(), request)
+    observed = exchange(native_module, frames, request, streaming=streaming)
+    assert isinstance(observed[-1], NativeFailure)
+    assert not any(isinstance(value, (NativeText, NativeTool)) for value in observed)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_native_model_hook_keeps_length_replay_hidden(native_module, streaming):
+    request = _request()
+    raw = "prefix\n" + _dsml_call()[:100]
+    frames = frames_for([body(raw)], streaming=streaming, finish="max_tokens")
+    oracle, _ = ShapeEndpointInvoker(
+        credential_resolver=lambda _: "offline", transport=_FramesTransport(frames),
+    ).invoke(_endpoint(), request)
+    observed = exchange(native_module, frames, request, streaming=streaming)
+    assert isinstance(observed[-1], NativeComplete), observed[-1]
+    response = observed[-1].response
+    assert response.finish_reason == oracle.finish_reason
+    assert response.text == oracle.text
+    assert response.message.metadata["preserve_replay_for_output_recovery"] is True
+    assert response.message.replay.payload == oracle.message.replay.payload
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_default_model_image_never_interprets_dsml(native_module, streaming):
+    raw = _dsml_call()
+    observed = exchange(native_module, frames_for([body(raw)], streaming=streaming),
+                        _request(), streaming=streaming, assembly="default_assembly")
+    assert isinstance(observed[-1], NativeComplete), observed[-1]
+    assert observed[-1].response.text == raw
+    assert not observed[-1].response.tool_calls
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("content,thinking", [
+    ([{"type": "thinking", "thinking": "structured reasoning"}, body("body\n" + _dsml_call())],
+     ThinkingLevel.HIGH),
+    ([{"type": "redacted_thinking", "data": "opaque"}, body("answer")], ThinkingLevel.OFF),
+    ([body("body\n" + _dsml_call(name="different")),
+      {"type": "tool_use", "id": "native-id", "name": "search_tools", "input": {"x": 1}}],
+     ThinkingLevel.OFF),
+    ([body("<｜DSML｜tool_calls>\n"
+           "<｜DSML｜invoke name=\"one\"></｜DSML｜invoke>\n"
+           "<｜DSML｜invoke name=\"two\"></｜DSML｜invoke>\n"
+           "</｜DSML｜tool_calls>")], ThinkingLevel.OFF),
+])
+def test_native_model_hook_reasoning_and_inventory(native_module, streaming, content, thinking):
+    request = _request(thinking=thinking)
+    frames = frames_for(content, streaming=streaming)
+    oracle, _ = ShapeEndpointInvoker(
+        credential_resolver=lambda _: "offline", transport=_FramesTransport(frames),
+    ).invoke(_endpoint(), request)
+    observed = exchange(native_module, frames, request, streaming=streaming)
+    assert isinstance(observed[-1], NativeComplete), observed[-1]
+    response = observed[-1].response
+    assert response.reasoning_text == oracle.reasoning_text
+    assert response.text == oracle.text
+    assert response.finish_reason == oracle.finish_reason
+    assert [(call.name, call.args) for call in response.tool_calls] == [
+        (call.name, call.args) for call in oracle.tool_calls
+    ]
+    if streaming:
+        assert [value.call for value in observed if isinstance(value, NativeTool)] == list(response.tool_calls)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_default_model_image_refuses_nonjson_native_arguments(native_module, streaming):
+    frames = frames_for([{"type": "tool_use", "id": "native-id", "name": "search_tools",
+                          "input": _dsml_call()}], streaming=streaming, finish="tool_use")
+    observed = exchange(native_module, frames, _request(), streaming=streaming, assembly="default_assembly")
+    assert isinstance(observed[-1], NativeFailure)
+    assert not any(isinstance(value, NativeTool) for value in observed)
+
+
+def test_bound_deepseek_model_image_owns_two_rounds(native_module):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR, PromptRegionIR
+    from pal.shared.tool_protocol import ToolResultIR
+
+    request = replace(_request(thinking=ThinkingLevel.HIGH), logical_scope_id="deepseek-test-scope")
+    first = exchange(native_module, frames_for([
+        {"type": "thinking", "thinking": "thought"}, body("prefix\n" + _dsml_call()),
+    ], streaming=True), request, streaming=True, through_binding=True)
+    assert isinstance(first[-1], NativeComplete), first[-1]
+    response = first[-1].response
+    assert response.message.metadata["protocol_tool_inventory_adapted"] is True
+    assert response.message.replay is None
+    assert response.reasoning_text == "thought"
+    call = response.tool_calls[0]
+    second_request = replace(request, messages=(
+        *(replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY) for message in request.messages),
+        replace(response.message, prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.TOOL, (ToolResultIR(call.call_id, call.name, "offline result"),), message_id="result",
+                     prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("continue"),), message_id="next"),
+    ))
+    second = exchange(native_module, frames_for([body("done")], streaming=True),
+                      second_request, streaming=True, through_binding=True, split_at=3)
+    assert isinstance(second[-1], NativeComplete), second[-1]
+    assert second[-1].response.text == "done"
+
+
+def test_native_deepseek_manifest_does_not_replace_custom_hook():
+    from pal.llm.native_model_invocation import NativeRouteAdmission, NativeRouteReason
+    from pal.llm.response_hooks import ProviderResponseHook, ProviderResponseHookRegistry, EndpointResponseHook
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.llm.endpoint_components import compile_endpoint_codec
+
+    def custom(_context, updates):
+        return updates
+
+    spec = _endpoint()
+    transport = DirectEndpointTransport(credential_resolver=lambda _: "offline")
+    registries = (
+        ProviderResponseHookRegistry({"deepseek": ProviderResponseHook("deepseek", custom)}),
+        ProviderResponseHookRegistry(ProviderResponseHookRegistry.builtin().hooks,
+                                     {spec.endpoint_id: EndpointResponseHook(spec.endpoint_id, custom)}),
+    )
+    for registry in registries:
+        compiled = compile_endpoint_codec(spec, registry)
+        binding = transport.bind(spec, compiled=compiled)
+        assert binding.response_hooks.native_assembly is None
+        assert NativeRouteAdmission.select(binding, _request(), shape_policy=True,
+                                           automatic_cache=True) is NativeRouteReason.EXTENSION
+
+
+def test_production_invoker_does_not_execute_python_deepseek_hook(native_module, monkeypatch):
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.response_hooks import ProviderResponseHookRegistry
+    from pal.llm.transport import DirectEndpointTransport
+
+    frames = frames_for([body("visible\n" + _dsml_call())], streaming=False)
+    served = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            served.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            data = json.dumps(frames[0]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("native production route executed Python provider code")
+
+    try:
+        spec = _endpoint()
+        spec.base_url = f"http://127.0.0.1:{server.server_port}/v1"
+        spec.supports_streaming = False
+        original = ProviderResponseHookRegistry.builtin()
+        registry = ProviderResponseHookRegistry({
+            "deepseek": replace(original.hooks["deepseek"], normalize_updates=forbidden),
+        })
+        transport = DirectEndpointTransport(credential_resolver=lambda _: "offline")
+        monkeypatch.setattr(transport, "frames", forbidden)
+        invoker = ShapeEndpointInvoker(
+            transport=transport, response_hooks=registry,
+            native_model_host=host, native_model_auto=True,
+            native_projection_bridge=NativeProjectionBridge(host, direct=True),
+        )
+        request = _request()
+        assert invoker.native_model_for(spec, request)
+        response, _ = invoker.invoke(spec, request)
+        assert response.text == "visible"
+        assert [call.name for call in response.tool_calls] == ["search_tools"]
+        assert len(served) == 1
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

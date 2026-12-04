@@ -34,6 +34,9 @@ class BoundResponseHooks:
     endpoint: ResponseNormalizer | None = None
     provider_id: str = ""
     endpoint_id: str = ""
+    native_assembly: str | None = None
+    native_shapes: frozenset[WireShape] = frozenset()
+    native_omits_unsigned_reasoning: bool = False
 
     def normalize_blocks(
         self, context: ProviderResponseHookContext, updates: Iterable[ResponseBlockUpdate],

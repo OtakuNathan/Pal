@@ -206,6 +206,26 @@ using DescribeCompactResult = std::variant<CompactionEvidence, Failure>;
 using AuxPrepareResult = std::variant<StreamOpened, Counted, Failure, CompactionEvidence>;
 using Observation =
     std::variant<Activity, TextDelta, ReasoningDelta, ToolDelta, ItemCommitted, Completed, Cancelled, Failure, Counted, CompactionProposal, KeepaliveCompleted>;
+// A model image owns per-stream semantic adaptation. It receives only
+// typed observations, never transport authority or history installation.
+struct HookBatch {
+  Observation first = Activity{};
+  std::vector<Observation> tail;
+};
+class ResponseHook {
+public:
+  virtual HookBatch observe(Observation) noexcept = 0;
+  virtual ~ResponseHook() = default;
+};
+using HookStart = std::variant<std::unique_ptr<ResponseHook>, Failure>;
+class ModelResponseHooks {
+public:
+  virtual ir::Result<ir::Json> normalize_tool_input(std::string, ir::Json) const noexcept = 0;
+  virtual bool requires_reasoning_signature() const noexcept = 0;
+  virtual HookStart start(ir::RequestRef) const noexcept = 0;
+  virtual ~ModelResponseHooks() = default;
+};
+using ModelHookAccess = lease::access::shared_access<ModelResponseHooks const>;
 struct CancelSignalled {};
 using CancelResult = std::variant<CancelSignalled, Failure>;
 struct Joined {
@@ -219,7 +239,8 @@ struct EndpointConfig {
   ir::ShapeId shape;
   std::vector<http::Header> headers;
   ir::Json model_options = ir::Json::object();
-  std::optional<StrategyAccess> strategy;
+  std::optional<StrategyAccess> strategy{};
+  std::optional<ModelHookAccess> response_hooks{};
 };
 // Resident-owned transport services. Generations retain owning port pins, never
 // link their own network executor or acquire a second scheduling authority.

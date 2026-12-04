@@ -19,6 +19,9 @@ from pal.llm.response_hook_contracts import (
 class ProviderResponseHook:
     provider_id: str
     normalize_updates: ResponseNormalizer
+    native_assembly: str | None = None
+    native_shapes: frozenset[WireShape] = frozenset()
+    native_omits_unsigned_reasoning: bool = False
 
     def __post_init__(self) -> None:
         key = str(self.provider_id or "").strip().lower()
@@ -59,7 +62,12 @@ class ProviderResponseHookRegistry:
     def builtin(cls) -> "ProviderResponseHookRegistry":
         from pal.llm.deepseek_response import normalize_deepseek_blocks
 
-        hook = ProviderResponseHook("deepseek", normalize_deepseek_blocks)
+        hook = ProviderResponseHook(
+            "deepseek", normalize_deepseek_blocks,
+            native_assembly="deepseek_assembly",
+            native_shapes=frozenset({WireShape.ANTHROPIC_MESSAGES}),
+            native_omits_unsigned_reasoning=True,
+        )
         return cls({hook.provider_id: hook})
 
     @classmethod
@@ -84,6 +92,9 @@ class ProviderResponseHookRegistry:
             provider.normalize_updates if provider is not None else None,
             endpoint.normalize_updates if endpoint is not None else None,
             str(provider_id).strip().lower(), str(endpoint_id),
+            provider.native_assembly if provider is not None and endpoint is None else None,
+            provider.native_shapes if provider is not None and endpoint is None else frozenset(),
+            bool(provider is not None and endpoint is None and provider.native_omits_unsigned_reasoning),
         )
 
     def normalize(

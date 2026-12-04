@@ -95,13 +95,14 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::string body;
     std::optional<BoundedDiagnosticFrames> diagnostic_frames;
     std::optional<typename Converter::StreamDecoder> decoder;
+    std::unique_ptr<ResponseHook> response_hook;
     std::optional<Observation> terminal_candidate;
     std::vector<Observation> pending;
     std::size_t pending_index = 0;
     std::shared_ptr<Pull> pull;
     [[no_unique_address]] PolicyAttempt policy_attempt;
-    Stream(http::Request request, std::string message_id, bool streaming, PolicyAttempt attempt = {})
-        : prepared(std::move(request)), response_message_id(std::move(message_id)), policy_attempt(std::move(attempt)) {
+    Stream(http::Request request, std::string message_id, bool streaming, PolicyAttempt attempt = {}, std::unique_ptr<ResponseHook> hook = {})
+        : prepared(std::move(request)), response_message_id(std::move(message_id)), response_hook(std::move(hook)), policy_attempt(std::move(attempt)) {
       if(streaming) decoder.emplace(response_message_id);
     }
     Stream(http::Request request, Operation op) : operation(std::move(op)), prepared(std::move(request)) {}
@@ -211,6 +212,45 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       return Converter::decode(config, std::move(value), std::move(stream.response_message_id));
     }
+    static ObservationBatchCore adapt_batch(Stream& stream, ObservationBatchCore batch) {
+      if(!stream.response_hook) return batch;
+      ObservationBatchCore out;
+      bool first = true;
+      bool invalid = false;
+      auto stopped = [&] { return !first && semantic_terminal(out.tail.empty() ? out.first : out.tail.back()); };
+      auto append = [&](Observation value) {
+        if(stopped()) {
+          invalid = true;
+          return;
+        }
+        if(first) {
+          out.first = std::move(value);
+          first = false;
+        } else out.tail.push_back(std::move(value));
+      };
+      auto adapt = [&](Observation value) {
+        if(stopped()) {
+          // A typed hook refusal may terminate earlier than the source batch.
+          // A successful terminal may never silently discard further receipts.
+          if(!std::holds_alternative<Failure>(out.tail.empty() ? out.first : out.tail.back())) invalid = true;
+          return;
+        }
+        auto changed = stream.response_hook->observe(std::move(value));
+        append(std::move(changed.first));
+        for(auto& part : changed.tail) append(std::move(part));
+      };
+      adapt(std::move(batch.first));
+      for(auto& part : batch.tail) adapt(std::move(part));
+      if(invalid) return ObservationBatchCore(invalid_shape_response("model hook observations after terminal"));
+      return out;
+    }
+    static Observation adapt_end(Stream& stream, Observation value) {
+      if(!stream.response_hook) return value;
+      auto result = stream.response_hook->observe(std::move(value));
+      auto terminal = result.tail.empty() ? std::move(result.first) : std::move(result.tail.back());
+      if(!semantic_terminal(terminal)) return invalid_shape_response("model hook did not complete terminal");
+      return terminal;
+    }
     void discard_policy(PolicyAttempt& attempt) noexcept {
       if constexpr(requires { Converter::discard_attempt(generation_policy_owner, attempt); }) Converter::discard_attempt(generation_policy_owner, attempt);
     }
@@ -299,10 +339,18 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if constexpr(requires { Converter::prepare_evidence(generation_evidence_cache, config, *cmd.request, wire_storage, evidence); })
         if(auto error = Converter::prepare_evidence(generation_evidence_cache, config, *cmd.request, wire_storage, evidence))
           return complete<GenerateResult>(done, std::move(*error));
+      std::unique_ptr<ResponseHook> hook;
+      if(config.response_hooks) {
+        auto started = (*config.response_hooks)->start(cmd.request);
+        if(auto* error = std::get_if<Failure>(&started)) return complete<GenerateResult>(done, std::move(*error));
+        hook = std::move(std::get<0>(started));
+        if(!hook) return complete<GenerateResult>(done, invalid_shape_request("model response hook did not bind"));
+      }
       // Prepare the entire stream slot before issuing external I/O.
       auto id = next_id;
       // Construct the immovable semantic writer in its stable owner slot.
-      auto [where, inserted] = streams.try_emplace(id, std::move(request), std::move(cmd.response_message_id), cmd.streaming, std::move(attempt));
+      auto [where, inserted] =
+          streams.try_emplace(id, std::move(request), std::move(cmd.response_message_id), cmd.streaming, std::move(attempt), std::move(hook));
       (void)where;
       if(!inserted) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       unpublished.attempt = nullptr;
@@ -372,7 +420,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         s.lower = std::get<http::RequestId>(admitted);
         if(!s.phase.template dispatch<ShapeStreamMachine::Event::Submit>()) shape_stream_invariant();
       }
-      if(s.phase.state() == ShapeStreamMachine::State::Submitted && s.pending_index < s.pending.size()) {
+      if((s.phase.state() == ShapeStreamMachine::State::Submitted || s.phase.state() == ShapeStreamMachine::State::TerminalStaged) &&
+         s.pending_index < s.pending.size()) {
         auto value = std::move(s.pending[s.pending_index++]);
         if(s.pending_index == s.pending.size()) {
           s.pending.clear();
@@ -417,11 +466,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             result = std::move(f);
           } else if(s.framing == http::ReceivedFraming::sse) {
             if(!s.decoder) result = failure(FailureKind::protocol, Extent::submitted);
-            else result = std::move(*s.decoder).finish(config);
+            else result = adapt_end(s, std::move(*s.decoder).finish(config));
           } else {
             auto parsed = ir::parse_json(s.body);
             if(auto* error = std::get_if<ir::Error>(&parsed)) result = ir_protocol_failure(*error);
-            else result = decode_body(s, std::get<0>(std::move(parsed)));
+            else result = adapt_end(s, decode_body(s, std::get<0>(std::move(parsed))));
           }
         } else if(auto* event = std::get_if<http::SseEvent>(&value)) {
           if(!s.status || !s.decoder) stage(failure(FailureKind::protocol, Extent::submitted));
@@ -431,7 +480,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             attach_provider_detail(f, ir::parse_json(event->data));
             stage(std::move(f));
           } else {
-            auto decoded = s.decoder->feed(config, *event);
+            auto decoded = adapt_batch(s, s.decoder->feed(config, *event));
             if(semantic_terminal(decoded.first)) {
               if(!decoded.tail.empty()) stage(invalid_shape_response("observations after terminal"));
               else stage(std::move(decoded.first));
@@ -475,6 +524,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             // Provider buffers, parser and staged semantic values are done.
             s.lower = {0};
             s.decoder.reset();
+            s.response_hook.reset();
             s.terminal_candidate.reset();
             std::string{}.swap(s.body);
             std::vector<Observation>{}.swap(s.pending);

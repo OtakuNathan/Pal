@@ -7,7 +7,7 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
-Current composed model ABI (48) mounts an explicit model assembly image,
+Current composed model ABI (49) mounts an explicit model assembly image,
 shape image and common-strategy image. Their C descriptors are validated
 before the detached candidate binds; exception and Lease-checking mode
 bits must match. The registry pins all three executable images in one
@@ -25,6 +25,22 @@ compact use this operation. An image-only replacement test selects a
 different set of markers while the previous generation still holds an
 open stream. This is a migration seam; other provider and orchestration
 policies are tracked in the cutover inventory.
+
+ABI 49 also supports a model-image-owned response hook. The model
+assembler binds an immutable read Lease to its factory; each generation
+creates a uniquely owned request-local filter. The generic HTTP backend
+feeds typed observations and drains their ordered receipts before physical
+join, with no provider identity switch. A shape may invoke the model's
+raw tool-input normalization capability before the shared typed call
+contract. The ordinary Messages shape remains strict when no such
+capability is bound. DeepSeek's separate assembly implements the DSML
+grammar, lexical Markdown-aware streaming gate, native tool-input
+normalization and terminal adaptation. Its model-owned hook cannot execute
+a tool or install history. The built-in cold endpoint manifest selects the
+image; arbitrary Python hook overrides are not silently substituted.
+`ShapeHookBatchSafety` verifies the additional staged-receipt obligation
+against the generated stream topology. Truncated replay is retained, but
+recovery-chain admission and acceptance still require further migration.
 
 Model ABI 16 carries an immutable tool-surface pin in the prompt request.
 The execution-owned surface, budget boundary and prepared provider request

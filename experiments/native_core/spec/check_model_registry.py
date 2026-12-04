@@ -276,6 +276,23 @@ def main() -> int:
             "--check", "--terminals", '{"Joined"}')
         check(shape, shape.stem)
         check(shape_safety, shape_safety.stem, extra_support=shape)
+        hook_batch = SPEC / "ShapeHookBatchSafety.tla"
+        check(hook_batch, hook_batch.stem, extra_support=shape)
+        hook_mutants = (
+            ("hook_join_drops_receipts", r'/\ state="TerminalStaged" /\ physical /\ pending=0',
+             r'/\ state="TerminalStaged" /\ physical', "JoinedAfterReceipts"),
+            ("hook_stage_loses_receipts", r"pending'=extent'", r"pending'=0", "ReceiptInventory"),
+        )
+        for name, before, after, invariant in hook_mutants:
+            path = work / name
+            path.mkdir()
+            module = path / hook_batch.name
+            source = hook_batch.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=shape)
         carrier = SPEC / "AnthropicKeepaliveCarrierSafety.tla"
         check(carrier, carrier.stem, extra_support=(cache_phase, shape))
         carrier_source = carrier.read_text()

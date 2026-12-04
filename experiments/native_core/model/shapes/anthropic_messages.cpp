@@ -135,9 +135,9 @@ struct AnthropicConverter {
             if(stateful_generation(config) && (blocks[i].contains("cache_control") || blocks[i].contains("prompt_cache_breakpoint"))) {
               auto semantic = blocks[i];
               strip_cache_control(semantic);
-              return read_anthropic_block(replay, semantic, i, false);
+              return read_anthropic_block(config, replay, semantic, i, false);
             }
-            return read_anthropic_block(replay, blocks[i], i, false);
+            return read_anthropic_block(config, replay, blocks[i], i, false);
           }();
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
         }

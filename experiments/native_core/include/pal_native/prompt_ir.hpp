@@ -120,24 +120,30 @@ inline bool authored_context_field(std::string_view key) noexcept {
          key == "context_action" || key == "source_revision" || key == "withdrawn" || key == "event_id" || key == "replaces_revision" ||
          key == "history_fact" || key == "checklist_active" || key == "remaining" || key == "remaining_count";
 }
+inline bool adapted_tool_inventory(Message const& message) noexcept {
+  auto flag = message.metadata.find("protocol_tool_inventory_adapted");
+  return message.role == Role::assistant && flag != message.metadata.end() && flag->is_boolean() && flag->get<bool>();
+}
 inline bool model_local_field(Message const& message, std::string_view key) noexcept {
-  return history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message));
+  return history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message)) ||
+         (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
 }
 // Borrows only while the enclosing immutable batch is pinned. Unknown fields
 // remain visible so a shape can apply its own contract or return a refusal.
 class MetadataView {
   Json const& fields_;
   MetadataSelection selection_;
-  bool authored_ = false;
+  bool authored_ = false, adapted_ = false;
   bool visible(std::string_view key) const noexcept {
-    return selection_ == MetadataSelection::all || (!history_local_field(key) && !(authored_ && authored_context_field(key)));
+    return selection_ == MetadataSelection::all ||
+           (!history_local_field(key) && !(authored_ && authored_context_field(key)) && !(adapted_ && key == "protocol_tool_inventory_adapted"));
   }
 
 public:
   MetadataView(Json const& fields, MetadataSelection selection) noexcept : fields_(fields), selection_(selection) {}
   MetadataView(Json&&, MetadataSelection) = delete;
   MetadataView(Message const& message, MetadataSelection selection) noexcept
-      : fields_(message.metadata), selection_(selection), authored_(authored_prompt_context(message)) {}
+      : fields_(message.metadata), selection_(selection), authored_(authored_prompt_context(message)), adapted_(adapted_tool_inventory(message)) {}
   MetadataView(Message&&, MetadataSelection) = delete;
   bool is_object() const noexcept { return fields_.is_object(); }
   std::size_t size() const {

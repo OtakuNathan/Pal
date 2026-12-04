@@ -67,6 +67,8 @@ def _unsupported(reason: str) -> NativeModelError:
 
 
 def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
+    if message.role is MessageRole.ASSISTANT and message.metadata.get("protocol_tool_inventory_adapted") is True:
+        return _LOCAL_MESSAGE | {"protocol_tool_inventory_adapted"}
     if (message.role in {MessageRole.USER, MessageRole.DEVELOPER}
             and message.semantic_kind == "pal_prompt_context" and message.metadata.get("pal_authored") is True):
         return _LOCAL_MESSAGE | _AUTHORED_LOCAL_MESSAGE
@@ -289,9 +291,20 @@ _RESPONSE_POLICY_FIELDS = _LOCAL_POLICY_FIELDS | frozenset({
 })
 
 
+def _native_model_assembly(binding: EndpointCodec) -> str | None:
+    hooks = binding.response_hooks
+    # A manifest-backed native hook is an explicit equivalence declaration.
+    # An endpoint override is never silently substituted by a built-in image.
+    if hooks.endpoint is not None:
+        return None
+    if hooks.native_assembly and binding.context.wire_shape in hooks.native_shapes:
+        return hooks.native_assembly
+    return None
+
+
 def _supports_native_policy(binding: LLMEndpoint, *, shape_policy: bool = False) -> bool:
     spec = binding.spec
-    if binding.response_hooks.provider or binding.response_hooks.endpoint:
+    if (binding.response_hooks.provider or binding.response_hooks.endpoint) and not (shape_policy and _native_model_assembly(binding)):
         return False
     if binding.context.wire_shape == WireShape.OPENAI_RESPONSE:
         return not (set(spec.request_capabilities) - _RESPONSE_POLICY_FIELDS)
@@ -391,6 +404,10 @@ class NativeRouteAdmission:
         for item in bindings:
             if isinstance(item, (tuple, list)) and len(item) == 3 and all(isinstance(field, str) for field in item):
                 accepted.add((item[0], item[1], item[2]))
+        # Messages with unsigned reasoning are projected exactly as the
+        # portable DeepSeek adapter did (text and calls, not synthesized
+        # thinking signatures). Other model images retain strict proof.
+        unbound_reasoning_ok = bool(_native_model_assembly(binding) and binding.response_hooks.native_omits_unsigned_reasoning)
         def message_ok(message: LLMMessageIR) -> bool:
             if (message.state != MessageState.COMPLETE or (message.instruction_scope != InstructionScopeIR.PERSISTENT and not scoped)
                     or set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE):
@@ -406,12 +423,12 @@ class NativeRouteAdmission:
                 facts = message.parts.receipt.pin.response_part_facts()
                 if facts is not None:
                     image, reasoning = facts
-                    return not image and (not reasoning or replay is not None)
+                    return not image and (not reasoning or replay is not None or unbound_reasoning_ok)
             return all(isinstance(part, (TextPartIR, ToolCallIR, ToolResultIR))
-                       or (isinstance(part, ReasoningPartIR) and replay is not None) for part in message.parts)
+                       or (isinstance(part, ReasoningPartIR) and (replay is not None or unbound_reasoning_ok)) for part in message.parts)
 
         def facts_ok(facts) -> bool:
-            return not (facts.has_image or facts.unbound_reasoning or (facts.effort_update and not effort) or (facts.scoped_instruction and not scoped)
+            return not (facts.has_image or (facts.unbound_reasoning and not unbound_reasoning_ok) or (facts.effort_update and not effort) or (facts.scoped_instruction and not scoped)
                         or any(identity not in accepted for identity in facts.replay_bindings))
 
         recipe = request.native_history_projection
@@ -872,7 +889,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     if host.supports_shape_policy and spec.capabilities_blob.get("sampling_policy") is not None:
         options["sampling_policy"] = _sampling_option(spec.capabilities_blob["sampling_policy"])
     config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
-                                  scope, ((header, prefix + key),), options=options)
+                                  scope, ((header, prefix + key),), options=options,
+                                  model_assembly=_native_model_assembly(bound) or "default_assembly")
     return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings), affinity_identity)
             if host.retains_mount_plan else config)
 

@@ -106,3 +106,35 @@ are preserved, and unknown wire extensions still refuse direct admission.
 Verified both GLM-style chat and Messages bindings with catalog overrides,
 native admission, exact portable/native loopback request bodies and explicit
 unknown-extension refusal. 195 endpoint/shape/cache/hook regressions pass.
+
+DeepSeek response module milestone (ABI 49): `pal_model_deepseek_assembly.so`
+owns the response grammar and stream-local adaptation. A generic typed
+hook factory is bound through a read Lease; the shape's existing FF/Portal
+stream lane consumes owned observations. Native raw tool-input adaptation
+precedes semantic validation, and only the separately bound model image
+can recognize textual DSML. Ordinary Messages images remain strict.
+Markdown/quoted/code examples and reasoning never become body protocol.
+Malformed reserved envelopes return a submitted protocol failure.
+Synthetic call receipts drain in order before a successful physical join.
+Truncated hidden envelopes retain provider replay for length recovery.
+
+The built-in endpoint manifest selects the image without substituting
+arbitrary provider/endpoint overrides. Ordinary multi-round generation now
+admits the normalized DeepSeek semantic history and omits unsigned thinking
+exactly as the Python Messages codec does. The adapted-inventory flag stays
+durable but is local projection metadata. The recovery-chain replay proof
+and native continuation orchestration remain explicit debt; retaining the
+length replay alone does not prove native recovery.
+
+Verification: exception-disabled build, CTest 43/43; 422 focused model,
+cache, provider, history and shape regressions (1 opposite-mode ABI skip);
+125 Python hook/endpoint/architecture regressions; mypy 102 files. New
+native hook tests exercise actual loopback JSON and per-character SSE,
+malformed protocol, native tool-input grammar, multiple call receipts,
+reasoning and examples, preserved length replay, and two-round wire parity
+with a frozen left. Production invoker regression forbids Python transport
+and normalization calls and still completes. Both actual configured
+DeepSeek endpoints selected direct and completed isolated loopback calls
+with dummy credentials. No external provider submission or live activation.
+Actual TLC: 41 safe and 135 expected mutant counterexamples, including
+`ShapeHookBatchSafety` and deliberate lost-receipt/early-join mutants.

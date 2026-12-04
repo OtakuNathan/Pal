@@ -88,6 +88,9 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     // Committed item evidence is local metadata, not wire authority.
     auto fields = m.metadata.size();
     if(m.metadata.lookup("continuity_part_index") && m.metadata.continuity_start()) --fields;
+    if(auto adapted = m.metadata.lookup("protocol_tool_inventory_adapted");
+       m.role == ir::Role::assistant && adapted && adapted->is_boolean() && adapted->get<bool>())
+      --fields;
     if(fields) {
       auto committed = m.metadata.lookup("committed_items");
       auto effort = m.metadata.lookup("pal_effort_update");
@@ -111,7 +114,9 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
           if(blank(result->call_id) || blank(result->name) || !calls.insert(result->call_id).second) return invalid_shape_request("invalid result history");
           continue;
         }
-      if(features.reasoning && m.role == ir::Role::assistant && m.replay && std::holds_alternative<ir::Reasoning>(part)) continue;
+      if(features.reasoning && m.role == ir::Role::assistant &&
+         (m.replay || (config.response_hooks && !(*config.response_hooks)->requires_reasoning_signature())) && std::holds_alternative<ir::Reasoning>(part))
+        continue;
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter part feature not yet implemented");
     }
   }

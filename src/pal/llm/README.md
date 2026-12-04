@@ -85,6 +85,11 @@ Invariants:
   provider-specific normalization; reasoning and body examples are not tool calls
 - codecs split native envelopes into non-executable response blocks, retaining
   tool input as raw JSON/string values until protocol adaptation is complete
+- the built-in DeepSeek Messages binding declares its independently loaded
+  native model assembly. Ordinary generation and multi-round semantic
+  replay use its native response hook, rather than invoking the Python
+  normalizer. A custom provider or endpoint override needs its own native
+  contract; it is never silently replaced with a built-in equivalent.
 - endpoint assembly binds provider defaults followed by exact-endpoint hooks;
   the common response decoder runs after both layers and alone creates ToolCallIR
 - Runtime consumes the semantic `LLMEndpointInvokerPort`; lifecycle, projection
