@@ -313,6 +313,15 @@ if(PAL_NATIVE_BUILD_TESTS)
         endif()
         add_test(NAME native_resident_journal_test COMMAND native_resident_journal_driver)
 
+        add_executable(native_fernet_envelope_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/fernet_envelope_driver.cpp)
+        target_include_directories(native_fernet_envelope_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/security)
+        target_link_libraries(native_fernet_envelope_driver PRIVATE OpenSSL::Crypto)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_fernet_envelope_driver PRIVATE -fno-exceptions)
+        endif()
+        add_test(NAME native_fernet_envelope_test COMMAND native_fernet_envelope_driver)
+
 
         foreach(snapshot_target IN ITEMS native_snapshot_file_io_driver native_snapshot_capture_driver)
             string(REPLACE "native_" "" snapshot_source "${snapshot_target}")

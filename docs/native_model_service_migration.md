@@ -456,3 +456,16 @@ model/runtime/architecture regressions (1 opposite-ABI skip), mypy 102
 files, and actual amended reuse guard TLC with four targeted
 counterexamples passed. Production OAuth and remaining Python LLM
 orchestration are still migration gates.
+
+Native access storage prerequisite: introduced a provider-neutral
+OpenSSL-backed compatibility codec for the existing Fernet envelope
+([format specification](https://github.com/fernet/spec/blob/master/Spec.md)).
+The key is move-only, temporary secret buffers are explicitly cleansed
+where owned, and malformed/authentication/limit/unavailable outcomes are
+typed. Authenticity is checked before any decryption. Standalone
+exception-disabled CTest, 14 synthetic Python/native cross-language
+tests, 15 repeated test suites and 100 additional large roundtrips passed.
+No actual runtime credential was read. This prerequisite does not
+establish production auth availability: the secret transaction mechanism,
+OAuth policy, native generation integration and pause/resume still need
+to be completed.
