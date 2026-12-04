@@ -649,6 +649,8 @@ class NativeActivity:
     http_status: int | None = None
     headers: tuple[tuple[bytes, bytes], ...] = field(default=(), repr=False)
     evidence: NativeProviderEvidence | None = None
+    wire_bytes: int | None = None
+    previous_parent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1844,6 +1846,10 @@ class NativeModelHost:
         if kind == 0:
             if payload is None:
                 return NativeActivity()
+            if len(payload) == 4:
+                if type(payload[0]) is not int or type(payload[2]) is not int or payload[2] <= 0 or type(payload[3]) is not bool:
+                    raise LLMTransportError("invalid native wire send receipt")
+                return NativeActivity(payload[0], payload[1], wire_bytes=payload[2], previous_parent=payload[3])
             if len(payload) == 3:
                 if payload[0] is not None or payload[1] != ():
                     raise LLMTransportError("invalid native provider activity receipt")

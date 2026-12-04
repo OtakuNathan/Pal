@@ -1445,3 +1445,28 @@ usage and ordered provider facts. Semantic step admission and replay
 remain governed by the unchanged generated interaction-step machine.
 Valid-but-rejected JSON is inspected only on the cold refusal path
 to preserve already-reported provider billing evidence.
+
+### Model-owned Gemini continuation (image ABI 52 / host SO 52)
+
+The independent `gemini_assembly` binds an erased continuation factory by
+read Lease. Each mounted service generation owns one bounded parent book.
+The shape owns incremental canonical input/root evidence and immutable
+wire cut coordinates; the parent book selects only an exact accepted
+message identity, scope, root, extent and digest with a nonempty suffix.
+It cannot invent a coordinate, and the shape checks the returned proof
+again before slicing sealed bytes. A matched parent inside a frozen
+segment does not require scanning or materializing the segment's JSON.
+
+The existing FF/Portal shape stream lane retains the exact full request as
+a one-shot fallback. After physical join, only an explicitly recognized
+404 stale-parent response may transfer that request to the generated
+`Retry -> Prepared` edge. Cancellation, unrelated rejection and the
+second failure do not retry. The stale parent is retired from the book.
+Actual wire send extent and chaining mode accompany each HTTP-head
+receipt. HTTP itself knows neither the provider nor the policy.
+
+The model book observes a joined, exact STOP/TOOL_CALLS replay, not a
+durable history commit. Future reuse still requires an actual eligible
+replay identity and exact projected history proof; an observation alone
+does not grant authority to change history. Semantic compaction purpose
+and legacy metadata-derived scopes remain explicit admission debt.

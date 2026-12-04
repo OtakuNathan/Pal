@@ -940,10 +940,10 @@ class ShapeEndpointInvoker:
                 native_right_count=value.right_count, native_wire_bytes_prepared=value.wire_bytes,
             )
 
-        def native_head(http_status: int, wire_size: int) -> None:
+        def native_head(http_status: int, wire_size: int, previous_parent: bool = False) -> None:
             nonlocal first_frame_seconds
             first_frame_seconds = time.monotonic() - started_at
-            record_send(False, wire_size)
+            record_send(previous_parent, wire_size)
             if 200 <= http_status < 300:
                 observe_submission()
 
@@ -958,7 +958,7 @@ class ShapeEndpointInvoker:
                     control=stream_control, on_head=native_head, on_prepared=native_prepared,
                     admission=self._native_admission, poll=poll_native,
                     projection_bridge=self.native_projection_bridge, generation_input=generation_input if native_direct else None,
-                    presentation=presentation, on_evidence=evidence.observe_native,
+                    presentation=presentation, on_evidence=evidence.observe_native, on_parent_head=native_head,
                     on_failure_frames=observe_native_failure,
                     anthropic_policy=plan.native_anthropic_policy,
                     on_settlement=joined_generation if plan.native_anthropic_policy is not None else None,

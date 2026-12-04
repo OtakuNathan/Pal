@@ -201,3 +201,45 @@ remaining access blockers are the 3 Gemini continuation routes and 3
 ChatGPT OAuth/WebSocket routes. This is admission evidence only, not
 complete runtime or provider validation. Native recovery orchestration
 and other acceptance inventory items remain outstanding.
+
+Gemini model continuation milestone (ABI 52): a separate runtime model
+image owns bounded per-binding parent selection and stale-parent
+classification. Its read-Lease factory binds through the generic assembly
+contract. The Gemini shape maintains incremental canonical input/root
+digests and immutable wire-cut satellite coordinates. Parent reuse is
+proven by actual response message identity, exact scope and root, exact
+input extent/digest, eligible replay and a nonempty suffix. Frozen wire
+can be sliced within a chunk without rematerializing L. Full fallback
+pins are retained only when a parent is chosen.
+
+The model can authorize one full same-endpoint retry after physical join
+on explicitly classified 404 stale-parent evidence. A second rejection,
+unrelated failure or parent mismatch remains a failure. Rejected stale
+parents are retired, intentionally avoiding subsequent useless attempts
+with an already-invalid reference. The generic shape stream has a
+Jacquard-generated Retry edge, with independent guarded TLC verification;
+no HTTP-layer provider dispatch or engine fallback is introduced.
+Per-response HTTP head receipts record the actual submitted wire sizes and
+parent/full modes. The parent book is not a history acceptance owner:
+future reuse requires the actual replay in the submitted semantic history.
+
+Verified exception-disabled build, CTest 43/43, 372 broader native/Python
+and architecture regressions (1 opposite ABI skip), plus 3 one-shot and
+retained-budget tests added after the broader run. Native production
+invoker loopback tests in JSON and SSE explicitly forbid the Python
+transport, codec and lineage operations and compare the chosen suffix
+against portable ResponseLineage, full fallback, stale invalidation and
+wire diagnostics. Both inline and frozen replay, root/scope/prefix/tools
+changes, source replay, image change, and failed parent proof are tested.
+Mypy 102 files. Actual TLC 44 safe and 141 expected mutant counterexamples,
+including before-physical-join, unrelated error, prior-semantic-output and
+retained-fallback mutants for ShapeParentRetrySafety. Read-only audit of
+the three configured Gemini auto endpoints selected direct for ordinary
+requests; each independently completed an initial and chained native SSE
+loopback using its existing policy and synthetic credentials. Ordinary
+configured API-key route admission is now 19/22 based on the prior audit
+and these three additional endpoints, not a full runtime acceptance.
+Semantic-compaction purpose and metadata-derived scope admission still
+require a typed native generation context. ChatGPT OAuth/WebSocket,
+native orchestration and the remaining acceptance inventory are not
+complete. No external provider submission or live activation.

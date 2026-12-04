@@ -126,6 +126,7 @@ class GeminiDecoder final {
   ir::Json steps = ir::Json::array();
   std::optional<ir::Json> active;
   std::string raw_arguments;
+  std::optional<std::string> expected_parent;
   template <Phase::Event E> void transition() noexcept {
     if(!phase.dispatch<E>()) {
       std::fputs("native interaction step phase invariant\n", stderr);
@@ -157,7 +158,10 @@ class GeminiDecoder final {
   }
   ir::Status observe(ir::Json const& interaction) {
     GEMINI_STATUS(draft.identity_result(interaction));
-    GEMINI_REQUIRE(!interaction_evidence(interaction, "previous_interaction_id"), "unexpected interaction parent");
+    if(interaction_evidence(interaction, "previous_interaction_id")) {
+      auto parent = interaction.find("previous_interaction_id");
+      GEMINI_REQUIRE(expected_parent && parent != interaction.end() && parent->is_string() && *parent == *expected_parent, "unexpected interaction parent");
+    }
     return {};
   }
   ir::Status index_check(std::int64_t index) const {
@@ -316,7 +320,7 @@ class GeminiDecoder final {
   }
 
 public:
-  explicit GeminiDecoder(std::string id) : draft(std::move(id)) {}
+  explicit GeminiDecoder(std::string id, std::optional<std::string> parent = {}) : draft(std::move(id)), expected_parent(std::move(parent)) {}
   ObservationBatchCore feed(EndpointConfig const& config, http::SseEvent const& frame) {
     reporting.begin_frame();
     reported_frame = false;
@@ -338,8 +342,8 @@ public:
     return batch;
   }
   Observation finish(EndpointConfig const&) && { return reporting.failed(ir_protocol_failure(semantic_error("interaction stream missing semantic terminal"))); }
-  static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
-    GeminiDecoder decoder(std::move(id));
+  static Observation decode(EndpointConfig const& config, ir::Json value, std::string id, std::optional<std::string> parent = {}) {
+    GeminiDecoder decoder(std::move(id), std::move(parent));
     decoder.report_json(value);
     if(present(value, "error") || interaction_evidence(value, "errors") || (present(value, "status") && value.at("status") == "failed"))
       return decoder.reporting.failed(provider_failure(std::move(value)));

@@ -100,10 +100,22 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::vector<Observation> pending;
     std::size_t pending_index = 0;
     std::shared_ptr<Pull> pull;
+    std::uint32_t timeout_ms = 0;
+    bool streaming = false;
+    std::optional<WireSendReceipt> wire_send;
     [[no_unique_address]] PolicyAttempt policy_attempt;
     Stream(http::Request request, std::string message_id, bool streaming, PolicyAttempt attempt = {}, std::unique_ptr<ResponseHook> hook = {})
         : prepared(std::move(request)), response_message_id(std::move(message_id)), response_hook(std::move(hook)), policy_attempt(std::move(attempt)) {
-      if(streaming) decoder.emplace(response_message_id);
+      timeout_ms = prepared->timeout_ms;
+      this->streaming = streaming;
+      reset_decoder();
+    }
+    void reset_decoder() {
+      decoder.reset();
+      if(streaming) {
+        if constexpr(requires { Converter::decoder_parent(policy_attempt); }) decoder.emplace(response_message_id, Converter::decoder_parent(policy_attempt));
+        else decoder.emplace(response_message_id);
+      }
     }
     Stream(http::Request request, Operation op) : operation(std::move(op)), prepared(std::move(request)) {}
     Stream(Stream const&) = delete;
@@ -210,7 +222,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           return std::move(std::get<Failure>(compact));
         } else shape_stream_invariant();
       }
-      return Converter::decode(config, std::move(value), std::move(stream.response_message_id));
+      if constexpr(requires { Converter::decoder_parent(stream.policy_attempt); })
+        return Converter::decode(config, std::move(value), std::move(stream.response_message_id), Converter::decoder_parent(stream.policy_attempt));
+      else return Converter::decode(config, std::move(value), std::move(stream.response_message_id));
     }
     static ObservationBatchCore adapt_batch(Stream& stream, ObservationBatchCore batch) {
       if(!stream.response_hook) return batch;
@@ -259,6 +273,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       else return {};
     }
     ShapeResult<bool> join_policy(PolicyAttempt& attempt, Observation const& result) {
+      if constexpr(requires { Converter::finish_generation(generation_policy_owner, attempt, std::declval<Completed const&>()); }) {
+        if(auto* completed = std::get_if<Completed>(&result))
+          if(auto error = Converter::finish_generation(generation_policy_owner, attempt, *completed)) return std::move(*error);
+        discard_policy(attempt);
+      }
       if constexpr(requires { Converter::join_attempt(generation_policy_owner, attempt); }) {
         auto* completed = std::get_if<Completed>(&result);
         if(Converter::stateful_generation(config) && completed && completed->response && completed->response->finish_reason != ir::Finish::error) {
@@ -351,8 +370,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       // Construct the immovable semantic writer in its stable owner slot.
       auto [where, inserted] =
           streams.try_emplace(id, std::move(request), std::move(cmd.response_message_id), cmd.streaming, std::move(attempt), std::move(hook));
-      (void)where;
       if(!inserted) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
+      if constexpr(requires { Converter::decoder_parent(where->second.policy_attempt); })
+        if(stateful) where->second.wire_send = WireSendReceipt{wire_bytes, bool(Converter::decoder_parent(where->second.policy_attempt))};
       unpublished.attempt = nullptr;
       ++next_id;
       return complete<GenerateResult>(done, StreamOpened{{id}, wire_bytes, std::move(evidence)});
@@ -455,7 +475,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         else if(auto* h = std::get_if<http::Head>(&value)) {
           s.status = h->status;
           s.framing = h->framing;
-          result = Activity{h->status, std::move(h->headers)};
+          result = Activity{h->status, std::move(h->headers), {}, s.wire_send};
         } else if(auto* c = std::get_if<http::Chunk>(&value)) s.body.append(c->bytes);
         else if(std::holds_alternative<http::End>(value)) {
           if(!s.status) result = failure(FailureKind::protocol, Extent::unknown);
@@ -503,6 +523,37 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           if(s.status && *s.status >= 200 && *s.status < 300 && event->data != "[DONE]") retain_diagnostic_frame(s, std::move(event->data));
         }
         if(terminal) {
+          // Retry only a specifically classified stale provider parent,
+          // after the original lower request physically joined. The model
+          // removes that parent and transfers its exact full-wire fallback
+          // once. No new engine, credentials or endpoint are consulted.
+          if constexpr(requires { Converter::retry_generation(generation_policy_owner, s.policy_attempt, std::declval<Failure const&>()); }) {
+            if(auto* rejected = std::get_if<Failure>(&result);
+               rejected && s.status && *s.status == 404 && s.phase.state() != ShapeStreamMachine::State::Cancelling && s.pending.empty()) {
+              if(auto retry = Converter::retry_generation(generation_policy_owner, s.policy_attempt, *rejected)) {
+                retry->timeout_ms = s.timeout_ms;
+                retry->timeout_mode = http::TimeoutMode::network_inactivity;
+                auto measured = wire_size(*retry);
+                if(auto* error = std::get_if<Failure>(&measured)) {
+                  error->extent = Extent::submitted;
+                  result = std::move(*error);
+                } else {
+                  if(!s.phase.template dispatch<ShapeStreamMachine::Event::Retry>()) shape_stream_invariant();
+                  s.prepared.emplace(std::move(*retry));
+                  s.lower = {0};
+                  s.status.reset();
+                  s.body.clear();
+                  s.terminal_candidate.reset();
+                  s.diagnostic_frames.reset();
+                  s.pending_index = 0;
+                  s.wire_send = WireSendReceipt{std::get<0>(measured), false};
+                  s.reset_decoder();
+                  (void)complete<Observation>(done, Activity{});
+                  return;
+                }
+              }
+            }
+          }
           if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
           if(auto* counted = std::get_if<Counted>(&result)) {
             auto* operation = std::get_if<CountOp>(&s.operation);

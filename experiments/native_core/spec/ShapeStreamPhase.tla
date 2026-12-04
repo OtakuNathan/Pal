@@ -5,7 +5,7 @@
 VARIABLES state, event
 
 States == {"Prepared", "Submitted", "CancelPrepared", "Cancelling", "TerminalStaged", "Joined"}
-Events == {"Submit", "Refuse", "Cancel", "Stage", "Join"}
+Events == {"Submit", "Refuse", "Cancel", "Stage", "Retry", "Join"}
 AllowedTerminals == {"Joined"}
 
 Init == state = "Prepared" /\ event = "NONE"
@@ -19,6 +19,8 @@ Next ==
   \/ /\ state = "CancelPrepared" /\ state' = "Joined" /\ event' = "Join"
   \/ /\ state = "Submitted" /\ state' = "Cancelling" /\ event' = "Cancel"
   \/ /\ state = "Submitted" /\ state' = "TerminalStaged" /\ event' = "Stage"
+  \/ /\ state = "Submitted" /\ state' = "Prepared" /\ event' = "Retry"
+  \/ /\ state = "TerminalStaged" /\ state' = "Prepared" /\ event' = "Retry"
   \/ /\ state = "Submitted" /\ state' = "Joined" /\ event' = "Join"
   \/ /\ state = "Cancelling" /\ state' = "Cancelling" /\ event' = "Cancel"
   \/ /\ state = "Cancelling" /\ state' = "Joined" /\ event' = "Join"

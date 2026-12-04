@@ -276,6 +276,28 @@ def main() -> int:
             "--check", "--terminals", '{"Joined"}')
         check(shape, shape.stem)
         check(shape_safety, shape_safety.stem, extra_support=shape)
+        parent_retry = SPEC / "ShapeParentRetrySafety.tla"
+        check(parent_retry, parent_retry.stem, extra_support=shape)
+        retry_mutants = (
+            ("parent_retry_before_join", r"/\ physical /\ stale /\ ~semantic /\ retries=0",
+             r"/\ stale /\ ~semantic /\ retries=0", "RetryProof"),
+            ("parent_retry_unrelated_error", r"/\ physical /\ stale /\ ~semantic /\ retries=0",
+             r"/\ physical /\ ~semantic /\ retries=0", "RetryProof"),
+            ("parent_retry_after_semantic", r"/\ physical /\ stale /\ ~semantic /\ retries=0",
+             r"/\ physical /\ stale /\ retries=0", "RetryProof"),
+            ("parent_retry_keeps_fallback", r"parent'=FALSE /\ fallback'=FALSE",
+             r"parent'=parent /\ fallback'=fallback", "FullReplayAfterRetry"),
+        )
+        for name, before, after, invariant in retry_mutants:
+            path = work / name
+            path.mkdir()
+            module = path / parent_retry.name
+            source = parent_retry.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=shape)
         recovery_phase = SPEC / "DeepSeekRecoveryPhase.tla"
         recovery_emitter = work / recovery_phase.stem
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

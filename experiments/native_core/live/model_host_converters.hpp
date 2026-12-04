@@ -1379,6 +1379,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
             py_backend::object_ref headers(history_py_detail::checked(PyTuple_New(item.headers.size())), py_backend::ref_policy::owned);
             for(std::size_t i = 0; i < item.headers.size(); ++i)
               PyTuple_SET_ITEM(headers.get(), i, history_py_detail::checked(Py_BuildValue("(NN)", bytes(item.headers[i].name), bytes(item.headers[i].value))));
+            if(item.wire_send)
+              return tagged(0, history_py_detail::checked(Py_BuildValue("(NNNO)", number(*item.http_status), headers.release(), number(item.wire_send->bytes),
+                                                                        item.wire_send->previous_parent ? Py_True : Py_False)));
             return tagged(0, history_py_detail::checked(Py_BuildValue("(NN)", number(*item.http_status), headers.release())));
           } else if constexpr(std::is_same_v<T, m::TextDelta>) return delta_tag(ctx, 10, value, text(ctx, item.text));
           else if constexpr(std::is_same_v<T, m::ReasoningDelta>)

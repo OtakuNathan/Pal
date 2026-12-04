@@ -299,6 +299,11 @@ def _native_model_assembly(binding: EndpointCodec) -> str | None:
         return None
     if hooks.native_assembly and binding.context.wire_shape in hooks.native_shapes:
         return hooks.native_assembly
+    # Cold image selection only; the resident and HTTP transport do not
+    # decide which provider continuation policy to execute.
+    if (hooks.provider is None and binding.context.wire_shape is WireShape.GEMINI_INTERACTIONS
+            and binding.spec.supports_response_continuation):
+        return "gemini_assembly"
     return None
 
 
@@ -313,7 +318,7 @@ def _supports_native_policy(binding: LLMEndpoint, *, shape_policy: bool = False)
     common = _LOCAL_POLICY_FIELDS
     if shape_policy:
         common = common | {"sampling_policy", "supports_temperature", "unsupported_request_parameters"}
-    if shape_policy and binding.context.wire_shape == WireShape.GEMINI_INTERACTIONS and spec.capabilities_blob.get("continuation_mode") == "full":
+    if shape_policy and binding.context.wire_shape == WireShape.GEMINI_INTERACTIONS and spec.capabilities_blob.get("continuation_mode") in {"full", "auto"}:
         common = common | {"continuation_mode"}
     return not (set(spec.request_capabilities) - common)
 
@@ -353,7 +358,8 @@ class NativeRouteAdmission:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
-        if spec.transport != "http" or spec.auth_kind != "api_key_ref" or binding.auth.force_stream or spec.supports_response_continuation:
+        if spec.transport != "http" or spec.auth_kind != "api_key_ref" or binding.auth.force_stream or (
+                spec.supports_response_continuation and not (shape_policy and _native_model_assembly(binding) == "gemini_assembly")):
             return NativeRouteReason.ACCESS
         if not _supports_native_policy(binding, shape_policy=shape_policy):
             return NativeRouteReason.EXTENSION
@@ -388,6 +394,12 @@ class NativeRouteAdmission:
             return NativeRouteReason.WIRE_POLICY
         if request is None:
             return NativeRouteReason.DIRECT
+        if spec.supports_response_continuation and (
+                request.metadata.get("purpose") == "memory_compaction_engine"
+                or (not request.logical_scope_id and request.metadata.get("prompt_cache_scope_id"))):
+            # Native purpose/scope ownership is a separate migration
+            # boundary; do not reinterpret the portable lineage contract.
+            return NativeRouteReason.WIRE_POLICY
         policy = request.policy
         if (set(request.metadata) - _LOCAL_REQUEST or policy.thinking_selection != "configured"
                 or (policy.thinking_budget_tokens is not None and not (shape_policy and context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
@@ -486,7 +498,8 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
         responses = binding.context.wire_shape == WireShape.OPENAI_RESPONSE
         scoped_route = supports_turn_scoped_instructions(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
         effort_route = supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
-        if (not split or binding.auth.force_stream or spec.supports_response_continuation
+        if (not split or binding.auth.force_stream
+                or (spec.supports_response_continuation and not (shape_policy and _native_model_assembly(binding) == "gemini_assembly"))
                 or (request.policy.thinking_budget_tokens is not None and not (shape_policy and binding.context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
                 or (scoped_route and not anthropic_scope)
                 or (not responses and ((not shape_policy and request.policy.thinking_level not in {None, ThinkingLevel.OFF})
@@ -1075,6 +1088,7 @@ def iterate_native_model(
     projection_bridge: NativeProjectionBridge | None = None, generation_input: NativeGenerationInput | None = None,
     presentation: bool = False,
     on_evidence: Callable[[NativeProviderEvidence], None] | None = None,
+    on_parent_head: Callable[[int, int, bool], None] | None = None,
     retained_prefix: NativeRetainedPrefix | None = None,
     anthropic_policy: NativeAnthropicPolicy | None = None,
     on_settlement: Callable[[NativeGenerationSettlement], None] | None = None,
@@ -1192,7 +1206,11 @@ def iterate_native_model(
                     accepted = 200 <= value.http_status < 300
                     if control is not None and accepted:
                         control.mark_provider_started()
-                    on_head(value.http_status, receipt.wire_bytes)
+                    wire_bytes = value.wire_bytes if value.wire_bytes is not None else receipt.wire_bytes
+                    if value.wire_bytes is not None and on_parent_head is not None:
+                        on_parent_head(value.http_status, wire_bytes, value.previous_parent)
+                    else:
+                        on_head(value.http_status, wire_bytes)
                 elif control is not None and accepted:
                     control.touch_network()
             elif isinstance(value, NativePresentationUpdate):

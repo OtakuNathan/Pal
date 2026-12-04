@@ -1,6 +1,7 @@
 #include "replay_repair.hpp"
 #include "gemini_decoder.hpp"
 #include "tool_wire.hpp"
+#include "gemini_lineage.hpp"
 
 namespace pal::native_v1::model::shapes {
 struct GeminiConverter {
@@ -12,13 +13,22 @@ struct GeminiConverter {
   struct ProjectionState {
     WireArray steps;
     WireString system;
+    std::optional<InteractionLineage> lineage;
   };
-  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, ir::MessageRange batch) {
+  static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
     auto& steps = state.steps.tail;
+    if(config.continuation && !state.lineage) {
+      state.lineage.emplace();
+      if(!state.lineage->initialize()) return cache_digest_refused();
+    }
     for(auto const& message : batch) {
+      auto first = steps.size();
       bool head = message.role == ir::Role::system || (message.role == ir::Role::developer && message.prompt_region != ir::Region::active_dynamic);
       if(head && state.steps.empty()) {
-        state.system.append(message_text(message));
+        auto text = message_text(message);
+        if(state.lineage)
+          if(auto error = state.lineage->append_system(text)) return error;
+        state.system.append(text);
       } else if(message.replay) {
         auto const& replay = message.replay->payload;
         if(!replay.is_object() || replay.size() != 1 || !replay.contains("steps") || !replay.at("steps").is_array())
@@ -54,11 +64,19 @@ struct GeminiConverter {
         for(auto const& part : message.parts) content.push_back({{"type", "text"}, {"text", std::get<ir::Text>(part).text}});
         steps.push_back({{"type", "user_input"}, {"content", std::move(content)}});
       }
+      if(state.lineage) {
+        for(auto i = first; i < steps.size(); ++i)
+          if(auto error = state.lineage->step(steps[i])) return error;
+        if(message.replay && !message.replay->source_payload && first < steps.size())
+          if(auto error = state.lineage->mark(message.message_id)) return error;
+      }
     }
     return {};
   }
   static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
-    if(auto error = state.steps.freeze(storage)) return error;
+    if(state.lineage) {
+      if(auto error = state.lineage->freeze(lease::access::make_rw(state.steps), storage)) return error;
+    } else if(auto error = state.steps.freeze(storage)) return error;
     return state.system.freeze(storage);
   }
   static auto projection_splices(ProjectionState&& state) {
@@ -76,14 +94,16 @@ struct GeminiConverter {
     if(allows_temperature(config, request.policy, true)) generation["temperature"] = *request.policy.temperature;
     if(!ir::tool_definitions(request.tools).empty() && request.policy.tool_choice != "omit")
       generation["tool_choice"] = request.policy.tool_choice == "required" ? "any" : request.policy.tool_choice;
-    // The endpoint declares its store policy. This converter does full replay
-    // and does not claim parent-prefix authority.
+    // The endpoint declares its store policy. The shape builds full replay;
+    // only a bound model policy may authorize a proved parent suffix.
     ir::Json body = {{"model", config.model_id},
                      {"input", std::move(state.steps.tail)},
                      {"generation_config", std::move(generation)},
                      {"store", model_boolean(config, "store", true)}};
     if(!request.request_instructions.empty()) {
       if(!root_instructions_enabled(config)) return unsupported_request("interaction request instructions policy");
+      if(state.lineage)
+        if(auto error = state.lineage->append_system(request.request_instructions)) return std::move(*error);
       state.system.append(request.request_instructions);
     }
     if(!state.system.empty()) body["system_instruction"] = std::move(state.system.tail);
@@ -118,6 +138,129 @@ struct GeminiConverter {
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
     lower.body = std::move(std::get<0>(encoded));
     return lower;
+  }
+  struct GenerationState {
+    std::unique_ptr<ContinuationPolicy> parents;
+  };
+  struct GenerationAttempt {
+    std::optional<CacheDigest> input;
+    std::size_t items = 0;
+    std::string scope, root;
+    std::optional<ParentChoice> parent;
+    std::optional<http::Request> fallback;
+  };
+  static bool stateful_generation(EndpointConfig const& config) noexcept { return bool(config.continuation); }
+  static std::optional<std::string> decoder_parent(GenerationAttempt const& attempt) {
+    return attempt.parent ? std::optional<std::string>(attempt.parent->provider_id) : std::nullopt;
+  }
+  static ShapeResult<http::Request> render(EndpointConfig const& config, ir::Json root, std::vector<http::UploadChunk> steps,
+                                           std::vector<http::UploadChunk> system, bool streaming, std::shared_ptr<WireStorage> storage) {
+    auto lower = prepare_http(config, root, streaming);
+    if(!steps.empty() || !system.empty()) {
+      if(!storage) return invalid_shape_request("interaction frozen wire storage unavailable");
+      std::array splices{WireSplice{"input", SpliceKind::array, std::move(steps), {}, {}},
+                         WireSplice{"system_instruction", SpliceKind::string, std::move(system), {}, {}}};
+      auto manifest = assemble_wire(root, splices, *storage);
+      if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
+      lower.chunk_body = std::move(std::get<0>(manifest));
+    } else {
+      auto encoded = dump_wire(root);
+      if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+      lower.body = std::move(std::get<0>(encoded));
+    }
+    return lower;
+  }
+  static ShapeResult<http::Request> prepare_stateful(EndpointConfig const& config, ir::Request const& request,
+                                                     std::optional<GenerationCacheScope> const& cache_scope, bool streaming,
+                                                     ProjectionCache<GeminiConverter>& cache, std::shared_ptr<WireStorage> const& storage,
+                                                     GenerationState& owner, GenerationAttempt& attempt, GenerationEvidence&) {
+    if(cache_scope) return invalid_shape_request("interaction continuation cannot use cache scope");
+    if(!owner.parents) owner.parents = (*config.continuation)->create();
+    if(!owner.parents) return invalid_shape_request("interaction model policy unavailable");
+    auto finish = [&](ProjectionState& state, ir::Json& root) -> ShapeResult<http::Request> {
+      if(!state.lineage) return invalid_shape_request("interaction lineage projection unavailable");
+      auto& lineage = *state.lineage;
+      if(lineage.items != state.steps.frozen_items + root.at("input").size()) return invalid_shape_request("interaction lineage input extent");
+      auto digest = lineage.root_digest(config.model_id, root.contains("tools") ? root.at("tools") : ir::Json{});
+      if(auto* error = std::get_if<Failure>(&digest)) return std::move(*error);
+      attempt.input = lineage.input;
+      attempt.items = lineage.items;
+      attempt.scope = request.logical_scope_id;
+      attempt.root = std::move(std::get<0>(digest));
+      ParentQuery query{attempt.scope, attempt.root, attempt.items, {}};
+      for(auto id : owner.parents->known(attempt.scope))
+        if(auto point = lineage.find(std::move(id))) query.candidates.push_back(std::move(point->coordinate));
+      auto parent = owner.parents->choose(std::move(query));
+      auto full = render(config, root, state.steps.frozen, state.system.frozen, streaming, storage);
+      if(!parent || !std::holds_alternative<http::Request>(full)) return full;
+      auto point = lineage.find(parent->coordinate.message_id);
+      if(!point || point->coordinate.items != parent->coordinate.items || point->coordinate.digest != parent->coordinate.digest || !point->coordinate.items ||
+         point->coordinate.items >= lineage.items)
+        return invalid_shape_request("interaction model returned unproved parent");
+      auto suffix = state.steps.frozen;
+      if(point->coordinate.items < state.steps.frozen_items) {
+        if(!point->cut) return invalid_shape_request("interaction frozen parent coordinate missing");
+        auto sliced = interaction_suffix(std::move(suffix), *point->cut);
+        if(auto* error = std::get_if<Failure>(&sliced)) return std::move(*error);
+        suffix = std::move(std::get<0>(sliced));
+      } else {
+        auto skip = point->coordinate.items - state.steps.frozen_items;
+        auto& tail = root.at("input");
+        if(skip > tail.size()) return invalid_shape_request("interaction active parent coordinate missing");
+        tail.erase(tail.begin(), tail.begin() + skip);
+        suffix.clear();
+      }
+      root["previous_interaction_id"] = parent->provider_id;
+      attempt.parent = std::move(parent);
+      attempt.fallback = std::move(std::get<0>(full));
+      return render(config, std::move(root), std::move(suffix), state.system.frozen, streaming, storage);
+    };
+    if(request.has_prefix()) {
+      if(!storage) return invalid_shape_request("interaction frozen wire storage unavailable");
+      return cache.template project<http::Request>(
+          config, request, *storage, [&](ir::MessageRange batch) { return validate_messages(config, batch, features); }, false, ProjectionUse::encode, finish);
+    }
+    ProjectionState state;
+    if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
+    auto root = projection_payload(config, request, state);
+    if(auto* error = std::get_if<Failure>(&root)) return std::move(*error);
+    return finish(state, std::get<0>(root));
+  }
+  static void discard_attempt(GenerationState&, GenerationAttempt& attempt) noexcept { attempt = {}; }
+  static ShapeStatus finish_generation(GenerationState& owner, GenerationAttempt& attempt, Completed const& completed) {
+    if(!attempt.input || !attempt.items || attempt.scope.empty() || !completed.response || completed.replay != ReplayProof::exact) return {};
+    auto response = completed.response;
+    if(response->finish_reason != ir::Finish::stop && response->finish_reason != ir::Finish::tool_calls) return {};
+    auto const& replay = response->message.replay;
+    if(!replay || replay->source_payload || response->provider_generation_id.empty() || replay->shape.value != shape) return {};
+    auto steps = replay->payload.find("steps");
+    if(steps == replay->payload.end() || !steps->is_array() || steps->empty()) return {};
+    if(steps->size() > std::numeric_limits<std::size_t>::max() - attempt.items) return invalid_shape_request("interaction accepted prefix extent");
+    auto digest = *attempt.input;
+    for(auto const& step : *steps)
+      if(auto error = InteractionLineage::append_item(lease::access::make_rw(digest), step)) return error;
+    auto hex = digest.hex();
+    if(auto* error = std::get_if<Failure>(&hex)) return std::move(*error);
+    if(!owner.parents->remember({attempt.scope,
+                                 attempt.root,
+                                 response->provider_generation_id,
+                                 {response->message.message_id, attempt.items + steps->size(), std::move(std::get<0>(hex))}}))
+      return invalid_shape_request("interaction accepted parent refused");
+    return {};
+  }
+  static std::optional<http::Request> retry_generation(GenerationState& owner, GenerationAttempt& attempt, Failure const& failed) {
+    if(!attempt.parent || !attempt.fallback || !failed.http_status || failed.kind != FailureKind::provider || failed.extent != Extent::submitted ||
+       !failed.provider_detail.is_object() || !failed.provider_detail.contains("error") || !failed.provider_detail.at("error").is_object())
+      return {};
+    auto const& detail = failed.provider_detail.at("error");
+    auto field = [&](char const* name) {
+      auto at = detail.find(name);
+      return at != detail.end() && at->is_string() ? at->get<std::string>() : std::string{};
+    };
+    if(!owner.parents->stale({*failed.http_status, attempt.parent->provider_id, field("status"), field("message")})) return {};
+    owner.parents->retire(attempt.parent->provider_id);
+    attempt.parent.reset();
+    return std::exchange(attempt.fallback, {});
   }
   static ShapeResult<http::Request> encode_count(EndpointConfig const& config, ir::Request const& request, CountMode mode) {
     if(mode != CountMode::generation) return unsupported_request("interaction compact-source count");
@@ -199,8 +342,8 @@ struct GeminiConverter {
   }
   static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "totalTokens"); }
   using StreamDecoder = GeminiDecoder;
-  static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
-    return StreamDecoder::decode(config, std::move(value), std::move(id));
+  static Observation decode(EndpointConfig const& config, ir::Json value, std::string id, std::optional<std::string> parent = {}) {
+    return StreamDecoder::decode(config, std::move(value), std::move(id), std::move(parent));
   }
 };
 }

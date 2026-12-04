@@ -2,6 +2,7 @@
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/model_diagnostics.hpp"
 #include "pal_native/model_strategy.hpp"
+#include "pal_native/model_continuation.hpp"
 #include "pal_native/anthropic_cache_evidence.hpp"
 #include "pal_native/http.hpp"
 #include "pal_native/websocket.hpp"
@@ -142,11 +143,16 @@ struct StreamOpened {
   std::optional<std::uint64_t> compact_marker_count{};
 };
 using GenerateResult = std::variant<StreamOpened, Failure>;
+struct WireSendReceipt {
+  std::uint64_t bytes;
+  bool previous_parent;
+};
 struct Activity {
   // Generic lower HTTP admission evidence, not provider semantic output.
   std::optional<unsigned> http_status{};
   std::vector<http::Header> headers{};
   ProviderResponseEvidence evidence{};
+  std::optional<WireSendReceipt> wire_send{};
 };
 struct TextDelta {
   std::string text;
@@ -293,6 +299,7 @@ struct EndpointConfig {
   ir::Json model_options = ir::Json::object();
   std::optional<StrategyAccess> strategy{};
   std::optional<ModelHookAccess> response_hooks{};
+  std::optional<ContinuationAccess> continuation{};
 };
 // Resident-owned transport services. Generations retain owning port pins, never
 // link their own network executor or acquire a second scheduling authority.
