@@ -1066,6 +1066,11 @@ class NativeModelHost:
             self.supports_secret_store = binding_module.MODEL_SECRET_STORE_ENABLED == 1
         except AttributeError:
             self.supports_secret_store = False
+        try:
+            self.supports_api_key_access = binding_module.MODEL_API_KEY_ACCESS_ENABLED == 1
+        except AttributeError:
+            self.supports_api_key_access = False
+        self.credential_generation = 0
         self.secret_store_configured = False
         try:
             self.supports_transport_retirement = binding_module.MODEL_TRANSPORT_RETIREMENT_ENABLED == 1
@@ -1342,6 +1347,7 @@ class NativeModelHost:
         return json.dumps(dict(policy), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
     def clear_endpoint_plans(self) -> None:
+        self.credential_generation += 1
         self._endpoint_plans.clear()
         self._replay_policies.clear()
 

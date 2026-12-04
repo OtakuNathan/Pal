@@ -583,3 +583,37 @@ both L and R forbid Python encoding/materialization, compare explicit and
 hybrid marker evidence and verify shared wire reuse and keepalive behavior.
 
 Verification: 12 vision cases, 35 Responses route cases, 300 passed in 112.67s (0:01:52), CTest 47/47 and mypy 102 files.
+
+Native API-key access milestone (ABI 64): the model assembly now receives
+only an environment/record identity and typed header rule. With the native
+secret capability configured, no Python API-key resolver runs. The model
+image resolves the exact environment first or acquires the existing
+encrypted native record, waits for its exact release receipt, then
+publishes one immutable authorization. The already validated shape is
+bound at mount; an invalid shape can never displace a valid generation
+while waiting for credentials. A model-owned header decorator above the
+dumb HTTP carrier adds the authorized header, rejecting conflicts and
+unpublished credentials. Generation, count and compact share that
+binding. Concurrent first operations coalesce into one bounded resolution
+queue. Explicit credential refresh fences the cached generation and
+mounts a new immutable authorization; missing/corrupt credentials cannot
+submit provider requests. The native assembly selects the same
+environment and secret-reference precedence as the portable resolver.
+No raw key is in the Python endpoint plan. The portable credential path
+remains only for older images or explicitly unconfigured test/pilot hosts.
+
+Verification: exception-disabled build; 361 focused native/portable
+regressions (8 capability/platform skips) before the final header decorator
+refinement. Final production cases cover all four shapes, environment
+precedence and encrypted store, cached generation and explicit refresh,
+missing/invalid/corrupt keys, concurrent lock-fenced first operations,
+count/compact, invalid mount rollback, both special model assemblies and
+standalone host unload. Actual TLC registry 58 safe checks and 185 expected
+mutants, including four API-key publication/receipt/waiter counterexamples.
+CTest 47/47 and mypy 102 files; formal inventory checked. Native standalone
+host under unsuppressed Valgrind: 0 definitely/indirectly/possibly lost bytes,
+0 memory errors; glibc dynamic loader retains 1,966 reachable bytes in four
+blocks. The separate interpreter-wide Valgrind run reported CPython
+allocation noise and is not claimed as a clean end-to-end run. No real
+credentials or external provider requests were used.
+

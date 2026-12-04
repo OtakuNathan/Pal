@@ -1,0 +1,13 @@
+BEGIN_MACHINE(ApiKeyReadPhase)
+  STATE(Acquiring)
+  STATE(Releasing)
+  STATE(Joined)
+  EVENT(AcquireFailed)
+  EVENT(Acquired)
+  EVENT(Settled)
+  INIT(Acquiring)
+  TERMINAL(Joined)
+  ON(Acquiring, AcquireFailed, Joined)
+  ON(Acquiring, Acquired, Releasing)
+  ON(Releasing, Settled, Joined)
+END_MACHINE

@@ -1,4 +1,5 @@
 #include "pal_native/model_assembly.hpp"
+#include "api_key_access.hpp"
 #include "../strategy/parent_book.hpp"
 
 namespace pal::native_v1::model {
@@ -33,7 +34,7 @@ public:
     static const InteractionFactory factory;
     config.strategy.emplace(std::move(strategy));
     config.continuation.emplace(lease::access::make_ro(static_cast<ContinuationFactory const&>(factory)));
-    return shape->bind(std::move(config), std::move(ports));
+    return api_key::bind(std::move(config), std::move(ports), std::move(shape));
   }
 };
 ModelAssembler* create() noexcept { return new GeminiAssembler; }

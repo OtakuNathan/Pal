@@ -33,6 +33,7 @@ def image_request():
 class LocalImageProvider:
     def __init__(self, shape):
         self.requests = []
+        self.headers = []
         fixture = self
         if shape is WireShape.OPENAI_RESPONSE:
             response = {"id": "fixture", "model": "vision", "status": "completed",
@@ -56,6 +57,7 @@ class LocalImageProvider:
                 pass
 
             def do_POST(self):
+                fixture.headers.append(dict(self.headers.items()))
                 fixture.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 body = json.dumps(response).encode()
                 self.send_response(200)

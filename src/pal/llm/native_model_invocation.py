@@ -716,6 +716,11 @@ def _failure(value: NativeFailure) -> BaseException:
     if value.access is not None:
         from pal.llm.chatgpt import PROFILE, ChatGPTError
         access = value.access
+        if access.profile == "api_key_ref" and access.code == "credential_unavailable":
+            from pal.llm.credentials import LLMCredentialUnavailableError
+            error = LLMCredentialUnavailableError("native endpoint has no usable credential")
+            error.__cause__ = native
+            return error
         if access.profile == PROFILE:
             paused = None if access.pause is AccessPauseReceipt.NOT_REQUIRED else access.pause is AccessPauseReceipt.PERSISTED
             error = ChatGPTError(access.code, status=access.status, param=access.parameter,
@@ -817,12 +822,29 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
                    anthropic_policy: NativeAnthropicPolicy | None = None) -> EndpointConfiguration:
     spec = bound.spec
     account = native_subscription_account(bound)
+    native_key = account is None and spec.auth_kind == "api_key_ref" and host.supports_api_key_access and host.secret_store_configured
+    key_access: dict[str, str] | None = None
     if account is not None:
         if auxiliary or not native_subscription_available(host) or _native_model_assembly(bound) != "chatgpt_assembly":
             raise _unsupported("native subscription access binding")
         # Only a stable profile identity is cached. The model image resolves
         # and rotates actual tokens inside its transactional native owner.
         key = "subscription:" + account
+    elif native_key:
+        # The compiler supplies identity, never key material. The bound
+        # model image resolves the environment or encrypted store once.
+        from pal.llm.credentials import LLMCredentialUnavailableError
+        reference = str(spec.credential_ref or "").strip()
+        if not reference:
+            raise LLMCredentialUnavailableError("native endpoint has no credential reference")
+        service, separator, account_name = reference.partition(":")
+        service = service.strip()
+        if not separator or not service:
+            service, account_name = reference, "api-key"
+        header, prefix = _AUTH[bound.context.wire_shape]
+        key_access = {"environment": reference, "service": service, "account": account_name.strip() or "api-key",
+                      "header": header, "prefix": prefix}
+        key = f"api-key-ref:{host.credential_generation}:{reference}"
     else:
         key = bound.auth.resolve()
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
@@ -869,6 +891,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))
     ).hexdigest()
     options: dict[str, Any] = {}
+    if key_access is not None:
+        options["api_key_access"] = key_access
     if host.supports_vision_projection:
         options["vision"] = bool(spec.supports_vision)
     if account is not None:
@@ -962,7 +986,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     if host.supports_shape_policy and spec.capabilities_blob.get("sampling_policy") is not None:
         options["sampling_policy"] = _sampling_option(spec.capabilities_blob["sampling_policy"])
     config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url.rstrip("/") if account is not None else spec.base_url, spec.wire_shape,
-                                  scope, () if account is not None else ((header, prefix + key),), options=options,
+                                  scope, () if account is not None or key_access is not None else ((header, prefix + key),), options=options,
                                   model_assembly=_native_model_assembly(bound) or "default_assembly")
     return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings), affinity_identity)
             if host.retains_mount_plan else config)

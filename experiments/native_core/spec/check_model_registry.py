@@ -336,6 +336,41 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=secret_phase)
+        api_phases = []
+        for definition, name, terminals in (
+            ("api_key_read_phase.inc", "ApiKeyReadPhase", '{"Joined"}'),
+            ("api_key_binding_phase.inc", "ApiKeyBindingPhase", '{"Bound", "Refused"}'),
+        ):
+            executable = work / name
+            run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL / 'assembly'}",
+                f'-DSM_DEF="{definition}"', jacquard / "tools/emit_tla.cpp", "-o", executable)
+            run(sys.executable, tool, "generate", "--emitter", executable, "--output", SPEC,
+                "--check", "--terminals", terminals)
+            phase = SPEC / f"{name}.tla"
+            check(phase, name)
+            api_phases.append(phase)
+        api_safety = SPEC / "ApiKeyAccessSafety.tla"
+        check(api_safety, api_safety.stem, extra_support=tuple(api_phases))
+        api_mutants = (
+            ("api_key_early_publication", r"""/\ settled /\ valid /\ B!Next /\ bindEvent'="Publish" """.strip(),
+             r"""/\ B!Next /\ bindEvent'="Publish" """.strip(), "NoEarlyPublication"),
+            ("api_key_early_acquisition", r"""/\ file /\ physical /\ R!Next /\ readEvent'="Acquired" """.strip(),
+             r"""/\ file /\ R!Next /\ readEvent'="Acquired" """.strip(), "PhysicalJoined"),
+            ("api_key_early_release", r"""/\ file /\ physical /\ held /\ R!Next /\ readEvent'="Settled" """.strip(),
+             r"""/\ file /\ held /\ R!Next /\ readEvent'="Settled" """.strip(), "PhysicalJoined"),
+            ("api_key_lost_waiter", "joined'=joined+waiters /\\ waiters'=0",
+             "joined'=joined /\\ waiters'=0", "WaitersExact"),
+        )
+        for name, before, after, invariant in api_mutants:
+            path = work / name
+            path.mkdir()
+            source = api_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / api_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=tuple(api_phases))
         access_phase = SPEC / "SubscriptionAccessPhase.tla"
         access_safety = SPEC / "SubscriptionAccessSafety.tla"
         access_emitter = work / access_phase.stem

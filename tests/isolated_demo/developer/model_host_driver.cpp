@@ -3,6 +3,8 @@
 #include <iostream>
 #include <iterator>
 #include <source_location>
+#include <thread>
+#include <array>
 namespace m = pal::native_v1::model;
 namespace ir = pal::native_v1::ir;
 void check(bool ok, std::source_location loc = std::source_location::current()) {
@@ -36,6 +38,27 @@ ir::Json finish(m::ModelHostLane& host, m::HostNumber id) {
   std::abort();
 }
 int main(int argc, char** argv) {
+  if(argc == 7 && std::string_view(argv[1]) == "--api-key") {
+    std::string request(std::istreambuf_iterator<char>(std::cin), {});
+    m::ModelHostLane host(8);
+    check(bool(host.status()));
+    check(std::holds_alternative<m::Joined>(host.configure_secrets({argv[4], argv[5], argv[6]})));
+    auto config = mount(argv[2], argv[3]);
+    config.headers.clear();
+    config.options =
+        R"({"api_key_access":{"environment":"PAL_SYNTHETIC_HOST_KEY","service":"fixture","account":"api-key","header":"Authorization","prefix":"Bearer "}})";
+    check(bool(host.mount(std::move(config)).status));
+    std::array<m::HostNumber, 2> ids{};
+    std::thread first([&] { ids[0] = opened(host, request, "one"); });
+    std::thread second([&] { ids[1] = opened(host, request, "two"); });
+    first.join();
+    second.join();
+    check(ids[0].value != ids[1].value);
+    (void)finish(host, ids[0]);
+    (void)finish(host, ids[1]);
+    check(bool(host.shutdown()));
+    return 0;
+  }
   check(argc == 4);
   std::string request(std::istreambuf_iterator<char>(std::cin), {});
   ir::Json result = ir::Json::array();

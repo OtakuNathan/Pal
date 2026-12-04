@@ -1,4 +1,5 @@
 #include "pal_native/model_assembly.hpp"
+#include "api_key_access.hpp"
 
 namespace pal::native_v1::model {
 namespace {
@@ -7,7 +8,7 @@ public:
   ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
     if(!shape || config.model_id.empty() || config.base_url.empty()) return {{RegistryCode::invalid_identity}};
     config.strategy.emplace(std::move(strategy));
-    return shape->bind(std::move(config), std::move(ports));
+    return api_key::bind(std::move(config), std::move(ports), std::move(shape));
   }
 };
 ModelAssembler* create() noexcept { return new DefaultAssembler; }

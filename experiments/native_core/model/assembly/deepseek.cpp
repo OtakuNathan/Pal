@@ -1,4 +1,5 @@
 #include "pal_native/model_assembly.hpp"
+#include "api_key_access.hpp"
 #include "deepseek/body.hpp"
 #include <map>
 #define SM_DEF "deepseek_recovery_phase.inc"
@@ -545,7 +546,7 @@ public:
     static const DeepSeekHooks hooks;
     config.strategy.emplace(std::move(strategy));
     config.response_hooks.emplace(lease::access::make_ro(static_cast<ModelResponseHooks const&>(hooks)));
-    return shape->bind(std::move(config), std::move(ports));
+    return api_key::bind(std::move(config), std::move(ports), std::move(shape));
   }
 };
 ModelAssembler* create() noexcept { return new DeepSeekAssembler; }
