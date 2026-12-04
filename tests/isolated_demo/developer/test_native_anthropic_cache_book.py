@@ -209,7 +209,7 @@ def test_anthropic_scope_replacement_and_typed_refusals(driver):
     steps = [prepare("a",1), {"action":"success","ticket":"a","now":2,"applied":[]},
              {"action":"admit","ticket":"a"}, prepare("b",3,refuse=True),
              {"action":"success","ticket":"a","now":4,"applied":["not-on-wire"]},
-             {"action":"success","ticket":"a","now":4,"applied":[facts[0]["message_id"]]},
+             {"action":"accept","ticket":"a","now":4,"applied":[facts[0]["message_id"]]},
              {"action":"success","ticket":"a","now":5,"applied":[]},
              prepare("c",6), {"action":"admit","ticket":"c"},
              prepare("other",7,scope="other"), prepare("reopened",8),
@@ -278,3 +278,47 @@ def test_anthropic_unrepresentable_credit_refuses_without_advancing_sequence(dri
     assert rows[2]["snapshot"]["anchor"]["accumulated_reprocessed_tokens"] == maximum
     assert rows[3]["failure"] == "Anthropic economic token extent"
     assert rows[3]["snapshot"] == rows[2]["snapshot"]
+
+
+def test_physical_join_is_not_cache_acceptance(driver):
+    req = _request()
+    facts = span_facts(req, AnthropicMessagesCodec().encode(req, context()))
+    first = {"action": "prepare", "ticket": "a", "scope": "s", "turn": "t", "now": 1,
+             "spans": facts, "economics": {"minimum": 1, "threshold": 0, "read": .1,
+                                          "anchor_write": 1., "frontier_write": 1.25}}
+    applied = [facts[0]["message_id"], facts[2]["message_id"]]
+    rows = execute(driver, [
+        first, {"action": "admit", "ticket": "a"},
+        {"action": "accept", "ticket": "a", "applied": applied, "now": 2},
+        {"action": "join", "ticket": "a"}, {"action": "fail", "ticket": "a"},
+        {**first, "ticket": "b", "now": 3}, {"action": "admit", "ticket": "b"},
+        {"action": "join", "ticket": "b"},
+        {"action": "accept", "ticket": "b", "applied": applied, "now": 4},
+        {"action": "accept", "ticket": "b", "applied": applied, "now": 5},
+    ])
+    assert rows[2]["settlement"] == "wrong_phase"
+    assert rows[3]["settlement"] == "accepted"
+    assert rows[3]["snapshot"] == rows[1]["snapshot"] == rows[4]["snapshot"]
+    assert rows[7]["snapshot"] == rows[6]["snapshot"]
+    assert rows[8]["settlement"] == "accepted"
+    assert rows[8]["snapshot"]["anchor"]["submitted_message_id"] == facts[2]["message_id"]
+    assert rows[9]["settlement"] == "stale"
+
+
+def test_joined_ticket_superseded_by_new_prepare_cannot_earn_credit(driver):
+    req = _request()
+    facts = span_facts(req, AnthropicMessagesCodec().encode(req, context()))
+    first = {"action": "prepare", "ticket": "a", "scope": "s", "turn": "t", "now": 1,
+             "spans": facts, "economics": {"minimum": 1, "threshold": 0, "anchor_write": 1.}}
+    applied = [facts[0]["message_id"], facts[2]["message_id"]]
+    rows = execute(driver, [
+        first, {"action": "admit", "ticket": "a"}, {"action": "join", "ticket": "a"},
+        {**first, "ticket": "b", "now": 2},
+        {"action": "accept", "ticket": "a", "now": 3, "applied": applied},
+        {"action": "fail", "ticket": "a"},
+        {"action": "admit", "ticket": "b"}, {"action": "join", "ticket": "b"},
+        {"action": "accept", "ticket": "b", "now": 4, "applied": applied},
+    ])
+    assert rows[4]["settlement"] == "stale" and rows[5]["settlement"] == "stale"
+    assert rows[3]["snapshot"] == rows[4]["snapshot"] == rows[5]["snapshot"]
+    assert rows[8]["snapshot"]["anchor"]["submitted_message_id"] == facts[2]["message_id"]

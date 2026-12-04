@@ -210,9 +210,10 @@ def main() -> int:
         check(cache_ledger, cache_ledger.stem, extra_support=cache_phase)
         cache_source = cache_ledger.read_text()
         cache_mutants = (
-            ('anthropic_cache_stale', '/\\ phase="Submitted" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase="Submitted" /\\ P!Next /\\ event\'="Succeed"', 'CommitExact'),
-            ('anthropic_cache_aba', '/\\ phase="Submitted" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase="Submitted" /\\ ticket[2]=pending[2] /\\ P!Next /\\ event\'="Succeed"', 'CommitExact'),
-            ('anthropic_cache_unadmitted', '/\\ phase="Submitted" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase \\in {"Prepared","Submitted"} /\\ ticket=pending /\\ phase\'="Settled" /\\ event\'="Succeed"', 'CommitExact'),
+            ('anthropic_cache_stale', '/\\ phase="Joined" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase="Joined" /\\ P!Next /\\ event\'="Succeed"', 'CommitExact'),
+            ('anthropic_cache_aba', '/\\ phase="Joined" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase="Joined" /\\ ticket[2]=pending[2] /\\ P!Next /\\ event\'="Succeed"', 'CommitExact'),
+            ('anthropic_cache_unadmitted', '/\\ phase="Joined" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase \\in {"Prepared","Joined"} /\\ ticket=pending /\\ phase\'="Settled" /\\ event\'="Succeed"', 'CommitExact'),
+            ('anthropic_cache_unjoined', '/\\ phase="Joined" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase \\in {"Submitted","Joined"} /\\ ticket=pending /\\ phase\'="Settled" /\\ event\'="Succeed"', 'CommitExact'),
             ('anthropic_cache_unapplied', "submitted'=IF applied /\\ candidate#0 THEN candidate ELSE submitted", "submitted'=IF candidate#0 THEN candidate ELSE submitted", 'AppliedOnly'),
             ('anthropic_cache_failed_write', '/\\ audit\'=Audit("fail",ticket,FALSE)\n        /\\ pending\'=None /\\ UNCHANGED <<inc,seq,candidate,delta,submitted,accum,accepted,commits>>', '/\\ audit\'=Audit("fail",ticket,FALSE)\n        /\\ pending\'=None /\\ submitted\'=1 /\\ UNCHANGED <<inc,seq,candidate,delta,accum,accepted,commits>>', 'FailedOrStaleRetains'),
         )

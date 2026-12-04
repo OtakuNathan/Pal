@@ -189,12 +189,21 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if constexpr(requires { Converter::admit_attempt(generation_policy_owner, attempt); }) return Converter::admit_attempt(generation_policy_owner, attempt);
       else return {};
     }
-    ShapeStatus settle_policy(PolicyAttempt& attempt, Observation const& result) {
-      if constexpr(requires { Converter::settle_attempt(generation_policy_owner, attempt, true); }) {
+    ShapeResult<bool> join_policy(PolicyAttempt& attempt, Observation const& result) {
+      if constexpr(requires { Converter::join_attempt(generation_policy_owner, attempt); }) {
         auto* completed = std::get_if<Completed>(&result);
-        return Converter::settle_attempt(generation_policy_owner, attempt,
-                                         completed && completed->response && completed->response->finish_reason != ir::Finish::error);
-      } else return {};
+        if(Converter::stateful_generation(config) && completed && completed->response && completed->response->finish_reason != ir::Finish::error) {
+          if(auto error = Converter::join_attempt(generation_policy_owner, attempt)) return std::move(*error);
+          return true;
+        }
+        discard_policy(attempt);
+      }
+      return false;
+    }
+    ShapeStatus accept_policy(PolicyAttempt& attempt) {
+      if constexpr(requires { Converter::settle_attempt(generation_policy_owner, attempt, true); })
+        return Converter::settle_attempt(generation_policy_owner, attempt, true);
+      return {};
     }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
       if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
@@ -275,6 +284,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       auto it = streams.find(cmd.id.value);
       if(it == streams.end()) return complete<Observation>(done, failure(FailureKind::closed));
       auto& s = it->second;
+      if(s.phase.state() == ShapeStreamMachine::State::Joined) return complete<Observation>(done, failure(FailureKind::closed));
       if(s.pull) return complete<Observation>(done, failure(FailureKind::unavailable));
       if(s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
         discard_policy(s.policy_attempt);
@@ -388,11 +398,22 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             if(!operation) shape_stream_invariant();
             count_cache.remember(operation->digest, *counted);
           }
-          if(auto error = settle_policy(s.policy_attempt, result)) {
+          auto policy_join = join_policy(s.policy_attempt, result);
+          if(auto* error = std::get_if<Failure>(&policy_join)) {
             error->extent = Extent::submitted;
             result = std::move(*error);
+            streams.erase(it);
+          } else if(!std::get<0>(policy_join)) streams.erase(it);
+          else {
+            // Only the bounded acceptance receipt survives physical join.
+            // Provider buffers, parser and staged semantic values are done.
+            s.lower = {0};
+            s.decoder.reset();
+            s.terminal_candidate.reset();
+            std::string{}.swap(s.body);
+            std::vector<Observation>{}.swap(s.pending);
+            s.pending_index = 0;
           }
-          streams.erase(it);
         }
         (void)complete<Observation>(done, std::move(result));
       });
@@ -410,6 +431,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         return complete<CancelResult>(done, failure(FailureKind::closed));
       }
       auto& s = it->second;
+      if(s.phase.state() == ShapeStreamMachine::State::Joined) {
+        discard_policy(s.policy_attempt);
+        streams.erase(it);
+        return complete<CancelResult>(done, CancelSignalled{});
+      }
       if(s.phase.state() == ShapeStreamMachine::State::Prepared || s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
         s.prepared.reset();
         discard_policy(s.policy_attempt);
@@ -426,10 +452,24 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     template <class Done> portal::async_submission execute(Close cmd, Done done) {
       auto it = streams.find(cmd.id.value);
       if(it == streams.end()) {
+        if(cmd.disposition == GenerationDisposition::accept)
+          return complete<CloseResult>(done, failure(FailureKind::closed, Extent::unknown, "generation acceptance receipt unavailable"));
         if(cmd.id.value && cmd.id.value < next_id) return complete<CloseResult>(done, Joined{});
         return complete<CloseResult>(done, failure(FailureKind::closed));
       }
       auto& s = it->second;
+      if(s.phase.state() == ShapeStreamMachine::State::Joined) {
+        if(cmd.disposition == GenerationDisposition::accept) {
+          if(auto error = accept_policy(s.policy_attempt)) {
+            error->extent = Extent::submitted;
+            return complete<CloseResult>(done, std::move(*error));
+          }
+        } else discard_policy(s.policy_attempt);
+        streams.erase(it);
+        return complete<CloseResult>(done, Joined{});
+      }
+      if(cmd.disposition == GenerationDisposition::accept)
+        return complete<CloseResult>(done, failure(FailureKind::invalid_request, Extent::unknown, "generation acceptance requires physical join"));
       if(s.phase.state() == ShapeStreamMachine::State::Prepared || s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
         s.prepared.reset();
         discard_policy(s.policy_attempt);

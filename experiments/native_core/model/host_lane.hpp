@@ -545,7 +545,8 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
     }
-    auto operation = service.generate({std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected)});
+    auto operation = service.generate(
+        {std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected), std::move(input.cache_scope)});
     invoke(std::move(operation), Extent::not_submitted, [this, number = *number, done = std::move(done)](GenerateResult result) mutable noexcept {
       if(auto* opened = std::get_if<StreamOpened>(&result)) {
         streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
@@ -824,18 +825,19 @@ public:
     }
     invoke(entry->service.cancel({entry->lower}), Extent::unknown, std::move(done));
   }
-  template <class Done> void close(HostNumber number, Done done) {
+  template <class Done> void close(HostNumber number, Done done, GenerationDisposition disposition = GenerationDisposition::discard) {
     auto entry = streams_.write([number](HostStreams& streams) { return streams.begin_close(number); });
     if(!entry) {
       done(CloseResult(host_failure(FailureKind::closed, Extent::unknown)));
       return;
     }
-    invoke(entry->service.close({entry->lower}), Extent::unknown, [this, number, done = std::move(done)](CloseResult result) mutable noexcept {
+    invoke(entry->service.close({entry->lower, disposition}), Extent::unknown, [this, number, done = std::move(done)](CloseResult result) mutable noexcept {
       if(std::holds_alternative<Joined>(result)) streams_.write([number](HostStreams& streams) { streams.join(number); });
       else streams_.write([number](HostStreams& streams) { streams.close_failed(number); });
       done(std::move(result));
     });
   }
+  template <class Done> void accept_stream(HostNumber number, Done done) { close(number, std::move(done), GenerationDisposition::accept); }
   template <class Done> void count(HostRequest input, Done done) {
     auto service = registry_.bind(std::move(input.endpoint));
     if(!service) {
@@ -1195,7 +1197,8 @@ private:
 public:
   HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
-    return open_measured<HostGenerateResult>(std::move(value.opening), HostGenerate{{}, std::move(value.response_id), value.stream},
+    return open_measured<HostGenerateResult>(std::move(value.opening),
+                                             HostGenerate{{}, std::move(value.response_id), value.stream, {}, {}, false, {}, std::move(value.cache_scope)},
                                              [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
                                                state.generate(std::move(input), std::move(done), std::move(right));
                                              });
@@ -1307,6 +1310,7 @@ public:
   HOST_OPERATION(next_observed, HostNumber, Observed, unknown)
   HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)
   HOST_OPERATION(close, HostNumber, CloseResult, unknown)
+  HOST_OPERATION(accept_stream, HostNumber, CloseResult, unknown)
   HOST_OPERATION(count, HostRequest, CountResult, not_submitted)
   HOST_OPERATION(compact, HostCompact, CompactResult, not_submitted)
 #undef HOST_OPERATION

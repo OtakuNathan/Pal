@@ -115,12 +115,15 @@ template <class R> R run(uv_loop_t& loop, m::BoundInvocation<R> call) {
   check(result.has_value());
   return std::move(*result);
 }
-void join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id, bool expect_failure = false) {
+void join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id, bool expect_failure = false, bool accept = false, bool cancel_joined = false) {
   for(unsigned i = 0; i < 1000; ++i) {
     auto next = run(loop, service.next({id}));
     if(std::holds_alternative<m::Completed>(next) || std::holds_alternative<m::Failure>(next)) {
       check(std::holds_alternative<m::Failure>(next) == expect_failure);
-      check(std::holds_alternative<m::Joined>(run(loop, service.close({id}))));
+      if(cancel_joined) check(std::holds_alternative<m::CancelSignalled>(run(loop, service.cancel({id}))));
+      auto disposition = accept && !expect_failure && !cancel_joined ? m::GenerationDisposition::accept : m::GenerationDisposition::discard;
+      check(std::holds_alternative<m::Joined>(run(loop, service.close({id, disposition}))));
+      if(disposition == m::GenerationDisposition::accept) check(std::holds_alternative<m::Failure>(run(loop, service.close({id, disposition}))));
       return;
     }
     check(!std::holds_alternative<m::Failure>(next) && !std::holds_alternative<m::Cancelled>(next));
@@ -377,6 +380,10 @@ int main(int argc, char** argv) {
             description["compared"] = comparison.compared_units;
             prior_description = opened->evidence.wire_description;
           }
+          if(step.value("early_accept_refused", false)) {
+            auto refused = run(loop, service.close({opened->id, m::GenerationDisposition::accept}));
+            check(std::get<m::Failure>(refused).kind == m::FailureKind::invalid_request);
+          }
           if(step.value("discard_prepared", false)) {
             check(std::holds_alternative<m::Joined>(run(loop, service.close({opened->id}))));
           } else if(step.value("defer", false)) {
@@ -389,7 +396,9 @@ int main(int argc, char** argv) {
               first->emplace(std::move(result).value());
             });
             pending.push_back({opened->id, std::move(first)});
-          } else join(loop, service, opened->id, step.value("fail_join", false));
+          } else
+            join(loop, service, opened->id, step.value("fail_join", false), economic && !step.value("reject_response", false),
+                 step.value("cancel_joined", false));
         }
       }
       auto row = http->metrics();
@@ -403,7 +412,7 @@ int main(int argc, char** argv) {
     for(auto const& item : pending) {
       while(!*item.first) uv_run(&loop, UV_RUN_ONCE);
       check(std::holds_alternative<m::Activity>(**item.first));
-      join(loop, service, item.id);
+      join(loop, service, item.id, false, economic);
     }
     check(bool(registry.retire("endpoint")));
     service = {};

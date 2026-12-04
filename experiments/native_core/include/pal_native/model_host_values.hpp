@@ -310,6 +310,7 @@ struct HostGenerate {
   std::optional<MountRequest> mount{};
   bool poll = false;
   std::optional<LeftAccess> left{};
+  std::optional<GenerationCacheScope> cache_scope{};
 };
 struct HostAux {
   HostRequest input;
@@ -353,6 +354,7 @@ struct RetainedGenerate {
   GenerateOpening opening;
   std::string response_id;
   bool stream;
+  std::optional<GenerationCacheScope> cache_scope{};
 };
 struct RetainedAux {
   GenerateOpening opening;

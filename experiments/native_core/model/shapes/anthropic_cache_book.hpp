@@ -300,10 +300,17 @@ public:
     transition<Phase::Event::Admit>(*scope);
     return Settlement::accepted;
   }
-  ShapeResult<Settlement> succeed(Ticket const& ticket, std::span<std::string const> applied, std::uint64_t now) {
+  Settlement join(Ticket const& ticket) noexcept {
     auto* scope = find(ticket);
     if(!scope) return Settlement::stale;
     if(scope->phase.state() != Phase::State::Submitted) return Settlement::wrong_phase;
+    transition<Phase::Event::Join>(*scope);
+    return Settlement::accepted;
+  }
+  ShapeResult<Settlement> succeed(Ticket const& ticket, std::span<std::string const> applied, std::uint64_t now) {
+    auto* scope = find(ticket);
+    if(!scope) return Settlement::stale;
+    if(scope->phase.state() != Phase::State::Joined) return Settlement::wrong_phase;
     if(now < scope->touched || applied.size() > 4) return Settlement::invalid_receipt;
     auto const& plan = *scope->pending;
     for(std::size_t i = 0; i < applied.size(); ++i) {
@@ -327,7 +334,7 @@ public:
     auto* scope = find(ticket);
     if(!scope) return Settlement::stale;
     auto phase = scope->phase.state();
-    if(phase != Phase::State::Prepared && phase != Phase::State::Submitted) return Settlement::wrong_phase;
+    if(phase != Phase::State::Prepared && phase != Phase::State::Submitted && phase != Phase::State::Joined) return Settlement::wrong_phase;
     transition<Phase::Event::Fail>(*scope);
     scope->pending.reset();
     return Settlement::accepted;

@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Idle", "Prepared", "Submitted", "Settled", "Retired"}
-Events == {"Prepare", "Admit", "Succeed", "Fail", "Retire"}
+States == {"Idle", "Prepared", "Submitted", "Joined", "Settled", "Retired"}
+Events == {"Prepare", "Admit", "Join", "Succeed", "Fail", "Retire"}
 AllowedTerminals == {"Retired"}
 
 Init == state = "Idle" /\ event = "NONE"
@@ -14,14 +14,18 @@ Next ==
   \/ /\ state = "Idle" /\ state' = "Prepared" /\ event' = "Prepare"
   \/ /\ state = "Prepared" /\ state' = "Prepared" /\ event' = "Prepare"
   \/ /\ state = "Submitted" /\ state' = "Prepared" /\ event' = "Prepare"
+  \/ /\ state = "Joined" /\ state' = "Prepared" /\ event' = "Prepare"
   \/ /\ state = "Settled" /\ state' = "Prepared" /\ event' = "Prepare"
   \/ /\ state = "Prepared" /\ state' = "Submitted" /\ event' = "Admit"
-  \/ /\ state = "Submitted" /\ state' = "Settled" /\ event' = "Succeed"
+  \/ /\ state = "Submitted" /\ state' = "Joined" /\ event' = "Join"
+  \/ /\ state = "Joined" /\ state' = "Settled" /\ event' = "Succeed"
   \/ /\ state = "Prepared" /\ state' = "Settled" /\ event' = "Fail"
   \/ /\ state = "Submitted" /\ state' = "Settled" /\ event' = "Fail"
+  \/ /\ state = "Joined" /\ state' = "Settled" /\ event' = "Fail"
   \/ /\ state = "Idle" /\ state' = "Retired" /\ event' = "Retire"
   \/ /\ state = "Prepared" /\ state' = "Retired" /\ event' = "Retire"
   \/ /\ state = "Submitted" /\ state' = "Retired" /\ event' = "Retire"
+  \/ /\ state = "Joined" /\ state' = "Retired" /\ event' = "Retire"
   \/ /\ state = "Settled" /\ state' = "Retired" /\ event' = "Retire"
 
 TypeOK == state \in States /\ event \in (Events \cup {"NONE"})

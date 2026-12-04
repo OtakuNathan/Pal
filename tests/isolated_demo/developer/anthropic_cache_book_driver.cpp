@@ -107,10 +107,14 @@ Json run(Json input) {
       auto const& ticket = tickets.at(step.at("ticket").get<std::string>());
       key = ticket.scope;
       if(action == "admit") row["settlement"] = settlements[static_cast<unsigned>(book.admit(ticket))];
+      else if(action == "join") row["settlement"] = settlements[static_cast<unsigned>(book.join(ticket))];
       else if(action == "fail") row["settlement"] = settlements[static_cast<unsigned>(book.fail(ticket))];
-      else if(action == "success") {
+      else if(action == "success" || action == "accept") {
         auto applied = step.at("applied").get<std::vector<std::string>>();
-        auto result = book.succeed(ticket, applied, now);
+        // Existing combined oracle action models a joined, accepted
+        // response. Separate join/accept actions exercise the new fence.
+        auto joined = action == "success" ? book.join(ticket) : ac::Settlement::accepted;
+        auto result = joined == ac::Settlement::accepted ? book.succeed(ticket, applied, now) : model::shapes::ShapeResult<ac::Settlement>(joined);
         if(auto* error = std::get_if<model::Failure>(&result)) row["failure"] = error->diagnostic;
         else row["settlement"] = settlements[static_cast<unsigned>(std::get<0>(result))];
       } else check(false);
@@ -139,6 +143,9 @@ int main(int argc, char** argv) {
     check(std::get<0>(book.succeed(ticket, applied, 3)) == ac::Settlement::stale);
     check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::wrong_phase);
     check(book.admit(latest) == ac::Settlement::accepted);
+    check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::wrong_phase);
+    check(book.join(latest) == ac::Settlement::accepted);
+    check(!book.snapshot({"s", "t"})->data.anchor.submitted);
     check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::accepted);
     check(book.snapshot({"s", "t"})->data.anchor.submitted->message_id == "anchor");
     check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::stale);

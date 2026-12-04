@@ -1720,3 +1720,23 @@ materializing L/R. The raw canonical system suffix is still hashed when
 binding a chronological SHA boundary; bounded probes avoid scanning
 frozen chronological payload but do not imply constant cost for an
 arbitrarily large system root.
+
+## Anthropic accepted-response settlement fence
+
+Physical HTTP/SSE completion now joins, but does not settle, the
+economic ticket. The native Book's generated `Joined` phase admits
+success only after an explicit acceptance close on the exact retained
+shape stream. Rejection, cancellation, ordinary close and host drain
+discard the pending ticket; a superseded/evicted ticket cannot earn
+credit. The bounded joined stream drops provider body/parser/pending
+observation buffers immediately. The host keeps the original bound SO
+until close and exposes an explicit typed accept operation for both
+ordinary and polled consumers.
+
+Both contiguous and retained generation admissions carry the two
+typed cache-scope strings without embedding them in the request IR.
+This is the lower acceptance authority and thin Python binding, not
+yet the default endpoint invoker route. The next stage must connect
+the existing accepted-attempt outcome to the native close operation,
+and carry economic/raw diagnostic/provider receipts without rebuilding
+the request or maintaining a second Python economic book.

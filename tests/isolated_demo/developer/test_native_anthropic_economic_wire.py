@@ -297,3 +297,135 @@ def test_economic_typed_scope_keeps_artifact_turn_and_frontier_epoch_distinct(bu
     assert [json.loads(body) for body in seen] == expected
     for row, want in zip(metrics, receipts, strict=True):
         assert_receipt(row["anthropic"], want)
+
+
+def test_economic_joined_response_must_be_accepted_before_credit(build):
+    shape = WireShape.ANTHROPIC_MESSAGES
+    ctx = _explicit_context(shape, "endpoint", "offline", provider_id="Anthropic",
+        base_url="https://api.anthropic.com/v1", capabilities={"prompt_cache": {"mode": "explicit"}})
+    co = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
+    codec = AnthropicMessagesCodec()
+    req = _active_tool_request(_request())
+    steps, expected, receipts = [], [], []
+    for index in range(5):
+        raw = codec.encode(req, ctx)
+        plan = co.plan(req, ctx, raw)
+        encoded = co.inject(raw, plan)
+        expected.append({**thaw_json(encoded.payload), **thaw_json(encoded.extra_body), "stream": True})
+        receipts.append(receipt(raw, plan, encoded))
+        if index >= 2:
+            co.record_success(plan, LLMUsageIR(reported=True),
+                applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids)
+        steps.append(entry("full", req, streaming=True))
+        if index == 0:
+            steps[-1].update(reject_response=True, early_accept_refused=True)
+        elif index == 1:
+            steps[-1]["cancel_joined"] = True
+    metrics, seen = exchange(build, shape, steps, marker="anthropic-economic", real_sse=True)
+    assert [json.loads(body) for body in seen] == expected
+    for row, want in zip(metrics, receipts, strict=True):
+        assert_receipt(row["anthropic"], want)
+
+
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+@pytest.mark.parametrize("poll", [False, True])
+@pytest.mark.parametrize("retained", [False, True])
+def test_live_host_joins_and_accepts_exact_generation_scope(native_module, poll, retained, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import select
+    import threading
+    from pal.llm.native_model_service import (
+        NativeBudgetLimits, NativeComplete, NativeEndpointConfig, NativeFailure, NativeGenerationCacheScope,
+        NativeModelError, NativeModelHost,
+    )
+    from tests.isolated_demo.developer.test_native_lr_projection import response
+
+    if not getattr(native_module, "MODEL_ANTHROPIC_ACCEPTANCE_ENABLED", False):
+        pytest.skip("native Anthropic acceptance contract required")
+    shape = WireShape.ANTHROPIC_MESSAGES
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            data = json.dumps(response(shape)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+            shape.value, "economic-acceptance", direct=True,
+            options={"anthropic_cache_policy": {"gateway": False, "minimum": 1024, "threshold": 0,
+                "read": .1, "anchor_write": 2., "frontier_write": 1.25}})
+        host.mount(config)
+        ctx = _explicit_context(shape, "endpoint", "offline", provider_id="Anthropic",
+            base_url="https://api.anthropic.com/v1", capabilities={"prompt_cache": {"mode": "explicit"}})
+        codec = AnthropicMessagesCodec()
+        co = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
+        base = _active_tool_request(_request())
+        options = {}
+        if retained:
+            limits = NativeBudgetLimits(32768, 0, 128, 0, 0, 0, False, False, False)
+            measured = host.measure_budget("endpoint", "", "", base, limits=limits, retain_generate=True)
+            assert measured.generation_input.source() is base
+            options = {"generation_input": measured.generation_input, "config": config}
+            monkeypatch.setattr(host, "_request", lambda *_: pytest.fail("retained scope re-encoded prompt"))
+        expected = []
+        for index, (turn, frontier, accepted) in enumerate([
+            ("a", "a", False), ("a", "a", True), ("b", "b", True),
+            ("a", "a", True), ("a", "", True),
+        ]):
+            metadata = {"turn_id": turn} if frontier else {"artifact_turn_id": turn}
+            req = replace(base, metadata=metadata)
+            raw = codec.encode(req, ctx)
+            plan = co.plan(req, ctx, raw)
+            encoded = co.inject(raw, plan)
+            expected.append({**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)})
+            receipt = host.generate("endpoint", base, f"response-{index}", stream=False, timeout_ms=3000,
+                poll=poll, cache_scope=NativeGenerationCacheScope(turn, frontier), **options)
+            if index == 0:
+                with pytest.raises(NativeModelError):
+                    host.accept_stream(receipt.stream_id)  # before physical join
+                assert not seen
+            for _ in range(100):
+                if poll:
+                    ticket = host.begin_poll(receipt.stream_id)
+                    assert select.select([receipt.poll_fd], [], [], 3)[0]
+                    item, error = host.take_poll(receipt.stream_id, ticket)
+                    assert error is None
+                else:
+                    item = host.next(receipt.stream_id)
+                assert not isinstance(item, NativeFailure)
+                if isinstance(item, NativeComplete):
+                    break
+            else:
+                pytest.fail("native stream did not physically join")
+            if poll:
+                host.close_poll(receipt.stream_id)
+            if accepted:
+                host.accept_stream(receipt.stream_id)
+                co.record_success(plan, LLMUsageIR(reported=True),
+                    applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids)
+                with pytest.raises(NativeModelError):
+                    host.accept_stream(receipt.stream_id)
+            else:
+                host.close_stream(receipt.stream_id)
+        assert seen == expected
+        assert host.shutdown()
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

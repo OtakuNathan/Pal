@@ -1029,6 +1029,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(close_stream)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::CloseResult, ::pal::native_v1::model::HostNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(accept_stream)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CloseResult, ::pal::native_v1::model::HostNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(count)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::CountResult, ::pal::native_v1::model::HostRequest)
     END_MEMBER_CALLABLE_GROUP

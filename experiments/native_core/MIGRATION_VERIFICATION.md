@@ -6608,3 +6608,35 @@ The production typed scope, accepted-response receipt settlement,
 raw diagnostics and provider accounting/metadata must be wired before
 enabling that path. No live process was restarted and no remote push
 was made.
+
+## Anthropic physically joined versus accepted receipt
+
+The generated economic Book state machine now requires an explicit
+`Join` after admitted transport success and before `Succeed`.
+Physical join does not update either track. A successful lower
+generation retains its exact current ticket until an acceptance close;
+ordinary close, rejection, cancellation or host drain discards it.
+The original bound service survives until that close, and no lower
+transport buffers or decoder are retained across the acceptance window.
+The typed scope also traverses actual contiguous and measured-retained
+host admissions without copying the prompt.
+
+The native economic/book suite passed 30 cases, including explicit
+accept-before-join refusal, joined-but-rejected and joined-cancelled
+SSE, duplicate acceptance refusal, joined-ticket supersession, scoped
+credit isolation, and actual host ordinary/polled and contiguous/retained
+admissions. The retained host cases forbid Python request re-encoding.
+The final exception-disabled full build succeeded; 43 CTests passed.
+The broader model/host/shape/cache differential suite yielded 355
+passes and eight intentional non-Responses Compact skips, including
+the incompatible-image rejection. Domain mypy checks passed in 102
+files. Four actual lower-upload Memcheck subprocesses on the final
+build freed every heap block with zero errors. The complete native
+registry TLC suite verified 37 safe configurations, including the
+regenerated Anthropic phase relation, and detected all 121 expected
+mutants (including the new accept-before-physical-join counterexample).
+Proof logs: `/var/tmp/pal-anthropic-accept.UDWgCj`.
+
+The production invoker must still bind its accepted-attempt outcome and
+native cache/diagnostic/provider receipts to this contract; default
+explicit Anthropic admission remains fenced. No live restart or push.

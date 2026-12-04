@@ -301,6 +301,19 @@ struct AnthropicConverter {
     if(admitted != anthropic_cache::Settlement::accepted) return invalid_shape_request("Anthropic marker admission phase");
     return {};
   }
+  static ShapeStatus join_attempt(GenerationState& state, GenerationAttempt& attempt) noexcept {
+    if(!attempt.ticket) return {};
+    auto joined = state.book.join(*attempt.ticket);
+    if(joined == anthropic_cache::Settlement::stale) {
+      attempt.ticket.reset();
+      return {};
+    }
+    if(joined != anthropic_cache::Settlement::accepted) {
+      discard_attempt(state, attempt);
+      return invalid_shape_request("Anthropic marker physical join phase");
+    }
+    return {};
+  }
   static ShapeStatus settle_attempt(GenerationState& state, GenerationAttempt& attempt, bool success) {
     if(!attempt.ticket) return {};
     if(!success) {
@@ -308,12 +321,8 @@ struct AnthropicConverter {
       return {};
     }
     auto result = state.book.succeed(*attempt.ticket, std::span(attempt.applied.data(), attempt.count), cache_now());
-    if(auto* error = std::get_if<Failure>(&result)) {
-      discard_attempt(state, attempt);
-      return std::move(*error);
-    }
+    if(auto* error = std::get_if<Failure>(&result)) return std::move(*error);
     if(std::get<0>(result) != anthropic_cache::Settlement::accepted && std::get<0>(result) != anthropic_cache::Settlement::stale) {
-      discard_attempt(state, attempt);
       return invalid_shape_request("Anthropic marker settlement receipt");
     }
     attempt.ticket.reset();

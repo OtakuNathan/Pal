@@ -214,6 +214,10 @@ public:
     Unlock unlock;
     return lane_->close(value);
   }
+  auto accept_stream(::pal::native_v1::model::HostNumber value) noexcept {
+    Unlock unlock;
+    return lane_->accept_stream(value);
+  }
   auto count(::pal::native_v1::model::HostRequest value) noexcept {
     Unlock unlock;
     return lane_->count(std::move(value));

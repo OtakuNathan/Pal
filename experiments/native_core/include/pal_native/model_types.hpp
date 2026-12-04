@@ -30,8 +30,10 @@ struct Next {
 struct Cancel {
   StreamId id;
 };
+enum class GenerationDisposition : std::uint8_t { discard, accept };
 struct Close {
   StreamId id;
+  GenerationDisposition disposition = GenerationDisposition::discard;
 };
 struct Compact {
   ir::RequestRef request;

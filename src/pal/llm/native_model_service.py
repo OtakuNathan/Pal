@@ -285,6 +285,16 @@ class NativeModelMountError(LLMTransportError):
 
 
 @dataclass(frozen=True, slots=True)
+class NativeGenerationCacheScope:
+    """Small typed endpoint admission value; never a serialized prompt."""
+    turn: str
+    frontier_turn: str
+
+    def wire(self) -> tuple[str, str]:
+        return self.turn, self.frontier_turn
+
+
+@dataclass(frozen=True, slots=True)
 class NativeEndpointConfig:
     endpoint_id: str
     model_id: str
@@ -732,7 +742,7 @@ class NativeModelBinding(Protocol):
     def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
-    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None]) -> Tagged: ...
+    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, tuple[str, str]]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
     def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool] |
@@ -747,7 +757,7 @@ class NativeModelBinding(Protocol):
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
-    def generate_retained(self, value: tuple[OpeningValue, str, bool]) -> Tagged: ...
+    def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, tuple[str, str]]) -> Tagged: ...
     def open_retained_count(self, value: OpeningValue) -> Tagged: ...
     def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
@@ -767,6 +777,7 @@ class NativeModelBinding(Protocol):
     def close_poll(self, number: int) -> tuple[int, int]: ...
     def cancel(self, number: int) -> Tagged: ...
     def close_stream(self, number: int) -> Tagged: ...
+    def accept_stream(self, number: int) -> Tagged: ...
     def count(self, value: RequestValue) -> Tagged: ...
     def compact(self, value: tuple[RequestValue, int]) -> Tagged: ...
     def shutdown(self) -> tuple[int, int, bool]: ...
@@ -1464,18 +1475,26 @@ class NativeModelHost:
     def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int,
                  expected_wire: Mapping[str, Any] | None = None, config: EndpointConfiguration | None = None,
                  poll: bool = False, left: NativeLeftToken | None = None,
-                 generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout()) -> NativeStreamReceipt:
+                 generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
+                 cache_scope: NativeGenerationCacheScope | None = None) -> NativeStreamReceipt:
         if generation_input is not None:
             if expected_wire is not None:
                 raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
                                                      "retained generation cannot take a wire override"))
             opening = self._measured_opening(endpoint, request, generation_input, config, timeout_ms, poll, left, layout)
-            tagged = self._require().generate_retained((opening, response_id, stream))
+            if cache_scope is None:
+                tagged = self._require().generate_retained((opening, response_id, stream))
+            else:
+                tagged = self._require().generate_retained((opening, response_id, stream, cache_scope.wire()))
         else:
             mount = None if config is None else self._mount_value(config)
             access = left.access if left is not None else None
             proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-            tagged = self._require().generate((self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll, access))
+            command = (self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll, access)
+            if cache_scope is None:
+                tagged = self._require().generate(command)
+            else:
+                tagged = self._require().generate((*command, cache_scope.wire()))
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native model mount refusal")
@@ -1871,6 +1890,10 @@ class NativeModelHost:
 
     def close_stream(self, stream: int) -> None:
         _tagged(self._require().close_stream(stream))
+
+    def accept_stream(self, stream: int) -> None:
+        """Close a physically joined stateful generation with explicit acceptance."""
+        _tagged(self._require().accept_stream(stream))
 
     def count(self, endpoint: str, request: LLMRequestIR, *, timeout_ms: int) -> int:
         return int(_tagged(self._require().count(self._request(endpoint, request, timeout_ms))))

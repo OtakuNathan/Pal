@@ -1218,3 +1218,23 @@ This lower contract is explicit opt-in; the outer accepted-response
 and production diagnostic/provider evidence contract is still
 required before default native routing. A completed lower stream is
 not itself a grant of L1 acceptance.
+
+### Physical join versus accepted generation
+
+The generated `AnthropicCachePhase` now separates `Submitted ->
+Joined -> Settled`. A physical successful terminal proves Join only;
+the book's success transition requires the current joined ticket and
+the exact applied marker receipt. Neither Join nor discard can change
+economic credit. The prior shape stream lifecycle still owns and
+joins the lower transport; after successful physical join it keeps
+only the bounded acceptance slot (releasing decoder and byte buffers).
+`Close` carries a typed `GenerationDisposition`, defaulting to
+discard. Acceptance before a successful physical join is refused.
+Closing or cancelling without acceptance releases the pending ticket;
+stale tickets never grant cache credit.
+
+The native host's `accept_stream` operation settles on the original
+bound shape image, not an endpoint name rebound to a newer generation.
+Direct and retained `Generate` commands carry the same typed
+`GenerationCacheScope` separately from message metadata. Model ABI 36
+and host SO version 35 fence the changed service/host contract.
