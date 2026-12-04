@@ -1757,3 +1757,26 @@ The native reporting convention is validated at the typed host boundary.
 This supplies the provider-side evidence required for explicit
 Anthropic activation. Raw request diagnostic units and the production
 accepted-attempt connection to the economic owner are still outstanding.
+
+## Anthropic raw wire diagnostics and typed host receipt
+
+Explicit Anthropic generation now emits exact portable-equivalent raw
+ordered diagnostic units and component/parameter hashes. The native
+diagnostic projection uses the same row author as the upload compiler,
+but retains only immutable wire-unit pins and rolling group SHA states.
+An open row's last cacheable target has two bounded attribution branches
+so a later merged non-cacheable block can claim the earlier target
+without retaining or re-reading its text. The diagnostic cache is keyed
+by root guidance independently of the upload cache. Changed guidance
+requires a cold native diagnostic rebind (the ordered group hash places
+it before the chronological body); it does not reseal unchanged upload
+L. Warm prepares process only the new tail in each projection.
+
+ABI 38 exposes the native economic plan and marker parent identities as
+a bounded typed host receipt with an owning wire-description pin.
+The Python facade validates the small receipt and can compare native
+descriptions without exporting their unit sequence. The host does not
+reconstruct provider payloads or maintain an economic ledger.
+The remaining production work is to bind this receipt to the existing
+attempt observer, explicit accepted-response close, scope retirement,
+and keepalive behavior, then enable default Anthropic explicit routing.

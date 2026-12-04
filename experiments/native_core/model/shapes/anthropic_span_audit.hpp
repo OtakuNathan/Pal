@@ -21,6 +21,7 @@ struct Draft {
   // boundary owns the rolling canonical messages digest after its row's
   // exact closing fields, not the full history or serialized prefix.
   std::variant<std::monostate, std::uint64_t, CacheDigest> prefix;
+  Parent parent;
 };
 class SpanAudit {
   struct Batch {
@@ -50,6 +51,7 @@ class SpanAudit {
     std::string suffix;
     std::optional<std::pair<Path, CacheDigest>> last_cacheable;
     bool scoped = false;
+    Parent parent = Parent::unknown;
   };
   std::optional<OpenRow> open_;
   static ShapeStatus append(CacheDigest& digest, std::string_view bytes) noexcept {
@@ -74,9 +76,10 @@ class SpanAudit {
     return {};
   }
   std::uint64_t system_count() const noexcept { return system_pins_.size() + system_tail_.size(); }
-  ShapeStatus observe(ir::MessageView message, std::optional<Path> target, std::variant<std::monostate, std::uint64_t, CacheDigest> prefix) {
+  ShapeStatus observe(ir::MessageView message, std::optional<Path> target, std::variant<std::monostate, std::uint64_t, CacheDigest> prefix,
+                      Parent parent = Parent::unknown) {
     if(position_ == std::numeric_limits<std::uint64_t>::max()) return invalid_shape_request("Anthropic span position extent");
-    Draft fact{message.message_id, message.prompt_region, message.state == ir::State::complete, position_++, std::move(target), std::move(prefix)};
+    Draft fact{message.message_id, message.prompt_region, message.state == ir::State::complete, position_++, std::move(target), std::move(prefix), parent};
     if(fact.target && !std::holds_alternative<std::monostate>(fact.prefix)) {
       if(auto slot = region_slot(fact.region); slot && (*slot != 2 || fact.complete)) latest_[*slot] = fact;
     }
@@ -98,7 +101,7 @@ public:
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
     auto index = system_count();
     system_tail_.push_back(std::move(std::get<0>(encoded)));
-    return observe(message, Path{Root::system, index, {}}, index);
+    return observe(message, Path{Root::system, index, {}}, index, Parent::text);
   }
   ShapeStatus empty(ir::MessageView message) { return observe(message, {}, std::monostate{}); }
   ShapeStatus start_row(ir::Json const& row) {
@@ -134,7 +137,11 @@ public:
     after += '}';
     if(auto error = append(base, before)) return error;
     bool scoped = row.contains("clear_at") && row.at("clear_at") == "next_user_message";
-    open_.emplace(OpenRow{rows_++, 0, base, std::move(after), {}, scoped});
+    auto role = row.find("role");
+    if(role == row.end()) return invalid_shape_request("Anthropic audit row role");
+    auto parent = *role == "user" ? Parent::user : *role == "assistant" ? Parent::assistant : *role == "system" ? Parent::system : Parent::unknown;
+    if(parent == Parent::unknown) return invalid_shape_request("Anthropic audit row role");
+    open_.emplace(OpenRow{rows_++, 0, base, std::move(after), {}, scoped, parent});
     return append_blocks(*content);
   }
   ShapeStatus append_blocks(ir::Json const& blocks) {
@@ -156,7 +163,7 @@ public:
   }
   ShapeStatus body(ir::MessageView message, bool allow_target, bool created_row) {
     if(!open_) return invalid_shape_request("Anthropic audit missing observed row");
-    if(allow_target && open_->last_cacheable) return observe(message, open_->last_cacheable->first, open_->last_cacheable->second);
+    if(allow_target && open_->last_cacheable) return observe(message, open_->last_cacheable->first, open_->last_cacheable->second, open_->parent);
     if(created_row) {
       auto full = open_->digest;
       if(auto error = append(full, open_->suffix)) return error;
@@ -209,7 +216,7 @@ public:
     }
     ShapeResult<SpanFact> fact(Draft const& draft) const {
       if(failure_) return *failure_;
-      SpanFact result{draft.message_id, {}, 0, draft.position, draft.target, draft.region, draft.complete};
+      SpanFact result{draft.message_id, {}, 0, draft.position, draft.target, draft.region, draft.complete, draft.parent};
       if(std::holds_alternative<std::monostate>(draft.prefix)) return result;
       CacheDigest digest;
       bool system = std::holds_alternative<std::uint64_t>(draft.prefix), first = system;

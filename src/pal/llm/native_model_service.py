@@ -23,6 +23,7 @@ from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerat
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
+from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence
 from pal.shared.tool_protocol import ToolCallIR
 
 
@@ -628,6 +629,7 @@ class NativeStreamReceipt:
     markers: NativeCacheMarkerEvidence | None = None
     wire_description: NativeWireDescription | None = None
     compact_marker_count: int | None = None
+    anthropic: NativeAnthropicEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -933,6 +935,12 @@ class NativeModelHost:
             self.supports_completion_provider_evidence = binding_module.MODEL_COMPLETION_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_completion_provider_evidence = False
+        try:
+            self.supports_anthropic_wire_diagnostics = binding_module.MODEL_ANTHROPIC_WIRE_DIAGNOSTICS_ENABLED == 1
+            self.supports_anthropic_acceptance = binding_module.MODEL_ANTHROPIC_ACCEPTANCE_ENABLED == 1
+        except AttributeError:
+            self.supports_anthropic_wire_diagnostics = False
+            self.supports_anthropic_acceptance = False
         try:
             self.supports_anthropic_provider_evidence = binding_module.MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
@@ -1522,18 +1530,23 @@ class NativeModelHost:
 
     @staticmethod
     def _stream_receipt(value: tuple[Any, ...], poll: bool) -> NativeStreamReceipt:
-        if len(value) not in (3, 4, 5):
+        if len(value) not in (3, 4, 5, 6):
             raise LLMTransportError("invalid native model stream receipt")
         number, wire_bytes, fd = value[:3]
-        markers = NativeCacheMarkerEvidence.read(value[3]) if len(value) >= 4 else None
+        anthropic = None
+        if len(value) == 6:
+            if value[3] is not None or value[4] is None:
+                raise LLMTransportError("invalid native Anthropic stream receipt")
+            anthropic = NativeAnthropicEvidence.read(value[5])
+        markers = NativeCacheMarkerEvidence.read(value[3]) if len(value) in (4, 5) else None
         try:
-            description = NativeWireDescription(NativeIRPin(NativeIRPinKind.WIRE_DESCRIPTION, value[4])) if len(value) == 5 else None
+            description = NativeWireDescription(NativeIRPin(NativeIRPinKind.WIRE_DESCRIPTION, value[4])) if len(value) >= 5 else None
         except (TypeError, ValueError) as exc:
             raise LLMTransportError("invalid native wire description pin") from exc
         if (type(number) is not int or number <= 0 or type(wire_bytes) is not int or wire_bytes < 0
                 or type(fd) is not int or (poll and fd < 0) or (not poll and fd != -1)):
             raise LLMTransportError("invalid native model stream receipt")
-        return NativeStreamReceipt(number, wire_bytes, fd if poll else None, markers, description)
+        return NativeStreamReceipt(number, wire_bytes, fd if poll else None, markers, description, anthropic=anthropic)
 
     def open_retained_count(self, request: LLMRequestIR, plan: NativeBudgetPlan, config: EndpointConfiguration, *,
                             timeout_ms: int, poll: bool, left: NativeLeftToken | None, skip: int, preamble: str,

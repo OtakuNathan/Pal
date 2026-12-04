@@ -979,10 +979,52 @@ template <> struct py_backend::converter<::pal::native_v1::model::MountReply> {
         Py_BuildValue("(iiii)", static_cast<int>(value.status.code), value.status.system.value(), static_cast<int>(value.pool.code), value.pool.system));
   }
 };
+namespace model_host_py_detail {
+namespace ac = m::anthropic_cache;
+inline PyObject* economic_span(py_backend::context_t& ctx, ac::SpanFact const& value) {
+  auto path = value.target ? history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.target->root), number(value.target->item),
+                                                                      value.target->block ? number(*value.target->block) : Py_NewRef(Py_None)))
+                           : Py_NewRef(Py_None);
+  return history_py_detail::checked(Py_BuildValue("(NNNNNiOi)", text(ctx, value.message_id), text(ctx, value.fingerprint), number(value.tokens),
+                                                  number(value.position), path, static_cast<int>(value.region), value.complete ? Py_True : Py_False,
+                                                  static_cast<int>(value.parent)));
+}
+inline PyObject* economic_track(py_backend::context_t& ctx, ac::TrackPlan const& value) {
+  auto epoch =
+      value.epoch ? history_py_detail::checked(Py_BuildValue("(NN)", text(ctx, value.epoch->turn), text(ctx, value.epoch->fingerprint))) : Py_NewRef(Py_None);
+  return history_py_detail::checked(Py_BuildValue("(iiiNNNONNNd)", static_cast<int>(value.track), static_cast<int>(value.ttl), static_cast<int>(value.decision),
+                                                  epoch, value.submitted ? economic_span(ctx, *value.submitted) : Py_NewRef(Py_None),
+                                                  value.target ? economic_span(ctx, *value.target) : Py_NewRef(Py_None), value.candidate ? Py_True : Py_False,
+                                                  number(value.base), number(value.delta), number(value.projected), value.net));
+}
+inline PyObject* economic_evidence(py_backend::context_t& ctx, ac::Evidence const& value) {
+  auto const& plan = value.plan;
+  auto points = history_py_detail::checked(PyTuple_New(static_cast<Py_ssize_t>(plan.points.size())));
+  std::size_t i = 0;
+  for(auto const& point : plan.points)
+    PyTuple_SET_ITEM(
+        points, static_cast<Py_ssize_t>(i++),
+        history_py_detail::checked(Py_BuildValue("(iiN)", static_cast<int>(point.label), static_cast<int>(point.ttl), economic_span(ctx, point.span))));
+  auto applied = history_py_detail::checked(PyTuple_New(static_cast<Py_ssize_t>(value.applied_count)));
+  for(std::size_t n = 0; n < value.applied_count; ++n) PyTuple_SET_ITEM(applied, static_cast<Py_ssize_t>(n), text(ctx, value.applied[n]));
+  auto probes =
+      history_py_detail::checked(Py_BuildValue("(NNN)", number(value.lookup_probes[0]), number(value.lookup_probes[1]), number(value.lookup_probes[2])));
+  return history_py_detail::checked(Py_BuildValue("(NNNNNNNNNNN)", text(ctx, plan.ticket.scope.logical_scope), text(ctx, plan.ticket.scope.turn),
+                                                  number(plan.ticket.incarnation), number(plan.ticket.sequence), economic_track(ctx, plan.anchor),
+                                                  economic_track(ctx, plan.frontier), points, number(plan.estimated_prefix_tokens),
+                                                  number(value.estimated_context_tokens), applied, probes));
+}
+}
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerateResult const& value) {
     using namespace model_host_py_detail;
     if(auto* opened = std::get_if<m::HostOpened>(&value)) {
+      if(opened->evidence.anthropic)
+        return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiONN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, Py_None,
+                                                                  opened->evidence.wire_description
+                                                                      ? converter<ir::WireDescriptionRef>::to(ctx, opened->evidence.wire_description)
+                                                                      : Py_NewRef(Py_None),
+                                                                  economic_evidence(ctx, *opened->evidence.anthropic))));
       if(!opened->evidence.markers)
         return tagged(0, history_py_detail::checked(Py_BuildValue("(NNi)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd)));
       auto const& markers = *opened->evidence.markers;

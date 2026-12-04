@@ -3,6 +3,7 @@
 #include "tool_wire.hpp"
 #include "anthropic_decoder.hpp"
 #include "anthropic_wire_sites.hpp"
+#include "anthropic_wire_diagnostics.hpp"
 #include <chrono>
 namespace pal::native_v1::model::shapes {
 struct AnthropicConverter {
@@ -77,10 +78,17 @@ struct AnthropicConverter {
     if(purpose == ProjectionPurpose::anthropic_economic) state.economic.emplace();
     return state;
   }
-  static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
+  template <class State> static ShapeStatus append_projection(EndpointConfig const& config, State& state, ir::MessageRange batch) {
     auto& messages = state.messages.tail;
     auto& system = state.system.tail;
-    auto* audit = state.economic ? &state.economic->audit : nullptr;
+    auto* audit = [&]() -> anthropic_cache::SpanAudit* {
+      if constexpr(requires { state.economic; }) return state.economic ? &state.economic->audit : nullptr;
+      return nullptr;
+    }();
+    auto* diagnostics = [&]() -> anthropic_cache::WireDiagnostics* {
+      if constexpr(requires { state.diagnostics; }) return &state.diagnostics;
+      return nullptr;
+    }();
     if(audit)
       if(auto error = audit->begin()) return error;
     for(auto const& m : batch) {
@@ -90,6 +98,8 @@ struct AnthropicConverter {
           return unsupported_request("Messages scoped instruction requires a preceding user or tool result");
         for(auto const& part : m.parts) blocks.push_back({{"type", "text"}, {"text", std::get<ir::Text>(part).text}});
         messages.push_back({{"role", "system"}, {"clear_at", "next_user_message"}, {"content", std::move(blocks)}});
+        if(diagnostics)
+          if(auto error = diagnostics->row(messages.back(), m.prompt_region)) return error;
         if(audit) {
           if(auto error = audit->start_row(messages.back())) return error;
           if(auto error = audit->body(m, false, true)) return error;
@@ -100,6 +110,8 @@ struct AnthropicConverter {
       if(state.messages.empty() && (m.role == ir::Role::system || (m.role == ir::Role::developer && m.prompt_region != ir::Region::active_dynamic))) {
         if(!text.empty()) {
           system.push_back({{"type", "text"}, {"text", std::move(text)}});
+          if(diagnostics)
+            if(auto error = diagnostics->system(system.back(), m.prompt_region)) return error;
           if(audit)
             if(auto error = audit->system(system.back(), m)) return error;
         } else if(audit)
@@ -157,6 +169,8 @@ struct AnthropicConverter {
         }
         if(!blocks.empty() && marker->at("effort") != "off") {
           messages.push_back({{"role", "system"}, {"content", ir::Json::array()}, {"output_config", {{"effort", marker->at("effort")}}}});
+          if(diagnostics)
+            if(auto error = diagnostics->row(messages.back(), m.prompt_region)) return error;
           if(audit)
             if(auto error = audit->start_row(messages.back())) return error;
         }
@@ -168,11 +182,17 @@ struct AnthropicConverter {
       }
       bool merged = !messages.empty() && messages.back()["role"] == role;
       if(merged) {
+        if(diagnostics) {
+          if(auto error = diagnostics->blocks(blocks)) return error;
+          diagnostics->claim(m.prompt_region);
+        }
         if(audit)
           if(auto error = audit->append_blocks(blocks)) return error;
         for(auto& b : blocks) messages.back()["content"].push_back(std::move(b));
       } else {
         messages.push_back({{"role", role}, {"content", std::move(blocks)}});
+        if(diagnostics)
+          if(auto error = diagnostics->row(messages.back(), m.prompt_region)) return error;
         if(audit)
           if(auto error = audit->start_row(messages.back())) return error;
       }
@@ -193,17 +213,18 @@ struct AnthropicConverter {
   static auto projection_splices(ProjectionState&& state) {
     return std::array{std::move(state.messages).take_splice("messages"), std::move(state.system).take_splice("system")};
   }
-  static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& r, ProjectionState& state) {
+  template <class State> static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& r, State& state) {
     auto& messages = state.messages.tail;
+    bool economic = false;
+    if constexpr(requires { state.economic; }) economic = bool(state.economic);
     if(state.messages.empty()) messages.push_back({{"role", "user"}, {"content", "Continue."}});
-    ir::Json body = {{"model", config.model_id},
-                     {"messages", state.economic ? ir::Json::array() : std::move(state.messages.tail)},
-                     {"max_tokens", r.policy.max_output_tokens}};
+    ir::Json body = {
+        {"model", config.model_id}, {"messages", economic ? ir::Json::array() : std::move(state.messages.tail)}, {"max_tokens", r.policy.max_output_tokens}};
     if(!r.request_instructions.empty()) {
       if(!root_instructions_enabled(config)) return unsupported_request("messages request instructions policy");
       state.system.tail.push_back({{"type", "text"}, {"text", r.request_instructions}});
     }
-    if(!state.system.empty()) body["system"] = state.economic ? ir::Json::array() : std::move(state.system.tail);
+    if(!state.system.empty()) body["system"] = economic ? ir::Json::array() : std::move(state.system.tail);
     auto const& policy = r.policy;
     bool thinking = policy.thinking_level && *policy.thinking_level != ir::Thinking::off;
     bool const adaptive = always_adaptive(config.model_id);
@@ -276,8 +297,48 @@ struct AnthropicConverter {
     }
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
+  // Diagnostic hashes are sensitive to root guidance inserted before the
+  // body. Keep a separate cache of SHA/unit pins keyed by that guidance,
+  // never invalidate or duplicate the actual frozen upload projection.
+  // Both consumers use the same raw row author above. A changed root
+  // requires a cold diagnostic rebuild, not a wire or Python rematerialization.
+  struct DiagnosticConverter {
+    struct ProjectionState {
+      WireArray messages, system;
+      anthropic_cache::WireDiagnostics diagnostics;
+      explicit ProjectionState(std::string guidance) : diagnostics(std::move(guidance)) {}
+    };
+    static std::string projection_key(ir::Request const& request) { return request.request_instructions; }
+    static ProjectionState projection_state(ir::Request const& request, bool, ProjectionPurpose) { return ProjectionState(request.request_instructions); }
+    static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
+      return AnthropicConverter::append_projection(config, state, batch);
+    }
+    static ShapeStatus freeze_projection(ProjectionState& state, WireStorage&) {
+      if(auto error = state.diagnostics.freeze()) return error;
+      auto system_count = state.system.tail.size();
+      auto message_count = state.messages.tail.size();
+      auto frozen_rows = message_count ? message_count - 1 : 0;
+      if(system_count > std::numeric_limits<std::size_t>::max() - state.system.frozen_items ||
+         frozen_rows > std::numeric_limits<std::size_t>::max() - state.messages.frozen_items)
+        return invalid_shape_request("Anthropic diagnostic lane extent");
+      state.system.frozen_items += system_count;
+      state.system.tail = ir::Json::array();
+      state.messages.frozen_items += frozen_rows;
+      if(message_count) {
+        // The author only requires the final row's role on the next
+        // append. The exact mutable target is in the diagnostic state.
+        auto role = std::move(state.messages.tail.back().at("role"));
+        state.messages.tail = ir::Json::array({{{"role", std::move(role)}, {"content", ir::Json::array()}}});
+      }
+      return {};
+    }
+    static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
+      return AnthropicConverter::projection_payload(config, request, state);
+    }
+  };
   struct GenerationState {
     anthropic_cache::Book book;
+    std::unique_ptr<ProjectionCache<DiagnosticConverter>> diagnostics;
   };
   struct GenerationAttempt {
     std::optional<anthropic_cache::Ticket> ticket;
@@ -328,12 +389,32 @@ struct AnthropicConverter {
     attempt.ticket.reset();
     return {};
   }
+  static ShapeResult<ir::WireDescriptionRef> describe_raw(EndpointConfig const& config, ir::Request const& request, std::shared_ptr<WireStorage> const& storage,
+                                                          GenerationState& owner) {
+    auto finish = [](DiagnosticConverter::ProjectionState& state, ir::Json const& body) { return state.diagnostics.finish(body); };
+    if(request.has_prefix()) {
+      if(!storage) return invalid_shape_request("Anthropic diagnostic storage missing");
+      if(!owner.diagnostics) owner.diagnostics.reset(new(std::nothrow) ProjectionCache<DiagnosticConverter>());
+      if(!owner.diagnostics) return failure(FailureKind::unavailable);
+      return owner.diagnostics->template project<ir::WireDescriptionRef>(
+          config, request, *storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
+          finish);
+    }
+    auto state = DiagnosticConverter::projection_state(request, false, ProjectionPurpose::ordinary);
+    if(auto error = DiagnosticConverter::append_projection(config, state, *request.messages)) return std::move(*error);
+    auto body = DiagnosticConverter::projection_payload(config, request, state);
+    if(auto* error = std::get_if<Failure>(&body)) return std::move(*error);
+    return finish(state, std::get<0>(body));
+  }
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const& config, ir::Request const& request, std::optional<GenerationCacheScope> const& scope,
                                                      bool streaming, ProjectionCache<AnthropicConverter>& projection,
                                                      std::shared_ptr<WireStorage> const& storage, GenerationState& owner, GenerationAttempt& attempt,
                                                      GenerationEvidence& evidence) {
     auto policy = economic_policy(config.model_options.at("anthropic_cache_policy"));
     if(!policy) return invalid_shape_request("invalid Anthropic cache policy");
+    auto description = describe_raw(config, request, storage, owner);
+    if(auto* error = std::get_if<Failure>(&description)) return std::move(*error);
+    evidence.wire_description = std::move(std::get<0>(description));
     auto finish = [&](ProjectionState& state, ir::Json& body) -> ShapeResult<http::Request> {
       if(!state.economic) return invalid_shape_request("missing Anthropic economic projection");
       anthropic_cache::SpanAudit::BoundIndex index(state.economic->audit, body, request.request_instructions);

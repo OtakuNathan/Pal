@@ -1262,3 +1262,30 @@ response still publishes the latest valid usage receipt.
 
 Model ABI 37 and host SO version 36 fence the complete Anthropic provider
 evidence capability against old dynamic shape images.
+
+### Anthropic raw diagnostics and admission evidence
+
+`anthropic_wire_diagnostics.hpp` retains ordered raw diagnostic
+units and group SHA state, distinct from the sorted prefix fingerprints
+and marked upload. Once a chronological row is authored, its first
+semantic author claims the envelope and all blocks. A later merged
+span claims only the last cacheable block (which can precede trailing
+thinking blocks). The open target carries original/mixed attribution
+SHA branches and an immutable descriptor tail; advancing the target or
+closing the row commits the selected branch. No duplicate raw frozen
+payload is retained.
+
+The root-bound diagnostic cache is independent of the upload projection
+so a changed guidance root can rebuild the ordered diagnostic hash
+without invalidating the sealed upload. Stable guidance reuses pinned
+L and active units; only the small new tail is authored by each
+projection. Full-body wire hashes are not claimed by this incremental
+diagnostic receipt; it preserves the raw component/unit hashes and
+exact native comparison contract.
+
+ABI 38 / host SO version 37 carry the exact typed economic ticket,
+track plans, bounded marker points, their structural parent identity,
+applied semantic IDs and context estimates, together with the owning
+wire-description pin. Host receipt construction does not export the
+full diagnostic unit sequence. Python validates the bounded envelope
+and native comparisons stay on the pinned data.

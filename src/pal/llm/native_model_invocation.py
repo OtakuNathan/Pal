@@ -26,7 +26,7 @@ from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
-    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription,
+    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence,
 )
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest
@@ -118,6 +118,7 @@ class NativePreparedEvidence:
     markers: NativeCacheMarkerEvidence | None = None
     left: NativeLeftToken | None = None
     wire_description: NativeWireDescription | None = None
+    anthropic: NativeAnthropicEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -932,7 +933,7 @@ def iterate_native_model(
                                 generation_input=generation_input, layout=layout)
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
-                                           right_count, source, receipt.markers, left, receipt.wire_description))
+                                           right_count, source, receipt.markers, left, receipt.wire_description, receipt.anthropic))
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd, response_id if presentation else None)
         owner = FdLease(resource_kind="llm.native.model", _resource=resource,
                         closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())

@@ -12,12 +12,14 @@ struct Path {
   std::optional<std::uint64_t> block; // system block is addressed by item alone
   friend auto operator<=>(Path const&, Path const&) = default;
 };
+enum class Parent : std::uint8_t { unknown, text, user, assistant, system };
 struct SpanFact {
   std::string message_id, fingerprint;
   std::uint64_t tokens = 0, position = 0;
   std::optional<Path> target;
   ir::Region region = ir::Region::unspecified;
   bool complete = false;
+  Parent parent = Parent::unknown;
   [[nodiscard]] bool cacheable() const noexcept { return target && !fingerprint.empty() && tokens; }
 };
 using Fact = std::optional<SpanFact>;

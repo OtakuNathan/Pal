@@ -139,7 +139,8 @@ int main(int argc, char** argv) {
   auto option = argc == 5 ? std::string_view(argv[4]) : std::string_view{};
   if(argc == 5)
     check(option == "instructions" || option == "marker-explicit" || option == "marker-hybrid" || option == "marker-gateway-explicit" ||
-          option == "marker-gateway-hybrid" || option == "anthropic-economic" || option == "anthropic-economic-gateway");
+          option == "marker-gateway-hybrid" || option == "anthropic-economic" || option == "anthropic-economic-gateway" ||
+          option == "anthropic-economic-scoped");
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
   auto steps = ir_test::take(ir::parse_json(input));
   check(steps.is_array());
@@ -166,6 +167,11 @@ int main(int argc, char** argv) {
       check(config.shape.value == "anthropic_messages");
       bool gateway = option.ends_with("-gateway");
       config.model_options["instructions"] = true;
+      if(option.ends_with("-scoped")) {
+        config.model_id = "claude-opus-5-5";
+        config.model_options["turn_scoped_instructions"] = true;
+        config.model_options["effort_updates"] = true;
+      }
       config.model_options["anthropic_cache_policy"] = {{"gateway", gateway}, {"minimum", 1024},    {"threshold", 0},
                                                         {"read", .1},         {"anchor_write", 2.}, {"frontier_write", 1.25}};
       if(gateway) config.model_options["cache_affinity"] = {{"kind", "session"}, {"profile", ""}};
@@ -348,7 +354,12 @@ int main(int argc, char** argv) {
                   path.push_back(*span.target->block);
                 }
               }
-              facts.push_back({{"id", span.message_id}, {"fingerprint", span.fingerprint}, {"path", std::move(path)}, {"tokens", span.tokens}});
+              constexpr std::string_view parents[] = {"unknown", "text", "user", "assistant", "system"};
+              facts.push_back({{"id", span.message_id},
+                               {"fingerprint", span.fingerprint},
+                               {"path", std::move(path)},
+                               {"tokens", span.tokens},
+                               {"parent", parents[static_cast<unsigned>(span.parent)]}});
             }
             anthropic = {{"plan", std::move(plan)},
                          {"facts", std::move(facts)},
@@ -373,11 +384,23 @@ int main(int argc, char** argv) {
                                 {"continuity", p.continuity_only}});
             markers = {{"points", std::move(points)}, {"prefix", e->estimated_prefix_tokens}, {"context", e->estimated_context_tokens}, {"key", e->cache_key}};
           }
-          if(config.shape.value == "openai_completion" && opened->evidence.wire_description) {
+          if(opened->evidence.wire_description) {
             description = describe(opened->evidence.wire_description);
             auto comparison = ir::compare_wire_descriptions(prior_description, opened->evidence.wire_description);
             description["shared"] = comparison.shared_units_skipped;
             description["compared"] = comparison.compared_units;
+            constexpr std::string_view reasons[] = {"first_request",   "tools_changed",    "parameters_changed", "prefix_changed",
+                                                    "dynamic_changed", "history_appended", "unchanged"};
+            constexpr std::string_view components[] = {"stable", "history", "dynamic", "unknown", "tools"};
+            description["comparison"] = {
+                {"change_reason", reasons[static_cast<unsigned>(comparison.reason)]},
+                {"prefix_preserved", comparison.prefix_preserved},
+                {"first_different_item", comparison.first_different_item ? ir::Json(*comparison.first_different_item) : ir::Json(nullptr)},
+                {"first_different_component",
+                 comparison.first_different_component ? ir::Json(components[static_cast<unsigned>(*comparison.first_different_component)]) : ir::Json(nullptr)},
+                {"dynamic_unchanged", comparison.dynamic_unchanged ? ir::Json(*comparison.dynamic_unchanged) : ir::Json(nullptr)}};
+
+            if(!comparison.dynamic_unchanged) description["comparison"].erase("dynamic_unchanged");
             prior_description = opened->evidence.wire_description;
           }
           if(step.value("early_accept_refused", false)) {

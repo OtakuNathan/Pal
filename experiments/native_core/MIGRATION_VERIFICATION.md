@@ -6676,3 +6676,51 @@ not a whole-process leak-free claim. Proof:
 The raw request diagnostics and accepted-attempt production bridge
 remain necessary before default explicit Anthropic admission. No push
 or live restart.
+
+## Anthropic retained raw diagnostics and typed host evidence
+
+The actual loaded shape's raw unit/component/parameter hashes and
+comparison reasons now match the portable diagnostic oracle across
+direct/gateway legal frozen cuts, promoted L, retained active leaves,
+raw replay controls and Unicode, scoped instructions and effort rows,
+empty/system-only roots, changing guidance and numeric tool schema
+formatting. Non-cacheable thinking blocks can cross multiple frozen
+leaves after a cacheable target; both history-to-mixed and
+dynamic-to-mixed attribution branches were exercised. The 512-row
+case skipped at least 1024 shared units with fewer than 16 compared
+units on warm calls, and guidance changes did not reseal the upload L.
+The original provider-boundary digest and economic receipt tests also
+verify exact structural marker parent identity.
+
+The actual host returns a wire-description pin and bounded typed
+economic receipt on ordinary and poll, contiguous and measured
+retained generation. All track fields, sequence, marker points and
+applied structural paths are compared to the portable plan; malformed
+receipt scopes/paths/duplicates are refused. The test exports diagnostic
+units only for differential verification; production comparison uses
+the immutable pin. The retained case forbids Python re-encoding.
+
+On the approximately 1.8 MB fixture, observed warm native prepare CPU
+times were 272, 319, 308 and 305 microseconds with 222 newly sealed
+bytes each. The full portable encode+plan+inject+diagnostics oracle
+for that same fixture measured 41.302 ms median CPU over six samples.
+These are local preparation stages, not whole-runtime or network
+latency, and the portable measurement is not an optimized-L/R baseline.
+
+The full exception-disabled ABI 38 build and 43 CTests passed. The
+broader model/host/shape/cache/usage/scope suite passed 459 tests with
+eight intentional non-Responses Compact skips. The additional dynamic
+attribution branch and final host track-field/receipt checks passed
+separately. The full native model registry TLC suite checked 37 safe
+configurations and detected 121 expected mutants. Domain mypy and
+the new typed receipt module check passed. Five actual native upload
+Memcheck subprocesses freed all blocks with zero errors. Four
+integrated host receipt cases passed under Memcheck, with strict
+whole-process exit 99 due to the previously independently reproduced
+240 Pydantic-import definite bytes and zero indirect loss. No native
+invalid access was reported. Proof:
+`/var/tmp/pal-anthropic-diagnostics.Jmvsf2`.
+
+Default explicit Anthropic admission is still fenced until production
+accepted-attempt settlement, scope/keepalive lifecycle and observation
+integration are wired. No push or live restart.

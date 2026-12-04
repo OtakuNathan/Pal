@@ -5,6 +5,7 @@ import json
 import pytest
 
 from pal.llm.ir import LLMUsageIR, WireShape
+from pal.llm.cache_diagnostics import describe_request, compare_requests
 from pal.llm.prompt_cache import PromptCacheCoordinator
 from pal.llm.shapes.anthropic_messages import AnthropicMessagesCodec
 from pal.shared.json_values import thaw_json
@@ -43,12 +44,14 @@ def test_economic_actual_upload_and_frozen_promotion(build, gateway):
     ]
     expected = []
     receipts = []
+    descriptions = []
     for request in sequence:
         raw = codec.encode(request, ctx)
         plan = coordinator.plan(request, ctx, raw)
         encoded = coordinator.inject(raw, plan)
         expected.append({**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)})
         receipts.append(receipt(raw, plan, encoded))
+        descriptions.append(describe_request(request, raw, encoded))
         coordinator.record_success(plan, LLMUsageIR(reported=True),
             applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids)
     mode = "anthropic-economic-gateway" if gateway else "anthropic-economic"
@@ -56,8 +59,9 @@ def test_economic_actual_upload_and_frozen_promotion(build, gateway):
     assert len(seen) == len(expected)
     for i, (raw, target) in enumerate(zip(seen, expected, strict=True)):
         assert json.loads(raw) == target, i
-    for row, want in zip(metrics, receipts, strict=True):
+    for row, want, description in zip(metrics, receipts, descriptions, strict=True):
         assert_receipt(row["anthropic"], want)
+        assert_description(row["description"], description)
     assert all(row["admissions"] == 1 for row in metrics)
     assert all(row["chunked"] for row in metrics[1:])
     assert metrics[2]["reused"] > 6000
@@ -70,13 +74,22 @@ def receipt(raw, plan, encoded):
     for point in points:
         point.pop("path")
         span = spans[point["message_id"]]
+        path = span.cache_targets[-1]
+        parent = raw.payload[path[0]][path[1]]
         facts.append({"id": span.message_id, "fingerprint": span.cache_prefix_fingerprint,
-                      "path": list(span.cache_targets[-1]), "tokens": span.estimated_cache_prefix_tokens})
+                      "path": list(path), "tokens": span.estimated_cache_prefix_tokens,
+                      "parent": parent.get("type", parent.get("role", "unknown"))})
     return {"plan": {"sequence": plan.plan_sequence, "estimated_prefix_tokens": plan.estimated_prefix_tokens,
                      "anchor": asdict(plan.anchor), "frontier": asdict(plan.frontier), "points": points},
             "facts": facts, "applied": list(encoded.applied_cache_breakpoint_message_ids),
             "context": next((s.estimated_cache_prefix_tokens for s in reversed(raw.message_spans)
                              if s.estimated_cache_prefix_tokens), 0)}
+
+
+def assert_description(actual, want):
+    assert actual["components"] == want["components"]
+    assert actual["parameters_hash"] == want["parameters_hash"]
+    assert [tuple(unit) for unit in actual["_items"]] == [tuple(unit) for unit in want["_items"]]
 
 
 def assert_receipt(actual, want):
@@ -172,7 +185,7 @@ def test_economic_raw_replay_control_across_every_legal_cut(build, gateway):
                             message_id="rb", prompt_region=Region.ACTIVE_HISTORY))
     messages = (*head, calls, *results, replay,
                 text(Role.DEVELOPER, "dynamic tail", "dynamic", region=Region.ACTIVE_DYNAMIC))
-    steps, expected, receipts = [], [], []
+    steps, expected, receipts, descriptions = [], [], [], []
     # The open tool-call group is intentionally never sealed as L.
     for cut in (1, 2, 3, 4, 7, 8, 9):
         req = replace(tool_request(), messages=messages, logical_scope_id=f"cut:{cut}",
@@ -183,6 +196,7 @@ def test_economic_raw_replay_control_across_every_legal_cut(build, gateway):
             encoded = co.inject(raw, plan)
             expected.append({**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)})
             receipts.append(receipt(raw, plan, encoded))
+            descriptions.append(describe_request(req, raw, encoded))
             co.record_success(plan, LLMUsageIR(reported=True),
                 applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids)
             step = entry(action, req if action == "full" else replace(req, messages=messages[cut:]),
@@ -195,6 +209,8 @@ def test_economic_raw_replay_control_across_every_legal_cut(build, gateway):
     for i, (body, target, row, want) in enumerate(zip(seen, expected, metrics, receipts, strict=True)):
         assert json.loads(body) == target, i
         assert_receipt(row["anthropic"], want)
+        assert_description(row["description"], descriptions[i])
+        assert row["description"]["comparison"] == compare_requests(descriptions[i-1] if i else None, descriptions[i])
     # Must actually cover replacement of a raw replay control with a TTL.
     assert any(b.get("cache_control", {}).get("ttl") == "5m" for r in expected
                for m in r["messages"] for b in m["content"]
@@ -214,7 +230,7 @@ def test_economic_large_frozen_wire_reuses_marked_sites_and_active_pins(build):
             text(Role.USER, "frozen history " * 90_000, "old", region=Region.SETTLED_HISTORY),
             text(Role.ASSISTANT, "old answer", "reply", region=Region.SETTLED_HISTORY))
     active = (text(Role.USER, "active history " * 30_000, "active", region=Region.ACTIVE_INPUT),)
-    steps, expected, receipts = [], [], []
+    steps, expected, receipts, descriptions = [], [], [], []
     for index in range(5):
         tail = (text(Role.DEVELOPER, f"dynamic {index}", f"d{index}", region=Region.ACTIVE_DYNAMIC),)
         req = replace(_request(), messages=left + active + tail)
@@ -223,6 +239,7 @@ def test_economic_large_frozen_wire_reuses_marked_sites_and_active_pins(build):
         encoded = co.inject(raw, plan)
         expected.append({**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)})
         receipts.append(receipt(raw, plan, encoded))
+        descriptions.append(describe_request(req, raw, encoded))
         co.record_success(plan, LLMUsageIR(reported=True),
             applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids)
         step = entry("seal" if not index else "reuse", replace(req, messages=tail),
@@ -232,9 +249,10 @@ def test_economic_large_frozen_wire_reuses_marked_sites_and_active_pins(build):
         step["active_order"] = [0]
         steps.append(step)
     metrics, seen = exchange(build, shape, steps, marker="anthropic-economic")
-    for body, target, row, want in zip(seen, expected, metrics, receipts, strict=True):
+    for body, target, row, want, description in zip(seen, expected, metrics, receipts, descriptions, strict=True):
         assert json.loads(body) == target
         assert_receipt(row["anthropic"], want)
+        assert_description(row["description"], description)
     for row in metrics[1:]:
         assert row["reused"] > 1_700_000
         assert row["sealed"] < 4096
@@ -364,6 +382,7 @@ def test_live_host_joins_and_accepts_exact_generation_scope(native_module, poll,
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     host = NativeModelHost(native_module)
+    active_receipt = None
     try:
         config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
             shape.value, "economic-acceptance", direct=True,
@@ -395,6 +414,31 @@ def test_live_host_joins_and_accepts_exact_generation_scope(native_module, poll,
             expected.append({**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)})
             receipt = host.generate("endpoint", base, f"response-{index}", stream=False, timeout_ms=3000,
                 poll=poll, cache_scope=NativeGenerationCacheScope(turn, frontier), **options)
+            active_receipt = receipt
+            economic = receipt.anthropic
+            assert economic is not None and receipt.markers is None and receipt.wire_description is not None
+            assert economic.logical_scope == req.logical_scope_id and economic.turn == turn
+            assert economic.sequence == plan.plan_sequence
+            for actual, portable in ((economic.anchor, plan.anchor), (economic.frontier, plan.frontier)):
+                assert actual.track.name.lower() == portable.name
+                assert actual.ttl.wire == portable.ttl and actual.decision.name.lower() == portable.decision
+                assert (actual.epoch[0] + ":" + actual.epoch[1] if actual.epoch else "") == portable.epoch_key
+                for span, identity, fingerprint, tokens in (
+                    (actual.submitted, portable.submitted_message_id, portable.submitted_fingerprint, portable.submitted_prefix_tokens),
+                    (actual.target, portable.target_message_id, portable.target_fingerprint, portable.target_prefix_tokens),
+                ):
+                    assert ((span.message_id, span.fingerprint, span.prefix_tokens) if span else ("", "", 0)) == (identity, fingerprint, tokens)
+                assert (actual.target.message_id if actual.candidate else "") == portable.candidate_message_id
+                assert (actual.base, actual.delta, actual.projected, actual.net) == (
+                    portable.planning_base_tokens, portable.reprocessed_delta_tokens, portable.projected_reprocessed_tokens,
+                    portable.estimated_net_tokens)
+            assert economic.estimated_prefix_tokens == plan.estimated_prefix_tokens
+            assert economic.applied == encoded.applied_cache_breakpoint_message_ids
+            want = describe_request(req, raw, encoded)
+            assert_description(receipt.wire_description.to_portable(), want)
+            assert economic.applied_paths() == want["applied_marker_paths"]
+            assert [(p.label.name.lower(), p.ttl.wire, p.span.message_id, p.span.prefix_tokens) for p in economic.points] == [
+                (p.label, p.ttl, p.message_id, p.prefix_tokens) for p in plan.breakpoints]
             if index == 0:
                 with pytest.raises(NativeModelError):
                     host.accept_stream(receipt.stream_id)  # before physical join
@@ -414,6 +458,7 @@ def test_live_host_joins_and_accepts_exact_generation_scope(native_module, poll,
                 pytest.fail("native stream did not physically join")
             if poll:
                 host.close_poll(receipt.stream_id)
+                active_receipt = replace(receipt, poll_fd=None)
             if accepted:
                 host.accept_stream(receipt.stream_id)
                 co.record_success(plan, LLMUsageIR(reported=True),
@@ -422,10 +467,202 @@ def test_live_host_joins_and_accepts_exact_generation_scope(native_module, poll,
                     host.accept_stream(receipt.stream_id)
             else:
                 host.close_stream(receipt.stream_id)
+            active_receipt = None
         assert seen == expected
         assert host.shutdown()
     finally:
+        if active_receipt is not None:
+            if active_receipt.poll_fd is not None:
+                host.close_poll(active_receipt.stream_id)
+            host.close_stream(active_receipt.stream_id)
         host.close()
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("first_dynamic", [False, True])
+def test_economic_diagnostic_last_cacheable_target_survives_frozen_reasoning_seam(build, first_dynamic):
+    from pal.llm.ir import LLMMessageIR, MessageRole as Role, PromptRegionIR as Region, ReplayEnvelope, TextPartIR, ReasoningPartIR
+    from pal.llm.serde import message_to_payload
+    from tests.isolated_demo.developer.test_native_lr_projection import text
+    shape = WireShape.ANTHROPIC_MESSAGES
+    ctx = _explicit_context(shape, "endpoint", "offline", provider_id="Anthropic",
+        base_url="https://api.anthropic.com/v1", capabilities={"prompt_cache": {"mode": "explicit"}})
+    codec = AnthropicMessagesCodec()
+    co = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
+    def replay(identity, parts, blocks, region):
+        return LLMMessageIR(Role.ASSISTANT, parts, message_id=identity, prompt_region=region,
+                           replay=ReplayEnvelope(shape, "endpoint", "offline", {"content": blocks}))
+    # Non-cacheable blocks after a text target can span several immutable
+    # active leaves. A later region claims the earlier target only.
+    stable = text(Role.SYSTEM, "stable " * 1000, "s", region=Region.STABLE_SYSTEM)
+    user = text(Role.USER, "question " * 1000, "u", region=Region.ACTIVE_INPUT)
+    a = replay("a", (TextPartIR("old answer"), ReasoningPartIR("thought-a")),
+        [{"type": "text", "text": "old answer"}, {"type": "thinking", "thinking": "thought-a", "signature": "sig"}],
+        Region.ACTIVE_DYNAMIC if first_dynamic else Region.ACTIVE_HISTORY)
+    b = replay("b", (ReasoningPartIR("thought-b"),),
+        [{"type": "thinking", "thinking": "thought-b", "signature": "sig"}], Region.ACTIVE_HISTORY if first_dynamic else Region.ACTIVE_DYNAMIC)
+    c = replay("c", (ReasoningPartIR("thought-c"),),
+        [{"type": "thinking", "thinking": "thought-c", "signature": "sig"}], Region.ACTIVE_HISTORY)
+    d = replay("d", (TextPartIR("new text"), ReasoningPartIR("thought-d")),
+        [{"type": "text", "text": "new text"}, {"type": "thinking", "thinking": "thought-d", "signature": "sig"}],
+        Region.ACTIVE_DYNAMIC)
+    tail = text(Role.USER, "new question", "tail", region=Region.ACTIVE_INPUT)
+    sequence = [(a, b), (a, b, c), (a, b, c, d), (a, b, c, d, tail)]
+    steps, expected, descriptions = [], [], []
+    for index, active in enumerate(sequence):
+        req = replace(_request(), messages=(stable, user, *active))
+        raw = codec.encode(req, ctx)
+        plan = co.plan(req, ctx, raw)
+        marked = co.inject(raw, plan)
+        expected.append({**thaw_json(marked.payload), **thaw_json(marked.extra_body)})
+        descriptions.append(describe_request(req, raw, marked))
+        co.record_success(plan, LLMUsageIR(reported=True), applied_cache_breakpoint_message_ids=marked.applied_cache_breakpoint_message_ids)
+        step = entry("seal" if index == 0 else "reuse", replace(req, messages=active[-1:]),
+                     segment=(stable, user) if index == 0 else None, left_stamp=stamp(1) if index == 0 else None)
+        additions = active[:-1] if not index else active[-2:-1]
+        step["active_leaves"] = [[message_to_payload(m)] for m in additions]
+        step["active_order"] = list(range(len(active)-1))
+        steps.append(step)
+    metrics, seen = exchange(build, shape, steps, marker="anthropic-economic")
+    assert [json.loads(body) for body in seen] == expected
+    for i, (row, want) in enumerate(zip(metrics, descriptions, strict=True)):
+        assert_description(row["description"], want)
+        assert row["description"]["comparison"] == compare_requests(descriptions[i-1] if i else None, want)
+    assert any(unit[0] == "unknown" for unit in descriptions[0]["_items"])
+
+
+@pytest.mark.parametrize("guidance", ["", "root guidance 中文"])
+def test_economic_diagnostics_scope_and_effort_rows(build, guidance):
+    from pal.llm.ir import LLMMessageIR, MessageRole as Role, PromptRegionIR as Region, TextPartIR, InstructionScopeIR, ThinkingLevel
+    from tests.isolated_demo.developer.test_native_lr_projection import text
+    shape = WireShape.ANTHROPIC_MESSAGES
+    model = "claude-opus-5-5"
+    ctx = _explicit_context(shape, "endpoint", model, provider_id="Anthropic",
+        base_url="https://api.anthropic.com", capabilities={"prompt_cache": {"mode": "explicit"}})
+    codec = AnthropicMessagesCodec()
+    co = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
+    messages = (
+        text(Role.SYSTEM, "stable " * 1000, "s", region=Region.STABLE_SYSTEM),
+        text(Role.USER, "question " * 1000, "u", region=Region.ACTIVE_INPUT),
+        LLMMessageIR(Role.DEVELOPER, (TextPartIR("one-turn"),), message_id="once",
+                     prompt_region=Region.ACTIVE_DYNAMIC, instruction_scope=InstructionScopeIR.NEXT_USER_MESSAGE),
+        text(Role.ASSISTANT, "reply", "a", region=Region.ACTIVE_HISTORY),
+        LLMMessageIR(Role.USER, (TextPartIR("follow-up"),), message_id="effort", prompt_region=Region.ACTIVE_INPUT,
+                     metadata={"pal_effort_update": {"endpoint_id": "endpoint", "model_id": model,
+                                                   "wire_shape": shape.value, "effort": "high"}}),
+        text(Role.DEVELOPER, "dynamic", "d", region=Region.ACTIVE_DYNAMIC),
+    )
+    req = replace(_request(), messages=messages, request_instructions=guidance,
+                  policy=replace(_request().policy, thinking_level=ThinkingLevel.HIGH))
+    steps, expected, descriptions = [], [], []
+    for cut in range(len(messages)):
+        raw = codec.encode(req, ctx)
+        plan = co.plan(req, ctx, raw)
+        marked = co.inject(raw, plan)
+        expected.append({**thaw_json(marked.payload), **thaw_json(marked.extra_body)})
+        descriptions.append(describe_request(req, raw, marked))
+        co.record_success(plan, LLMUsageIR(reported=True), applied_cache_breakpoint_message_ids=marked.applied_cache_breakpoint_message_ids)
+        step = entry("full" if cut == 0 else "seal", replace(req, messages=messages[cut:]),
+                     segment=messages[:cut] if cut else None, left_stamp=stamp(cut, cut) if cut else None)
+        steps.append(step)
+    metrics, seen = exchange(build, shape, steps, marker="anthropic-economic-scoped")
+    assert [json.loads(body) for body in seen] == expected
+    for i, (row, want) in enumerate(zip(metrics, descriptions, strict=True)):
+        assert_description(row["description"], want)
+        assert row["description"]["comparison"] == compare_requests(descriptions[i-1] if i else None, want)
+
+
+def test_economic_diagnostic_root_changes_do_not_reseal_upload_prefix(build):
+    from pal.llm.ir import MessageRole as Role, PromptRegionIR as Region, ThinkingLevel
+    from pal.shared.tool_protocol import ToolDefinitionIR
+    from tests.isolated_demo.developer.test_native_lr_projection import text
+    shape = WireShape.ANTHROPIC_MESSAGES
+    ctx = _explicit_context(shape, "endpoint", "offline", provider_id="Anthropic",
+        base_url="https://api.anthropic.com/v1", capabilities={"prompt_cache": {"mode": "explicit"}})
+    codec = AnthropicMessagesCodec()
+    co = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
+    left = (text(Role.SYSTEM, "stable " * 1000, "stable", region=Region.STABLE_SYSTEM), *(
+        text(Role.USER if i % 2 == 0 else Role.ASSISTANT, f"row {i} " + "frozen text " * 120, f"m{i}",
+             region=Region.SETTLED_HISTORY) for i in range(512)))
+    tool = ToolDefinitionIR("lookup", "float formatting", {"type": "object", "properties": {
+        "x": {"type": "number", "minimum": -0.0, "maximum": 1e20, "default": 1e-6}}})
+    steps, descriptions, expected = [], [], []
+    for i, guidance in enumerate(("", "", "root guidance", "root guidance", "", "")):
+        tail = (text(Role.USER, "active " * 1000, "active", region=Region.ACTIVE_INPUT),
+                text(Role.DEVELOPER, f"reminder {i}", f"d{i}", region=Region.ACTIVE_DYNAMIC))
+        policy = replace(_request().policy, thinking_level=ThinkingLevel.HIGH if i >= 4 else None)
+        req = replace(_request(), messages=left+tail, tools=(tool,), policy=policy, request_instructions=guidance)
+        raw = codec.encode(req, ctx)
+        plan = co.plan(req, ctx, raw)
+        marked = co.inject(raw, plan)
+        expected.append({**thaw_json(marked.payload), **thaw_json(marked.extra_body)})
+        descriptions.append(describe_request(req, raw, marked))
+        co.record_success(plan, LLMUsageIR(reported=True), applied_cache_breakpoint_message_ids=marked.applied_cache_breakpoint_message_ids)
+        steps.append(entry("seal" if i == 0 else "reuse", replace(req, messages=tail),
+                           segment=left if i == 0 else None, left_stamp=stamp(1) if i == 0 else None))
+    metrics, seen = exchange(build, shape, steps, marker="anthropic-economic")
+    assert [json.loads(body) for body in seen] == expected
+    for i, (row, want) in enumerate(zip(metrics, descriptions, strict=True)):
+        assert_description(row["description"], want)
+        assert row["description"]["comparison"] == compare_requests(descriptions[i-1] if i else None, want)
+        if i:
+            assert row["reused"] > 700_000
+            assert row["sealed"] < 12000
+    for i in (1, 3, 5):
+        assert metrics[i]["description"]["shared"] >= 1024
+        assert metrics[i]["description"]["compared"] < 16
+
+
+@pytest.mark.parametrize("head", ["system", "empty-system", "none"])
+def test_economic_diagnostics_fallback_row_and_root_only(build, head):
+    from pal.llm.ir import MessageRole as Role, PromptRegionIR as Region
+    from tests.isolated_demo.developer.test_native_lr_projection import text
+    shape = WireShape.ANTHROPIC_MESSAGES
+    ctx = _explicit_context(shape, "endpoint", "offline", provider_id="Anthropic",
+        base_url="https://api.anthropic.com/v1", capabilities={"prompt_cache": {"mode": "explicit"}})
+    codec = AnthropicMessagesCodec()
+    co = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
+    prefix = () if head == "none" else (text(Role.SYSTEM, "stable " * 1000 if head == "system" else "",
+                                            "head", region=Region.STABLE_SYSTEM),)
+    steps, descriptions, expected = [], [], []
+    for i, guide in enumerate(("", "root only", "root only")):
+        req = replace(_request(), messages=prefix, request_instructions=guide)
+        raw = codec.encode(req, ctx)
+        plan = co.plan(req, ctx, raw)
+        marked = co.inject(raw, plan)
+        descriptions.append(describe_request(req, raw, marked))
+        expected.append({**thaw_json(marked.payload), **thaw_json(marked.extra_body)})
+        co.record_success(plan, LLMUsageIR(reported=True), applied_cache_breakpoint_message_ids=marked.applied_cache_breakpoint_message_ids)
+        step = entry("full", req) if not prefix else entry("seal" if not i else "reuse", replace(req, messages=()),
+            segment=prefix if not i else None, left_stamp=stamp(1) if not i else None)
+        steps.append(step)
+    metrics, seen = exchange(build, shape, steps, marker="anthropic-economic")
+    assert [json.loads(body) for body in seen] == expected
+    for i, (row, want) in enumerate(zip(metrics, descriptions, strict=True)):
+        assert_description(row["description"], want)
+        assert row["description"]["comparison"] == compare_requests(descriptions[i-1] if i else None, want)
+
+
+def test_economic_typed_receipt_rejects_malformed_scope_and_paths():
+    from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence
+    from pal.llm.transport_contracts import LLMTransportError
+    span = ("s", "a" * 64, 100, 0, (0, 0, None), 1, True, 1)
+    anchor = (0, 0, 0, None, None, None, False, 0, 0, 0, 0.)
+    frontier = (1, 1, 0, None, None, None, False, 0, 0, 0, 0.)
+    point = (0, 0, span)
+    good = ("scope", "turn", 1, 1, anchor, frontier, (point,), 100, 100, ("s",), (0, 0, 3))
+    assert NativeAnthropicEvidence.read(good).applied_paths() == [
+        {"path": ["system", 0, "cache_control"], "message_id": "s", "parent_item_type": "text"}]
+    def field(index, value):
+        return (*good[:index], value, *good[index+1:])
+    unapplied = (*span[:4], None, *span[5:7], 0)
+    unavailable = field(6, ((1, 0, unapplied),))
+    unavailable = (*unavailable[:9], (), *unavailable[10:])
+    assert NativeAnthropicEvidence.read(unavailable).applied_paths() == []
+
+    for bad in (field(2, 0), field(4, frontier), field(6, (point, point)), field(9, ("other",)),
+                field(6, ((0, 0, (*span[:4], (0, 0, 4), *span[5:])),)), field(10, (False, 0, 3))):
+        with pytest.raises(LLMTransportError, match="invalid native Anthropic economic evidence"):
+            NativeAnthropicEvidence.read(bad)
