@@ -1053,3 +1053,13 @@ The marker-only projection does not compute unused generation digests.
 Hybrid compact retains the ordinary compact schema. Typed prepared marker
 counts travel through the existing host stream receipt, not a new
 lifecycle state, and do not install generation cache evidence.
+
+Shape ABI 30 / host SO 29 keeps the same marker endpoint mount for
+Generate, Count and Compact. Count selects the raw auxiliary projection
+purpose without inheriting generation marker controls. A raw Count may
+borrow the exact frozen generation L as a disposable inspection only if
+no protocol replay controls were removed; a divergent active prefix is
+rebuilt independently from that L. A divergent L uses a separate lazy raw
+projection. Neither path can replace the generation cache or its retained
+diagnostic unit pins. Raw replay is still represented in diagnostic hashes,
+even when known controls are removed from the actual generation wire.

@@ -311,7 +311,7 @@ inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const& root, std::spa
 // A provider counter whose schema differs from the generation projection
 // may need a complete native value projection. Take immutable batch pins;
 // do not flatten or serialize a Python-owned L history.
-enum class ProjectionPurpose { ordinary, compact_markers };
+enum class ProjectionPurpose { ordinary, compact_markers, raw_marker_auxiliary };
 template <class Converter> auto projection_state(ir::Request const& request, bool omit_updates, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
   if constexpr(requires { Converter::projection_state(request, omit_updates, purpose); }) return Converter::projection_state(request, omit_updates, purpose);
   else if constexpr(requires { Converter::projection_state(request, omit_updates); }) return Converter::projection_state(request, omit_updates);
@@ -388,15 +388,31 @@ template <class Converter> class ProjectionCache {
   static_assert(std::is_nothrow_move_constructible_v<ActiveEntry>);
   std::optional<ActiveEntry> active_;
 
+  static bool can_inspect_state(State const& state, ProjectionPurpose purpose) noexcept {
+    if constexpr(requires { Converter::can_inspect_projection(state, purpose); }) return Converter::can_inspect_projection(state, purpose);
+    else return false;
+  }
+  static void adapt_inspection(State& state, ProjectionPurpose purpose) noexcept {
+    if constexpr(requires { Converter::adapt_projection_inspection(state, purpose); }) Converter::adapt_projection_inspection(state, purpose);
+  }
+
 public:
+  // Cross-purpose borrowing is read-only and requires proof on the exact L
+  // identity. An incompatible active prefix can be rebuilt without L.
+  bool can_inspect_prefix(ir::Request const& request, bool omit_updates, ProjectionPurpose purpose) const noexcept {
+    return cached_ && cached_->policy == projection_key<Converter>(request) && cached_->omit_updates == omit_updates && cached_->purpose != purpose &&
+           cached_->source.matches(request.left) && (cached_->input ? cached_->input->matches(request.frozen_input) : !request.frozen_input) &&
+           can_inspect_state(cached_->state, purpose);
+  }
   template <class Output, class Validate, class Finish>
   ShapeResult<Output> project(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, bool omit_updates,
                               ProjectionUse use, Finish finish, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
     if(!request.has_prefix()) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     auto key = projection_key<Converter>(request);
-    bool reusable = cached_ && cached_->policy == key && cached_->omit_updates == omit_updates && cached_->purpose == purpose &&
-                    (cached_->input ? cached_->input->matches(request.frozen_input) : !request.frozen_input);
+    bool borrowing = use == ProjectionUse::inspect && can_inspect_prefix(request, omit_updates, purpose);
+    bool reusable = borrowing || (cached_ && cached_->policy == key && cached_->omit_updates == omit_updates && cached_->purpose == purpose &&
+                                  (cached_->input ? cached_->input->matches(request.frozen_input) : !request.frozen_input));
     if(!reusable || !cached_->source.matches(request.left)) {
       std::vector<ir::FrozenLeftRef> additions;
       auto cursor = request.left;
@@ -431,11 +447,13 @@ public:
     State const* prefix = std::addressof(base);
     if(request.active_input) {
       auto input = request.active_input.pin();
-      bool active_hit = !replacement && active_ && active_->key.matches(input);
+      bool compatible_active = !replacement && active_ && (!borrowing || can_inspect_state(active_->state, purpose));
+      bool active_hit = compatible_active && active_->key.matches(input);
       if(active_hit) prefix = std::addressof(active_->state);
       else {
-        bool extending = !replacement && active_ && active_->key.prefix_of(input);
+        bool extending = compatible_active && active_->key.prefix_of(input);
         State candidate = extending ? active_->state : base;
+        if(borrowing) adapt_inspection(candidate, purpose);
         std::size_t skip = extending ? active_->key.ranges.size() : 0;
         for(auto const& slice : input->slices() | std::views::drop(skip)) {
           if(auto error = validate(slice.messages())) return std::move(*error);
@@ -451,6 +469,7 @@ public:
     State current = use == ProjectionUse::inspect && active_replacement                     ? std::move(active_replacement->state)
                     : use == ProjectionUse::inspect && replacement && !request.active_input ? std::move(replacement->state)
                                                                                             : *prefix;
+    if(borrowing) adapt_inspection(current, purpose);
     if(auto error = Converter::append_projection(config, current, *request.messages)) return std::move(*error);
     auto payload = Converter::projection_payload(config, request, current);
     if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
@@ -468,9 +487,10 @@ public:
   }
   template <class Validate, class Prepare>
   ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, Prepare&& prepare,
-                                         bool omit_updates = false, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
+                                         bool omit_updates = false, ProjectionPurpose purpose = ProjectionPurpose::ordinary,
+                                         ProjectionUse use = ProjectionUse::encode) {
     return project<http::Request>(
-        config, request, storage, std::forward<Validate>(validate), omit_updates, ProjectionUse::encode,
+        config, request, storage, std::forward<Validate>(validate), omit_updates, use,
         [&](State& current, ir::Json& root) -> ShapeResult<http::Request> {
           auto prepared = [&] {
             if constexpr(requires { prepare(config, current, root); }) return prepare(config, current, root);

@@ -844,6 +844,7 @@ class NativeModelModule(Protocol):
     MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED: int
     MODEL_WIRE_DIAGNOSTICS_ENABLED: int
     MODEL_COMPACT_CACHE_MARKERS_ENABLED: int
+    MODEL_MARKER_AUX_MOUNT_ENABLED: int
     __file__: str
     def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
     def ModelHost(self, capacity: int) -> NativeModelBinding: ...
@@ -911,6 +912,10 @@ class NativeModelHost:
             self.supports_compact_cache_markers = binding_module.MODEL_COMPACT_CACHE_MARKERS_ENABLED == 1
         except AttributeError:
             self.supports_compact_cache_markers = False
+        try:
+            self.shares_marker_aux_mount = binding_module.MODEL_MARKER_AUX_MOUNT_ENABLED == 1
+        except AttributeError:
+            self.shares_marker_aux_mount = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}

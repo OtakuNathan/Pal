@@ -602,12 +602,13 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     affinity_identity: tuple[str, ...] = affinity.identity
     bind_affinity = host.supports_automatic_cache
     cache_context = request_cache_context(bound.context, request.metadata)
-    marker_policy = native_response_marker_policy(cache_context) if host.supports_marker_evidence and not auxiliary else None
-    compact_policy = native_response_marker_policy(cache_context) if (auxiliary and host.supports_compact_cache_markers
+    shared_marker_mount = host.shares_marker_aux_mount
+    marker_policy = native_response_marker_policy(cache_context) if host.supports_marker_evidence and (shared_marker_mount or not auxiliary) else None
+    compact_policy = native_response_marker_policy(cache_context) if ((shared_marker_mount or auxiliary) and host.supports_compact_cache_markers
         and bound.adapter is not None and bound.adapter.compaction_strategy == "openai_responses") else None
     if compact_policy is not None and (compact_policy.mode != "explicit" or compact_policy.gateway):
         compact_policy = None
-    compact_scope = str(request.metadata.get("prompt_cache_scope_id") or "pal:resident") if not request.logical_scope_id else "pal:resident"
+    compact_scope = (str(request.metadata.get("prompt_cache_scope_id") or "pal:resident") if not request.logical_scope_id else "pal:resident") if compact_policy is not None else ""
     if bind_affinity:
         selected = marker_policy.affinity if marker_policy is not None else native_cache_affinity(cache_context, automatic=True)
         if selected is None:
@@ -622,6 +623,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         else:
             affinity = selected
             affinity_identity = marker_policy.identity if marker_policy is not None else affinity.identity
+            if compact_policy is not None:
+                affinity_identity = (*affinity_identity, "compact_markers", compact_scope)
     if host.retains_mount_plan:
         cached = host.cached_endpoint_plan(spec.endpoint_id, bound.lineage_generation, key, bindings, affinity_identity)
         if cached is not None:

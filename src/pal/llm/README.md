@@ -237,8 +237,11 @@ With the standalone compact marker capability, supported official Responses
 /compact also uses the native shape: explicit compact has its own typed
 marker policy; hybrid compact has no newly injected cache controls. The
 Count wire remains independent, and real compact marker counts do not alter
-resident warm/reminder state. Custom policy extensions still select the
-compatibility route before submission.
+resident warm/reminder state. A marker-aware native image retains the same
+endpoint binding when these operations alternate. Count borrows immutable
+generation wire chunks only when they are also the exact raw Count source;
+otherwise it uses independent raw projection storage. Custom policy
+extensions still select the compatibility route before submission.
 
 Native settled record tokens also publish detached input/replay capability facts;
 route selection does not revisit their individual parts. The optional ABI-v2

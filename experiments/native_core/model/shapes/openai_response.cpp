@@ -38,8 +38,11 @@ struct ResponsesConverter {
            (value.at("lookup_limit") == 4 || value.at("lookup_limit") == 52) && value.contains("profile") && value.at("profile").is_string() &&
            value.contains("empty_scope") && value.at("empty_scope").is_string() && !value.at("empty_scope").get_ref<std::string const&>().empty();
   }
+  static ProjectionPurpose count_projection_purpose(EndpointConfig const& config) noexcept {
+    return config.model_options.contains("cache_marker_policy") ? ProjectionPurpose::raw_marker_auxiliary : ProjectionPurpose::ordinary;
+  }
   static ProjectionPurpose compact_projection_purpose(EndpointConfig const& config) noexcept {
-    return config.model_options.contains("compact_cache_marker_policy") ? ProjectionPurpose::compact_markers : ProjectionPurpose::ordinary;
+    return config.model_options.contains("compact_cache_marker_policy") ? ProjectionPurpose::compact_markers : count_projection_purpose(config);
   }
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
     if(key == "cache_affinity") return cache_affinity_option(value);
@@ -125,8 +128,27 @@ struct ResponsesConverter {
     std::size_t message_start = 0;
     bool first_omitted = false;
     std::uint64_t compact_wire_markers = 0;
+    bool raw_controls_removed = false;
     bool compact_markers() const noexcept { return purpose == ProjectionPurpose::compact_markers; }
+    bool raw_auxiliary() const noexcept { return purpose == ProjectionPurpose::raw_marker_auxiliary; }
   };
+  static bool can_inspect_projection(ProjectionState const& state, ProjectionPurpose purpose) noexcept {
+    return purpose == ProjectionPurpose::raw_marker_auxiliary && state.purpose == ProjectionPurpose::ordinary && state.markers.has_value() &&
+           !state.raw_controls_removed;
+  }
+  static void adapt_projection_inspection(ProjectionState& state, ProjectionPurpose purpose) noexcept {
+    // Only request-local copies are modified. Unmarked generation chunks
+    // are already the exact raw Count wire when no replay controls were removed.
+    state.purpose = purpose;
+    state.markers.reset();
+    state.diagnostics.reset();
+  }
+  static void clean_replay(EndpointConfig const& config, ProjectionState& state, ir::Json& item) {
+    if(state.raw_auxiliary()) return;
+    if(state.markers && (protocol_control_count(item, "prompt_cache_breakpoint") || protocol_control_count(item, "cache_control")))
+      state.raw_controls_removed = true;
+    strip_cache_envelope(config, item, state.compact_markers());
+  }
   static auto projection_key(ir::Request const& request) { return request.policy.thinking_level; }
   static ProjectionState projection_state(ir::Request const& request, bool omit_updates, ProjectionPurpose purpose) {
     ProjectionState state;
@@ -135,10 +157,15 @@ struct ResponsesConverter {
     state.purpose = purpose;
     return state;
   }
-  static ShapeStatus push(EndpointConfig const& config, ProjectionState& state, ir::Json item, std::optional<ir::WireComponent> attribution = {}) {
+  static ShapeStatus push(EndpointConfig const& config, ProjectionState& state, ir::Json item, std::optional<ir::WireComponent> attribution = {},
+                          std::optional<std::reference_wrapper<ir::Json const>> raw = {}) {
+    // The local immutable replay source is the portable span/diagnostic
+    // contract. Cleanup changes transmitted controls, not raw attribution
+    // or preamble equivalence. The borrow never leaves this call.
+    auto const& original = raw ? raw->get() : item;
     // Preserve barriers in the original logical sequence even when the
     // compact schema omits a configuration_update from transmitted bytes.
-    auto removable = logical_preamble(item);
+    auto removable = logical_preamble(original);
     if(removable) ++state.suppressible;
     else {
       state.suppressible = 0;
@@ -155,7 +182,7 @@ struct ResponsesConverter {
       state.compact_wire_markers += added;
     }
     if(state.diagnostics)
-      if(auto error = state.diagnostics->append(item, attribution.value_or(state.diagnostic_owner), removable)) return error;
+      if(auto error = state.diagnostics->append(original, attribution.value_or(state.diagnostic_owner), removable)) return error;
     state.input.tail.push_back(std::move(item));
     return {};
   }
@@ -241,10 +268,10 @@ struct ResponsesConverter {
     std::size_t position = 0;
     for(auto const& item : *output) {
       auto emitted = item;
-      strip_cache_envelope(config, emitted, state.compact_markers());
+      clean_replay(config, state, emitted);
       std::optional<ir::WireComponent> owner;
       if(preserves_spans && position < previous_owners.size() && previous_owners[position] != state.diagnostic_owner) owner = ir::WireComponent::unknown;
-      if(auto error = push(config, state, std::move(emitted), owner)) return error;
+      if(auto error = push(config, state, std::move(emitted), owner, std::cref(item))) return error;
       ++position;
     }
     if(emit_pin)
@@ -281,7 +308,7 @@ struct ResponsesConverter {
         return invalid_shape_request("invalid responses compact marker policy");
       state.markers.emplace(MarkerPolicy{MarkerMode::explicit_tail, false, option->at("lookup_limit").get<std::size_t>()});
       if(auto error = state.markers->begin(false, false)) return error;
-    } else if(!state.omit_updates && !state.markers) {
+    } else if(!state.omit_updates && !state.raw_auxiliary() && !state.markers) {
       auto option = config.model_options.find("cache_marker_policy");
       if(option != config.model_options.end()) {
         auto policy = parse_marker_policy(*option);
@@ -322,12 +349,12 @@ struct ResponsesConverter {
         SemanticDraftCore replay(message.message_id);
         for(auto const& item : payload.at("output")) {
           auto emitted = item;
-          strip_cache_envelope(config, emitted, state.compact_markers());
+          clean_replay(config, state, emitted);
           // The raw Count/ordinary Compact schema preserves replay control
           // fields. Semantic validation ignores only those protocol-owned
           // controls, without accepting arbitrary unknown response fields.
           auto decoded = [&] {
-            if(!owns_cache_affinity(config) && !state.compact_markers() &&
+            if((state.raw_auxiliary() || !owns_cache_affinity(config)) && !state.compact_markers() &&
                (protocol_control_count(emitted, "prompt_cache_breakpoint") || protocol_control_count(emitted, "cache_control"))) {
               auto semantic = emitted;
               strip_cache_envelope(config, semantic, true);
@@ -336,7 +363,7 @@ struct ResponsesConverter {
             return read_response_item(replay, emitted, input.size(), false);
           }();
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-          if(auto error = push(config, state, std::move(emitted))) return error;
+          if(auto error = push(config, state, std::move(emitted), {}, std::cref(item))) return error;
         }
         auto matched = replay.matches_result(message.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
@@ -574,7 +601,8 @@ struct ResponsesConverter {
   }
   template <class Prepare>
   static ShapeResult<http::Request> encode_auxiliary(EndpointConfig const& config, ir::Request const& request, Prepare prepare, bool omit_updates) {
-    auto value = compose_projection<ResponsesConverter>(config, request, omit_updates);
+    auto value = compose_projection_with<ResponsesConverter>(
+        config, request, omit_updates, [](auto&, auto&) -> ShapeStatus { return {}; }, count_projection_purpose(config));
     if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
     auto body = std::move(std::get<0>(value));
     auto lower = prepare(config, body);
@@ -610,7 +638,8 @@ struct ResponsesConverter {
     return encode_compact(config, request, marker_count);
   }
   static DescribeCompactResult describe_compact(EndpointConfig const& config, ir::Request const& request) {
-    auto projected = payload(config, request);
+    auto projected =
+        compose_projection_with<ResponsesConverter>(config, request, false, [](auto&, auto&) -> ShapeStatus { return {}; }, count_projection_purpose(config));
     if(auto* error = std::get_if<Failure>(&projected)) return std::move(*error);
     EffortEvidence effort;
     if(request.policy.thinking_level)

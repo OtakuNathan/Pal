@@ -308,6 +308,8 @@ def test_marker_mount_policy_identity_follows_snapshot_not_scope(native_module):
                            logical_scope_id="scope")
         explicit = _native_config(host, binding, req)
         assert _native_config(host, binding, replace(req, logical_scope_id="other")) is explicit
+        if host.shares_marker_aux_mount:
+            assert _native_config(host, binding, req, auxiliary=True) is explicit
         hybrid_req = replace(req, metadata={"cache_policy_snapshot": {"marker": {"policy": {"mode": "hybrid"}}}})
         hybrid = _native_config(host, binding, hybrid_req)
         assert hybrid is not explicit and _native_config(host, binding, hybrid_req) is hybrid
@@ -316,6 +318,7 @@ def test_marker_mount_policy_identity_follows_snapshot_not_scope(native_module):
         assert disabled is not hybrid and _native_config(host, binding, disabled_req) is disabled
         aux = _native_config(host, binding, req, auxiliary=True)
         assert aux is not disabled and _native_config(host, binding, req, auxiliary=True) is aux
-        assert _native_config(host, binding, req) is not aux
+        generation = _native_config(host, binding, req)
+        assert (generation is aux) is host.shares_marker_aux_mount
     finally:
         host.close()

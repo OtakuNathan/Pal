@@ -93,6 +93,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::shared_ptr<WireStorage> wire_storage;
     ProjectionCache<Converter> projection;
     ProjectionCache<Converter> compact_projection;
+    // Allocate a separate raw Count projection only for divergent wire or
+    // a cold Count preceding any compatible generation prefix.
+    std::unique_ptr<ProjectionCache<Converter>> raw_count_projection;
     std::map<std::uint64_t, Stream> streams;
     std::map<std::uint64_t, std::shared_ptr<http::Receiver>> auxiliaries;
     CountCache count_cache;
@@ -458,13 +461,25 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(cmd.request->has_prefix() && !cmd.full_projection) return unsupported_request("count requires exact full projection");
         ShapeResult<http::Request> prepared;
         if constexpr(requires(EndpointConfig const& c, ir::Json& root) { Converter::prepare_count_http(c, root, cmd.mode); }) {
-          if(cmd.request->has_prefix() && wire_storage)
-            prepared = (cmd.mode == CountMode::compact_source ? compact_projection : projection)
-                           .encode_with(
-                               config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
-                               [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); },
-                               cmd.mode == CountMode::compact_source);
-          else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
+          if(cmd.request->has_prefix() && wire_storage) {
+            auto purpose = ProjectionPurpose::ordinary;
+            if constexpr(requires { Converter::count_projection_purpose(config); }) purpose = Converter::count_projection_purpose(config);
+            auto omit = cmd.mode == CountMode::compact_source;
+            auto use = ProjectionUse::encode;
+            auto* cache = omit ? &compact_projection : &projection;
+            if(!omit && purpose == ProjectionPurpose::raw_marker_auxiliary) {
+              if(projection.can_inspect_prefix(*cmd.request, false, purpose)) use = ProjectionUse::inspect;
+              else {
+                if(!raw_count_projection) raw_count_projection.reset(new(std::nothrow) ProjectionCache<Converter>());
+                if(!raw_count_projection) return failure(FailureKind::unavailable);
+                cache = raw_count_projection.get();
+              }
+            }
+            prepared = cache->encode_with(
+                config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); }, omit, purpose, use);
+            if(use == ProjectionUse::inspect && std::holds_alternative<http::Request>(prepared)) raw_count_projection.reset();
+          } else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
         } else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
         if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
         auto request = std::move(std::get<0>(prepared));
@@ -512,11 +527,15 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             return complete<AuxPrepareResult>(done, unsupported_request("compact evidence requires exact projection"));
           auto evidence = [&]() -> DescribeCompactResult {
             if constexpr(requires(typename Converter::ProjectionState const& s) { Converter::describe_projection(*cmd.request, s); }) {
-              if(cmd.request->has_prefix() && wire_storage)
+              if(cmd.request->has_prefix() && wire_storage) {
+                auto purpose = ProjectionPurpose::ordinary;
+                if constexpr(requires { Converter::count_projection_purpose(config); }) purpose = Converter::count_projection_purpose(config);
                 return compact_projection.template project<CompactionEvidence>(
                     config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, true,
                     ProjectionUse::inspect,
-                    [&](typename Converter::ProjectionState const& state, ir::Json const&) { return Converter::describe_projection(*cmd.request, state); });
+                    [&](typename Converter::ProjectionState const& state, ir::Json const&) { return Converter::describe_projection(*cmd.request, state); },
+                    purpose);
+              }
             }
             return Converter::describe_compact(config, *cmd.request);
           }();

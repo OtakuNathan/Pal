@@ -6311,3 +6311,75 @@ Integrated Valgrind passed all 22 focused cases: zero access errors and
 indirect loss, 240 definite bytes in three Pydantic allocations, 1,216
 possible bytes. No new lifecycle topology was introduced.
 Proof: `/var/tmp/pal-compact-markers.CW8cBO`.
+
+The detached full local regression of `d8bb2f00` subsequently passed all
+eight batches on CPython 3.13: 9,673 native / 99 skipped and 8,647 portable /
+1,125 skipped, zero failures. The temporary worktree and per-batch homes
+and pytest roots were automatically removed. Proof remains in
+`/var/tmp/pal-wire-diagnostics.K3Apjm`.
+At `66ca8b15`, the subsequent real resident HTTP and route suite passed
+64 cases; proof in the compact marker directory above.
+
+## Shared Responses marker mount and exact raw Count inspection (ABI 30 / host SO 29)
+
+Prepare Count and Describe against a raw auxiliary projection purpose on
+the same immutable endpoint mount as generation. Compact's separate
+operation purpose remains unchanged. A disposable Count may reuse the
+generation L's exact byte pins only if the source and projection policy
+match and no replay protocol controls were removed from that frozen L.
+The active prefix has its own compatibility test. A dirty active prefix
+is rebuilt locally from the borrowed L; a dirty L takes the separate lazy
+raw Count projection. Neither path can mutate the generation prefix or
+diagnostic pins, and raw Count emits no new cache markers. Count's exact
+wire digest still reads the submitted bytes; no O(1) total Count CPU
+claim is made. Raw replay controls are represented in the original codec
+diagnostic hash and preamble equivalence even when the transmitted
+generation wire cleans them.
+
+Three real libcurl tests alternate Generate, Count, Generate, Count,
+Generate with clean L, a raw replay control in L, and a raw control in a
+pinned active range. All wire bodies match the independent Python codecs.
+In the clean case Count reuses 1,468,541 bytes and seals 516/584 bytes;
+dirty active Count reuses the same L and seals 682/750 bytes. A dirty L
+requires the first raw Count to seal 1,469,223 bytes, then reuses
+1,468,707 bytes on the next Count. Generation retains its own 1.468 MB
+prefix throughout, sealing only 904/974 bytes on the two warm requests.
+The default endpoint route also interleaves actual Count and generation,
+validates the common mount identity and proves frozen diagnostic-unit
+reuse, including raw replay diagnostic parity.
+
+Two private 12-turn completion SSE benchmark pairs, after the earlier
+full local CI finished and without overlapping compilation, ran the
+ABI-30 build before the final Responses-only diagnostic correction.
+Both pairs matched settled history and loaded their requested runtime
+profiles. Resident-only CPU was 0.70/0.71 s (Python) versus 0.35/0.34 s
+(native). Settled PSS was 197,138/197,005 KiB versus 179,460/179,946
+KiB; RSS was 214,876/214,724 KiB versus 197,272/197,724 KiB.
+Local median socket latency was 63.62/63.03 ms versus 64.20/62.65 ms,
+and p95 82.86/85.42 ms versus 68.21/67.82 ms. These short-request
+samples show lower CPU and tail latency, not a large median speedup;
+sidecars, external inference, and live-provider network latency are
+excluded. The earlier contention-affected wall-clock ratio is not a
+controlled speedup claim. Proof: `/var/tmp/pal-marker-aux-mount.AkcWyR`.
+
+The final image passed 16 targeted route/projection cases, all three
+clean/dirty/active Count inspection cases, 289 broader cases (8 skipped),
+42 exception-disabled CTests, and 102-file mypy. Five old-image cases
+preserved the previous separate-mount contract. Actual TLC passed 35
+safe configurations and detected all 115 expected mutants; no new
+state-machine topology was introduced. Integrated Memcheck passed 26
+cases with zero access errors or indirect losses, 240 definite bytes in
+Pydantic allocations and 1,216 possible bytes.
+
+The same paired private SSE workload was repeated with 32 KiB of
+synthetic user text on each of 12 measured turns (396,933 serialized
+history bytes; exact history parity in both pairs), after CTest, TLC,
+Memcheck and the broader tests had joined. CPU was 0.92/0.96 s versus
+0.38/0.39 s; settled PSS 200,872/200,552 KiB versus 183,121/183,142
+KiB. Median local response latency was 80.59/86.15 ms versus
+66.89/68.56 ms; p95 125.20/130.59 ms versus 70.15/73.85 ms.
+Only the resident process was measured; the provider was the same
+fixed loopback SSE fixture, and the synthetic history was retained rather
+than discarded. The large-prompt fixture source and small result logs
+are in the same proof directory. Temporary private runtime roots were
+automatically removed.

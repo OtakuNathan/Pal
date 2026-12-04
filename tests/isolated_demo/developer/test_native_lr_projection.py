@@ -78,7 +78,7 @@ def exchange(build, shape, steps, *, instructions=False, marker=False):
             assert self.headers["X-Arbitrary"] == "one"
             with lock:
                 seen.append(raw)
-            data = json.dumps(response(shape)).encode()
+            data = json.dumps({"input_tokens": 41} if self.path.endswith("/input_tokens") else response(shape)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -481,3 +481,59 @@ def test_responses_marker_chase_reuses_unmarked_frozen_bytes(build):
         assert metrics[metric_index]["reused"] > 1_000_000
         assert metrics[metric_index]["sealed"] < 4096
         assert metrics[metric_index]["submitted"] == len(seen[wire_index])
+
+
+@pytest.mark.parametrize("replay_location", ["none", "left", "active"])
+def test_marker_generation_count_share_binding_and_reuse_exact_wire(build, replay_location):
+    from pal.llm.compaction import token_count_payload
+    from pal.llm.ir import ReplayEnvelope
+    from pal.llm.prompt_cache import PromptCacheCoordinator
+    from pal.shared.json_values import thaw_json
+
+    shape = WireShape.OPENAI_RESPONSE
+    ctx = ShapeContext(shape, "endpoint", "offline",
+        capabilities={"prompt_cache": {"protocol": "openai_responses_explicit", "mode": "explicit"}},
+        base_url="http://127.0.0.1:1/v1")
+    base = tool_request()
+    left = (text(MessageRole.SYSTEM, "root " * 12000, "s", region=PromptRegionIR.STABLE_SYSTEM),
+            *(text(MessageRole.USER, f"retained {i} " * 16000, f"u{i}", region=PromptRegionIR.SETTLED_HISTORY) for i in range(8)))
+    replay = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("done"),), message_id="replay",
+        prompt_region=PromptRegionIR.SETTLED_HISTORY if replay_location == "left" else PromptRegionIR.ACTIVE_HISTORY,
+        replay=ReplayEnvelope(shape, "endpoint", "offline",
+            {"output": [{"type": "message", "role": "assistant", "id": "done", "status": "completed",
+                "content": [{"type": "output_text", "text": "done", "prompt_cache_breakpoint": {"mode": "explicit"}}]}]}))
+    if replay_location == "left":
+        left = (*left, replay)
+    active = (replay,) if replay_location == "active" else ()
+    r1 = (text(MessageRole.USER, "tail one", "r1", region=PromptRegionIR.ACTIVE_INPUT),)
+    r2 = (*r1, text(MessageRole.USER, "tail two", "r2", region=PromptRegionIR.ACTIVE_HISTORY))
+    r3 = (*r2, text(MessageRole.USER, "tail three", "r3", region=PromptRegionIR.ACTIVE_HISTORY))
+    req = lambda values: replace(base, messages=tuple(values), logical_scope_id="marker-count-reuse")
+    steps = [entry("seal", req(r1), segment=left, left_stamp=stamp(1)),
+             entry("count", req(r1)), entry("reuse", req(r2)), entry("count", req(r2)),
+             entry("reuse", req(r3))]
+    if active:
+        steps[0]["active_leaves"] = [[message_to_payload(m) for m in active]]
+        for step in steps:
+            step["active_order"] = [0]
+    metrics, seen = exchange(build, shape, steps, marker=True)
+    print("marker count inspection metrics:", json.dumps(metrics, separators=(",", ":")))
+    oracle = PromptCacheCoordinator()
+    want = []
+    for index, current in enumerate((r1, r1, r2, r2, r3)):
+        complete = req(left + active + current)
+        raw = codec_for_shape(shape).encode(complete, ctx)
+        if index in (1, 3):
+            want.append(token_count_payload(thaw_json(raw.payload)))
+        else:
+            plan = oracle.plan(complete, ctx, raw)
+            encoded = oracle.inject(raw, plan)
+            want.append({**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)})
+    assert [json.loads(value) for value in seen] == want
+    for index in (2, 3, 4):
+        assert metrics[index]["reused"] > 1_000_000
+        assert metrics[index]["sealed"] < 4096
+    if replay_location == "left":
+        assert metrics[1]["reused"] == 0 and metrics[1]["sealed"] > 1_000_000
+    else:
+        assert metrics[1]["reused"] > 1_000_000 and metrics[1]["sealed"] < 4096

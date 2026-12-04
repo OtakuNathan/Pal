@@ -212,7 +212,7 @@ int main(int argc, char** argv) {
         check(bool(registry.publish(argv[1], config, {http, nullptr, nullptr})));
         service = registry.bind("endpoint");
         check(registry.collect_retired().value == 1);
-      } else check(action == "reuse" || action == "count_refused");
+      } else check(action == "reuse" || action == "count_refused" || action == "count");
       auto ref = ir_test::take(ir::decode_request(std::move(step.at("request"))));
       auto request = *ref;
       request.left = source;
@@ -244,6 +244,9 @@ int main(int argc, char** argv) {
       if(action == "count_refused") {
         auto counted = run(loop, service.count({bound, 3000}));
         check(std::get<m::Failure>(counted).kind == m::FailureKind::unsupported);
+      } else if(action == "count") {
+        auto counted = run(loop, service.count({bound, 3000, m::CountMode::generation, true}));
+        check(std::get<m::Counted>(counted).input_tokens == 41);
       } else {
         auto wall_start = std::chrono::steady_clock::now();
         auto cpu_start = std::clock();
