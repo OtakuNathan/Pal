@@ -746,6 +746,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ResidentJournal::register_all(*state->context, module);
     portal::exports::AsyncResidentJournal::register_all(*state->context, module);
 #ifdef PAL_NATIVE_MODEL_SERVICE
+    portal::export_compile_model_retry_policy(*state->context, module, ::pal::native_v1::model::retry::compile);
     portal::export_compile_retained_request_policy(*state->context, module, ::pal::native_v1::model::policy::compile_retained);
     portal::export_compile_request_policy(*state->context, module, ::pal::native_v1::model::policy::compile);
     portal::export_settle_budget_count(*state->context, module, ::pal::native_v1::model::settle_budget_count);
@@ -817,6 +818,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ROOT_INSTRUCTIONS_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_RETRY_POLICY_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_RETRY_DELAY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SHAPE_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_SCOPE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_AUTOMATIC_CACHE_ENABLED", model_enabled) != 0 ||

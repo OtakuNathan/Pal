@@ -5,6 +5,7 @@
 #include <source_location>
 #include <thread>
 #include <array>
+#include <poll.h>
 namespace m = pal::native_v1::model;
 namespace ir = pal::native_v1::ir;
 void check(bool ok, std::source_location loc = std::source_location::current()) {
@@ -38,6 +39,34 @@ ir::Json finish(m::ModelHostLane& host, m::HostNumber id) {
   std::abort();
 }
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--delay") {
+    {
+      m::ModelHostLane host(2);
+      check(bool(host.status()));
+      auto pending = host.begin_delay({40000});
+      auto elapsed = host.begin_delay({1});
+      check(bool(pending.status) && bool(elapsed.status) && pending.id.value != elapsed.id.value);
+      check(host.take_delay(pending.id).status.code == m::PollCode::busy);
+      check(host.begin_delay({1}).status.code == m::PollCode::overflow);
+      check(!bool(host.shutdown()));
+      auto take = [&](m::DelayOpened ticket, m::DelayOutcome expected) {
+        pollfd fd{ticket.fd, POLLIN, 0};
+        check(::poll(&fd, 1, 2000) == 1);
+        auto joined = host.take_delay(ticket.id);
+        check(bool(joined.status) && joined.outcome == expected && !joined.system);
+        check(host.take_delay(ticket.id).status.code == m::PollCode::missing);
+      };
+      take(elapsed, m::DelayOutcome::elapsed);
+      check(bool(host.cancel_delay(pending.id)));
+      take(pending, m::DelayOutcome::cancelled);
+      check(bool(host.shutdown()));
+    }
+    {
+      m::ModelHostLane host(2);
+      check(bool(host.begin_delay({40000}).status)); // destructor joins abandoned timer
+    }
+    return 0;
+  }
   if(argc == 7 && std::string_view(argv[1]) == "--api-key") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
     m::ModelHostLane host(8);

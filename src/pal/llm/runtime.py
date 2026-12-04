@@ -1729,10 +1729,15 @@ class LLMRuntime:
                 except Exception as exc:
                     last_error = exc
                     failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(exc)})
-                    error_kind = self._record_failure(endpoint, exc, attempt)
-                    retryable = _retryable_error_kind(error_kind)
-                    if retryable and attempt + 1 < attempt_limit:
-                        time.sleep(_retry_delay(attempt + 1))
+                    decision = self._native_retry_decision(exc, attempt=attempt, limit=attempt_limit, accepted=False,
+                                                          semantic=False) if self._native_model_required() else None
+                    error_kind = self._record_failure(endpoint, exc, attempt, error_kind=decision.reason if decision is not None else None)
+                    if decision is not None and decision.provider_started:
+                        self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)
+                        return _failure_result(_public_failure_text(exc), exc=exc, failure_attempts=failure_attempts)
+                    retryable = decision.retry if decision is not None else _retryable_error_kind(error_kind) and attempt + 1 < attempt_limit
+                    if retryable:
+                        self._native_retry_delay(decision, attempt).execute_sync()
                         continue
                     self._emit(
                         "llm_endpoint_exhausted",
@@ -2031,11 +2036,12 @@ class LLMRuntime:
                 except Exception as exc:
                     last_error = exc
                     failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(exc)})
-                    error_kind = self._record_failure(endpoint, exc, attempt)
-                    provider_started = semantic_seen or error_kind == "provider_started" or bool(
-                        stream_control is not None
-                        and stream_control.provider_started
-                    )
+                    accepted = bool(stream_control is not None and stream_control.provider_started)
+                    decision = self._native_retry_decision(exc, attempt=attempt, limit=attempt_limit, accepted=accepted,
+                                                          semantic=semantic_seen) if poll_native else None
+                    error_kind = self._record_failure(endpoint, exc, attempt, error_kind=decision.reason if decision is not None else None)
+                    provider_started = decision.provider_started if decision is not None else (
+                        semantic_seen or error_kind == "provider_started" or accepted)
                     if provider_started:
                         partial = (
                             materialize_presentation(last_update)
@@ -2063,14 +2069,13 @@ class LLMRuntime:
                         _log_decode_failure(exc, endpoint.endpoint_id)
                         yield LLMResponseUpdate(error_response, delta_kind=LLMResponseDeltaKind.STATE)
                         return
-                    if (
-                        _retryable_error_kind(error_kind)
-                        and attempt + 1 < attempt_limit
-                    ):
+                    retryable = decision.retry if decision is not None else _retryable_error_kind(error_kind) and attempt + 1 < attempt_limit
+                    if retryable:
+                        delay = self._native_retry_delay(decision, attempt, stream_control)
                         if poll_native:
-                            yield NativeDelay(_retry_delay(attempt + 1))
+                            yield delay
                         else:
-                            time.sleep(_retry_delay(attempt + 1))
+                            delay.execute_sync()
                         continue
                     self._emit(
                         "llm_endpoint_exhausted",
@@ -3327,8 +3332,40 @@ class LLMRuntime:
             usage_accounted=bool(response.attempt_ids) and self._managed_invoker() is not None,
         )
 
-    def _record_failure(self, endpoint: LLMEndpointModel, exc: Exception, attempt: int, *, provider_attempt: bool = True) -> str:
-        error_kind = _classify_retry_error(exc)
+    def _native_retry_delay(self, decision, attempt: int, control: LLMStreamControl | None = None) -> NativeDelay:
+        invoker = self.endpoint_invoker
+        host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) and decision is not None else None
+        return NativeDelay(decision.delay_ms / 1000 if decision is not None else _retry_delay(attempt + 1), host, control)
+
+    def _native_retry_decision(self, exc: Exception, *, attempt: int, limit: int, accepted: bool, semantic: bool):
+        invoker = self.endpoint_invoker
+        host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) else None
+        compiler = host.compile_retry_policy if host is not None else None
+        if compiler is None:
+            return None
+        from pal.llm.native_retry import decide_retry
+        def classify_local() -> str:
+            # No lower native evidence means there is no positive proof of
+            # rejection. The bridge identifies local admission errors only;
+            # arbitrary exception text cannot authorize a second submission.
+            if isinstance(exc, (NativeModelMountError, sqlite3.DatabaseError)):
+                return "local_state"
+            if isinstance(exc, NativeLeftError):
+                return "request" if exc.code in {LeftCode.INVALID, LeftCode.SYNTAX, LeftCode.SCHEMA, LeftCode.LIMIT} else "local_state"
+            if isinstance(exc, (LLMRequestPreparationError, CacheProfileError)):
+                return "request"
+            if isinstance(exc, LLMCredentialUnavailableError):
+                return "credential"
+            if isinstance(exc, LLMEndpointSpecStaleError):
+                return "endpoint_spec_stale"
+            return "provider_started"
+
+        return decide_retry(compiler, exc, attempt=attempt, limit=limit, accepted=accepted, semantic=semantic,
+                            fallback=classify_local if self._native_model_required() else lambda: _classify_retry_error(exc))
+
+    def _record_failure(self, endpoint: LLMEndpointModel, exc: Exception, attempt: int, *, provider_attempt: bool = True,
+                        error_kind: str | None = None) -> str:
+        error_kind = _classify_retry_error(exc) if error_kind is None else error_kind
         if provider_attempt and not getattr(exc, "llm_attempt_recorded", False):
             self.usage_ledger.record_failed_attempt(
                 endpoint_id=endpoint.endpoint_id,

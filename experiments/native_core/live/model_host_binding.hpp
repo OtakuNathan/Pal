@@ -3,6 +3,7 @@
 #include "../model/compact_replay.hpp"
 #include "../model/compact_admission.hpp"
 #include "../model/request_policy.hpp"
+#include "../model/retry_policy.hpp"
 #include <Python.h>
 namespace portal::pal_live {
 class CompactAdmission : public ::pal::native_v1::model::compact::Admission {
@@ -61,6 +62,18 @@ public:
     lane_.reset();
   }
   auto status() const noexcept { return lane_->status(); }
+  auto begin_delay(::pal::native_v1::model::DelayMilliseconds value) noexcept {
+    Unlock unlock;
+    return lane_->begin_delay(value);
+  }
+  auto take_delay(::pal::native_v1::model::HostNumber id) noexcept {
+    Unlock unlock;
+    return lane_->take_delay(id);
+  }
+  auto cancel_delay(::pal::native_v1::model::HostNumber id) noexcept {
+    Unlock unlock;
+    return lane_->cancel_delay(id);
+  }
   auto configure_secrets(::pal::native_v1::security::SecretStoreSetup value) noexcept {
     Unlock unlock;
     return lane_->configure_secrets(std::move(value));

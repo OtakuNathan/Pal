@@ -5,9 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.bunshin.llm_admission import authorize_role_semantic_request
-from pal.bunshin.llm_proxy import LLMProxyError
-from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.endpoint_spec import endpoint_spec_fingerprint
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR, WireShape
@@ -24,6 +21,9 @@ from tests.test_native_vision_projection import LocalImageProvider
 
 def test_semantic_broker_native_generation_receipts_and_scope(native_module, monkeypatch, tmp_path):
     import pal.bunshin.llm_admission as admission
+    from pal.bunshin.llm_admission import authorize_role_semantic_request
+    from pal.bunshin.llm_proxy import LLMProxyError
+    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
 
     fixture = LocalImageProvider(WireShape.OPENAI_RESPONSE)
     host = NativeModelHost(native_module)
@@ -98,6 +98,7 @@ def test_semantic_broker_native_generation_receipts_and_scope(native_module, mon
 
 
 def test_semantic_role_gateway_rejects_raw_wire_and_wrong_attempt(native_module, monkeypatch, tmp_path):
+    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
     from pal.bunshin.ipc import (BunshinRoleGatewayClient, LLM_SEMANTIC_STREAM_METHOD,
         LLM_TRANSPORT_STREAM_METHOD, start_role_gateway_server, cleanup_role_gateway_endpoint)
     from pal.bunshin.manager import BunshinRunState
@@ -199,6 +200,9 @@ def test_semantic_broker_native_count_and_compact(native_module, monkeypatch, tm
     import json
     import threading
     import pal.bunshin.llm_admission as admission
+    from pal.bunshin.llm_admission import authorize_role_semantic_request
+    from pal.bunshin.llm_proxy import LLMProxyError
+    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
 
     seen = []
 
@@ -272,6 +276,7 @@ def test_semantic_broker_native_count_and_compact(native_module, monkeypatch, tm
 
 
 def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch, tmp_path):
+    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
     import json
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -382,6 +387,7 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
 
 
 def test_semantic_worker_complete_compact_transaction_and_successor(native_module, monkeypatch, tmp_path):
+    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
     import json
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

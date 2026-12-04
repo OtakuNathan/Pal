@@ -710,3 +710,36 @@ The native default integration exercised Manager subprocess startup
 with the required semantic service. No live activation or external paid
 request. The upper generation/preflight/retry/cache coordination still
 requires migration; no completion claim is made.
+
+### ABI 66: typed retry and owner-local backoff
+
+The retry compiler consumes structured lower failure kind, submission extent,
+explicit HTTP rejection, access outcome, accepted/semantic fences and bounded
+attempt/jitter facts. An ambiguous submission or accepted semantic output
+cannot authorize a retry or fallback. Strict native failures without trusted
+lower evidence cannot use a message-text heuristic to authorize another
+send. The portable compiler remains an oracle.
+
+Backoff is a native owner-lane libuv timer in a constexpr FF awaitable,
+with monotonic bounded tickets exported by Portal. The timer physically
+closes before notification; the consumer removes its descriptor listener
+before exact take. Cancellation (including repeated cancellation), capacity
+exhaustion, and abandoned-host drain have explicit outcomes. A live timer
+prevents ordinary shutdown. Jacquard owns the Scheduled/Closing/Ready/
+Consumed relation; the guarded TLA model checks physical join, exact ticket
+and notification authority. The Python invocation facade holds a Lease
+capability for the receipt, never an independent timer on the supported
+native path.
+
+Verification: exception-disabled ABI 66 build; dedicated retry/loopback
+rejection and cancellation checks (20 passed), CTest 48/48, mypy 102.
+Actual TLC: 60 safe checks and 188 expected mutant counterexamples.
+Combined runtime/provider/role/architecture regression: 397 passed.
+The role broker fixtures now bind a single current reloadable package
+generation; runtime activation before semantic RPC tests otherwise left
+old imported contract classes in the test fixture.
+Standalone native host timer driver (elapsed, cancel, overflow, stale
+receipt and abandoned timer) under unsuppressed Valgrind freed all
+1,380 allocations, zero bytes retained and zero errors. This does not
+yet move logical attempt orchestration, length recovery, or upper cache
+accounting out of Python. No live activation.

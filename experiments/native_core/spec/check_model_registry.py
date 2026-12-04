@@ -371,6 +371,35 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=tuple(api_phases))
+        delay_phase = SPEC / "ModelDelayPhase.tla"
+        delay_safety = SPEC / "ModelDelaySafety.tla"
+        delay_emitter = work / delay_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="model_delay_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", delay_emitter)
+        run(sys.executable, tool, "generate", "--emitter", delay_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Consumed"}')
+        check(delay_phase, delay_phase.stem)
+        check(delay_safety, delay_safety.stem, extra_support=delay_phase)
+        delay_mutants = (
+            ("delay_join_before_close", r""" /\ physical /\ ~active /\ Next /\ event'="Join" """.strip(),
+             r""" /\ Next /\ event'="Join" """.strip(), "JoinedPhysical"),
+            ("delay_consume_wrong_ticket", r"/\ requested=ticket /\ consumedTicket'=requested",
+             r"/\ consumedTicket'=requested", "ExactConsume"),
+            ("delay_notify_before_join", r""" /\ outcome'="elapsed"
+           /\ UNCHANGED <<active,physical,notified,ticket,consumedTicket>>""".strip(),
+             r""" /\ outcome'="elapsed" /\ notified'=TRUE
+           /\ UNCHANGED <<active,physical,ticket,consumedTicket>>""".strip(), "NotifyAfterJoin"),
+        )
+        for name, before, after, invariant in delay_mutants:
+            path = work / name
+            path.mkdir()
+            source = delay_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / delay_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=delay_phase)
         access_phase = SPEC / "SubscriptionAccessPhase.tla"
         access_safety = SPEC / "SubscriptionAccessSafety.tla"
         access_emitter = work / access_phase.stem

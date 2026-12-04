@@ -229,6 +229,21 @@ using HostCountPolicy = std::variant<budget::CountTerms, budget::SourcePrice, co
 struct HostNumber {
   std::uint64_t value = 0;
 };
+struct DelayMilliseconds {
+  std::uint32_t value = 0;
+};
+enum class DelayOutcome : std::uint8_t { elapsed, cancelled, failed };
+struct DelayOpened {
+  PollStatus status{};
+  HostNumber id{};
+  int fd = -1;
+};
+struct DelayTaken {
+  PollStatus status{};
+  DelayOutcome outcome = DelayOutcome::failed;
+  int system = 0;
+};
+
 struct PollKey {
   HostNumber stream;
   PollTicket ticket;

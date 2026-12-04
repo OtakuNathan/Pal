@@ -29,7 +29,9 @@ template <class T> T no_lane() noexcept {
   else if constexpr(std::is_same_v<T, compact::Step>) return {compact::Action::refused, 0, "native compact owner unavailable"};
   else if constexpr(std::is_same_v<T, compact::FailureDisposition>) return compact::FailureDisposition::invalid;
   else if constexpr(std::is_same_v<T, PollStatus>) return {PollCode::unavailable};
-  else if constexpr(std::is_same_v<T, PollAdmission> || std::is_same_v<T, PollTaken> || std::is_same_v<T, ObservedPoll>) return {{PollCode::unavailable}};
+  else if constexpr(std::is_same_v<T, PollAdmission> || std::is_same_v<T, PollTaken> || std::is_same_v<T, ObservedPoll> || std::is_same_v<T, DelayOpened> ||
+                    std::is_same_v<T, DelayTaken>)
+    return {{PollCode::unavailable}};
   else return T(host_failure(FailureKind::unavailable, Extent::not_submitted, "native model host unavailable"));
 }
 }

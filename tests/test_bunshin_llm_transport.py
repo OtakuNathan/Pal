@@ -124,6 +124,10 @@ def _register_endpoint() -> object:
 
 
 def _manager(root: Path) -> tuple[PalV2Database, BunshinManager]:
+    # Runtime app tests can evict the reloadable Bunshin package before
+    # this fixture runs. Use one current Manager/contract generation.
+    from pal.bunshin.manager import BunshinManager
+
     database = PalV2Database(db_path=root / "pal.sqlite3")
     database.initialize(ALL_MODELS)
     return database, BunshinManager(root)

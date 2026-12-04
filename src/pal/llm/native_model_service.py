@@ -247,6 +247,18 @@ class NativePollError(LLMTransportError):
         super().__init__(f"native model poll {code.name.lower()}; system={system}")
 
 
+class NativeDelayOutcome(IntEnum):
+    ELAPSED = 0
+    CANCELLED = 1
+    FAILED = 2
+
+
+@dataclass(frozen=True, slots=True)
+class NativeDelayTicket:
+    number: int
+    fd: int
+
+
 class FailureKind(IntEnum):
     INVALID_REQUEST = 0
     UNSUPPORTED = 1
@@ -837,6 +849,9 @@ class NativeModelBinding(Protocol):
     def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
+    def begin_delay(self, milliseconds: int) -> tuple[int, int, int, int]: ...
+    def take_delay(self, number: int) -> tuple[int, int, int, int]: ...
+    def cancel_delay(self, number: int) -> tuple[int, int]: ...
     def begin_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
     def begin_presentation_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
     def take_poll(self, key: tuple[int, int]) -> tuple[tuple[int, int], Tagged | None]: ...
@@ -904,6 +919,9 @@ class NativeCompactAdmission(Protocol):
 
 
 class NativeModelModule(Protocol):
+    def compile_model_retry_policy(self, value: tuple[int, int, int, int, int, bool, bool, bool, int, int, int]) -> tuple[int, bool, bool, int]: ...
+    MODEL_RETRY_POLICY_ENABLED: int
+    MODEL_RETRY_DELAY_ENABLED: int
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
@@ -1175,6 +1193,14 @@ class NativeModelHost:
             self.retains_aux_input = binding_module.MODEL_AUX_INPUT_ENABLED == 1
         except AttributeError:
             self.retains_aux_input = False
+        try:
+            self.compile_retry_policy = binding_module.compile_model_retry_policy if binding_module.MODEL_RETRY_POLICY_ENABLED == 1 else None
+        except AttributeError:
+            self.compile_retry_policy = None
+        try:
+            self.supports_retry_delay = binding_module.MODEL_RETRY_DELAY_ENABLED == 1
+        except AttributeError:
+            self.supports_retry_delay = False
         self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
             self.compile_policy = binding_module.compile_retained_request_policy
@@ -2072,6 +2098,29 @@ class NativeModelHost:
     def _poll_error(value: tuple[int, int]) -> NativePollError | None:
         code, system = value
         return None if code == PollCode.OK else NativePollError(PollCode(code), system)
+
+    def begin_delay(self, milliseconds: int) -> NativeDelayTicket:
+        if not self.supports_retry_delay:
+            raise LLMTransportError("native retry delay unavailable")
+        code, system, number, fd = self._require().begin_delay(milliseconds)
+        if error := self._poll_error((code, system)):
+            raise error
+        if type(number) is not int or number <= 0 or type(fd) is not int or fd < 0:
+            raise LLMTransportError("invalid native delay ticket")
+        return NativeDelayTicket(number, fd)
+
+    def take_delay(self, ticket: NativeDelayTicket) -> NativeDelayOutcome:
+        code, system, outcome, timer_error = self._require().take_delay(ticket.number)
+        if error := self._poll_error((code, system)):
+            raise error
+        result = NativeDelayOutcome(outcome)
+        if result is NativeDelayOutcome.FAILED:
+            raise NativePollError(PollCode.IO, timer_error)
+        return result
+
+    def cancel_delay(self, ticket: NativeDelayTicket) -> None:
+        if error := self._poll_error(self._require().cancel_delay(ticket.number)):
+            raise error
 
     def begin_poll(self, stream: int, *, presentation: bool = False) -> int:
         binding = self._require()

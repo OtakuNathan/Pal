@@ -11,6 +11,8 @@ from enum import StrEnum
 import asyncio
 import hashlib
 import json
+import select
+import time
 import sys
 import weakref
 from typing import Any, Callable, ContextManager, Generator
@@ -29,7 +31,7 @@ from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
 from pal.llm.native_model_service import (
     AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
-    NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
+    NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
@@ -694,12 +696,127 @@ class NativePull:
         return self._value
 
 
+@dataclass(slots=True)
+class _DelayResource:
+    host: NativeModelHost
+    ticket: NativeDelayTicket
+    joined: bool = False
+
+    def cancel(self) -> None:
+        if not self.joined:
+            self.host.cancel_delay(self.ticket)
+
+    def take(self) -> NativeDelayOutcome:
+        try:
+            value = self.host.take_delay(self.ticket)
+        except NativePollError as exc:
+            # An IO outcome is consumed by the native owner; BUSY is not.
+            if exc.code is PollCode.IO:
+                self.joined = True
+            raise
+        self.joined = True
+        return value
+
+    def wait(self) -> NativeDelayOutcome:
+        poll = select.poll()
+        poll.register(self.ticket.fd, select.POLLIN)
+        poll.poll()
+        return self.take()
+
+    async def wait_async(self) -> NativeDelayOutcome:
+        loop = asyncio.get_running_loop()
+        ready = loop.create_future()
+        def notify():
+            if not ready.done():
+                ready.set_result(None)
+        loop.add_reader(self.ticket.fd, notify)
+        cancellation: asyncio.CancelledError | None = None
+        cancel_error: Exception | None = None
+        try:
+            while True:
+                try:
+                    await asyncio.shield(ready)
+                    break
+                except asyncio.CancelledError as exc:
+                    if cancellation is None:
+                        cancellation = exc
+                        try:
+                            self.cancel()
+                        except Exception as failed:
+                            cancel_error = failed
+        finally:
+            # Remove the reader before take releases the descriptor.
+            loop.remove_reader(self.ticket.fd)
+        value = self.take()
+        if cancellation is not None:
+            if cancel_error is not None:
+                raise cancel_error from cancellation
+            raise cancellation
+        return value
+
+    def close(self) -> FdCloseOutcome:
+        # Emergency cleanup only (registration/binding failure before wait).
+        # Cancel first and join the exact native receipt before releasing.
+        if not self.joined:
+            try:
+                self.cancel()
+                self.wait()
+            except (NativePollError, OSError):
+                if not self.joined:
+                    return FdCloseOutcome.uncertain("native retry delay join unconfirmed")
+                raise
+        return FdCloseOutcome.detached()
+
+
 @dataclass(frozen=True, slots=True)
 class NativeDelay:
     seconds: float
+    host: NativeModelHost | None = None
+    control: LLMStreamControl | None = None
+
+    def _resource(self) -> _DelayResource:
+        assert self.host is not None
+        return _DelayResource(self.host, self.host.begin_delay(round(self.seconds * 1000)))
+
+    def _check(self, result: NativeDelayOutcome) -> None:
+        if self.control is not None:
+            self.control.raise_if_cancelled()
+        if result is NativeDelayOutcome.CANCELLED:
+            raise LLMStreamCancelledError("native retry delay cancelled")
+
+    def execute_sync(self) -> None:
+        if self.host is None or not self.host.supports_retry_delay:
+            time.sleep(self.seconds)
+            return
+        resource = self._resource()
+        try:
+            self._check(resource.wait())
+        finally:
+            outcome = resource.close()
+            if not outcome.is_detached:
+                raise LLMTransportError("native retry delay close unconfirmed")
 
     async def execute(self) -> None:
-        await asyncio.sleep(self.seconds)
+        if self.host is None or not self.host.supports_retry_delay:
+            await asyncio.sleep(self.seconds)
+            return
+        resource = self._resource()
+        owner = FdLease(resource_kind="llm.native.retry_delay", _resource=resource,
+                        closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())
+        capability = owner.acquire(operation_id="llm.retry_delay", interrupt=lambda x, reason: x.cancel())
+        bound = False
+        try:
+            if self.control is not None:
+                self.control.bind(capability)
+                bound = True
+            self._check(await capability.call_async(lambda x: x.wait_async()))
+        finally:
+            if bound:
+                assert self.control is not None
+                self.control.unbind(capability)
+            outcome = capability.release_sync(reuse=False)
+            if outcome is not None and not outcome.is_detached:
+                raise LLMTransportError("native retry delay close unconfirmed")
 
 
 NativeUpdate = LLMResponseUpdate | NativePresentationUpdate | NativePull

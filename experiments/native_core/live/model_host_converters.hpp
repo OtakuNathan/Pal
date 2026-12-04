@@ -1,5 +1,58 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::model::DelayMilliseconds> {
+  static optional<::pal::native_v1::model::DelayMilliseconds> from(context_t&, PyObject* value) {
+    auto number = history_py_detail::integer(value);
+    if(!number || *number > 0xffffffffu) return {};
+    return ::pal::native_v1::model::DelayMilliseconds{static_cast<std::uint32_t>(*number)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::DelayOpened> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::DelayOpened value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iiKi)", static_cast<int>(value.status.code), value.status.system, static_cast<unsigned long long>(value.id.value), value.fd));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::DelayTaken> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::DelayTaken value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iiii)", static_cast<int>(value.status.code), value.status.system, static_cast<int>(value.outcome), value.system));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::retry::Input> {
+  using Input = ::pal::native_v1::model::retry::Input;
+  static optional<Input> from(context_t&, PyObject* value) {
+    namespace r = ::pal::native_v1::model::retry;
+    namespace m = ::pal::native_v1::model;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 11) return {};
+    auto read = [value](Py_ssize_t index) { return history_py_detail::integer(PyTuple_GET_ITEM(value, index)); };
+    auto reason = read(0), kind = read(1), extent = read(2), status = read(3), access = read(4), attempt = read(8), limit = read(9), entropy = read(10);
+    auto* item = PyTuple_GET_ITEM(value, 5);
+    auto* accepted = PyTuple_GET_ITEM(value, 6);
+    auto* semantic = PyTuple_GET_ITEM(value, 7);
+    if(!reason || *reason > static_cast<unsigned>(r::Reason::bad_request) || !kind || *kind > 7 || !extent || *extent > 2 || !status || *status > 599 ||
+       !access || *access > static_cast<unsigned>(r::Access::credential) || !attempt || *attempt > 0xffffffffu || !limit || !*limit || *limit > 0xffffffffu ||
+       !entropy || *entropy > 1000000 || !PyBool_Check(item) || !PyBool_Check(accepted) || !PyBool_Check(semantic))
+      return {};
+    return Input{static_cast<r::Reason>(*reason),
+                 *kind ? std::optional<m::FailureKind>(static_cast<m::FailureKind>(*kind - 1)) : std::nullopt,
+                 static_cast<m::Extent>(*extent),
+                 static_cast<unsigned>(*status),
+                 static_cast<r::Access>(*access),
+                 item == Py_True,
+                 accepted == Py_True,
+                 semantic == Py_True,
+                 static_cast<std::uint32_t>(*attempt),
+                 static_cast<std::uint32_t>(*limit),
+                 static_cast<std::uint32_t>(*entropy)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::retry::Decision> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::retry::Decision value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iOOI)", static_cast<int>(value.reason), value.provider_started ? Py_True : Py_False, value.retry ? Py_True : Py_False, value.delay_ms));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::policy::Input> {
   using Input = ::pal::native_v1::model::policy::Input;
   static optional<Input> from(context_t&, PyObject* value) {

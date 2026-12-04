@@ -17,6 +17,7 @@
 #include <semaphore>
 #include <set>
 #include "async_observation.hpp"
+#include "delay_book.hpp"
 #include "left_table.hpp"
 #include "budget_book.hpp"
 #include "budget_policy.hpp"
@@ -271,6 +272,7 @@ class ModelHostState {
   using MountIndex = std::map<std::string, MountPin, std::less<>>;
   uv_loop_t& loop_; // owner-local libuv lifetime, no caller borrow
   Executor& ff_;
+  DelayBook delays_;
   std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
   std::shared_ptr<HostSocketPool> socket_pool_;
   std::shared_ptr<security::HostSecretPort> secrets_;
@@ -473,8 +475,14 @@ class ModelHostState {
 
 public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity)
-      : loop_(loop), ff_(ff), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), streams_(capacity), lefts_(capacity * 4), budgets_(256),
-        capacity_(capacity) {}
+      : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), streams_(capacity),
+        lefts_(capacity * 4), budgets_(256), capacity_(capacity) {}
+  DelayOpened begin_delay(DelayMilliseconds value) {
+    if(registry_.bind("").status().code != RegistryCode::missing) return {{PollCode::unavailable}};
+    return delays_.begin(value);
+  }
+  DelayTaken take_delay(HostNumber id) noexcept { return delays_.take(id); }
+  PollStatus cancel_delay(HostNumber id) noexcept { return delays_.cancel(id); }
   void collect() {
     (void)registry_.collect_retired();
     pools_.write([](PoolIndex& index) { std::erase_if(index, [](auto const& item) { return item.second.value.expired(); }); });
@@ -583,6 +591,7 @@ public:
     return {};
   }
   RegistryJoin shutdown() {
+    if(!delays_.empty()) return {{RegistryCode::bound_with_work}, false};
     abandon_keepalive();
     auto status = registry_.shutdown();
     if(status.joined && secrets_ && !secrets_->quiescent()) return {{RegistryCode::bound_with_work}, false};
@@ -1245,8 +1254,10 @@ public:
   template <class Done> void drain(Done done) {
     abandon_keepalive();
     (void)registry_.shutdown();
-    auto ids = streams_.read([](HostStreams const& streams) { return streams.open_ids(); });
-    advance(std::make_shared<Drain<Done>>(Drain<Done>{std::move(ids), 0, std::move(done)}));
+    delays_.drain([this, done = std::move(done)]() mutable {
+      auto ids = streams_.read([](HostStreams const& streams) { return streams.open_ids(); });
+      advance(std::make_shared<Drain<Done>>(Drain<Done>{std::move(ids), 0, std::move(done)}));
+    });
   }
 };
 class ModelHostLane {
@@ -1505,6 +1516,15 @@ public:
   RegistryStatus retain(EndpointIds endpoints) noexcept {
     return wait<RegistryStatus>([endpoints = std::move(endpoints)](ModelHostState& state, auto done) mutable { done(state.retain(std::move(endpoints))); },
                                 {RegistryCode::closed}, {RegistryCode::capacity});
+  }
+  DelayOpened begin_delay(DelayMilliseconds value) noexcept {
+    return wait<DelayOpened>([value](ModelHostState& state, auto done) { done(state.begin_delay(value)); }, {{PollCode::unavailable}}, {{PollCode::overflow}});
+  }
+  DelayTaken take_delay(HostNumber id) noexcept {
+    return wait<DelayTaken>([id](ModelHostState& state, auto done) { done(state.take_delay(id)); }, {{PollCode::unavailable}}, {{PollCode::busy}});
+  }
+  PollStatus cancel_delay(HostNumber id) noexcept {
+    return wait<PollStatus>([id](ModelHostState& state, auto done) { done(state.cancel_delay(id)); }, {PollCode::unavailable}, {PollCode::busy});
   }
   RegistryJoin shutdown() noexcept {
     return wait<RegistryJoin>([](ModelHostState& state, auto done) { done(state.shutdown()); }, {{RegistryCode::closed}}, {{RegistryCode::capacity}});
