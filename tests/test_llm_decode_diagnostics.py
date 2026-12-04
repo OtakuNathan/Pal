@@ -265,3 +265,152 @@ def test_native_failure_context_reader_is_cold_and_preserves_original_error(tmp_
     assert doc["request_context"]["complete_capture"] is False
     assert doc["request_context"]["snapshot_identity"] == identity
     assert "diagnostic pin unavailable" in doc["request_context"]["capture_error"]
+
+
+def test_native_diagnostic_tail_validates_and_reconstructs_portable_frames(tmp_path, monkeypatch):
+    from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
+    monkeypatch.setenv("PAL_LOG_ROOT", str(tmp_path))
+    payload = {"type": "frame", "text": "😀\u0000"}
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    native = NativeDiagnosticFrames.read((1, 0, 0, ((0, len(raw), False, raw),)))
+    assert native is not None
+    capture = DecodeFailureCapture()
+    capture.observe_native_failure(native)
+    data = json.loads(capture.save(ShapeDecodeError("original")).read_text())
+    assert data["frames"] == [{"sequence": 0, "payload": payload}]
+    assert data["complete_capture"] and data["total_frames"] == 1
+
+    assert NativeDiagnosticFrames.read((2, 0, 0, ((0, len(raw), False, raw),))) is None
+    assert NativeDiagnosticFrames.read((1, 0, 1, ((0, len(raw), False, raw),))) is None
+    malformed = b'{"not-json":\xff'
+    native = NativeDiagnosticFrames.read((4, 1, 1, (
+        (1, len(raw), False, raw),
+        (2, len(malformed), False, malformed),
+        (3, 8_000, True, b"tail"),
+    )))
+    assert native is not None
+    capture = DecodeFailureCapture(max_bytes=1024)
+    capture.observe_native_failure(native)
+    data = json.loads(capture.save(ShapeDecodeError("original")).read_text())
+    assert not data["complete_capture"]
+    assert (data["total_frames"], data["dropped_frames"], data["truncated_frames"], data["capture_errors"]) == (4, 1, 1, 1)
+    assert data["frames"][1]["invalid_json"]
+    assert data["frames"][2]["truncated"]
+    assert data["frames"][2]["payload_tail"] == "tail"
+    assert capture.retained_bytes <= 1024
+
+    capture = DecodeFailureCapture()
+    capture.observe_native_failure(None)
+    data = json.loads(capture.save(ShapeDecodeError("original")).read_text())
+    assert not data["complete_capture"] and data["capture_errors"] == 1
+
+    ambiguous = [b'{"key":1,"key":2}', '{"key":1}'.encode("utf-16"), b'{"value":NaN}']
+    capture = DecodeFailureCapture()
+    native = NativeDiagnosticFrames.read((3, 0, 0, tuple(
+        (i, len(raw), False, raw) for i, raw in enumerate(ambiguous))))
+    capture.observe_native_failure(native)
+    data = json.loads(capture.save(ShapeDecodeError("original")).read_text())
+    assert not data["complete_capture"] and data["capture_errors"] == 3
+    assert all(frame["invalid_json"] for frame in data["frames"])
+
+    from pal.llm.native_model_service import NativeFailure, NativeModelHost, FailureKind, SubmissionExtent
+    original = (7, (int(FailureKind.PROTOCOL), int(SubmissionExtent.SUBMITTED), "original", None, "null", None))
+    received = NativeModelHost._observation((22, (original, ("invalid",))))
+    assert isinstance(received, NativeFailure)
+    assert received.kind is FailureKind.PROTOCOL and received.extent is SubmissionExtent.SUBMITTED
+    assert received.diagnostic == "original" and received.diagnostic_frames is None
+
+
+@pytest.mark.parametrize("provider,shape,model", [
+    ("openai", "openai_completion", "local"),
+    ("openai", "openai_response", "gpt-6-astra"),
+    ("anthropic", "anthropic_messages", "claude-offline"),
+    ("google", "gemini_interactions", "gemini-offline"),
+])
+@pytest.mark.parametrize("stream", [True, False], ids=["sse", "json"])
+def test_native_invalid_wire_body_is_honest_failure_capture(native_module, tmp_path, monkeypatch, provider, shape, model, stream):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, PromptRegionIR, TextPartIR, NativeFailureContext
+    from pal.llm.serde import message_to_payload
+    from pal.memory.history_owner import native_history_owner_factory
+    from pal.memory.history_root import HistoryRoot
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnStore
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.llm.transport_contracts import LLMTransportError
+    from tests.test_model_switch import endpoint
+
+    if not getattr(native_module, "MODEL_FAILURE_FRAME_CAPTURE_ENABLED", False):
+        pytest.skip("native frame receipt required")
+    monkeypatch.setenv("PAL_LOG_ROOT", str(tmp_path))
+    invalid = b'{"malformed":'
+    body = b"data: " + invalid + b"\n\n" if stream else invalid
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        caps = {"prompt_cache": {"enabled": False}}
+        if shape == "gemini_interactions":
+            caps["continuation_mode"] = "full"
+        ep = endpoint("fixture", model, provider=provider, transport="http", wire_shape=shape,
+                      base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                      capabilities_blob=caps, supports_response_continuation=False)
+        invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+            native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True), native_model_auto=True)
+        message = LLMMessageIR(MessageRole.USER, (TextPartIR("hi"),), message_id="u",
+                               prompt_region=PromptRegionIR.ACTIVE_INPUT)
+        root = HistoryRoot(L1TurnStore(table_factory=native_turn_table_factory(native_module)),
+                           owner_factory=native_history_owner_factory(native_module))
+        root.begin_right_turn("turn", user_message=message)
+        expected = [message_to_payload(m) for m in root.right_messages()]
+        pin = root.capture_diagnostic_right()
+        assert pin is not None
+        identity = {"turn_id": "turn", "llm_round_index": 1}
+        submitted = []
+        reads = []
+        def on_submit(receipt):
+            submitted.append(receipt)
+            root.store.clear()
+        def read_right():
+            assert submitted and not root.right_messages()
+            reads.append(True)
+            return pin.read()
+        req = LLMRequestIR((message,), (), GenerationPolicyIR(16), logical_scope_id="pal:resident",
+                           metadata={"failure_context": identity},
+                           native_failure_context=NativeFailureContext(identity, read_right))
+        assert invoker.native_direct_for(ep, req)
+        with pytest.raises(LLMTransportError):
+            invoker.invoke(ep, req, stream=stream, timeout_seconds=4, submission_sink=on_submit)
+        assert len(submitted) == len(reads) == 1
+        path, = (tmp_path / "llm-decode-failures").glob("*.json")
+        data = json.loads(path.read_text())
+        assert data["total_frames"] == 1 and data["capture_errors"] == 1
+        assert not data["complete_capture"]
+        assert data["request_context"]["complete_capture"]
+        assert data["request_context"]["snapshot"] == {**identity, "right_messages": expected}
+        assert data["frames"] == [{
+            "sequence": 0, "invalid_json": True, "original_bytes": len(invalid), "payload_tail": invalid.decode(),
+        }]
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

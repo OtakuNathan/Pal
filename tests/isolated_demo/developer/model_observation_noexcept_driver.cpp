@@ -6,7 +6,41 @@ namespace m = pal::native_v1::model;
 void check(bool value) {
   if(!value) std::abort();
 }
-int main() {
+void frame_capture_contract() {
+  m::BoundedDiagnosticFrames value;
+  std::string first(128, 'a');
+  auto address = first.data();
+  value.observe(std::move(first));
+  value.observe("x");
+  auto captured = std::move(value).detach();
+  check(captured->total == 2 && !captured->dropped && !captured->truncated && captured->frames.size() == 2);
+  check(captured->frames[0].data.data() == address && captured->frames[1].sequence == 1);
+  m::BoundedDiagnosticFrames bounded;
+  for(int i = 0; i < 10; ++i) bounded.observe(std::string(300000, char('a' + i)));
+  auto tail = std::move(bounded).detach();
+  check(tail->total == 10 && tail->dropped == 4 && tail->frames.size() == 6);
+  check(tail->frames.front().sequence == 4 && tail->frames.back().data.front() == 'j');
+  m::BoundedDiagnosticFrames huge;
+  std::string large(3 * 1024 * 1024, 'p');
+  large.back() = 'q';
+  huge.observe(std::move(large));
+  auto trunc = std::move(huge).detach();
+  check(trunc->total == 1 && trunc->truncated == 1 && trunc->frames.front().original_bytes == 3 * 1024 * 1024);
+  check(trunc->frames.front().truncated && trunc->frames.front().data.size() == 256 * 1024 && trunc->frames.front().data.back() == 'q');
+  m::BoundedDiagnosticFrames excess_capacity;
+  std::string small("payload");
+  small.reserve(3 * 1024 * 1024);
+  excess_capacity.observe(std::move(small));
+  auto pinned = std::move(excess_capacity).detach();
+  check(pinned->frames.front().data == "payload" && pinned->frames.front().data.capacity() < 1024);
+  m::BoundedDiagnosticFrames many;
+  for(int i = 0; i < 9000; ++i) many.observe("x");
+  auto limited = std::move(many).detach();
+  check(limited->total == 9000 && limited->frames.size() == 8192 && limited->dropped == 808 && limited->frames.front().sequence == 808);
+}
+int main(int argc, char** argv) {
+  frame_capture_contract();
+  if(argc == 2 && std::string_view(argv[1]) == "--frame-capture") return 0;
   auto channel = std::make_shared<m::AsyncObservation>();
   auto opened = channel->opened();
   check(bool(opened.status) && opened.fd >= 0);

@@ -24,6 +24,7 @@ from pal.llm.ir import (
 )
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.response_evidence import NativeProviderEvidence
+from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
 from pal.llm.native_model_service import (
@@ -1050,6 +1051,7 @@ def iterate_native_model(
     on_settlement: Callable[[NativeGenerationSettlement], None] | None = None,
     keepalive_requested: bool = False,
     compact_token: NativeKeepaliveToken | None = None,
+    on_failure_frames: Callable[[NativeDiagnosticFrames | None], None] | None = None,
 ) -> Iterator[NativeUpdate]:
     if (keepalive_requested or compact_token is not None) and (anthropic_policy is None or not anthropic_keepalive_supported(host, binding)):
         raise _unsupported("native Anthropic keepalive authority")
@@ -1221,6 +1223,8 @@ def iterate_native_model(
             elif isinstance(value, NativeComplete):
                 if value.evidence is not None and on_evidence is not None:
                     on_evidence(value.evidence)
+                if value.response.finish_reason is LLMFinishReason.ERROR and on_failure_frames is not None:
+                    on_failure_frames(value.diagnostic_frames)
                 if anthropic_policy is not None and value.response.finish_reason is not LLMFinishReason.ERROR:
                     assert on_settlement is not None
                     on_settlement(NativeGenerationSettlement(capability))
@@ -1232,6 +1236,8 @@ def iterate_native_model(
             elif isinstance(value, NativeFailure):
                 if value.evidence is not None and on_evidence is not None:
                     on_evidence(value.evidence)
+                if on_failure_frames is not None:
+                    on_failure_frames(value.diagnostic_frames)
                 raise _failure(value)
             else:
                 raise LLMProviderStartedError("invalid native model observation")

@@ -2066,3 +2066,29 @@ incomplete without replacing the original failure. The provider request
 and cached anchor do not retain the diagnostic owner. Older extension
 images and the portable history backend preserve the eager compatibility
 snapshot. No shape image ABI or generated lifecycle relation changes.
+
+### Native failed-generation response frame tail (ABI 47)
+
+The FF-owned shape stream retains only accepted response payload frames,
+not requests, headers, or credential material. SSE retention moves the
+frame's existing string allocation after the DFA has consumed it. No
+second JSON parse or Python frame conversion runs on the success path.
+The retained capacity charge includes per-frame descriptors, is limited to
+2 MiB, and has an independent 8,192-frame count limit. Oversized frames
+retain an explicitly clipped bounded tail; eviction, clipping and original
+raw byte extents remain distinct evidence. The non-stream JSON response
+is retained only on failure, from its existing native body buffer.
+
+After physical join, an error transfers a detached immutable frame tail in
+its terminal receipt. A lower pull refusal can also detach the observed tail
+without granting any physical join authority. Successful or cancelled attempts discard the capture
+without exposing it to Python. The cold diagnostic sink reconstructs the
+same private replayable frame format as the portable observer for admitted
+UTF-8 JSON objects. Invalid, ambiguous or clipped bytes and unavailable
+older-image receipts explicitly mark the result incomplete without hiding
+the original failure or manufacturing an empty complete capture.
+The diagnostic R pin remains separately request-owned. This is passive
+evidence, not another lifecycle machine or tool execution authority.
+
+The failure and error-completion DTOs changed, so model image ABI 47 and
+host soname 46 fence old images. No generated Jacquard relation changed.

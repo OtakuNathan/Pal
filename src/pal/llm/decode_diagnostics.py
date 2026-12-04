@@ -2,8 +2,11 @@
 
 Response text, reasoning and tool arguments are retained for reproduction,
 along with the owner's pre-submission R snapshot when available. Full requests,
-authentication credentials and HTTP headers are never captured. These are decoded
-SDK frames, not raw HTTP/SSE bytes. Successful attempts never write a capture.
+authentication credentials and HTTP headers are never captured. Accepted native
+response payloads are retained as bounded raw frame bytes until a failure; valid
+JSON frames then use the same replayable format as decoded SDK frames. Invalid
+or clipped native bytes are explicitly incomplete. Successful attempts never
+write a capture.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from typing import Any, Callable
 
 from pal.foundation.log_paths import pal_log_root
 from pal.foundation.diagnostics import diagnostic_text
+from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.shared.json_values import thaw_json
 
 logger = logging.getLogger(__name__)
@@ -49,22 +53,62 @@ class DecodeFailureCapture:
             self.capture_errors += 1
 
     def _observe(self, frame: Any) -> None:
+        self._observe_payload(frame.sequence, frame.payload)
+
+    def _observe_payload(self, sequence: int, payload: Any) -> None:
         encoded = json.dumps({
-            "sequence": frame.sequence, "payload": thaw_json(frame.payload),
+            "sequence": sequence, "payload": thaw_json(payload),
         }, ensure_ascii=False).encode("utf-8")
         if len(encoded) > self.max_bytes:
             # Preserve the tail of an oversized event, explicitly non-replayable.
             self.truncated_frames += 1
             encoded = json.dumps({
-                "sequence": frame.sequence, "truncated": True,
+                "sequence": sequence, "truncated": True,
                 "original_bytes": len(encoded),
                 "payload_tail": encoded[-self.max_bytes // 8:].decode("utf-8", errors="replace"),
             }, ensure_ascii=False).encode("utf-8")
+        self._retain(encoded)
+
+    def _retain(self, encoded: bytes) -> None:
         while self.frames and self.retained_bytes + len(encoded) > self.max_bytes:
             self.retained_bytes -= len(self.frames.popleft())
             self.dropped_frames += 1
+        if len(encoded) > self.max_bytes:
+            self.dropped_frames += 1
+            return
         self.frames.append(encoded)
         self.retained_bytes += len(encoded)
+
+    def observe_native_failure(self, captured: NativeDiagnosticFrames | None) -> None:
+        """Import only a failed native attempt's detached bounded tail.
+
+        Reconstruct the portable JSON frame format on this cold path; raw
+        malformed bytes are explicitly incomplete and are never replayable.
+        """
+        if captured is None or self.total_frames or self.frames:
+            self.capture_errors += 1
+            return
+        self.total_frames = captured.total
+        self.dropped_frames = captured.dropped
+        self.truncated_frames = captured.truncated
+        for frame in captured.frames:
+            if not frame.truncated:
+                try:
+                    payload = json.loads(frame.data.decode("utf-8"), parse_constant=_invalid_json_constant,
+                                         object_pairs_hook=_unique_json_object)
+                    if not isinstance(payload, dict):
+                        raise ValueError("native response frame is not an object")
+                    self._observe_payload(frame.sequence, payload)
+                    continue
+                except Exception:
+                    self.capture_errors += 1
+            tail = frame.data[-self.max_bytes // 8:].decode("utf-8", errors="replace")
+            marker = {"truncated": True} if frame.truncated else {"invalid_json": True}
+            self._retain(json.dumps({
+                "sequence": frame.sequence, **marker,
+                "original_bytes": frame.original_bytes,
+                "payload_tail": tail,
+            }, ensure_ascii=False).encode("utf-8"))
 
     def save(
         self, exc: BaseException, *, request_context: Any = None,
@@ -118,6 +162,19 @@ class DecodeFailureCapture:
                     Path(temporary).unlink(missing_ok=True)
                 except OSError:
                     pass
+
+
+def _invalid_json_constant(value: str) -> Any:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("ambiguous duplicate native JSON field")
+        result[key] = value
+    return result
 
 
 def _capture_order(path: Path) -> tuple[int, str]:

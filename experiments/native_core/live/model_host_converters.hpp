@@ -97,6 +97,15 @@ inline PyObject* text(py_backend::context_t& ctx, std::string value) { return py
 inline PyObject* bytes(std::string const& value) { return history_py_detail::checked(PyBytes_FromStringAndSize(value.data(), value.size())); }
 inline PyObject* number(std::uint64_t value) { return history_py_detail::checked(PyLong_FromUnsignedLongLong(value)); }
 inline PyObject* tagged(int kind, PyObject* payload) { return history_py_detail::checked(Py_BuildValue("(iN)", kind, payload)); }
+inline PyObject* diagnostic_frames(m::DiagnosticFrames const& value) {
+  py_backend::object_ref frames(history_py_detail::checked(PyTuple_New(value.frames.size())), py_backend::ref_policy::owned);
+  std::size_t index = 0;
+  for(auto const& frame : value.frames)
+    PyTuple_SET_ITEM(frames.get(), index++,
+                     history_py_detail::checked(Py_BuildValue("(NNON)", number(frame.sequence), number(frame.original_bytes),
+                                                              frame.truncated ? Py_True : Py_False, bytes(frame.data))));
+  return history_py_detail::checked(Py_BuildValue("(NNNN)", number(value.total), number(value.dropped), number(value.truncated), frames.release()));
+}
 inline ir::Json provider_evidence(m::ProviderResponseEvidence const& value) {
   ir::Json result = ir::Json::object();
   if(value.reasoning_context) result["reasoning_context"] = *value.reasoning_context;
@@ -1351,7 +1360,10 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
   }
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostObservation value) {
     using namespace model_host_py_detail;
-    return std::visit(
+    m::DiagnosticFramesPin capture;
+    if(auto* failed = std::get_if<m::Failure>(&value.value)) capture = std::move(failed->diagnostic_frames);
+    else if(auto* completed = std::get_if<m::Completed>(&value.value)) capture = std::move(completed->diagnostic_frames);
+    auto* encoded = std::visit(
         [&](auto& item) -> PyObject* {
           using T = std::decay_t<decltype(item)>;
           if constexpr(std::is_same_v<T, m::Activity>) {
@@ -1430,6 +1442,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
           else return tagged(7, failure(ctx, item));
         },
         value.value);
+    if(!capture) return encoded;
+    py_backend::object_ref payload(history_py_detail::checked(encoded), py_backend::ref_policy::owned);
+    return tagged(22, history_py_detail::checked(Py_BuildValue("(NN)", payload.release(), diagnostic_frames(*capture))));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::PollKey> {

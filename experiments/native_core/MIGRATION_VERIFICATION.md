@@ -7295,3 +7295,40 @@ dependency/loader baseline of 2,664 definite bytes in 23 contexts and
 1,264 possible bytes in four contexts remains; zero indirect loss and no
 invalid memory accesses. Exit 99 is retained in the evidence. No user
 resident was restarted.
+
+## Native failed-generation response frame tail (ABI 47)
+
+The complete exception-disabled model host and all four shape images built
+with the new terminal receipt contract. The linked extension requires model
+host soname 46, with the existing shared IR soname 19. The isolated
+no-exceptions driver verifies moved message-buffer identity, byte-capacity
+and frame-count eviction, oversized truncation, and bounded handling of a
+tiny logical payload in an oversized lower buffer. Unsuppressed Memcheck
+freed all 1,049 allocations, with zero errors and zero loss.
+
+Real local HTTP JSON and SSE for Completion, Responses, Anthropic and
+Gemini all exercise malformed response evidence. In each failure, the
+submission observer clears the live native history before the diagnostic
+reader runs; the private error record still contains the exact detached
+pre-submission R. The Responses/Anthropic endpoint fixtures compare valid
+failure frames against the actual portable diagnostic collector, while
+success cases forbid the native diagnostic reader entirely. The
+presentation and ordinary poll paths deliver only failed terminal frame
+evidence. Native frame receipt refusal, invalid UTF-8, duplicate JSON
+fields, non-finite constants, clipped payload and unavailable evidence
+all mark the record incomplete and do not replace the original error.
+
+The adjacent runtime/provider/architecture regression passed 177 cases.
+The strengthened endpoint parity and successful-terminal reader prohibition
+passed an additional 23 cases. All 43 CTests passed; domain mypy passed 102
+files and the focused strict comparison had 57 existing errors and zero
+new ones. The full native registry TLC run checked all 40 safe
+configurations and all 133 expected mutant counterexamples, with no
+transition relation changes.
+
+The integrated native Responses SSE failure and detached R case passed
+under unsuppressed Memcheck. Its 240 definite bytes in three Pydantic dependency
+loss records match the known independently reproduced import baseline,
+with zero indirect loss and no invalid memory accesses. The process
+also reported 1,776 possible bytes (17 blocks); exit 99 remains visible.
+Proofs: `/var/tmp/pal-frame-tail.7NSyPP`. No live resident was restarted.

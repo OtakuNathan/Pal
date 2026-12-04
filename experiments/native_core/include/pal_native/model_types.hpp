@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/model_diagnostics.hpp"
 #include "pal_native/anthropic_cache_evidence.hpp"
 #include "pal_native/http.hpp"
 #include "pal_native/websocket.hpp"
@@ -101,6 +102,7 @@ struct Failure {
   ir::Json provider_detail = nullptr;
   std::optional<ir::ErrorKind> ir_error = {};
   ProviderResponseEvidence evidence{};
+  DiagnosticFramesPin diagnostic_frames{};
 };
 enum class CacheMarkerMode : std::uint8_t { explicit_tail, hybrid };
 enum class CacheMarkerLane : std::uint8_t { content, output };
@@ -175,6 +177,7 @@ struct Completed {
   ir::ResponseRef response;
   ReplayProof replay = ReplayProof::unproven;
   ProviderResponseEvidence evidence{};
+  DiagnosticFramesPin diagnostic_frames{};
 };
 struct KeepaliveCompleted {
   ProviderResponseEvidence evidence;

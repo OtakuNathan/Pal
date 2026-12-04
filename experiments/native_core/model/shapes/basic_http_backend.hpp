@@ -93,6 +93,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::optional<unsigned> status;
     http::ReceivedFraming framing = http::ReceivedFraming::bytes;
     std::string body;
+    std::optional<BoundedDiagnosticFrames> diagnostic_frames;
     std::optional<typename Converter::StreamDecoder> decoder;
     std::optional<Observation> terminal_candidate;
     std::vector<Observation> pending;
@@ -167,6 +168,26 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         }
       }
       return bytes;
+    }
+    static bool failed_generation(Stream const& stream, Observation const& result) noexcept {
+      if(!std::holds_alternative<GenerateOp>(stream.operation)) return false;
+      if(std::holds_alternative<Failure>(result)) return true;
+      auto* completed = std::get_if<Completed>(&result);
+      return completed && completed->response && completed->response->finish_reason == ir::Finish::error;
+    }
+    static void retain_diagnostic_frame(Stream& stream, std::string data) {
+      if(!std::holds_alternative<GenerateOp>(stream.operation)) return;
+      if(!stream.diagnostic_frames) stream.diagnostic_frames.emplace();
+      stream.diagnostic_frames->observe(std::move(data));
+    }
+    static void finish_diagnostic(Stream& stream, Observation& result) {
+      if(failed_generation(stream, result)) {
+        if(!stream.diagnostic_frames) stream.diagnostic_frames.emplace();
+        auto pin = std::move(*stream.diagnostic_frames).detach();
+        if(auto* failure = std::get_if<Failure>(&result)) failure->diagnostic_frames = std::move(pin);
+        else std::get<Completed>(result).diagnostic_frames = std::move(pin);
+      }
+      stream.diagnostic_frames.reset();
     }
     Observation decode_body(Stream& stream, ir::Json value) {
       if(std::holds_alternative<KeepaliveOp>(stream.operation)) {
@@ -429,6 +450,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
               }
             }
           }
+          if(s.status && *s.status >= 200 && *s.status < 300 && event->data != "[DONE]") retain_diagnostic_frame(s, std::move(event->data));
         }
         if(terminal) {
           if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
@@ -441,8 +463,12 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           if(auto* error = std::get_if<Failure>(&policy_join)) {
             error->extent = Extent::submitted;
             result = std::move(*error);
-            streams.erase(it);
-          } else if(!std::get<0>(policy_join)) streams.erase(it);
+          }
+          if(failed_generation(s, result) && std::holds_alternative<http::End>(value) && s.status && *s.status >= 200 && *s.status < 300 &&
+             s.framing != http::ReceivedFraming::sse)
+            retain_diagnostic_frame(s, std::move(s.body));
+          finish_diagnostic(s, result);
+          if(std::holds_alternative<Failure>(policy_join) || !std::get<0>(policy_join)) streams.erase(it);
           else {
             // Only the bounded acceptance receipt survives physical join.
             // Provider buffers, parser and staged semantic values are done.
@@ -459,7 +485,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       s.pull = receiver;
       if(io->next(s.lower, http::ReceiverPin(receiver)) != http::NextAdmission::queued) {
         s.pull.reset();
-        return complete<Observation>(done, failure(FailureKind::unavailable, Extent::unknown));
+        Observation failed = failure(FailureKind::unavailable, Extent::unknown);
+        finish_diagnostic(s, failed);
+        return complete<Observation>(done, std::move(failed));
       }
       return portal::async_submission::accept();
     }

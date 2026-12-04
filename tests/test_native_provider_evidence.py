@@ -117,13 +117,40 @@ def test_native_provider_facts_refuse_invalid_boundary(bad):
         NativeProviderEvidence.read(bad)
 
 
+def _assert_failure_frames(module, root, source, failed):
+    captures = list((root / "llm-decode-failures").glob("*.json"))
+    if not failed:
+        assert captures == []
+    elif getattr(module, "MODEL_FAILURE_FRAME_CAPTURE_ENABLED", False):
+        assert len(captures) == 1
+        capture = json.loads(captures[0].read_text())
+        from pal.llm.decode_diagnostics import DecodeFailureCapture
+        portable = DecodeFailureCapture()
+        for index, value in enumerate(source):
+            portable.observe(_JSONFrame(index, value))
+        assert capture["complete_capture"]
+        assert capture["total_frames"] == portable.total_frames == len(source)
+        assert capture["frames"] == [json.loads(frame) for frame in portable.frames]
+        assert capture["dropped_frames"] == portable.dropped_frames == 0
+        assert capture["truncated_frames"] == portable.truncated_frames == 0
+
+
+def _forbid_success_frame_read(monkeypatch, failed):
+    if not failed:
+        from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
+        def forbidden(*_):
+            pytest.fail("successful native terminal crossed the diagnostic frame boundary")
+        monkeypatch.setattr(NativeDiagnosticFrames, "read", forbidden)
+
+
 @pytest.mark.parametrize("case", ["json_failure", "json_bare_error", "json_anomaly", "sse_failure", "sse_truncated", "sse_aliases", "sse_partial", "sse_delta_outer"])
-def test_native_complete_evidence_preserves_provider_attempt_settlement(native_module, monkeypatch, case):
+def test_native_complete_evidence_preserves_provider_attempt_settlement(native_module, monkeypatch, case, tmp_path):
     """Exercise the actual endpoint owner, including physical/semantic failure joins."""
     if not getattr(native_module, "MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED", False):
         pytest.skip("complete native provider evidence image required")
     from pal.llm.endpoint import ShapeEndpointInvoker
     from pal.llm.shapes.openai_response import OpenAIResponseCodec
+    monkeypatch.setenv("PAL_LOG_ROOT", str(tmp_path))
 
     removal = [{"id": "old", "type": "reasoning", "action": "removed", "reason": "prefix_mismatch"}]
     output = [{"type": "message", "id": "answer", "role": "assistant", "status": "completed",
@@ -143,6 +170,7 @@ def test_native_complete_evidence_preserves_provider_attempt_settlement(native_m
                   "reasoning_tokens": 1, "thinking_tokens": 2, "output_tokens_details": {"reasoning_tokens": 3},
                   "cost": .0002, "total_cost": .0003}}
     fail = case in {"json_failure", "json_bare_error", "sse_failure", "sse_truncated", "sse_delta_outer"}
+    _forbid_success_frame_read(monkeypatch, fail)
     stream = case.startswith("sse_")
     if case == "json_failure":
         result.update(status="failed", output=[], error={"code": "offline_refusal"}, input_transformations=removal)
@@ -227,6 +255,7 @@ def test_native_complete_evidence_preserves_provider_attempt_settlement(native_m
             response, _ = invoker.invoke(ep, req, stream=stream, timeout_seconds=4)
             assert response.message.text == "ok"
             assert response.usage == expected.usage
+        _assert_failure_frames(native_module, tmp_path, source, fail)
         assert len(attempts) == len(sent) == 1
         attempt = attempts[0]
         assert attempt.status == ("failed" if fail else "success")
@@ -403,15 +432,17 @@ def _anthropic_evidence_source(case):
     "json_aliases", "json_nested", "json_empty", "json_absent", "json_partial", "json_anomaly", "json_error", "json_protocol",
     "sse_aliases", "sse_partial", "sse_stop", "sse_outer", "sse_error", "sse_protocol", "sse_truncated",
 ])
-def test_anthropic_provider_receipts_preserve_portable_attempt_settlement(native_module, monkeypatch, case):
+def test_anthropic_provider_receipts_preserve_portable_attempt_settlement(native_module, monkeypatch, case, tmp_path):
     from pal.llm.endpoint import ShapeEndpointInvoker
     from pal.llm.shapes.anthropic_messages import AnthropicMessagesCodec
+    monkeypatch.setenv("PAL_LOG_ROOT", str(tmp_path))
 
     if not getattr(native_module, "MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED", False):
         pytest.skip("native Anthropic provider evidence required")
     source = _anthropic_evidence_source(case)
     stream = case.startswith("sse")
     fail = case.endswith(("error", "protocol", "truncated"))
+    _forbid_success_frame_read(monkeypatch, fail)
     oracle = WireResponseEvidence(WireShape.ANTHROPIC_MESSAGES)
     for index, frame in enumerate(source):
         oracle.observe(_JSONFrame(index, frame))
@@ -455,6 +486,7 @@ def test_anthropic_provider_receipts_preserve_portable_attempt_settlement(native
             assert response.usage == oracle.usage
             assert (response.provider_generation_id, response.returned_model, response.actual_provider, response.service_tier) == (
                 oracle.provider_generation_id, oracle.returned_model, oracle.actual_provider, oracle.service_tier)
+        _assert_failure_frames(native_module, tmp_path, source, fail)
         assert len(attempts) == len(seen) == 1
         attempt = attempts[0]
         assert attempt.status == ("failed" if fail else "success")
@@ -504,10 +536,12 @@ def test_anthropic_provider_receipts_on_native_poll(native_module, mode, case):
         req = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hi"),), message_id="u", prompt_region=PromptRegionIR.ACTIVE_INPUT),),
                            (), GenerationPolicyIR(16), logical_scope_id="poll-evidence")
         actual = WireResponseEvidence(WireShape.ANTHROPIC_MESSAGES)
+        failures = []
         updates = iterate_native_model(host, binding, req, None, stream=True, timeout_seconds=4,
             response_id="response", chain=False, control=None, on_head=lambda *_: None, on_prepared=lambda _: None,
             admission=lambda _: nullcontext(), poll=True, presentation=mode == "presentation",
-            projection_bridge=NativeProjectionBridge(host, direct=True), on_evidence=actual.observe_native)
+            projection_bridge=NativeProjectionBridge(host, direct=True), on_evidence=actual.observe_native,
+            on_failure_frames=failures.append)
 
         async def consume():
             last = None
@@ -527,6 +561,14 @@ def test_anthropic_provider_receipts_on_native_poll(native_module, mode, case):
         else:
             with pytest.raises(LLMTransportError):
                 asyncio.run(consume())
+        if getattr(native_module, "MODEL_FAILURE_FRAME_CAPTURE_ENABLED", False):
+            if case == "sse_stop":
+                assert not failures
+            else:
+                assert len(failures) == 1 and failures[0] is not None
+                capture = failures[0]
+                assert (capture.total, capture.dropped, capture.truncated) == (len(source), 0, 0)
+                assert [json.loads(frame.data) for frame in capture.frames] == source
         assert actual.usage == oracle.usage
         assert (actual.provider_generation_id, actual.returned_model, actual.actual_provider, actual.service_tier) == (
             oracle.provider_generation_id, oracle.returned_model, oracle.actual_provider, oracle.service_tier)

@@ -28,6 +28,7 @@ from pal.llm.cache_capabilities import keepalive_profile
 from pal.llm.cache_keepalive import CacheKeepalive, NativeKeepaliveMaterial, NativeAnthropicKeepaliveMaterial, KeepaliveMaterial
 from pal.llm.native_anthropic_evidence import NativeKeepaliveToken
 from pal.llm.decode_diagnostics import DecodeFailureCapture
+from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
@@ -836,8 +837,24 @@ class ShapeEndpointInvoker:
         last_event_type = ""
         completed_output = None
         failure_capture = DecodeFailureCapture()
+        native_capture_observed = False
+
+        def observe_native_failure(capture: NativeDiagnosticFrames | None) -> None:
+            nonlocal native_capture_observed, frame_count
+            native_capture_observed = True
+            try:
+                failure_capture.observe_native_failure(capture)
+            except Exception:
+                # Optional diagnostics cannot supersede the model failure.
+                failure_capture.capture_errors += 1
+            frame_count = failure_capture.total_frames
 
         def save_failure(exc: BaseException) -> None:
+            if native_host is not None and not native_capture_observed:
+                # A legacy image or an adapter failure may not have a
+                # joined frame receipt. Empty evidence is not a complete
+                # record of the provider response.
+                observe_native_failure(None)
             capture_path = failure_capture.save(
                 exc, endpoint_id=str(endpoint.endpoint_id), model_id=str(endpoint.model_id),
                 wire_shape=shape.value, attempt_id=request_id, streaming=stream,
@@ -942,6 +959,7 @@ class ShapeEndpointInvoker:
                     admission=self._native_admission, poll=poll_native,
                     projection_bridge=self.native_projection_bridge, generation_input=generation_input if native_direct else None,
                     presentation=presentation, on_evidence=evidence.observe_native,
+                    on_failure_frames=observe_native_failure,
                     anthropic_policy=plan.native_anthropic_policy,
                     on_settlement=joined_generation if plan.native_anthropic_policy is not None else None,
                     keepalive_requested=keepalive_requested, compact_token=compact_token,

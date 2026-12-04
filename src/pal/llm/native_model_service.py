@@ -24,6 +24,7 @@ from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerat
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
+from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicSettlement, NativeKeepaliveToken
 from pal.shared.tool_protocol import ToolCallIR
 
@@ -271,6 +272,7 @@ class NativeFailure:
     provider_detail: Any = field(default=None, repr=False)
     ir_error: int | None = None
     evidence: NativeProviderEvidence | None = None
+    diagnostic_frames: NativeDiagnosticFrames | None = field(default=None, repr=False, compare=False)
 
 
 class NativeModelError(LLMTransportError):
@@ -683,6 +685,7 @@ class NativeItem:
 class NativeComplete:
     response: LLMResponseIR
     evidence: NativeProviderEvidence | None = None
+    diagnostic_frames: NativeDiagnosticFrames | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1828,6 +1831,14 @@ class NativeModelHost:
     @staticmethod
     def _observation(value: Tagged) -> NativeObservation:
         kind, payload = value
+        if kind == 22:
+            base, capture = payload
+            if type(base) is not tuple or len(base) != 2 or base[0] not in (5, 7, 14, 15):
+                raise LLMTransportError("invalid native diagnostic terminal receipt")
+            observation = NativeModelHost._observation(base)
+            if not isinstance(observation, (NativeFailure, NativeComplete)):
+                raise LLMTransportError("native diagnostic receipt is not terminal")
+            return replace(observation, diagnostic_frames=NativeDiagnosticFrames.read(capture))
         if kind == 0:
             if payload is None:
                 return NativeActivity()
