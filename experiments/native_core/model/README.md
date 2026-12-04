@@ -1593,3 +1593,13 @@ A queued old generation may settle but cannot republish its old socket.
 A subsequent acquisition increments the binding epoch, fencing old active
 carriers even if the timeout is unchanged. Projection and semantic replay
 ownership are independent of transport retirement.
+
+### Resident generic secret capability (image ABI 61 / host SO 61)
+
+The host may configure one deployment secret-store identity before model
+publication. Identity is not credential content. The native key derivation
+and FF file transaction owner are provider-neutral and independently
+documented in `../security/README.md`. Mounted images receive the erased
+SecretIo capability alongside HTTP, WebSocket and immutable wire storage.
+The host does not know account profile semantics. Actual access strategy
+binding is a model-image responsibility.

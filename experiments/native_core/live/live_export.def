@@ -942,6 +942,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostInit)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(configure_secrets)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CloseResult, ::pal::native_v1::security::SecretStoreSetup)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(mount)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::MountReply, ::pal::native_v1::model::MountRequest)
     END_MEMBER_CALLABLE_GROUP

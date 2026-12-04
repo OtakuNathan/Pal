@@ -828,6 +828,7 @@ class NativeModelBinding(Protocol):
     def accept_stream(self, number: int) -> Tagged: ...
     def prepare_keepalive(self, value: tuple[int, str, int, bool]) -> Tagged: ...
     def drop_keepalive(self, token: int) -> Tagged: ...
+    def configure_secrets(self, value: tuple[str, str, str]) -> Tagged: ...
     def activate_endpoint(self, endpoint: str) -> Tagged: ...
     def retire_cache_turn(self, turn: str) -> Tagged: ...
     def count(self, value: RequestValue) -> Tagged: ...
@@ -924,6 +925,9 @@ class NativeModelModule(Protocol):
     MODEL_ANTHROPIC_ACCEPTANCE_ENABLED: int
     MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED: int
     MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED: int
+    MODEL_GENERATION_CONTEXT_ENABLED: int
+    MODEL_TRANSPORT_RETIREMENT_ENABLED: int
+    MODEL_SECRET_STORE_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED: int
     MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED: int
     MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED: int
@@ -1024,6 +1028,11 @@ class NativeModelHost:
             self.supports_gemini_provider_evidence = binding_module.MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_gemini_provider_evidence = False
+        try:
+            self.supports_secret_store = binding_module.MODEL_SECRET_STORE_ENABLED == 1
+        except AttributeError:
+            self.supports_secret_store = False
+        self.secret_store_configured = False
         try:
             self.supports_transport_retirement = binding_module.MODEL_TRANSPORT_RETIREMENT_ENABLED == 1
         except AttributeError:
@@ -1175,6 +1184,15 @@ class NativeModelHost:
         code, system = self._binding.status()
         if code != 0:
             raise NativeModelMountError(RegistryCode.BIND_REFUSED, system=system, pool_code=code)
+
+    def configure_secrets(self, runtime_root: Path) -> None:
+        """Cold, model-neutral deployment identity; no credential crosses this edge."""
+        if not self.supports_secret_store:
+            raise LLMTransportError("native secret store unavailable")
+        import getpass
+        import socket
+        _tagged(self._require().configure_secrets((str(runtime_root), getpass.getuser(), socket.gethostname())))
+        self.secret_store_configured = True
 
     def _require(self) -> NativeModelBinding:
         binding = self._binding

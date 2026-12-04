@@ -61,6 +61,10 @@ public:
     lane_.reset();
   }
   auto status() const noexcept { return lane_->status(); }
+  auto configure_secrets(::pal::native_v1::security::SecretStoreSetup value) noexcept {
+    Unlock unlock;
+    return lane_->configure_secrets(std::move(value));
+  }
   auto mount(::pal::native_v1::model::MountRequest value) noexcept {
     Unlock unlock;
     return lane_->mount_config(std::move(value));

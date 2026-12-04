@@ -135,3 +135,18 @@ def test_native_secret_rejects_invalid_update_and_symlink(native_secret_file_dri
     status, output = run(driver, tmp_path, "set", payload=b"new")
     assert status.startswith(b"error:") and not output
     assert other.read_bytes() == before and path.is_symlink()
+
+
+def test_native_secret_store_derived_key_matches_existing_deployment_identity(native_secret_file_driver, tmp_path):
+    import getpass
+    import socket
+    primary, legacy = keys(tmp_path)
+    path = tmp_path / "secrets.json"
+    path.write_text(json.dumps({
+        "fixture:example": {"service": "fixture", "account": "example",
+                            "encrypted": Fernet(legacy).encrypt(b"legacy identity fixture").decode()},
+    }))
+    identity = (getpass.getuser().encode(), socket.gethostname().encode())
+    assert run(native_secret_file_driver, tmp_path, "derive_get", custom=identity) == (b"ok", b"legacy identity fixture")
+    stored = json.loads(path.read_text())["fixture:example"]["encrypted"]
+    assert Fernet(primary).decrypt(stored.encode()) == b"legacy identity fixture"

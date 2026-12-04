@@ -1590,6 +1590,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostDropKeepal
     return ::pal::native_v1::model::HostDropKeepalive{{*number}};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::security::SecretStoreSetup> {
+  static optional<::pal::native_v1::security::SecretStoreSetup> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto root = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto user = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto host = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    if(!root || !user || !host) return {};
+    return ::pal::native_v1::security::SecretStoreSetup{std::move(*root), std::move(*user), std::move(*host)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::RetireCacheTurn> {
   static optional<::pal::native_v1::model::RetireCacheTurn> from(context_t& ctx, PyObject* value) {
     auto turn = converter<std::string>::from(ctx, value);

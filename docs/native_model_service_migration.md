@@ -510,3 +510,16 @@ early-join, wrong-handle and leaked-fence counterexamples. CTest 47/47,
 (0 bytes in use, 0 errors) passed. The generic port is ready for the
 model-specific access invocation; actual subscription admission is
 still gated.
+
+Resident secret capability binding milestone (ABI 61): cold bootstrap
+supplies only runtime root and deployment identity; native OpenSSL derives
+the exact existing primary and hostname-legacy keys and owns the single
+SecretIo file lane. The resident passes this erased provider-neutral
+capability to each mounted image. Identity configuration is single-shot,
+idempotent for the exact same identity, and refuses a different root or
+post-publication reconfiguration. No secret file is opened by cold setup.
+The actual subscription request service has not yet bound the capability,
+so the three access routes remain gated. Exception-disabled build,
+CTest 47/47, 203 focused native/portable/storage/architecture tests and
+mypy 102 files passed; the native-derived key was cross-checked on a
+private Python-authored legacy envelope.

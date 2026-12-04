@@ -39,7 +39,9 @@ int main(int argc, char** argv) {
   if(!std::getline(std::cin, mode) || !std::getline(std::cin, key) || !std::getline(std::cin, legacy) || !std::getline(std::cin, service) ||
      !std::getline(std::cin, account))
     return 2;
-  auto keys = s::SecretKeys::build(std::move(key), legacy.empty() ? std::nullopt : std::optional<std::string>(std::move(legacy)));
+  auto keys = mode == "derive_get" ? s::SecretKeys::derive({argv[1], std::move(key), std::move(legacy)})
+                                   : s::SecretKeys::build(std::move(key), legacy.empty() ? std::nullopt : std::optional<std::string>(std::move(legacy)));
+  if(mode == "derive_get") mode = "get";
   if(auto* failure = std::get_if<s::StoreFailure>(&keys)) return error(*failure);
   s::KeyAccess access = lease::access::make_ro(static_cast<s::SecretKeys const&>(std::get<s::SecretKeys>(keys)));
   auto begun = s::SecretFileTransaction::begin(argv[1], access, 12345678);

@@ -2,15 +2,13 @@
 #include "fernet.hpp"
 #include "../persistence/io.hpp"
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/secret_values.hpp"
 #include "pal_native/json_values.hpp"
 #include <lease/lease.hpp>
 #include <map>
 #include <optional>
 
 namespace pal::native_v1::security {
-struct SecretRef {
-  std::string service, account;
-};
 enum class StoreCode { invalid, missing, corrupt, crypto, busy, io, limit, uncertain, unavailable, closed };
 struct StoreFailure {
   StoreCode code;
@@ -48,6 +46,32 @@ public:
       old.emplace(std::move(std::get<fernet::Key>(previous)));
     }
     return SecretKeys(std::move(std::get<fernet::Key>(key)), std::move(old));
+  }
+  static StoreResult<SecretKeys> derive(SecretStoreSetup input) {
+    if(input.root.empty() || input.username.empty() || input.root.find('\0') != std::string::npos || input.username.find('\0') != std::string::npos ||
+       input.hostname.find('\0') != std::string::npos)
+      return StoreFailure{StoreCode::invalid};
+    auto base = input.username + ":" + input.root + ":pal_v2_secrets";
+    auto derive_one = [](std::string identity) -> StoreResult<fernet::Key> {
+      constexpr unsigned char salt[] = "pal_v2_secret_salt";
+      if(identity.size() > std::size_t(std::numeric_limits<int>::max())) return StoreFailure{StoreCode::limit};
+      fernet::Cleansed raw(fernet::Bytes(32));
+      if(PKCS5_PBKDF2_HMAC(identity.data(), static_cast<int>(identity.size()), salt, sizeof(salt) - 1, 200000, EVP_sha256(), raw.value.size(),
+                           raw.value.data()) != 1)
+        return StoreFailure{StoreCode::crypto};
+      auto key = fernet::Key::from_bytes(std::move(raw.value));
+      if(auto* error = std::get_if<fernet::Failure>(&key)) return crypto_failure(*error);
+      return std::move(std::get<fernet::Key>(key));
+    };
+    auto primary = derive_one(base);
+    if(auto* error = std::get_if<StoreFailure>(&primary)) return *error;
+    std::optional<fernet::Key> legacy;
+    if(!input.hostname.empty()) {
+      auto old = derive_one(input.hostname + ":" + base);
+      if(auto* error = std::get_if<StoreFailure>(&old)) return *error;
+      legacy.emplace(std::move(std::get<fernet::Key>(old)));
+    }
+    return SecretKeys(std::move(std::get<fernet::Key>(primary)), std::move(legacy));
   }
   StoreResult<OpenedSecret> open(std::string token) const {
     auto actual = primary_.open(token);

@@ -6,6 +6,7 @@
 #include "pal_native/anthropic_cache_evidence.hpp"
 #include "pal_native/http.hpp"
 #include "pal_native/websocket.hpp"
+#include "pal_native/secret_values.hpp"
 
 namespace pal::native_v1::model {
 // Stable semantic service vocabulary. Shapes and model rules never extend
@@ -358,5 +359,6 @@ struct IoPorts {
   std::shared_ptr<HttpIo> http{};
   std::shared_ptr<WebSocketIo> websocket{};
   std::shared_ptr<WireStorage> wire_storage{};
+  std::shared_ptr<security::SecretIo> secrets{};
 };
 }

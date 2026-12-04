@@ -845,6 +845,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_COMPACT_CLAIM_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_SECRET_STORE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_TRANSPORT_RETIREMENT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_GENERATION_CONTEXT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_WIRE_DIAGNOSTICS_ENABLED", model_enabled) != 0 ||

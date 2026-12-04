@@ -23,6 +23,7 @@
 #include "compact_attempts.hpp"
 #include "count_projection.hpp"
 #include "socket_owner.hpp"
+#include "../security/secret_file_lane.hpp"
 #define SM_DEF "host_stream_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -272,6 +273,8 @@ class ModelHostState {
   Executor& ff_;
   std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
   std::shared_ptr<HostSocketPool> socket_pool_;
+  std::shared_ptr<security::HostSecretPort> secrets_;
+  std::optional<security::SecretStoreSetup> secret_setup_;
   execution::OwnerCell<PoolIndex> pools_;
   execution::OwnerCell<MountIndex> mounts_;
   Registry registry_;
@@ -476,6 +479,21 @@ public:
     (void)registry_.collect_retired();
     pools_.write([](PoolIndex& index) { std::erase_if(index, [](auto const& item) { return item.second.value.expired(); }); });
   }
+  CloseResult configure_secrets(security::SecretStoreSetup input) {
+    if(secrets_)
+      return secret_setup_ && *secret_setup_ == input
+                 ? CloseResult(Joined{})
+                 : CloseResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native secret store already configured"));
+    if(registry_.bind("").status().code != RegistryCode::missing || mounts_.read([](MountIndex const& value) { return !value.empty(); }))
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native secret store must be configured before model publication");
+    auto keys = security::SecretKeys::derive(input);
+    if(auto* error = std::get_if<security::StoreFailure>(&keys))
+      return host_failure(error->code == security::StoreCode::invalid ? FailureKind::invalid_request : FailureKind::unavailable, Extent::not_submitted,
+                          "native secret store initialization refused");
+    secrets_ = std::make_shared<security::HostSecretPort>(&loop_, input.root, std::move(std::get<security::SecretKeys>(keys)), capacity_);
+    secret_setup_ = std::move(input);
+    return Joined{};
+  }
   MountReply mount(MountRequest request) {
     if(!request.valid()) return {{RegistryCode::invalid_identity}};
     auto const& spec = request.spec();
@@ -526,7 +544,7 @@ public:
                                                   input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca));
     auto status =
         registry_.publish_composed(std::filesystem::path(input.assembly_image), std::filesystem::path(input.image), std::filesystem::path(input.strategy_image),
-                                   std::move(config), {std::move(transport), std::move(socket), storage_});
+                                   std::move(config), {std::move(transport), std::move(socket), storage_, secrets_});
     if(status) {
       invalidate_keepalive_endpoint(input.endpoint_id);
       mounts_.write([&prepared](MountIndex& index) {
@@ -567,6 +585,7 @@ public:
   RegistryJoin shutdown() {
     abandon_keepalive();
     auto status = registry_.shutdown();
+    if(status.joined && secrets_ && !secrets_->quiescent()) return {{RegistryCode::bound_with_work}, false};
     if(status.status) {
       socket_pool_->shutdown();
       mounts_.write([](MountIndex& index) { index.clear(); });
@@ -1465,6 +1484,11 @@ public:
   MountReply mount_config(MountRequest value) noexcept {
     return wait<MountReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.mount(std::move(value))); },
                             {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+  }
+  CloseResult configure_secrets(security::SecretStoreSetup input) noexcept {
+    return wait<CloseResult>([input = std::move(input)](ModelHostState& state, auto done) mutable { done(state.configure_secrets(std::move(input))); },
+                             CloseResult(host_failure(FailureKind::closed, Extent::not_submitted)),
+                             CloseResult(host_failure(FailureKind::unavailable, Extent::not_submitted)));
   }
   RegistryStatus retire(std::string endpoint) noexcept {
     return wait<RegistryStatus>([endpoint = std::move(endpoint)](ModelHostState& state, auto done) mutable { done(state.retire(std::move(endpoint))); },

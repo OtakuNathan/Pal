@@ -83,6 +83,11 @@ public:
   Key& operator=(Key const&) = delete;
   Key(Key&& other) noexcept : value_(other.value_) { OPENSSL_cleanse(other.value_.data(), other.value_.size()); }
   ~Key() { OPENSSL_cleanse(value_.data(), value_.size()); }
+  static Outcome<Key> from_bytes(Bytes raw) {
+    Cleansed value(std::move(raw));
+    if(value.value.size() != 32) return Failure::malformed;
+    return Key(std::move(value.value));
+  }
   static Outcome<Key> from_encoded(std::string text) {
     // The encoded key is also sensitive.
     auto raw = decode(std::move(text), 32);

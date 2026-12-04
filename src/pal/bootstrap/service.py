@@ -249,6 +249,8 @@ def compose_runtime(
         from pal.core.native_backend import load_native_extension
         from pal.llm.native_model_service import NativeModelHost
         native_model_host = NativeModelHost(load_native_extension())
+        if native_model_host.supports_secret_store:
+            native_model_host.configure_secrets(registration.runtime.runtime_root)
     llm_runtime = LLMRuntime(
         endpoint_resolver=EndpointResolver(repository=llm_repository),
         settings_repository=runtime_settings_repository,

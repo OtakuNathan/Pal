@@ -1,5 +1,6 @@
 // Single typed host-facing contract. Both the exception-free lane and the
 // Python edge consume owning DTOs; neither exposes a Portal invocation frame.
+PAL_HOST_CALL(configure_secrets, CloseResult, security::SecretStoreSetup)
 PAL_HOST_CALL(mount, MountReply, MountInput)
 PAL_HOST_CALL(mount_config, MountReply, MountRequest)
 PAL_HOST_CALL(retire, RegistryStatus, std::string)
