@@ -14,10 +14,12 @@ from pal.foundation.fd_lease import FdCloseOutcome, FdLease
 from pal.foundation.sidecar import SidecarRpcError
 from pal.llm.attempts import LLMAttemptResult
 from pal.llm.endpoint_spec import endpoint_spec_fingerprint
-from pal.llm.ir import LLMFinishReason, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate, ReplayEnvelope, WireShape
+from pal.llm.ir import LLMFinishReason, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate, LLMUsageIR, ReplayEnvelope, WireShape
 from pal.llm.models import LLMEndpointModel
 from pal.llm.request_contracts import RequestSubmission
 from pal.llm.response_hooks import ProviderResponseHookRegistry
+from pal.llm.response_evidence import NativeProviderEvidence
+from pal.llm.native_retry import retry_reason
 from pal.llm.serde import part_from_payload, request_to_payload, response_from_payload
 from pal.llm.shapes.base import EncodedRequest
 from pal.llm.transport_contracts import LLMEndpointSpecStaleError, LLMHTTPTransportError, LLMProviderStartedError, LLMStreamControl, LLMTransportError
@@ -64,6 +66,10 @@ class ManagerSemanticInvoker:
     _controls: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def owns_logical_retry(self) -> bool:
+        return True  # native v3 Manager, not a provider-frame client
 
     def _client(self, timeout: float):
         token = str(os.environ.get(ROLE_GATEWAY_TOKEN_ENV) or "").strip()
@@ -189,13 +195,42 @@ class ManagerSemanticInvoker:
         request_id = "llm_" + uuid4().hex
         sequence = 0
         terminal = None
+        retry_origin = ""
+        retry_index = 0
         events = self._events(endpoint, request, operation="generate", stream=stream, timeout=timeout,
                               control=control, request_id=request_id)
         try:
             for event in events:
+                if event.get("event") == "semantic_retry":
+                    identity, index, delay, reason = (event.get("attempt_id"), event.get("index"), event.get("delay_ms"), event.get("reason_code"))
+                    if (set(event) != {"event", "attempt_id", "index", "delay_ms", "reason_code", "usage"}
+                            or control.provider_started or terminal is not None or sequence
+                            or type(identity) is not str or not 1 <= len(identity) <= 128
+                            or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in identity)
+                            or type(index) is not int or index != retry_index
+                            or type(delay) is not int or not 500 <= delay <= 40000
+                            or type(reason) is not int or not 0 <= reason <= 16):
+                        raise LLMTransportError("invalid semantic retry attempt receipt")
+                    if not retry_origin:
+                        retry_origin = identity
+                    elif identity != f"{retry_origin}-retry-{index}":
+                        raise LLMTransportError("semantic retry attempt identity changed")
+                    usage = (LLMUsageIR() if event["usage"] is None else
+                             NativeProviderEvidence.read({"usage": event["usage"]}).usage)
+                    if usage is None:
+                        raise LLMTransportError("invalid semantic retry usage")
+                    if self._attempt_sink is not None:
+                        self._attempt_sink(LLMAttemptResult(identity, str(endpoint.endpoint_id), str(endpoint.model_id),
+                                                           str(endpoint.provider), "failed", usage, error_type=retry_reason(reason)))
+                    retry_index += 1
+                    continue
                 if event.get("event") == "provider_started":
+                    identity = event.get("attempt_id", request_id)
+                    if (not isinstance(identity, str) or not identity
+                            or retry_origin and identity != f"{retry_origin}-retry-{retry_index}"):
+                        raise LLMTransportError("semantic provider acceptance has wrong attempt identity")
                     if submission_sink is not None:
-                        submission_sink(RequestSubmission(request_id, str(endpoint.endpoint_id), str(endpoint.model_id), request.message_ids()))
+                        submission_sink(RequestSubmission(identity, str(endpoint.endpoint_id), str(endpoint.model_id), request.message_ids()))
                     continue
                 if (terminal is not None or event.get("event") != "semantic_update"
                         or type(event.get("sequence")) is not int or event["sequence"] != sequence):

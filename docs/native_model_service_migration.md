@@ -780,3 +780,17 @@ formal inventory and actual TLC (62 safe checks and 194 expected mutant
 counterexamples). Combined native/runtime/model/role/architecture
 regression 533 passed; additional portable runtime/length/usage/history
 oracle 94 passed. Production not activated.
+
+The semantic Manager runtime now admits the entire bounded logical retry
+using its trusted configuration. The role may not submit a retry limit and
+its invoker explicitly declares Manager-owned retry authority. Typed
+intermediate rejection receipts carry only exact attempt identity, reason,
+delay and normalized usage; no provider body or frame capture crosses RPC.
+The accepted attempt's exact ID crosses the submission receipt. The role
+records rejected attempts passively and may not resubmit an exhausted
+logical RPC. The existing compact single-attempt metadata remains bounded.
+
+Regression: real role gateway with one 429 followed by streamed tool
+receipts, exact identical wire, then three exhausted 429 attempts (five
+physical sends total, no second worker RPC) and independent Manager/role
+usage counts. 68 role/runtime/contract regressions passed. No live change.

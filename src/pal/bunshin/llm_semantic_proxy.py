@@ -11,7 +11,7 @@ import contextlib
 import hashlib
 import json
 from collections.abc import AsyncGenerator, Iterable
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +21,8 @@ from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, MessageRole, MessageState, ReplayEnvelope
 from pal.llm.models import LLMEndpointModel
 from pal.llm.native_model_invocation import NativePull
-from pal.llm.native_model_service import NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted
-from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS
+from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted
+from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, RequestSubmission
 from pal.llm.runtime import LLMRuntime
 from pal.llm.compaction import NATIVE_WINDOW_KEY, validate_native_window
 from pal.llm.serde import message_to_payload, part_to_payload, response_to_payload
@@ -138,7 +138,7 @@ class NativeSemanticBroker:
         if not (host.supports_api_key_access and host.supports_subscription_access):
             raise RuntimeError("semantic broker requires native credential ownership")
         if self.runtime is not None and (self.runtime.endpoint_invoker is not self.invoker
-                or self.runtime.usage_ledger is not self.usage or not self.invoker.native_model_required):
+                or self.runtime.usage_ledger is not self.usage or not self.invoker.native_model_required or not host.owns_logical_retry):
             raise RuntimeError("semantic compact runtime must own the same native invoker and usage")
         self.invoker.configure_attempt_sink(self.usage.record_attempt)
         self._idle.set()
@@ -253,16 +253,40 @@ class NativeSemanticBroker:
         sequence = 0
         provider_announced = False
         terminal: LLMResponseIR | None = None
+        # Trusted Manager settings bound retries. A role cannot submit a
+        # provider-specific retry limit or resend the same logical request.
+        owned = self.runtime is not None
+        retry_limit = self.runtime.endpoint_retry_attempts if owned and not request.metadata.get("single_compaction_attempt") else 1
+        submitted: list[RequestSubmission] = []
         program = self.invoker.native_update_program(endpoint, request, timeout_seconds=command.timeout_seconds,
-            stream_control=control, stream=command.stream)
+            stream_control=control, stream=command.stream, retry_limit=retry_limit,
+            submission_sink=submitted.append if owned else None)
         with contextlib.closing(program):
             for effect in program:
                 if isinstance(effect, NativePull):
                     await effect.execute()
                     continue
+                if isinstance(effect, NativeAttemptRejected):
+                    if not owned or control.provider_started or terminal is not None or sequence:
+                        raise LLMProxyError("invalid native semantic retry receipt", provider_started=control.provider_started)
+                    evidence = effect.failure.evidence
+                    usage = None if evidence is None or evidence.usage is None else asdict(evidence.usage)
+                    if usage is not None:
+                        usage["reported_fields"] = list(usage["reported_fields"])
+                        usage["raw_counters"] = [list(item) for item in usage["raw_counters"]]
+                    # Never put provider bodies, credentials or raw frame
+                    # captures on the role socket.
+                    yield {"event": "semantic_retry", "attempt_id": effect.response_id, "index": effect.index,
+                           "delay_ms": effect.delay_ms, "reason_code": effect.reason_code, "usage": usage}
+                    continue
                 if control.provider_started and not provider_announced:
                     provider_announced = True
-                    yield {"event": "provider_started"}
+                    if owned:
+                        if len(submitted) != 1:
+                            raise LLMProxyError("native semantic acceptance omitted exact attempt identity", provider_started=True)
+                        yield {"event": "provider_started", "attempt_id": submitted[0].request_id}
+                    else:
+                        yield {"event": "provider_started"}
                 if effect.delta_kind is LLMResponseDeltaKind.STATE:
                     if terminal is not None:
                         raise LLMProxyError("duplicate native semantic terminal", provider_started=control.provider_started)

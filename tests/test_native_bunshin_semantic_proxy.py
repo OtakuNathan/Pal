@@ -275,7 +275,8 @@ def test_semantic_broker_native_count_and_compact(native_module, monkeypatch, tm
         thread.join(2)
 
 
-def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch, tmp_path):
+@pytest.mark.parametrize("owned_retry", [False, True])
+def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch, tmp_path, owned_retry):
     from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
     import json
     import threading
@@ -286,6 +287,9 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
     from pal.llm.endpoint_spec import LLMEndpointSpec
     from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
     from pal.llm.ir import LLMFinishReason, LLMResponseDeltaKind
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.contracts import collect_generation
+    from pal.core.runtime_config import RuntimeConfig
     from pal.shared import BunshinInvocationPack
     from pal.shared.tool_protocol import ToolDefinitionIR
     from tests.test_bunshin_llm_transport import _manager
@@ -298,7 +302,7 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
 
         def do_POST(self):
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            if len(requests) > 1:
+            if (owned_retry and len(requests) == 1) or len(requests) > (2 if owned_retry else 1):
                 body = json.dumps({"error": {"code": "rate_limit_fixture", "type": "rate_limit_error",
                                              "message": "private fixture diagnostic"}}).encode()
                 self.send_response(429)
@@ -334,8 +338,10 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
         metadata={"preferred_endpoint_id": configured.endpoint_id}), assignment_id="assignment", attempt_id="attempt")
     monkeypatch.setattr(manager.role_gateway, "authorize", lambda token: {"assignment": {"session_id": "session"}, "attempt_id": "attempt"})
     monkeypatch.setenv(ROLE_GATEWAY_TOKEN_ENV, "synthetic-token")
+    host.configure_secrets(tmp_path)
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("portable key resolution")),
-        native_model_host=host, native_model_auto=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+        native_model_host=host, native_model_auto=True, native_model_required=owned_retry,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
     request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("question"),)),),
         (ToolDefinitionIR("echo", "fixture", {"type": "object"}),), GenerationPolicyIR(128))
     worker = ManagerSemanticInvoker(tmp_path, "run")
@@ -343,8 +349,10 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
     attempts = []
 
     async def run():
-        host.configure_secrets(tmp_path)
-        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage)
+        native_runtime = (LLMRuntime(EndpointResolver(endpoints=(configured,)), RuntimeSettingRepository(),
+            endpoint_invoker=invoker, config=RuntimeConfig(runtime_root=tmp_path), usage_ledger=manager.llm_proxy.usage)
+            if owned_retry else None)
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime)
         server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
         try:
             worker.configure_attempt_sink(attempts.append)
@@ -356,18 +364,36 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
             assert terminal.delta_kind is LLMResponseDeltaKind.STATE
             assert terminal.response.finish_reason is LLMFinishReason.TOOL_CALLS
             assert terminal.response.tool_calls[0].arguments == {"value": 1}
-            assert len(submissions) == len(attempts) == 1
-            assert len(requests) == 1
+            assert len(submissions) == 1
+            assert len(attempts) == (2 if owned_retry else 1)
+            assert len(requests) == (2 if owned_retry else 1)
             assert manager.llm_proxy.usage.snapshot()["provider_response_count"] == 1
-            from pal.llm.transport_contracts import LLMHTTPTransportError, LLMStreamControl
-            control = LLMStreamControl()
-            with pytest.raises(LLMHTTPTransportError) as failure:
-                await asyncio.to_thread(lambda: list(worker.invoke_updates(configured, request,
-                    timeout_seconds=4, stream_control=control)))
-            assert failure.value.status == 429
-            assert failure.value.payload == {"error": {"code": "rate_limit_fixture", "type": "rate_limit_error"}}
-            assert not control.provider_started
-            assert "private fixture diagnostic" not in str(failure.value)
+            if owned_retry:
+                assert requests[0] == requests[1]
+                assert [attempt.status for attempt in attempts] == ["failed", "success"]
+                assert attempts[1].attempt_id == attempts[0].attempt_id + "-retry-1"
+                assert submissions[0].request_id == attempts[1].attempt_id
+                assert manager.llm_proxy.usage.snapshot()["failed_attempt_count"] == 1
+                # The semantic role may not repeat the Manager's exhausted
+                # logical request, even though the final rejection is 429.
+                worker_runtime = LLMRuntime(EndpointResolver(endpoints=(configured,)), RuntimeSettingRepository(),
+                    endpoint_invoker=worker, config=RuntimeConfig(runtime_root=tmp_path))
+                result = await collect_generation(worker_runtime.generate(request))
+                assert result.response.finish_reason is LLMFinishReason.ERROR
+                assert len(requests) == 5  # two for the first, three for the exhausted second
+                assert manager.llm_proxy.usage.snapshot()["failed_attempt_count"] == 4
+                assert worker_runtime.usage_ledger.snapshot()["failed_attempt_count"] == 3
+                worker_runtime.close()
+            else:
+                from pal.llm.transport_contracts import LLMHTTPTransportError, LLMStreamControl
+                control = LLMStreamControl()
+                with pytest.raises(LLMHTTPTransportError) as failure:
+                    await asyncio.to_thread(lambda: list(worker.invoke_updates(configured, request,
+                        timeout_seconds=4, stream_control=control)))
+                assert failure.value.status == 429
+                assert failure.value.payload == {"error": {"code": "rate_limit_fixture", "type": "rate_limit_error"}}
+                assert not control.provider_started
+                assert "private fixture diagnostic" not in str(failure.value)
         finally:
             worker.close()
             server.close()

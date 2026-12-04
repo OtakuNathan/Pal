@@ -33,7 +33,7 @@ from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation
 from pal.llm.native_model_service import NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
-from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort
+from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
 from pal.llm.ir import (
@@ -1654,7 +1654,8 @@ class LLMRuntime:
             if _is_stub_endpoint(endpoint):
                 response = _text_response("stub response", LLMFinishReason.STUB)
                 return self._success(endpoint, response)
-            attempt_limit = 1 if effective.metadata.get("single_compaction_attempt") else self.endpoint_retry_attempts
+            remote_retry_owner = isinstance(self.endpoint_invoker, SemanticRetryInvokerPort) and self.endpoint_invoker.owns_logical_retry
+            attempt_limit = 1 if remote_retry_owner or effective.metadata.get("single_compaction_attempt") else self.endpoint_retry_attempts
             for attempt in range(attempt_limit):
                 try:
                     invoke_kwargs: dict[str, Any] = {
@@ -1910,7 +1911,8 @@ class LLMRuntime:
                 yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
                 return
             semantic_seen = False
-            attempt_limit = 1 if effective.metadata.get("single_compaction_attempt") else self.endpoint_retry_attempts
+            remote_retry_owner = isinstance(self.endpoint_invoker, SemanticRetryInvokerPort) and self.endpoint_invoker.owns_logical_retry
+            attempt_limit = 1 if remote_retry_owner or effective.metadata.get("single_compaction_attempt") else self.endpoint_retry_attempts
             invoker = self.endpoint_invoker
             native_retry_limit = (attempt_limit if poll_native and self._native_model_required()
                 and isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_host is not None

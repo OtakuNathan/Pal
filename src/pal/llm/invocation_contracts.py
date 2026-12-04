@@ -94,6 +94,13 @@ class SemanticRequestInvokerPort(Protocol):
                       timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> int: ...
 
 @runtime_checkable
+class SemanticRetryInvokerPort(Protocol):
+    """The remote native owner has sole logical retry authority."""
+    @property
+    def owns_logical_retry(self) -> bool: ...
+
+
+@runtime_checkable
 class SemanticCompactInvokerPort(Protocol):
     def compact_transaction(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
                             next_request: LLMRequestIR | None = None, timeout_seconds: float = 180.0,
