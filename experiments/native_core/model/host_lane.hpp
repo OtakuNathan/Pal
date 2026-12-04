@@ -22,6 +22,7 @@
 #include "budget_policy.hpp"
 #include "compact_attempts.hpp"
 #include "count_projection.hpp"
+#include "socket_owner.hpp"
 #define SM_DEF "host_stream_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -270,6 +271,7 @@ class ModelHostState {
   uv_loop_t& loop_; // owner-local libuv lifetime, no caller borrow
   Executor& ff_;
   std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
+  std::shared_ptr<HostSocketPool> socket_pool_;
   execution::OwnerCell<PoolIndex> pools_;
   execution::OwnerCell<MountIndex> mounts_;
   Registry registry_;
@@ -361,6 +363,7 @@ class ModelHostState {
   }
   template <class F> void defer(F fn) noexcept { defer(Task{std::move(fn)}); }
   void shutdown_pools() {
+    socket_pool_->shutdown();
     auto live = pools_.read([](PoolIndex const& index) {
       std::vector<std::shared_ptr<HostHttp>> values;
       for(auto const& [key, entry] : index)
@@ -377,6 +380,7 @@ class ModelHostState {
   template <class Done> void advance(std::shared_ptr<Drain<Done>> batch) {
     if(batch->index == batch->ids.size()) {
       auto result = registry_.shutdown();
+      socket_pool_->shutdown();
       if(!result) {
         // Disowned caller: no further wire operations are admitted.
         // Shut down lower pools and retain/quarantine any image that
@@ -444,7 +448,8 @@ class ModelHostState {
 
 public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity)
-      : loop_(loop), ff_(ff), streams_(capacity), lefts_(capacity * 4), budgets_(256), capacity_(capacity) {}
+      : loop_(loop), ff_(ff), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), streams_(capacity), lefts_(capacity * 4), budgets_(256),
+        capacity_(capacity) {}
   void collect() {
     (void)registry_.collect_retired();
     pools_.write([](PoolIndex& index) { std::erase_if(index, [](auto const& item) { return item.second.value.expired(); }); });
@@ -495,8 +500,11 @@ public:
     MountIndex prepared;
     prepared.emplace(input.endpoint_id, stamp);
     EndpointConfig config{input.endpoint_id, input.model_id, input.base_url, {input.shape}, input.headers, std::move(options)};
-    auto status = registry_.publish_composed(std::filesystem::path(input.assembly_image), std::filesystem::path(input.image),
-                                             std::filesystem::path(input.strategy_image), std::move(config), {std::move(transport), {}, storage_});
+    auto socket = std::make_shared<HostWebSocket>(socket_pool_, input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment,
+                                                  input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca));
+    auto status =
+        registry_.publish_composed(std::filesystem::path(input.assembly_image), std::filesystem::path(input.image), std::filesystem::path(input.strategy_image),
+                                   std::move(config), {std::move(transport), std::move(socket), storage_});
     if(status) {
       invalidate_keepalive_endpoint(input.endpoint_id);
       mounts_.write([&prepared](MountIndex& index) {
@@ -538,6 +546,7 @@ public:
     abandon_keepalive();
     auto status = registry_.shutdown();
     if(status.status) {
+      socket_pool_->shutdown();
       mounts_.write([](MountIndex& index) { index.clear(); });
       lefts_.write([](LeftTable& table) { table.clear(); });
       budgets_.write([](budget::Book& table) { table.clear(); });

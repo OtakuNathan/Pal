@@ -1479,3 +1479,21 @@ lineage for a semantic-compaction request but never remembers that result
 as a parent. Canonical scope remains authoritative. No provider payload,
 generic metadata, or untyped configuration is added to the resident
 request path.
+
+### Model-lane WebSocket capability (image ABI 54 / host SO 54)
+
+Every composed binding now receives the independent erased WebSocket IO
+factory alongside HTTP and wire storage. The resident's owner-loop socket
+table uses a Lease-protected owner cell and monotonically issued identities;
+the shape/service gets a unique owning capability. The factory enforces
+the resident transport scope's proxy and CA configuration, not provider
+rules. Stage and submit fail explicitly on capacity, wrong owner or
+retirement. Unpublication precedes lower shutdown, and shutdown removes
+all admission before cancelling the remaining lower operations.
+
+`SocketAwaitable` accepts a Lease and an action by value. It borrows the
+socket only during submission, then retains its intrusive receiver in the
+FF frame until the actual lower operation resolves. Allocation refusal is
+typed even in the exception-disabled build. This is generic plumbing, not
+a Responses-specific transport or a completed OAuth route. The lower
+WebSocket Jacquard machines still own connection and operation phases.

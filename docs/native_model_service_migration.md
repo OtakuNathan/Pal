@@ -267,3 +267,35 @@ lookups. They were replaced by the explicit typed attribute and existing
 capability negotiation convention; the affected native and architecture
 rerun passed 39 cases (9 deselected), and mypy passed again. No new state
 machine or generated relation changed since the ABI 52 actual TLC run.
+
+WebSocket transport capability milestone (ABI 54): composed model
+generations now receive the real resident-owned erased WebSocket port in
+addition to HTTP. A Lease owner cell on the model FF lane owns unique
+libuv connection objects, with monotonically issued socket capabilities,
+bounded admission, immutable transport proxy/CA policy and explicit
+wrong-owner/closed/capacity refusal. Each capability can detach only its
+own identity; host drain can unpublish and detach all connections even
+on a quarantined generation. Lower libuv callbacks own their storage
+until physical settlement. The FF awaitable releases the socket access
+Lease immediately after submission and retains only the intrusive
+receiver while suspended; creation failure is typed in the
+exception-disabled configuration.
+
+Verified CTest 44/44, actual loopback WebSocket transport, FF awaitable
+open/send/receive and capacity, wrong-owner, pending cancellation,
+idempotent detach, closed admission and libuv loop closure. Broader
+native/WebSocket/model suite 80 passed (8 environment/ABI skips); full
+WebSocket driver environment then passed 30/30, including the new owner
+driver using the constexpr FF awaitable. Valgrind independently reports
+zero errors and zero bytes retained on both pre-open cancellation and
+actual loopback echo/cancellation. A new guarded TLA table model checks
+identity freshness, pending ownership, shutdown and detached admission;
+all four intended mutants produce the expected counterexample. It
+does not introduce a new runtime phase machine. Responses socket codec,
+connection selection/continuation, OAuth and production admission remain
+outstanding.
+Full model registry TLC (including the new owner invariants): 45 safe
+checks, 145 expected mutant counterexamples. Separate generated
+WebSocket phase, operation, handle and bridge conformance/safety suites:
+12 safe checks and 24 expected mutant counterexamples. Both runs exited
+zero with the approved TLC jar.

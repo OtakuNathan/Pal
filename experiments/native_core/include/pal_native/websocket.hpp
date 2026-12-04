@@ -96,7 +96,7 @@ public:
     keep.address()->resume(std::move(value));
   }
 };
-enum class InitCode { curl_global, backend, wake, timer, deadline, allocation };
+enum class InitCode { curl_global, backend, wake, timer, deadline, allocation, closed, capacity, wrong_owner };
 struct InitFailure {
   InitCode code;
   int system = 0;

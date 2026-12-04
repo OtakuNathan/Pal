@@ -298,6 +298,25 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=shape)
+        socket_owner = SPEC / "ModelSocketOwnerSafety.tla"
+        check(socket_owner, socket_owner.stem)
+        socket_mutants = (
+            ("socket_reuse_identity", "nextId' = nextId + 1", "nextId' = nextId", "FreshIdentity"),
+            ("socket_drop_loses_join", r"detached' = detached \cup ({i} \cap pending)", "detached' = detached", "PendingOwned"),
+            ("socket_shutdown_keeps_active", r"open' = FALSE /\ active' = {}", r"open' = FALSE /\ active' = active", "ClosedEmpty"),
+            ("socket_submit_detached", r"i \in active /\ i \notin pending", r"i \in issued /\ i \notin pending", "SafeSubmission"),
+        )
+        for name, before, after, invariant in socket_mutants:
+            path = work / name
+            path.mkdir()
+            module = path / socket_owner.name
+            source = socket_owner.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nCONSTANTS Limit = 3 Capacity = 1\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant)
         recovery_phase = SPEC / "DeepSeekRecoveryPhase.tla"
         recovery_emitter = work / recovery_phase.stem
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

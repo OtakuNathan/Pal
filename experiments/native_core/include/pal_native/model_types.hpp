@@ -322,8 +322,9 @@ struct SocketIo {
   virtual void shutdown() noexcept = 0;
   virtual ~SocketIo() = default;
 };
+using SocketCreation = std::variant<std::unique_ptr<SocketIo>, ws::InitFailure>;
 struct WebSocketIo {
-  virtual std::unique_ptr<SocketIo> stage(ws::Connect) = 0;
+  virtual SocketCreation stage(ws::Connect) noexcept = 0;
   virtual ~WebSocketIo() = default;
 };
 // The resident seals byte storage, independently of the HTTP transport.

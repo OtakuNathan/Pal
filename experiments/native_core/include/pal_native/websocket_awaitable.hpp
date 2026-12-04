@@ -9,7 +9,7 @@ struct Command {
   Action action;
 };
 struct WaitFailure {
-  enum class Kind { admission, cancelled, unexpected };
+  enum class Kind { admission, cancelled, unexpected, allocation };
   Kind kind;
   Admission admission = Admission::closed;
   std::exception_ptr exception;
@@ -19,6 +19,9 @@ struct WaitFailure {
 };
 }
 namespace flux_foundry {
+template <> struct awaitable_creating_error<pal::native_v1::ws::WaitFailure> {
+  static pal::native_v1::ws::WaitFailure make() noexcept { return pal::native_v1::ws::WaitFailure(pal::native_v1::ws::WaitFailure::Kind::allocation); }
+};
 template <> struct cancel_error<pal::native_v1::ws::WaitFailure> {
   static pal::native_v1::ws::WaitFailure make(cancel_kind) noexcept {
     return pal::native_v1::ws::WaitFailure(pal::native_v1::ws::WaitFailure::Kind::cancelled);
