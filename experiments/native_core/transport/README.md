@@ -242,10 +242,10 @@ removed polls. `check_websocket_ownership.py` checks both generated relations,
 guarded TLC safety and nine deliberate mutations. The compatibility
 bridge's independent cross-thread reservation, entry cancel/detach and
 physical wake owner are also generated and checked by
-`check_websocket_bridge.py`. The waiting caller retains its own Entry pin
-through concurrent registry close; a lower operation must physically
-deliver before erase. The wake callback retains the bridge's anchor until
-libuv confirms close. Actual loopback tests join a pending Receive during a
+`check_websocket_bridge.py`. The waiting caller retains its private
+receipt through concurrent registry close; the owner retains the Entry
+until both its lower operation and compatibility result are joined.
+The wake callback retains the bridge's anchor until libuv confirms close. Actual loopback tests join a pending Receive during a
 concurrent close and verify that its capacity can be reused.
 
 ### Native HTTP compatibility ownership
@@ -269,7 +269,10 @@ has stopped, a compatibility caller may still claim an issued terminal
 observation exactly once through an atomic transport credit; it cannot
 mutate the former owner maps. The cold startup and synchronous compatibility
 waiting boundaries remain explicitly blocking, not native owner waits.
-WebSocket remains on its original compatibility implementation.
+WebSocket uses the same FF owner ingress and private blocking-boundary
+receipt abstraction. After detaching and joining every lower operation,
+it publishes an immutable closed-identity index retaining only the close
+credit; no socket or Entry is shared with a post-shutdown caller.
 
 The generated Exchange phase distinguishes local staging from actual lower
 submission and settlement. The Pull phase tracks caller and lower observation

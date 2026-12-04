@@ -1,5 +1,5 @@
-// The blocking caller's receipt reservation. All accesses use the bridge
-// mutex; lower ownership is not released before the joined callback.
+// The compatibility caller's exact receipt reservation. The FF owner alone
+// changes this relation; lower ownership persists through the joined callback.
 BEGIN_MACHINE(WebSocketBridgeOperation)
   STATE(Idle)
   STATE(Queued)

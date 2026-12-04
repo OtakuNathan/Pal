@@ -35,6 +35,13 @@ int main(int argc, char** argv) {
   config.proxy = http::ProxyPolicy::direct;
   auto id = bridge.stage(std::move(config));
   check(id.has_value());
+  std::optional<ws::ConnectionId> staged;
+  if(mode == "shutdown") {
+    ws::Connect pending;
+    pending.url = argv[1];
+    staged = bridge.stage(std::move(pending));
+    check(staged.has_value());
+  }
   if(mode == "pre_cancel") {
     check(bridge.cancel(*id));
     check(std::holds_alternative<ws::Cancelled>(bridge.perform(*id, ws::Open{})));
@@ -67,5 +74,15 @@ int main(int argc, char** argv) {
     check(bridge.close(*next));
   }
   check(resident.stop_and_join().clean);
+  if(staged) {
+    check(std::holds_alternative<ws::Cancelled>(bridge.perform(*staged, ws::Open{})));
+    check(bridge.cancel(*staged));
+    std::thread first([&] { check(bridge.close(*staged)); });
+    std::thread second([&] { check(bridge.close(*staged)); });
+    first.join();
+    second.join();
+    check(!bridge.cancel(*staged));
+    check(std::holds_alternative<ws::Failure>(bridge.perform(*staged, ws::Open{})));
+  }
   std::cout << "passed\n";
 }

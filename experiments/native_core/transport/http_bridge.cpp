@@ -14,18 +14,7 @@
 #include "jacquard/machine.hpp"
 #include "bridge_machine.hpp"
 #include <uv.h>
-#if __has_include(<flux_foundry/executor/uv_executor.h>)
-#include <flux_foundry/executor/uv_executor.h>
-#else
-#include <executor/uv_executor.h>
-#endif
-#include <atomic>
-#include <semaphore>
-#include <poll.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <cerrno>
-#include <chrono>
+#include "bridge_ingress.hpp"
 #include <map>
 #include <new>
 #include <thread>
@@ -45,21 +34,7 @@ struct BridgePhase final : BridgeMachine<BridgePhase, jacquard::TransportBridgeP
 static_assert(ExchangePhase::validate_rulebook() && PullPhase::validate_rulebook() && CancelPhase::validate_rulebook() && PoolPhase::validate_rulebook() &&
               BridgePhase::validate_rulebook());
 }
-struct Bridge::State {
-  using Executor = flux_foundry::uv_executor;
-  using Task = flux_foundry::task_wrapper_sbo;
-  template <class T> struct Receipt {
-    std::binary_semaphore done{0};
-    std::optional<T> value;
-    void deliver(T result) noexcept {
-      value.emplace(std::move(result));
-      done.release();
-    }
-    T take() noexcept {
-      done.acquire();
-      return std::move(*value);
-    }
-  };
+struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
   using Phase = BridgePhase::State;
   using Event = BridgePhase::Event;
   using ExchangeState = ExchangePhase::State;
@@ -121,12 +96,6 @@ struct Bridge::State {
       bridge->signal();
     }
   };
-  // Sole owner during Open/Closing; the external status only publishes
-  // the result of the generated bridge machine, never decides transitions.
-  std::optional<Executor> executor;
-  std::atomic<Phase> status{Phase::Fresh};
-  std::atomic<bool> finalized{false};
-  int ready_read = -1, ready_write = -1;
   struct Terminal {
     Observation value;
     std::atomic<bool> claimed{false};
@@ -144,38 +113,15 @@ struct Bridge::State {
   std::uint64_t next_pool = 1, next_exchange = 1;
   BridgePhase phase;
   std::shared_ptr<State> wake_anchor;
-  State(std::size_t p, std::size_t e) : max_pools(p), max_exchanges(e) {
-    int ends[2];
-    if(::pipe(ends) == 0) {
-      ready_read = ends[0];
-      ready_write = ends[1];
-      if(::fcntl(ready_read, F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(ready_write, F_SETFD, FD_CLOEXEC) < 0) {
-        ::close(std::exchange(ready_read, -1));
-        ::close(std::exchange(ready_write, -1));
-      }
-    }
-  }
+  State(std::size_t p, std::size_t e) : max_pools(p), max_exchanges(e) {}
   ~State() {
     if(phase.state() != Phase::Fresh && phase.state() != Phase::Joined) std::terminate();
-    if(ready_read >= 0) ::close(ready_read);
-    if(ready_write >= 0) ::close(ready_write);
   }
-  void publish_phase() noexcept {
-    status.store(phase.state(), std::memory_order_release);
-    if(phase.state() != Phase::Fresh && ready_write >= 0) ::close(std::exchange(ready_write, -1));
-  }
+  void publish_phase() noexcept { publish(phase.state()); }
   bool on_owner() const noexcept { return owner == std::this_thread::get_id(); }
   void signal() noexcept {
     if((phase.state() == Phase::Open || phase.state() == Phase::Closing) && !finalized.load(std::memory_order_relaxed) && uv_async_send(&wake))
       std::terminate();
-  }
-  template <class T, class F> std::shared_ptr<Receipt<T>> enqueue(std::shared_ptr<State> keep, F fn) noexcept {
-    auto current = status.load(std::memory_order_acquire);
-    if(current != Phase::Open && current != Phase::Closing) return {};
-    auto reply = std::make_shared<Receipt<T>>();
-    Task task{[keep = std::move(keep), reply, fn = std::move(fn)]() mutable noexcept { fn(*keep, std::move(reply)); }};
-    if(executor->try_dispatch_batch(&task, 1) != 1) return {};
-    return reply;
   }
   Observation terminal_take(RequestId id) noexcept {
     auto it = terminal_index.find(id.value);
@@ -439,18 +385,7 @@ void Bridge::shutdown() noexcept {
   s.pools.clear();
   s.finalize_if_settled();
 }
-bool Bridge::await_ready() noexcept {
-  auto& s = *state_;
-  if(s.status.load(std::memory_order_acquire) == State::Phase::Fresh && s.ready_read >= 0) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    pollfd fd{s.ready_read, POLLIN, 0};
-    for(;;) {
-      auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-      if(remaining <= 0 || ::poll(&fd, 1, static_cast<int>(remaining)) >= 0 || errno != EINTR) break;
-    }
-  }
-  return s.status.load(std::memory_order_acquire) == State::Phase::Open;
-}
+bool Bridge::await_ready() noexcept { return state_->await_ready(); }
 std::optional<PoolId> Bridge::open_pool(ProxyPolicy proxy, std::optional<std::string> ca) noexcept {
   auto s = state_;
   if(s->status.load(std::memory_order_acquire) != State::Phase::Open) return {};
