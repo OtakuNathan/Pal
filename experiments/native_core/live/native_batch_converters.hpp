@@ -229,6 +229,32 @@ template <> struct py_backend::converter<::pal::native_v1::ir::ResponseRef> {
   }
 };
 
+namespace native_wire_description_py_detail {
+using Pin = ::pal::native_v1::ir::WireDescriptionRef;
+inline constexpr char capsule_name[] = "pal.native.wire_description.v1";
+inline Pin* get(PyObject* value) noexcept {
+  if(!PyCapsule_IsValid(value, capsule_name)) return nullptr;
+  auto* pin = static_cast<Pin*>(PyCapsule_GetPointer(value, capsule_name));
+  return pin && *pin ? pin : nullptr;
+}
+inline void destroy(PyObject* object) noexcept { delete get(object); }
+}
+template <> struct py_backend::converter<::pal::native_v1::ir::WireDescriptionRef> {
+  using Pin = ::pal::native_v1::ir::WireDescriptionRef;
+  static optional<Pin> from(context_t&, PyObject* value) {
+    if(auto* pin = native_wire_description_py_detail::get(value)) return *pin;
+    return {};
+  }
+  static PyObject* to(context_t&, Pin value) {
+    if(!value) return Py_NewRef(Py_None);
+    auto pin = std::unique_ptr<Pin>(new(std::nothrow) Pin(std::move(value)));
+    if(!pin) return PyErr_NoMemory();
+    auto* capsule = PyCapsule_New(pin.get(), native_wire_description_py_detail::capsule_name, native_wire_description_py_detail::destroy);
+    if(capsule) (void)pin.release();
+    return capsule;
+  }
+};
+
 namespace native_delta_py_detail {
 using Delta = ::pal::native_v1::ir::AssistantDeltaRef;
 inline constexpr char capsule_name[] = "pal.native.assistant_delta.v1";

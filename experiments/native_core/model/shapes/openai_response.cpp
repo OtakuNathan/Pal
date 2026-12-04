@@ -1,6 +1,7 @@
 #include "replay_repair.hpp"
 #include "cache_affinity.hpp"
 #include "cache_marker.hpp"
+#include "wire_diagnostic_projection.hpp"
 #include "responses_decoder.hpp"
 #include "tool_wire.hpp"
 
@@ -107,27 +108,33 @@ struct ResponsesConverter {
     std::vector<std::shared_ptr<ir::Json const>> frozen_preamble;
     std::optional<MarkerProjection> markers;
     bool placeholder = false;
+    std::optional<WireDiagnosticProjection> diagnostics;
+    ir::WireComponent diagnostic_owner = ir::WireComponent::history;
   };
   static auto projection_key(ir::Request const& request) { return request.policy.thinking_level; }
   static ProjectionState projection_state(ir::Request const& request, bool omit_updates) {
     return {WireArray{}, request.policy.thinking_level, omit_updates, {}, 0, {}, {}};
   }
-  static void push(EndpointConfig const& config, ProjectionState& state, ir::Json item) {
+  static ShapeStatus push(EndpointConfig const& config, ProjectionState& state, ir::Json item, std::optional<ir::WireComponent> attribution = {}) {
     // Preserve barriers in the original logical sequence even when the
     // compact schema omits a configuration_update from transmitted bytes.
-    if(logical_preamble(item)) ++state.suppressible;
+    auto removable = logical_preamble(item);
+    if(removable) ++state.suppressible;
     else {
       state.suppressible = 0;
       state.frozen_preamble.clear();
     }
     if(state.omit_updates && configuration_update(item)) {
       if(state.thinking) state.effort.observe(config, item);
-      return;
+      return {};
     }
+    if(state.diagnostics)
+      if(auto error = state.diagnostics->append(item, attribution.value_or(state.diagnostic_owner), removable)) return error;
     state.input.tail.push_back(std::move(item));
+    return {};
   }
-  static void update(EndpointConfig const& config, ProjectionState& state, ir::Json effort) {
-    push(config, state, {{"type", "configuration_update"}, {"reasoning", {{"effort", std::move(effort)}}}});
+  static ShapeStatus update(EndpointConfig const& config, ProjectionState& state, ir::Json effort) {
+    return push(config, state, {{"type", "configuration_update"}, {"reasoning", {{"effort", std::move(effort)}}}});
   }
   static ShapeStatus append_native_window(EndpointConfig const& config, ProjectionState& state, ir::Json const& payload, std::size_t& first_item,
                                           bool& preserves_spans) {
@@ -157,6 +164,7 @@ struct ResponsesConverter {
       }
     }
     auto& items = state.input.tail;
+    std::vector<ir::WireComponent> previous_owners;
     if(prefix != marker->end() && !prefix->empty() && prefix->size() <= state.suppressible) {
       auto frozen = state.frozen_preamble.size();
       if(frozen > state.suppressible || state.suppressible - frozen > items.size()) return invalid_shape_request("responses covered preamble extent");
@@ -172,6 +180,11 @@ struct ResponsesConverter {
         }
       }
       if(matches) {
+        if(state.diagnostics) {
+          auto erased = state.diagnostics->discard(prefix->size());
+          if(auto* error = std::get_if<Failure>(&erased)) return std::move(*error);
+          previous_owners = std::move(std::get<0>(erased));
+        }
         auto remove_tail = std::min(tail, prefix->size());
         items.erase(items.end() - static_cast<ir::Json::difference_type>(remove_tail), items.end());
         auto remove_frozen = prefix->size() - remove_tail;
@@ -193,15 +206,22 @@ struct ResponsesConverter {
             }
       }
     }
+    if(state.diagnostics && !preserves_spans)
+      if(auto error = state.diagnostics->invalidate_prior()) return error;
     first_item = state.input.frozen_items + items.size();
     // Opaque provider output is carried verbatim. It is not decoded into
     // executable semantic items or treated as a new response.
+    std::size_t position = 0;
     for(auto const& item : *output) {
       auto emitted = item;
       strip_cache_envelope(config, emitted);
-      push(config, state, std::move(emitted));
+      std::optional<ir::WireComponent> owner;
+      if(preserves_spans && position < previous_owners.size() && previous_owners[position] != state.diagnostic_owner) owner = ir::WireComponent::unknown;
+      if(auto error = push(config, state, std::move(emitted), owner)) return error;
+      ++position;
     }
-    if(emit_pin) update(config, state, pin->at("effective"));
+    if(emit_pin)
+      if(auto error = update(config, state, pin->at("effective"))) return error;
     return {};
   }
   static ShapeStatus append_user_effort(EndpointConfig const& config, ProjectionState& state, ir::Json const& marker, bool has_content) {
@@ -212,7 +232,7 @@ struct ResponsesConverter {
       auto actual = config.model_options.find("native_origin");
       if(actual == config.model_options.end() || *actual != *origin) return unsupported_request("responses effort update lineage");
     }
-    if(has_content && marker.at("effort") != "off") update(config, state, marker.at("effort"));
+    if(has_content && marker.at("effort") != "off") return update(config, state, marker.at("effort"));
     return {};
   }
   static std::optional<MarkerPath> continuity_path(ProjectionState const& state, ir::MessageView message, std::size_t first) {
@@ -233,10 +253,13 @@ struct ResponsesConverter {
         if(!policy) return invalid_shape_request("invalid responses marker policy");
         state.markers.emplace(*policy);
         if(auto error = state.markers->begin(enabled(config, "send_include", true))) return error;
+        state.diagnostics.emplace();
+        if(auto error = state.diagnostics->begin()) return error;
       }
     }
     auto& input = state.input.tail;
     for(auto const& message : batch) {
+      state.diagnostic_owner = diagnostic_region(message.prompt_region);
       auto first = state.input.frozen_items + input.size();
       std::optional<MarkerPath> last;
       if(message.replay) {
@@ -260,7 +283,7 @@ struct ResponsesConverter {
           strip_cache_envelope(config, emitted);
           auto decoded = read_response_item(replay, emitted, input.size(), false);
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-          push(config, state, std::move(emitted));
+          if(auto error = push(config, state, std::move(emitted))) return error;
         }
         auto matched = replay.matches_result(message.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
@@ -271,30 +294,36 @@ struct ResponsesConverter {
       if(message.role == ir::Role::assistant) {
         auto text = message_text(message);
         if(!text.empty())
-          push(config, state,
-               {{"type", "message"}, {"role", "assistant"}, {"content", ir::Json::array({{{"type", "output_text"}, {"text", std::move(text)}}})}});
+          if(auto error =
+                 push(config, state,
+                      {{"type", "message"}, {"role", "assistant"}, {"content", ir::Json::array({{{"type", "output_text"}, {"text", std::move(text)}}})}}))
+            return error;
         for(auto const& part : message.parts)
           if(auto* call = std::get_if<ir::ToolCall>(&part)) {
             auto arguments = argument_string(call->arguments);
             if(auto* error = std::get_if<Failure>(&arguments)) return std::move(*error);
-            push(config, state,
-                 {{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", std::move(std::get<0>(arguments))}});
+            if(auto error =
+                   push(config, state,
+                        {{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", std::move(std::get<0>(arguments))}}))
+              return error;
           }
       } else if(message.role == ir::Role::tool) {
         for(auto const& part : message.parts) {
           auto const& result = std::get<ir::ToolResult>(part);
-          push(config, state,
-               {{"type", "function_call_output"},
-                {"call_id", result.call_id},
-                {"output", ir::Json::array({{{"type", "input_text"}, {"text", result.content}}})}});
+          if(auto error = push(config, state,
+                               {{"type", "function_call_output"},
+                                {"call_id", result.call_id},
+                                {"output", ir::Json::array({{{"type", "input_text"}, {"text", result.content}}})}}))
+            return error;
           last = MarkerPath{state.input.frozen_items + input.size() - 1, MarkerLane::output, 0};
         }
       } else if(message.role == ir::Role::system || message.role == ir::Role::developer) {
         auto text = message_text(message);
         if(!text.empty()) {
-          push(config, state,
-               {{"role", message.role == ir::Role::system ? "system" : "developer"},
-                {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(text)}}})}});
+          if(auto error = push(config, state,
+                               {{"role", message.role == ir::Role::system ? "system" : "developer"},
+                                {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(text)}}})}}))
+            return error;
           last = MarkerPath{state.input.frozen_items + input.size() - 1, MarkerLane::content, 0};
         }
       } else {
@@ -307,7 +336,7 @@ struct ResponsesConverter {
           if(auto error = append_user_effort(config, state, *marker, !content.empty())) return error;
         if(!content.empty()) {
           auto block = content.size() - 1;
-          push(config, state, {{"role", "user"}, {"content", std::move(content)}});
+          if(auto error = push(config, state, {{"role", "user"}, {"content", std::move(content)}})) return error;
           last = MarkerPath{state.input.frozen_items + input.size() - 1, MarkerLane::content, block};
         }
       }
@@ -345,6 +374,8 @@ struct ResponsesConverter {
       state.frozen_preamble.push_back(std::make_shared<ir::Json const>(std::move(wire.tail[i])));
     }
     wire.tail = ir::Json::array();
+    if(state.diagnostics)
+      if(auto error = state.diagnostics->freeze()) return error;
     return {};
   }
   static auto projection_splices(ProjectionState&& state) { return std::array{std::move(state.input).take_splice("input")}; }
@@ -414,6 +445,10 @@ struct ResponsesConverter {
       auto receipt = state.markers->describe(payload, state.input.frozen_items, enabled(config, "instructions_are_suffix"), state.placeholder);
       if(auto* error = std::get_if<Failure>(&receipt)) return std::move(*error);
       evidence->markers.emplace(std::move(std::get<0>(receipt)));
+      if(!state.diagnostics) return invalid_shape_request("missing native wire diagnostics");
+      auto description = state.diagnostics->finish(payload, state.input.frozen_items, enabled(config, "instructions_are_suffix"), state.placeholder);
+      if(auto* error = std::get_if<Failure>(&description)) return std::move(*error);
+      evidence->wire_description = std::move(std::get<0>(description));
     }
     return state.markers->apply(payload.at("input"), state.input.frozen, state.input.frozen_items);
   }

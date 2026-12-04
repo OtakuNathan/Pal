@@ -399,6 +399,13 @@ struct Response {
   std::string reasoning_context;
 };
 
+struct WireUnit;
+class WireUnitBatch;
+using WireUnitBatchRef = Ref<WireUnitBatch>;
+struct WireDescriptionData;
+class WireDescription;
+using WireDescriptionRef = Ref<WireDescription>;
+
 // Core-owned control blocks/deleters are essential across dlclose: a returned
 // response may remain in history after its converter image has unloaded.
 class NativeValues final {
@@ -415,6 +422,8 @@ public:
   [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
   [[nodiscard]] static Result<RequestRef> seal_request(Request);
   [[nodiscard]] static Result<ResponseRef> seal_response(Response);
+  [[nodiscard]] static Result<WireUnitBatchRef> seal_wire_units(std::vector<WireUnit>);
+  [[nodiscard]] static Result<WireDescriptionRef> seal_wire_description(WireDescriptionData);
   [[nodiscard]] static Result<AssistantDeltaRef> seal_assistant_delta(AssistantDelta);
   [[nodiscard]] static Result<AssistantPreviewRef> append_assistant_preview(AssistantPreviewRef, AssistantDeltaRef);
 };

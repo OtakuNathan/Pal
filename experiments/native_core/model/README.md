@@ -1027,6 +1027,18 @@ state machine. A canonical byte slot is produced only when a fresh item
 is sealed, with the exact source pin and structural block-closing offset.
 The request-local generation projection attaches the shared sealed marker
 fragment at selected coordinates, preserving the original L allocation.
-This is a lower shape contract; it intentionally does not imply that the
-Python resident's explicit-cache lifecycle/keepalive route is already
-admitted to native direct generation.
+With shape ABI 28 / host SO 27, the generation receipt also owns a sealed
+wire description. Its ordered unit digests and component hashes are generated
+incrementally, alongside final wire items. Reused immutable slices are compared
+by identity and skipped without rescanning L. The resident facade retains one
+native description per cache scope and consumes bounded typed comparison
+facts; only an explicit compatibility-route transition exports unit digests
+and lengths. The full-body SHA is explicitly unavailable on this path rather
+than manufactured from component digests.
+
+The default direct route admits supported Responses explicit/hybrid generation
+only when marker projection, wire diagnostics and complete provider evidence
+are all available. Heartbeat reuses the previously admitted frozen prefix;
+semantic compaction generation consumes its claimed epoch against the actual
+prepared marker receipt. The provider-specific /compact operation remains a
+cold compatibility route for marker profiles.

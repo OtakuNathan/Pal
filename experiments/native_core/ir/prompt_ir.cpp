@@ -2,6 +2,7 @@
 #error "Native IR must compile with exceptions disabled"
 #endif
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/wire_diagnostics.hpp"
 #include "pal_native/utf8_whitespace.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/json_values.hpp"
@@ -1181,6 +1182,25 @@ Status validate_response(Response const& response) {
   }
   return {};
 }
+}
+Result<WireUnitBatchRef> NativeValues::seal_wire_units(std::vector<WireUnit> units) {
+  if(units.empty() || units.size() == std::numeric_limits<std::size_t>::max() ||
+     std::any_of(units.begin(), units.end(), [](auto const& unit) { return unit.region > WireComponent::unknown || unit.digest.bytes == 0; }))
+    return Error{ErrorKind::schema, "invalid native wire unit batch"};
+  return WireUnitBatchRef(std::make_shared<const WireUnitBatch>(std::move(units)));
+}
+Result<WireDescriptionRef> NativeValues::seal_wire_description(WireDescriptionData data) {
+  std::uint64_t count = 0, non_dynamic = 0;
+  for(auto const& slice : data.slices) {
+    if(!slice.batch || slice.begin >= slice.end || slice.end > slice.batch->size() || slice.size() > std::numeric_limits<std::uint64_t>::max() - count)
+      return Error{ErrorKind::schema, "invalid native wire unit slice"};
+    count += slice.size();
+    non_dynamic += slice.non_dynamic(slice.begin, slice.end);
+  }
+  if(data.count != count || data.non_dynamic != non_dynamic ||
+     std::any_of(data.components.begin(), data.components.end(), [](auto const& item) { return item.bytes < 2; }))
+    return Error{ErrorKind::schema, "invalid native wire description extent"};
+  return WireDescriptionRef(std::make_shared<const WireDescription>(std::move(data)));
 }
 Result<ResponseRef> NativeValues::seal_response(Response response) {
   IR_STATUS(validate_response(response));

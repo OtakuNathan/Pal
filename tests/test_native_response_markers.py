@@ -181,7 +181,8 @@ def test_responses_marker_wire_parity(native_module, monkeypatch, mode, gateway,
                 native_plan, native_diag = native_coordinator.prepare_native_attempt(current, binding.context, request_id, marker_evidence=True)
                 assert native_plan.native_markers is None and not native_plan.admission.observed
                 native_plan = native_coordinator.bind_native_markers(native_plan, current, binding.context, evidence,
-                                                                    request_id=request_id, diagnostics=native_diag)
+                                                                    request_id=request_id, diagnostics=native_diag,
+                                                                    wire_description=receipt.wire_description)
                 assert native_plan.breakpoints == plan.breakpoints
                 assert (native_plan.scope_key, native_plan.cache_key, native_plan.plan_sequence, native_plan.strategy,
                         native_plan.decision, native_plan.estimated_prefix_tokens) == (
@@ -191,6 +192,22 @@ def test_responses_marker_wire_parity(native_module, monkeypatch, mode, gateway,
                     plan.reminder.binding, plan.reminder.ttl_seconds, plan.reminder.estimated_context_tokens)
                 assert native_diag["wire_audit_fingerprint"] == portable_diag["wire_audit_fingerprint"]
                 assert native_diag["cache_tail"] == portable_diag["cache_tail"]
+                if host.supports_wire_diagnostics:
+                    assert receipt.wire_description is not None
+                    for key in ("components", "parameters_hash", "change_reason", "prefix_preserved",
+                                "first_different_item", "first_different_component", "dynamic_unchanged"):
+                        assert native_diag.get(key) == portable_diag.get(key), key
+                    assert native_diag["wire_description_available"] is True
+                    assert native_diag.get("applied_marker_paths") == portable_diag.get("applied_marker_paths")
+                    if index == 0:
+                        from pal.llm.cache_diagnostics import describe_request
+                        from pal.llm.native_model_service import NativeWireDescription
+                        portable = describe_request(current, raw, encoded)
+                        assert receipt.wire_description.to_portable() == {key: portable[key] for key in ("_items", "components", "parameters_hash")}
+                        imported = NativeWireDescription.from_portable(portable)
+                        assert receipt.wire_description.compare(imported).reason.name == "UNCHANGED"
+                    if index == 1 and split >= 35:
+                        assert native_diag["native_wire_shared_units_skipped"] >= split
                 assert native_coordinator.eligible_anchor_request(logical_scope_id=current.logical_scope_id) == coordinator.eligible_anchor_request(logical_scope_id=current.logical_scope_id)
                 assert not native_coordinator.confirmed_anchor_request(logical_scope_id=current.logical_scope_id)
                 assert native_coordinator.snapshot()["recent_attempts"][-1]["planned_markers"] == coordinator.snapshot()["recent_attempts"][-1]["planned_markers"]

@@ -87,6 +87,8 @@ struct CacheMarkerPoint {
   bool closed_anchor;
   std::string message_id, fingerprint;
   std::uint64_t prefix_tokens;
+  std::string parent_item_type;
+  bool continuity_only = false;
 };
 struct CacheMarkerEvidence {
   CacheMarkerMode mode;
@@ -99,6 +101,7 @@ struct CacheMarkerEvidence {
 };
 struct GenerationEvidence {
   std::optional<CacheMarkerEvidence> markers;
+  ir::WireDescriptionRef wire_description;
 };
 struct StreamOpened {
   StreamId id;

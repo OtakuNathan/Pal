@@ -26,6 +26,7 @@
 bool portal::pal_live::stamp_printable(std::uint32_t scalar) noexcept { return Py_UNICODE_ISPRINTABLE(scalar); }
 #endif
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+#include "pal_native/wire_diagnostics.hpp"
 #include "tool_value.hpp"
 #include "../model/replay_guard.hpp"
 #endif
@@ -295,8 +296,178 @@ PyObject* verify_ir_pin(PyObject*, PyObject* args) {
   }
   if(kind == 4) return PyBool_FromLong(portal::compact_output_py_detail::get(value) != nullptr);
   if(kind == 5) return PyBool_FromLong(portal::compact_marker_py_detail::get(value) != nullptr);
+  if(kind == 6) return PyBool_FromLong(portal::native_wire_description_py_detail::get(value) != nullptr);
 #endif
   return PyBool_FromLong(0);
+}
+PyObject* compare_wire_diagnostics(PyObject*, PyObject* args) {
+  PyObject* before = nullptr;
+  PyObject* after = nullptr;
+  if(!PyArg_ParseTuple(args, "OO", &before, &after)) return nullptr;
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  namespace ir = ::pal::native_v1::ir;
+  using portal::native_wire_description_py_detail::get;
+  auto* current = get(after);
+  auto* previous = before == Py_None ? nullptr : get(before);
+  if(current && (before == Py_None || previous)) {
+    auto comparison = ir::compare_wire_descriptions(previous ? *previous : ir::WireDescriptionRef{}, *current);
+    auto summary =
+        (*current)->read([](ir::WireDescriptionData const& d) { return ir::WireDescriptionSummary{d.components, d.parameters, d.count, d.non_dynamic}; });
+    auto hex = [](ir::WireHash const& hash) {
+      static constexpr char digits[] = "0123456789abcdef";
+      std::array<char, 64> text{};
+      for(std::size_t i = 0; i < hash.size(); ++i) {
+        text[2 * i] = digits[hash[i] >> 4];
+        text[2 * i + 1] = digits[hash[i] & 15];
+      }
+      return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
+    };
+    auto number = [](std::uint64_t n) { return PyLong_FromUnsignedLongLong(n); };
+    auto components = PyTuple_New(static_cast<Py_ssize_t>(summary.components.size()));
+    if(!components) return nullptr;
+    for(std::size_t i = 0; i < summary.components.size(); ++i) {
+      auto* item = Py_BuildValue("(NN)", hex(summary.components[i].hash), number(summary.components[i].bytes));
+      if(!item) {
+        Py_DECREF(components);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(components, static_cast<Py_ssize_t>(i), item);
+    }
+    auto facts = Py_BuildValue("(iONNNNNNNNN)", static_cast<int>(comparison.reason), comparison.prefix_preserved ? Py_True : Py_False,
+                               comparison.dynamic_unchanged ? PyBool_FromLong(*comparison.dynamic_unchanged) : Py_NewRef(Py_None),
+                               comparison.first_different_item ? number(*comparison.first_different_item) : Py_NewRef(Py_None),
+                               comparison.first_different_component ? number(static_cast<unsigned>(*comparison.first_different_component)) : Py_NewRef(Py_None),
+                               number(comparison.compared_units), number(comparison.shared_units_skipped), number(summary.count), number(summary.non_dynamic),
+                               components, hex(summary.parameters));
+    return facts ? Py_BuildValue("(isN)", 0, "", facts) : nullptr;
+  }
+#endif
+  return Py_BuildValue("(isO)", 1, "invalid native wire description pin", Py_None);
+}
+// Only used at a route transition. The exported inventory contains no
+// provider text, schema, or history payload, merely the old diagnostic units.
+PyObject* read_wire_diagnostics(PyObject*, PyObject* value) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  namespace ir = ::pal::native_v1::ir;
+  if(auto* pin = portal::native_wire_description_py_detail::get(value)) {
+    auto exported = (*pin)->read([](ir::WireDescriptionData const& d) {
+      ir::WireDescriptionExport out{{d.components, d.parameters, d.count, d.non_dynamic}, {}};
+      out.units.reserve(static_cast<std::size_t>(d.count));
+      for(auto const& slice : d.slices)
+        for(auto i = slice.begin; i < slice.end; ++i) out.units.push_back(slice.at(i));
+      return out;
+    });
+    auto hex = [](ir::WireHash const& hash) {
+      static constexpr char digits[] = "0123456789abcdef";
+      std::array<char, 64> text{};
+      for(std::size_t i = 0; i < hash.size(); ++i) {
+        text[2 * i] = digits[hash[i] >> 4];
+        text[2 * i + 1] = digits[hash[i] & 15];
+      }
+      return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
+    };
+    auto* units = PyTuple_New(static_cast<Py_ssize_t>(exported.units.size()));
+    if(!units) return nullptr;
+    for(std::size_t i = 0; i < exported.units.size(); ++i) {
+      auto const& u = exported.units[i];
+      auto* row = Py_BuildValue("(iNK)", static_cast<int>(u.region), hex(u.digest.hash), static_cast<unsigned long long>(u.digest.bytes));
+      if(!row) {
+        Py_DECREF(units);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(units, static_cast<Py_ssize_t>(i), row);
+    }
+    auto* components = PyTuple_New(static_cast<Py_ssize_t>(exported.summary.components.size()));
+    if(!components) {
+      Py_DECREF(units);
+      return nullptr;
+    }
+    for(std::size_t i = 0; i < exported.summary.components.size(); ++i) {
+      auto const& d = exported.summary.components[i];
+      auto* row = Py_BuildValue("(NK)", hex(d.hash), static_cast<unsigned long long>(d.bytes));
+      if(!row) {
+        Py_DECREF(components);
+        Py_DECREF(units);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(components, static_cast<Py_ssize_t>(i), row);
+    }
+    auto* facts = Py_BuildValue("(NNN)", units, components, hex(exported.summary.parameters));
+    return facts ? Py_BuildValue("(isN)", 0, "", facts) : nullptr;
+  }
+#endif
+  return Py_BuildValue("(isO)", 1, "invalid native wire description pin", Py_None);
+}
+PyObject* seal_wire_diagnostics(PyObject*, PyObject* args) {
+  PyObject *rows = nullptr, *groups = nullptr, *parameters = nullptr;
+  if(!PyArg_ParseTuple(args, "OOO", &rows, &groups, &parameters)) return nullptr;
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  namespace ir = ::pal::native_v1::ir;
+  auto refuse = []() {
+    PyErr_Clear();
+    return Py_BuildValue("(isO)", 1, "invalid portable diagnostic metadata", Py_None);
+  };
+  auto read_hash = [](PyObject* value, ir::WireHash& out) {
+    if(!PyUnicode_CheckExact(value)) return false;
+    Py_ssize_t size = 0;
+    auto* text = PyUnicode_AsUTF8AndSize(value, &size);
+    if(!text || size != 64) return false;
+    auto nibble = [](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+    for(std::size_t i = 0; i < out.size(); ++i) {
+      auto a = nibble(text[2 * i]), b = nibble(text[2 * i + 1]);
+      if(a < 0 || b < 0) return false;
+      out[i] = static_cast<std::uint8_t>((a << 4) | b);
+    }
+    return true;
+  };
+  auto read_number = [](PyObject* value, std::uint64_t& out) {
+    if(!PyLong_CheckExact(value)) return false;
+    auto n = PyLong_AsUnsignedLongLong(value);
+    if(PyErr_Occurred()) return false;
+    out = n;
+    return true;
+  };
+  ir::WireDescriptionData data;
+  if(!PyTuple_CheckExact(rows) || !PyTuple_CheckExact(groups) || PyTuple_GET_SIZE(groups) != static_cast<Py_ssize_t>(data.components.size()) ||
+     !read_hash(parameters, data.parameters))
+    return refuse();
+  std::vector<ir::WireUnit> units;
+  units.reserve(static_cast<std::size_t>(PyTuple_GET_SIZE(rows)));
+  for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+    auto* row = PyTuple_GET_ITEM(rows, i);
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 3) return refuse();
+    std::uint64_t region = 0;
+    ir::WireDigest digest;
+    if(!read_number(PyTuple_GET_ITEM(row, 0), region) || region > static_cast<unsigned>(ir::WireComponent::unknown) ||
+       !read_hash(PyTuple_GET_ITEM(row, 1), digest.hash) || !read_number(PyTuple_GET_ITEM(row, 2), digest.bytes) || !digest.bytes)
+      return refuse();
+    auto component = static_cast<ir::WireComponent>(region);
+    units.push_back({component, digest});
+    ++data.count;
+    data.non_dynamic += component != ir::WireComponent::dynamic;
+  }
+  for(std::size_t i = 0; i < data.components.size(); ++i) {
+    auto* row = PyTuple_GET_ITEM(groups, static_cast<Py_ssize_t>(i));
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2 || !read_hash(PyTuple_GET_ITEM(row, 0), data.components[i].hash) ||
+       !read_number(PyTuple_GET_ITEM(row, 1), data.components[i].bytes))
+      return refuse();
+  }
+  if(!units.empty()) {
+    auto count = units.size();
+    auto batch = ir::NativeValues::seal_wire_units(std::move(units));
+    if(!std::holds_alternative<ir::WireUnitBatchRef>(batch)) return refuse();
+    data.slices.push_back({std::move(std::get<0>(batch)), 0, count, false});
+  }
+  auto sealed = ir::NativeValues::seal_wire_description(std::move(data));
+  if(!std::holds_alternative<ir::WireDescriptionRef>(sealed)) return refuse();
+  auto pin = std::unique_ptr<ir::WireDescriptionRef>(new(std::nothrow) ir::WireDescriptionRef(std::move(std::get<0>(sealed))));
+  if(!pin) return PyErr_NoMemory();
+  auto* capsule = PyCapsule_New(pin.get(), portal::native_wire_description_py_detail::capsule_name, portal::native_wire_description_py_detail::destroy);
+  if(!capsule) return nullptr;
+  (void)pin.release();
+  return Py_BuildValue("(isN)", 0, "", capsule);
+#endif
+  return Py_BuildValue("(isO)", 1, "native wire diagnostic metadata unavailable", Py_None);
 }
 template <bool Commits> PyObject* read_preview(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
@@ -500,6 +671,9 @@ PyMethodDef module_methods[] = {{"make_foreground", make_foreground, METH_NOARGS
                                 {"drive_foreground", foreground_action<true>, METH_O, nullptr},
                                 {"withdraw_foreground", foreground_action<false>, METH_O, nullptr},
                                 {"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
+                                {"compare_wire_diagnostics", compare_wire_diagnostics, METH_VARARGS, nullptr},
+                                {"read_wire_diagnostics", read_wire_diagnostics, METH_O, nullptr},
+                                {"seal_wire_diagnostics", seal_wire_diagnostics, METH_VARARGS, nullptr},
                                 {"read_preview_parts", read_preview<false>, METH_O, nullptr},
                                 {"read_preview_commits", read_preview<true>, METH_O, nullptr},
                                 {"response_replay_contains", response_replay_contains, METH_VARARGS, nullptr},
@@ -616,6 +790,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_WIRE_DIAGNOSTICS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SLOTS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SUCCESSOR_ENABLED", model_enabled) != 0 ||

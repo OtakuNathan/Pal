@@ -26,7 +26,7 @@ from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
-    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence,
+    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription,
 )
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest
@@ -117,6 +117,7 @@ class NativePreparedEvidence:
     source: NativeProjectionSource
     markers: NativeCacheMarkerEvidence | None = None
     left: NativeLeftToken | None = None
+    wire_description: NativeWireDescription | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,7 +301,8 @@ class NativeRouteAdmission:
 
     @staticmethod
     def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False,
-               shape_policy: bool = False, anthropic_scope: bool = False, automatic_cache: bool = False) -> NativeRouteReason:
+               shape_policy: bool = False, anthropic_scope: bool = False, automatic_cache: bool = False,
+               response_markers: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -314,7 +316,7 @@ class NativeRouteAdmission:
             return NativeRouteReason.EXTENSION
         from pal.llm.cache_capabilities import (CacheProfileError, supports_effort_updates,
                                                supports_turn_scoped_instructions)
-        from pal.llm.cache_policy import native_cache_affinity, request_cache_context
+        from pal.llm.cache_policy import native_cache_affinity, native_response_marker_policy, request_cache_context
         context = binding.context
         responses = context.wire_shape == WireShape.OPENAI_RESPONSE
         scoped_route = supports_turn_scoped_instructions(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
@@ -327,7 +329,8 @@ class NativeRouteAdmission:
             return NativeRouteReason.WIRE_POLICY
         try:
             context = request_cache_context(context, request.metadata if request is not None else {})
-            if native_cache_affinity(context, automatic=automatic_cache) is None:
+            if (native_cache_affinity(context, automatic=automatic_cache) is None
+                    and not (automatic_cache and response_markers and native_response_marker_policy(context) is not None)):
                 return NativeRouteReason.WIRE_POLICY
         except CacheProfileError:
             # The compatibility compiler reports the invalid selection.
@@ -909,7 +912,7 @@ def iterate_native_model(
                                 generation_input=generation_input, layout=layout)
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
-                                           right_count, source, receipt.markers, left))
+                                           right_count, source, receipt.markers, left, receipt.wire_description))
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd, response_id if presentation else None)
         owner = FdLease(resource_kind="llm.native.model", _resource=resource,
                         closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())

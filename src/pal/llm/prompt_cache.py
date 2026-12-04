@@ -31,7 +31,7 @@ from pal.llm.shapes.base import EncodedMessageSpan, EncodedRequest, ShapeContext
 from pal.shared.json_values import thaw_json
 
 if TYPE_CHECKING:
-    from pal.llm.native_model_service import NativeCacheMarkerEvidence
+    from pal.llm.native_model_service import NativeCacheMarkerEvidence, NativeWireDescription
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +238,7 @@ class _ScopeStats:
     observed_sequence: int = -1
     actual_provider: str = ""
     wire_description: dict[str, Any] | None = None
+    native_wire_description: NativeWireDescription | None = None
     last_turn_id: str = ""
     last_round_index: int = -1
     round_attempt_count: int = 0
@@ -681,6 +682,7 @@ class PromptCacheCoordinator:
                 stats.last_turn_id = turn_id
                 stats.last_request_at = now
                 stats.wire_description = None
+                stats.native_wire_description = None
             sequence = stats.next_plan_sequence
             identity = stats.identity
             self._prune_scopes_locked(now=now, keep=scope)
@@ -718,6 +720,7 @@ class PromptCacheCoordinator:
     def bind_native_markers(
         self, plan: PromptCachePlan, request: LLMRequestIR, context: ShapeContext,
         evidence: NativeCacheMarkerEvidence | None, *, request_id: str, diagnostics: dict[str, Any],
+        wire_description: NativeWireDescription | None = None,
     ) -> PromptCachePlan:
         """Bind the actual native prepared-wire receipt before transport starts."""
         policy = plan.native_marker_policy
@@ -756,15 +759,31 @@ class PromptCacheCoordinator:
                 wire_audit_fingerprint=wire.digest({"paths": [point.path for point in points], "options": options,
                     "key": plan.cache_key, "session": plan.cache_key if policy.gateway else None}),
             )
+            if wire_description is not None:
+                previous_description = stats.native_wire_description
+                if previous_description is None and stats.wire_description is not None:
+                    from pal.llm.native_model_service import NativeWireDescription
+                    previous_description = NativeWireDescription.from_portable(stats.wire_description)
+                comparison = wire_description.compare(previous_description)
+                diagnostics.update(comparison.diagnostics())
+                if all(point.parent_item_type for point in evidence.points):
+                    diagnostics["applied_marker_paths"] = [{"path": [*point.path, "prompt_cache_breakpoint"],
+                        "message_id": point.message_id, "parent_item_type": point.parent_item_type}
+                        for point in sorted(evidence.points, key=lambda point: (point.message_position, point.continuity_only, point.path))]
+                if previous_description is None and not first_request:
+                    # A compatibility-to-native transition has no comparable
+                    # owning descriptor yet; never invent a first request.
+                    diagnostics.update(change_reason="route_changed", prefix_preserved=False)
+                stats.native_wire_description = wire_description
+            else:
+                if first_request:
+                    diagnostics["change_reason"] = "first_request"
+                stats.native_wire_description = None
+            stats.wire_description = None
             stats.last_request_at = stats.last_access_at = now
             stats.last_round_index = round_index
             stats.last_turn_id = turn_id
             stats.round_attempt_count = int(diagnostics["attempt_index"])
-            # Canonical boundary fingerprints are not complete wire component
-            # diagnostics. Do not claim prefix preservation from estimates.
-            if first_request:
-                diagnostics["change_reason"] = "first_request"
-            stats.wire_description = None
             plan = self._remember(plan, request=request, context=context,
                                   retain=plan.plan_sequence > stats.last_native_bound_sequence)
             stats.last_native_bound_sequence = max(stats.last_native_bound_sequence, plan.plan_sequence)
@@ -812,7 +831,10 @@ class PromptCacheCoordinator:
         now = time.monotonic()
         with self._lock:
             stats = self._stats.setdefault(plan.scope_key, _ScopeStats())
-            changes = compare_requests(stats.wire_description, description)
+            previous_description = stats.wire_description
+            if previous_description is None and stats.native_wire_description is not None:
+                previous_description = stats.native_wire_description.to_portable()
+            changes = compare_requests(previous_description, description)
             gap = now - stats.last_request_at if stats.last_request_at else None
             round_index = int(request.metadata.get("llm_round_index") or 0)
             turn_id = str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or "")
@@ -820,6 +842,7 @@ class PromptCacheCoordinator:
             stats.last_round_index = round_index
             stats.last_turn_id = turn_id
             stats.wire_description = description
+            stats.native_wire_description = None
             stats.last_request_at = now
             stats.last_access_at = now
             if plan.prepared_encoded is not None:

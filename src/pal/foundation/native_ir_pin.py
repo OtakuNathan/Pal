@@ -20,6 +20,7 @@ class NativeIRPinKind(IntEnum):
     ASSISTANT_PREVIEW = 3
     COMPACT_OUTPUT = 4
     COMPACT_MARKER = 5
+    WIRE_DESCRIPTION = 6
 
 
 @dataclass(frozen=True, slots=True, eq=False)

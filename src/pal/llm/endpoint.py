@@ -41,7 +41,7 @@ from pal.llm.response_hook_contracts import ProviderResponseHookContext, Provide
 from pal.llm.response_blocks import decode_response_blocks, materialize_replay
 from pal.llm.request_hooks import apply_provider_request_hooks
 from pal.llm.shapes.base import EncodedRequest, ShapeDecodeError
-from pal.llm.transport_contracts import LLMEndpointSpecStaleError, LLMTransportAttemptReporter
+from pal.llm.transport_contracts import LLMEndpointSpecStaleError, LLMTransportAttemptReporter, LLMTransportError
 from pal.llm.transport import (
     DirectEndpointTransport,
     RequestSubmission,
@@ -109,7 +109,8 @@ class ShapeEndpointInvoker:
     def native_direct_projection(self) -> bool:
         return bool(self.native_projection_bridge is not None and self.native_projection_bridge.direct)
 
-    def native_model_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None) -> bool:
+    def native_model_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
+                         allow_marker_generation: bool = True) -> bool:
         if self.native_model_host is None:
             return False
         if not self.native_model_auto:
@@ -119,10 +120,16 @@ class ShapeEndpointInvoker:
                                                root_instructions=self.native_model_host.supports_root_instructions,
                                                shape_policy=self.native_model_host.supports_shape_policy,
                                                anthropic_scope=self.native_model_host.supports_anthropic_scope,
-                                               automatic_cache=self.native_model_host.supports_automatic_cache) is NativeRouteReason.DIRECT
+                                               automatic_cache=self.native_model_host.supports_automatic_cache,
+                                               response_markers=allow_marker_generation and self._native_marker_generation(self.native_model_host)) is NativeRouteReason.DIRECT
 
-    def native_direct_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None) -> bool:
-        return self.native_direct_projection and self.native_model_for(endpoint, request)
+    def _native_marker_generation(self, host: NativeModelHost) -> bool:
+        return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics
+                and host.supports_complete_provider_evidence and host.supports_automatic_cache)
+
+    def native_direct_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
+                          allow_marker_generation: bool = True) -> bool:
+        return self.native_direct_projection and self.native_model_for(endpoint, request, allow_marker_generation=allow_marker_generation)
 
     def __post_init__(self) -> None:
         if isinstance(self.transport, DirectEndpointTransport):
@@ -635,7 +642,8 @@ class ShapeEndpointInvoker:
                 reason = NativeRouteAdmission.select(binding, request, root_instructions=native_host.supports_root_instructions,
                                                    shape_policy=native_host.supports_shape_policy,
                                                    anthropic_scope=native_host.supports_anthropic_scope,
-                                                   automatic_cache=native_host.supports_automatic_cache)
+                                                   automatic_cache=native_host.supports_automatic_cache,
+                                                   response_markers=self._native_marker_generation(native_host))
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
@@ -786,8 +794,11 @@ class ShapeEndpointInvoker:
         def native_prepared(value: NativePreparedEvidence) -> None:
             nonlocal plan, prepared_receipt
             if native_direct:
+                if (plan.native_marker_policy is not None and native_host is not None
+                        and self._native_marker_generation(native_host) and value.wire_description is None):
+                    raise LLMTransportError("native marker generation omitted wire diagnostics")
                 plan = self.prompt_cache.bind_native_markers(plan, request, context, value.markers,
-                    request_id=request_id, diagnostics=diagnostics)
+                    request_id=request_id, diagnostics=diagnostics, wire_description=value.wire_description)
                 if epoch and not self.keepalive.consume_native_compact(epoch, endpoint_spec_fingerprint(binding.spec), value.markers):
                     raise ValueError("hot cache compaction prefix no longer matches")
             prepared_receipt = value

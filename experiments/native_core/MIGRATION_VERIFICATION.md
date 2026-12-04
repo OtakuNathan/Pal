@@ -6236,3 +6236,41 @@ Proof: `/var/tmp/pal-provider-complete.3TodPw`.
 The remaining Responses route fence is full incremental wire component drift
 comparison and final automatic explicit/hybrid admission; the evidence path
 no longer needs to reparse provider response bodies in Python.
+
+## Default Responses marker generation and immutable wire description (ABI 28 / host SO 27)
+
+The shape seals ordered wire-unit digests beside the retained L fragments.
+Its actual prepared receipt owns an immutable description through the common
+IR image, independent of the lifetime of the shape SO. Component drift,
+parameter drift, first differing component/item, dynamic and stable prefix
+comparisons use the portable description as the independent oracle.
+Identical immutable slices are skipped by identity, not scanned in Python.
+A cold compatibility route alone may import/export the descriptor's hashes
+and lengths; it does not export the original provider request or frozen L.
+The full-body hash is explicitly unavailable on the native marker route.
+
+Automatic direct admission now requires marker evidence, wire description,
+complete provider evidence and the direct bridge. Four actual endpoint
+configurations (official/gateway × explicit/hybrid) compare their outgoing
+body and diagnostic facts with the portable compiler, exercise a cold route
+transition in both directions, and run actual async LLMRuntime generation
+without allowing Python encode or frozen-L materialization. Explicit cases
+also exercise retained heartbeat and one-shot semantic compaction epoch
+consumption. Provider-specific /compact remains cold for marker profiles.
+
+The exception-disabled image passed 82 focused parity/keepalive cases,
+90 runtime and auxiliary cases (8 skipped), all 42 CTests and 102-file
+mypy. The 147-case portable cache/boundary suite passed before the final
+local-only epoch admission correction. Actual TLC passed 35 safe models
+and detected all 115 expected mutants. Integrated Memcheck passed 12
+endpoint/keepalive cases and four final async runtime cases with zero
+access errors or indirect losses. The latter retained 160 definite bytes
+in two Pydantic allocations and 1,296 possible bytes; whole-process leak
+freedom is not claimed.
+
+The 1.61 MB marker chase reused 1,612,633 serialized bytes on each warm
+request, sealing only 904/974 bytes, with 151/117 microseconds preparation
+CPU versus 17.874 ms for the contiguous cold preparation in that run.
+The route test also proves at least 160 immutable shared units skipped.
+No new state-machine topology was introduced. Proof:
+`/var/tmp/pal-wire-diagnostics.K3Apjm`.

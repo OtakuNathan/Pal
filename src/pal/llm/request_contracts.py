@@ -26,7 +26,7 @@ NATIVE_LOCAL_REQUEST_FIELDS = frozenset({
     "model_hooks_already_applied", "single_compaction_attempt", "preferred_endpoint_source",
     "endpoint_fallback_policy", "projection_scope_id", "transient_history",
     "max_output_recovery_enabled", "max_output_recovery_stage", "max_output_recovery_attempt",
-    "retry_cause",
+    "retry_cause", "keepalive_compact_epoch",
 })
 
 @dataclass(frozen=True, slots=True)

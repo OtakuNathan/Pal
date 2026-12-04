@@ -420,6 +420,8 @@ class NativeCacheMarkerPoint:
     message_id: str
     fingerprint: str
     prefix_tokens: int
+    parent_item_type: str = ""
+    continuity_only: bool = False
 
     @property
     def path(self) -> tuple[str | int, ...]:
@@ -450,14 +452,18 @@ class NativeCacheMarkerEvidence:
                 raise ValueError("marker evidence header")
             points = []
             for row in raw:
-                label, lane, item, block, position, closed, message, fingerprint, tokens = row
-                if (any(type(n) is not int or n < 0 for n in (item, block, position))
+                if len(row) not in (9, 11):
+                    raise ValueError("marker evidence point extent")
+                label, lane, item, block, position, closed, message, fingerprint, tokens = row[:9]
+                parent, continuity = row[9:] if len(row) == 11 else ("", 0)
+                if (not isinstance(parent, str) or len(row) == 11 and not parent
+                        or type(continuity) is not int or continuity not in (0, 1) or any(type(n) is not int or n < 0 for n in (item, block, position))
                         or type(closed) is not int or closed not in (0, 1)
                         or not isinstance(message, str) or not message or not isinstance(fingerprint, str)
                         or not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or type(tokens) is not int or not 0 < tokens <= prefix):
                     raise ValueError("marker evidence point")
                 points.append(NativeCacheMarkerPoint(MarkerLabel(label), MarkerLane(lane), item, block, position,
-                                                     bool(closed), message, fingerprint, tokens))
+                                                     bool(closed), message, fingerprint, tokens, parent, bool(continuity)))
             paths = tuple(point.path for point in points)
             if tuple(sorted(set(paths))) != paths:
                 raise ValueError("marker evidence order")
@@ -466,12 +472,133 @@ class NativeCacheMarkerEvidence:
             raise LLMTransportError("invalid native cache marker evidence") from exc
 
 
+class NativeWireComponent(IntEnum):
+    STABLE = 0
+    HISTORY = 1
+    DYNAMIC = 2
+    UNKNOWN = 3
+    TOOLS = 4
+
+
+class NativeWireChange(IntEnum):
+    FIRST_REQUEST = 0
+    TOOLS_CHANGED = 1
+    PARAMETERS_CHANGED = 2
+    PREFIX_CHANGED = 3
+    DYNAMIC_CHANGED = 4
+    HISTORY_APPENDED = 5
+    UNCHANGED = 6
+
+
+@dataclass(frozen=True, slots=True)
+class NativeWireDigest:
+    hash: str
+    bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class NativeWireComparison:
+    reason: NativeWireChange
+    prefix_preserved: bool
+    dynamic_unchanged: bool | None
+    first_different_item: int | None
+    first_different_component: NativeWireComponent | None
+    compared_units: int
+    shared_units_skipped: int
+    unit_count: int
+    non_dynamic_count: int
+    components: tuple[NativeWireDigest, ...]
+    parameters_hash: str
+
+    @classmethod
+    def read(cls, value: Any) -> NativeWireComparison:
+        try:
+            reason, preserved, dynamic, item, component, compared, skipped, count, non_dynamic, groups, parameters = value
+            reason = NativeWireChange(reason)
+            if (type(preserved) is not bool or dynamic is not None and type(dynamic) is not bool
+                    or item is not None and (type(item) is not int or item < 0)
+                    or any(type(n) is not int or n < 0 for n in (compared, skipped, count, non_dynamic))
+                    or non_dynamic > count or not isinstance(groups, tuple) or len(groups) != len(NativeWireComponent)
+                    or not isinstance(parameters, str) or not re.fullmatch(r"[0-9a-f]{64}", parameters)):
+                raise ValueError("wire description facts")
+            components = []
+            for digest, size in groups:
+                if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or type(size) is not int or size < 2:
+                    raise ValueError("wire component digest")
+                components.append(NativeWireDigest(digest, size))
+            return cls(reason, preserved, dynamic, item, None if component is None else NativeWireComponent(component),
+                       compared, skipped, count, non_dynamic, tuple(components), parameters)
+        except (TypeError, ValueError) as exc:
+            raise LLMTransportError("invalid native wire comparison receipt") from exc
+
+    def diagnostics(self) -> dict[str, Any]:
+        result = {"change_reason": self.reason.name.lower(), "prefix_preserved": self.prefix_preserved,
+            "first_different_item": self.first_different_item,
+            "first_different_component": self.first_different_component.name.lower() if self.first_different_component is not None else None,
+            "components": {component.name.lower(): {"hash": digest.hash, "bytes": digest.bytes}
+                for component, digest in zip(NativeWireComponent, self.components, strict=True)},
+            "parameters_hash": self.parameters_hash, "wire_description_available": True,
+            "wire_hash_available": False, "native_wire_compared_units": self.compared_units,
+            "native_wire_shared_units_skipped": self.shared_units_skipped, "native_wire_unit_count": self.unit_count}
+        if self.dynamic_unchanged is not None:
+            result["dynamic_unchanged"] = self.dynamic_unchanged
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class NativeWireDescription:
+    pin: NativeIRPin
+
+    def __post_init__(self) -> None:
+        if self.pin.kind is not NativeIRPinKind.WIRE_DESCRIPTION:
+            raise LLMTransportError("invalid native wire description kind")
+
+    @classmethod
+    def from_portable(cls, description: Mapping[str, Any]) -> NativeWireDescription:
+        """Cold route transition: import already computed hash metadata, not history."""
+        import _pal_native_resident
+        try:
+            units = tuple((int(NativeWireComponent[region.upper()]), digest, size)
+                          for region, digest, size in description["_items"])
+            groups = tuple((description["components"][component.name.lower()]["hash"],
+                            description["components"][component.name.lower()]["bytes"])
+                           for component in NativeWireComponent)
+            parameters = description["parameters_hash"]
+        except (TypeError, ValueError, AttributeError, KeyError) as exc:
+            raise LLMTransportError("invalid portable wire description") from exc
+        code, diagnostic, pin = _pal_native_resident.seal_wire_diagnostics(units, groups, parameters)
+        if code != 0:
+            raise LLMTransportError(f"native wire metadata import refused: {diagnostic}")
+        return cls(NativeIRPin(NativeIRPinKind.WIRE_DESCRIPTION, pin))
+
+    def to_portable(self) -> dict[str, Any]:
+        """Cold compatibility transition only; the hot comparison never exports units."""
+        import _pal_native_resident
+        code, diagnostic, facts = _pal_native_resident.read_wire_diagnostics(self.pin.handle)
+        if code != 0:
+            raise LLMTransportError(f"native wire metadata export refused: {diagnostic}")
+        units, groups, parameters = facts
+        return {"_items": [(NativeWireComponent(region).name.lower(), digest, size) for region, digest, size in units],
+                "components": {component.name.lower(): {"hash": digest, "bytes": size}
+                    for component, (digest, size) in zip(NativeWireComponent, groups, strict=True)},
+                "parameters_hash": parameters}
+
+    def compare(self, previous: NativeWireDescription | None) -> NativeWireComparison:
+        import _pal_native_resident
+        code, diagnostic, facts = _pal_native_resident.compare_wire_diagnostics(
+            None if previous is None else previous.pin.handle, self.pin.handle)
+        if code != 0:
+            raise LLMTransportError(f"native wire comparison refused: {diagnostic}")
+        return NativeWireComparison.read(facts)
+
+
 @dataclass(frozen=True, slots=True)
 class NativeStreamReceipt:
     stream_id: int
     wire_bytes: int
     poll_fd: int | None = None
     markers: NativeCacheMarkerEvidence | None = None
+    wire_description: NativeWireDescription | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -714,6 +841,7 @@ class NativeModelModule(Protocol):
     MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED: int
     MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED: int
     MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED: int
+    MODEL_WIRE_DIAGNOSTICS_ENABLED: int
     __file__: str
     def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
     def ModelHost(self, capacity: int) -> NativeModelBinding: ...
@@ -773,6 +901,10 @@ class NativeModelHost:
             self.supports_complete_provider_evidence = binding_module.MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_complete_provider_evidence = False
+        try:
+            self.supports_wire_diagnostics = binding_module.MODEL_WIRE_DIAGNOSTICS_ENABLED == 1
+        except AttributeError:
+            self.supports_wire_diagnostics = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
@@ -1330,14 +1462,18 @@ class NativeModelHost:
 
     @staticmethod
     def _stream_receipt(value: tuple[Any, ...], poll: bool) -> NativeStreamReceipt:
-        if len(value) not in (3, 4):
+        if len(value) not in (3, 4, 5):
             raise LLMTransportError("invalid native model stream receipt")
         number, wire_bytes, fd = value[:3]
-        markers = NativeCacheMarkerEvidence.read(value[3]) if len(value) == 4 else None
+        markers = NativeCacheMarkerEvidence.read(value[3]) if len(value) >= 4 else None
+        try:
+            description = NativeWireDescription(NativeIRPin(NativeIRPinKind.WIRE_DESCRIPTION, value[4])) if len(value) == 5 else None
+        except (TypeError, ValueError) as exc:
+            raise LLMTransportError("invalid native wire description pin") from exc
         if (type(number) is not int or number <= 0 or type(wire_bytes) is not int or wire_bytes < 0
                 or type(fd) is not int or (poll and fd < 0) or (not poll and fd != -1)):
             raise LLMTransportError("invalid native model stream receipt")
-        return NativeStreamReceipt(number, wire_bytes, fd if poll else None, markers)
+        return NativeStreamReceipt(number, wire_bytes, fd if poll else None, markers, description)
 
     def open_retained_count(self, request: LLMRequestIR, plan: NativeBudgetPlan, config: EndpointConfiguration, *,
                             timeout_ms: int, poll: bool, left: NativeLeftToken | None, skip: int, preamble: str,

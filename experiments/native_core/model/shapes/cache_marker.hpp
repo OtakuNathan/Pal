@@ -53,6 +53,7 @@ struct MarkerOwner {
   std::string message_id;
   std::uint64_t position;
   bool closed_anchor;
+  bool continuity_only;
 };
 class MarkerIndex {
   MarkerPolicy policy_;
@@ -69,9 +70,9 @@ class MarkerIndex {
   void prune_owners() {
     std::erase_if(owners_, [&](auto const& owner) { return !retained(owner.path); });
   }
-  void remember(MarkerPath path, ir::MessageView message, std::uint64_t position) {
+  void remember(MarkerPath path, ir::MessageView message, std::uint64_t position, bool continuity_only) {
     auto found = std::find_if(owners_.begin(), owners_.end(), [&](auto const& owner) { return owner.path == path; });
-    MarkerOwner owner{path, message.message_id, position, message.role != ir::Role::system && message.role != ir::Role::developer};
+    MarkerOwner owner{path, message.message_id, position, message.role != ir::Role::system && message.role != ir::Role::developer, continuity_only};
     if(found == owners_.end()) owners_.push_back(std::move(owner));
     else *found = std::move(owner);
   }
@@ -125,13 +126,13 @@ public:
     if(continuity) {
       continuity_ = continuity;
       continuity_active_ = message.prompt_region == ir::Region::active_input;
-      remember(*continuity, message, position);
+      remember(*continuity, message, position, true);
     }
     if(!last) {
       prune_owners();
       return;
     }
-    remember(*last, message, position);
+    remember(*last, message, position, false);
     if(message.prompt_region == ir::Region::stable_system) {
       stable_ = last;
       prune_owners();
@@ -239,7 +240,13 @@ inline ShapeStatus append_marker_item(ir::Json const& item, std::span<MarkerPath
 struct MarkerDigestPoint {
   MarkerPath path;
   CacheDigest digest;
+  std::string parent_type;
 };
+inline std::string marker_parent_type(ir::Json const& item) {
+  for(auto key : {"type", "role"})
+    if(auto found = item.find(key); found != item.end() && found->is_string()) return found->get<std::string>();
+  return "unknown";
+}
 inline ShapeStatus digest_marker_item(ir::Json const& item, std::span<MarkerPath const> paths, bool preceding, CacheDigest& rolling,
                                       std::vector<MarkerDigestPoint>& snapshots) {
   if(preceding && !rolling.append(",")) return cache_digest_refused();
@@ -262,7 +269,7 @@ inline ShapeStatus digest_marker_item(ir::Json const& item, std::span<MarkerPath
       if(auto* error = std::get_if<Failure>(&bytes)) return std::move(*error);
       if(!snapshot.append(std::get<0>(bytes))) return cache_digest_refused();
     }
-    snapshots.push_back({path, snapshot});
+    snapshots.push_back({path, snapshot, marker_parent_type(item)});
   }
   if(!rolling.append(full)) return cache_digest_refused();
   return {};
@@ -272,6 +279,7 @@ struct FrozenMarkerSite {
   std::size_t chunk_index, offset;
   http::UploadChunk source;
   CacheDigest digest;
+  std::string parent_type;
 };
 class MarkerProjection {
   MarkerIndex index_;
@@ -351,7 +359,7 @@ public:
     for(auto const& site : offsets) {
       auto proof = std::find_if(digests.begin(), digests.end(), [&](auto const& point) { return point.path == site.path; });
       if(proof == digests.end()) return invalid_shape_request("cache digest slot missing");
-      sites_.push_back({site.path, chunks.size(), site.offset, sealed, proof->digest});
+      sites_.push_back({site.path, chunks.size(), site.offset, sealed, proof->digest, proof->parent_type});
     }
     chunks.push_back(std::move(sealed));
     frozen += count;
@@ -410,12 +418,19 @@ public:
     result.points.reserve(selected.size());
     for(auto path : needed) {
       std::optional<CacheDigest> digest;
+      std::string parent_type;
       if(path.item < frozen) {
         auto found = std::find_if(sites_.begin(), sites_.end(), [&](auto const& point) { return point.path == path; });
-        if(found != sites_.end()) digest = found->digest;
+        if(found != sites_.end()) {
+          digest = found->digest;
+          parent_type = found->parent_type;
+        }
       } else {
         auto found = std::find_if(tail_points.begin(), tail_points.end(), [&](auto const& point) { return point.path == path; });
-        if(found != tail_points.end()) digest = found->digest;
+        if(found != tail_points.end()) {
+          digest = found->digest;
+          parent_type = found->parent_type;
+        }
       }
       if(!digest || !digest->append(suffix)) return invalid_shape_request("cache boundary digest missing");
       auto estimate = digest->token_estimate();
@@ -426,7 +441,7 @@ public:
       auto fingerprint = digest->hex();
       if(auto* error = std::get_if<Failure>(&fingerprint)) return std::move(*error);
       result.points.push_back({index_.label(path, selected.back()), path.lane, path.item, path.block, owner->position, owner->closed_anchor, owner->message_id,
-                               std::move(std::get<0>(fingerprint)), estimate});
+                               std::move(std::get<0>(fingerprint)), estimate, std::move(parent_type), owner->continuity_only});
     }
     return result;
   }

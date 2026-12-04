@@ -973,15 +973,18 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateRe
       auto points = history_py_detail::checked(PyTuple_New(static_cast<Py_ssize_t>(markers.points.size())));
       for(std::size_t i = 0; i < markers.points.size(); ++i) {
         auto const& point = markers.points[i];
-        PyTuple_SET_ITEM(
-            points, static_cast<Py_ssize_t>(i),
-            history_py_detail::checked(Py_BuildValue("(iiNNNiNNN)", static_cast<int>(point.label), static_cast<int>(point.lane), number(point.item),
-                                                     number(point.block), number(point.message_position), point.closed_anchor ? 1 : 0,
-                                                     text(ctx, point.message_id), text(ctx, point.fingerprint), number(point.prefix_tokens))));
+        PyTuple_SET_ITEM(points, static_cast<Py_ssize_t>(i),
+                         history_py_detail::checked(Py_BuildValue(
+                             "(iiNNNiNNNNi)", static_cast<int>(point.label), static_cast<int>(point.lane), number(point.item), number(point.block),
+                             number(point.message_position), point.closed_anchor ? 1 : 0, text(ctx, point.message_id), text(ctx, point.fingerprint),
+                             number(point.prefix_tokens), text(ctx, point.parent_item_type), point.continuity_only ? 1 : 0)));
       }
       auto evidence = history_py_detail::checked(
           Py_BuildValue("(iiNNNNiN)", static_cast<int>(markers.mode), markers.gateway ? 1 : 0, number(markers.lookup_limit), text(ctx, markers.cache_key),
                         number(markers.estimated_prefix_tokens), number(markers.estimated_context_tokens), markers.instructions_are_suffix ? 1 : 0, points));
+      if(opened->evidence.wire_description)
+        return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiNN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, evidence,
+                                                                  converter<ir::WireDescriptionRef>::to(ctx, opened->evidence.wire_description))));
       return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, evidence)));
     }
     if(auto* refused = std::get_if<m::MountReply>(&value)) return tagged(2, converter<m::MountReply>::to(ctx, *refused));

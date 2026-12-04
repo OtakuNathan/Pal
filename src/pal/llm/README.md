@@ -227,11 +227,14 @@ Admitted direct profiles also use typed Count and Compact auxiliary receipts. Th
 `PAL_NATIVE_MODEL_PROJECTION_PILOT=1` enables frozen native L tokens and
 R-only generation input while retaining the compatibility wire proof.
 `PAL_NATIVE_MODEL_DIRECT_PILOT=1` additionally removes the Python wire
-encoder for admitted automatic/disabled cache endpoints. Native shape images
-own automatic cache affinity fields without re-encoding the history; explicit
-marker plans and custom policy extensions select the compatibility route before
-submission. The direct history
-source and visibility compiler remain separate migration work.
+encoder for admitted automatic/disabled cache endpoints. With full native
+marker, wire-diagnostic and provider-evidence capabilities, the default direct
+route also admits supported Responses explicit/hybrid API-key generation.
+Native shape images own the cache affinity fields, marker projection and
+immutable wire component descriptions without re-encoding frozen L. Keepalive
+and semantic compaction generation can reuse the exact retained prefix.
+Provider-specific /compact on these marker profiles and custom policy
+extensions still select the compatibility route before submission.
 
 Native settled record tokens also publish detached input/replay capability facts;
 route selection does not revisit their individual parts. The optional ABI-v2

@@ -437,8 +437,8 @@ class LLMRuntime:
         control = LLMStreamControl()
 
         premium_submitted = False
-        direct = (isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request)
-                  and (next_request is None or self._native_direct_for(endpoint, next_request)))
+        direct = (isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request, allow_marker_generation=False)
+                  and (next_request is None or self._native_direct_for(endpoint, next_request, allow_marker_generation=False)))
 
         gate: NativeCompactAdmission | None = None
         host = invoker.native_model_host if direct and isinstance(invoker, ShapeEndpointInvoker) else None
@@ -2716,13 +2716,13 @@ class LLMRuntime:
         bindings = compatible_replay_bindings(LLMEndpointSpec.from_value(endpoint), self.endpoint_resolver.endpoints)
         return replace(request, metadata={**request.metadata, REPLAY_BINDINGS_KEY: bindings})
 
-    def _native_direct_for(self, endpoint, request: LLMRequestIR | None = None) -> bool:
+    def _native_direct_for(self, endpoint, request: LLMRequestIR | None = None, *, allow_marker_generation: bool = True) -> bool:
         invoker = self.endpoint_invoker
         if not isinstance(invoker, ShapeEndpointInvoker) or not invoker.native_direct_projection:
             return False
         if not invoker.native_model_auto:
             return True
-        return invoker.native_direct_for(endpoint, self._native_route_request(endpoint, request))
+        return invoker.native_direct_for(endpoint, self._native_route_request(endpoint, request), allow_marker_generation=allow_marker_generation)
 
     def _native_program_for(self, request: LLMRequestIR, *, projection=None, generation_plan=None) -> bool:
         invoker = self.endpoint_invoker
