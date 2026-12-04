@@ -35,6 +35,24 @@ class EndpointAuth:
 
 
 @dataclass(frozen=True)
+class NativeEndpointAuth(EndpointAuth):
+    """An admission descriptor; never resolves or mutates credentials."""
+    force_stream: bool = False
+
+    def resolve(self) -> str:
+        raise LLMTransportError("native-only endpoint refuses Python credential resolution")
+
+    def observe(self, frame: _JSONFrame) -> None:
+        raise LLMTransportError("native-only endpoint refuses Python authorization observation")
+
+    def failure(self, exc: Exception) -> Exception:
+        return LLMTransportError("native-only endpoint entered Python authorization processing")
+
+    def resume(self) -> None:
+        raise LLMTransportError("native-only endpoint refuses Python subscription resume")
+
+
+@dataclass(frozen=True)
 class ChatGPTEndpointAuth(EndpointAuth):
     force_stream: bool = field(default=True, init=False)
 

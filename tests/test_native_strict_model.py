@@ -35,6 +35,9 @@ def test_native_only_generation_compiles_then_admits_or_explicitly_refuses(nativ
         pytest.fail("complete native profile cannot enter the portable provider path")
 
     host.configure_secrets(tmp_path)
+    monkeypatch.setattr("pal.llm.endpoint_components.codec_for_shape", forbidden)
+    monkeypatch.setattr("pal.llm.transport.SDKJSONTransport", forbidden)
+    monkeypatch.setattr("pal.llm.transport.ResponsesWebSocketTransport", forbidden)
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host, native_model_auto=True, native_model_required=True,
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
@@ -50,6 +53,14 @@ def test_native_only_generation_compiles_then_admits_or_explicitly_refuses(nativ
     request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("fixture"),)),), (),
         GenerationPolicyIR(128, thinking_selection="lowest_supported"))
     try:
+        from pal.llm.endpoint_components import NativeCodecFence
+        from pal.llm.endpoint_auth import NativeEndpointAuth
+        from pal.llm.transport import NativeFrameFence
+        binding = invoker.transport.bind(spec)
+        assert isinstance(binding.codec, NativeCodecFence)
+        assert isinstance(binding.auth, NativeEndpointAuth)
+        assert isinstance(binding.transport, NativeFrameFence)
+        assert runtime.provider_response_hooks.bind(endpoint_id="deepseek", provider_id="deepseek").provider is None
         monkeypatch.setattr(runtime, "_portable_worker_request", forbidden)
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
         from pal.llm.shapes.openai_response import OpenAIResponseCodec
@@ -87,3 +98,135 @@ def test_native_only_generation_compiles_then_admits_or_explicitly_refuses(nativ
     finally:
         runtime.close()
         fixture.close()
+
+
+
+@pytest.mark.parametrize("directory", ["models", "providers", "endpoints"])
+def test_native_hook_discovery_refuses_python_without_executing_it(tmp_path, directory):
+    from pal.llm.model_hooks import ModelHookError, ModelHookRegistry
+    from pal.llm.response_hooks import ProviderResponseHookRegistry
+    from pal.llm.response_hook_contracts import ProviderResponseHookError
+    root = tmp_path / "llm" / directory
+    root.mkdir(parents=True)
+    sentinel = tmp_path / "executed"
+    (root / "authored.py").write_text(f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n")
+    if directory == "models":
+        with pytest.raises(ModelHookError, match="model image hooks"):
+            ModelHookRegistry.load(tmp_path, native_only=True)
+    else:
+        with pytest.raises(ProviderResponseHookError, match="response image hooks"):
+            ProviderResponseHookRegistry.load(tmp_path, native_only=True)
+    assert not sentinel.exists()
+
+
+@pytest.mark.parametrize("manifest", [
+    {"assembly": "../outside", "replay_contract": "v1"},
+    {"assembly": "good", "common_strategy": "x/y", "replay_contract": "v1"},
+    {"assembly": "good"},
+    {"assembly": "good", "replay_contract": "v1", "features": ["unsupported_host_mechanism"]},
+    {"assembly": "good", "replay_contract": "v1", "options": []},
+])
+def test_native_model_image_manifest_is_data_only(manifest):
+    from pal.llm.endpoint_spec import LLMEndpointSpec, LLMEndpointSpecError
+    with pytest.raises(LLMEndpointSpecError, match="native_model"):
+        LLMEndpointSpec.from_value(endpoint(capabilities_blob={"native_model": manifest}))
+
+
+def test_native_model_image_replay_contract_fences_changes():
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.effort_updates import effort_route_changed
+    from pal.llm.endpoint_components import compile_endpoint_codec
+    from pal.llm.transport_contracts import LLMTransportError
+    def spec(image, contract):
+        return LLMEndpointSpec.from_value(endpoint(capabilities_blob={"native_model": {
+            "assembly": image, "replay_contract": contract, "common_strategy": "common_strategies",
+        }}))
+    old, compatible, incompatible = spec("assembly_a", "same-v1"), spec("assembly_b", "same-v1"), spec("assembly_b", "new-v2")
+    assert not effort_route_changed(old, compatible)
+    assert effort_route_changed(old, incompatible)
+    with pytest.raises(LLMTransportError, match="portable composition"):
+        compile_endpoint_codec(old)
+
+
+def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_module, monkeypatch, tmp_path):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+    from dataclasses import replace
+    from tests.test_native_response_markers import marker_messages
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.transport_contracts import LLMTransportError
+
+    if not (Path(native_module.__file__).parent / "pal_model_fixture_strategy.so").is_file():
+        pytest.skip("independent test strategy image required")
+    seen = []
+    selected = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("input_tokens"):
+                value = {"object":"response.input_tokens","input_tokens":120}
+            else:
+                seen.append(data)
+                value = {"id":"fixture","model":"gpt-6.2-sol","status":"completed","output":[{"type":"message",
+                    "role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":120,"output_tokens":1}}
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    monkeypatch.setenv("PAL_NATIVE_MANIFEST_TEST", "synthetic")
+    host.configure_secrets(tmp_path)
+    prepare = host.prepare_endpoint_plan
+    def local(config):
+        selected.append((config.model_assembly, config.common_strategy))
+        return prepare(replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1"))
+    monkeypatch.setattr(host, "prepare_endpoint_plan", local)
+
+    def spec(strategy, replay="fixture-v1"):
+        return endpoint("manifest", "gpt-6.2-sol", transport="http", supports_streaming=False,
+            credential_ref="PAL_NATIVE_MANIFEST_TEST", capabilities_blob={"prompt_cache":{"mode":"explicit"},
+                "native_model":{"assembly":"default_assembly","common_strategy":strategy,"replay_contract":replay}})
+
+    class Repository:
+        current = spec("common_strategies")
+        def list_enabled(self):
+            return [self.current]
+
+    repo = Repository()
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("portable credential")),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(endpoint_resolver=EndpointResolver(repository=repo),
+        settings_repository=Settings(active="manifest"), endpoint_invoker=invoker)
+    request = LLMRequestIR(marker_messages(), (), GenerationPolicyIR(128), logical_scope_id="manifest-scope")
+    try:
+        first = asyncio.run(collect_generation(runtime.generate(request)))
+        assert first.response.text == "ok"
+        repo.current = spec("fixture_strategy")
+        runtime.refresh_llm_endpoints()
+        second = asyncio.run(collect_generation(runtime.generate(request)))
+        assert second.response.text == "ok"
+        assert len(seen) == 2
+        assert seen[0].count(b'"prompt_cache_breakpoint"') > seen[1].count(b'"prompt_cache_breakpoint"') == 1
+        assert ("default_assembly", "common_strategies") in selected
+        assert ("default_assembly", "fixture_strategy") in selected
+        repo.current = spec("fixture_strategy", replay="incompatible-v2")
+        with pytest.raises(ValueError, match="Replay-affecting"):
+            runtime.refresh_llm_endpoints()
+    finally:
+        runtime.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

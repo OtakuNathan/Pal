@@ -288,13 +288,14 @@ class LLMRuntime:
 
     def __post_init__(self) -> None:
         runtime_root = Path(getattr(self.config, "runtime_root", None) or ".")
-        self.model_hooks = ModelHookRegistry.load(runtime_root)
+        native_only = self._native_policy_owner()
+        self.model_hooks = ModelHookRegistry.load(runtime_root, native_only=native_only)
         managed = self._managed_invoker()
         self._response_hook_defaults = (
             managed.response_hooks if managed is not None else ProviderResponseHookRegistry.builtin()
         )
         self.provider_response_hooks = ProviderResponseHookRegistry.load(
-            runtime_root, defaults=self._response_hook_defaults,
+            runtime_root, defaults=self._response_hook_defaults, native_only=native_only,
         )
         if self.endpoint_invoker is None:
             self.endpoint_invoker = build_default_endpoint_invoker(
@@ -1191,9 +1192,10 @@ class LLMRuntime:
 
     def refresh_llm_endpoints(self) -> dict[str, Any]:
         runtime_root = Path(getattr(self.config, "runtime_root", None) or ".")
-        model_hooks = ModelHookRegistry.load(runtime_root)
+        native_only = self._native_policy_owner()
+        model_hooks = ModelHookRegistry.load(runtime_root, native_only=native_only)
         response_hooks = ProviderResponseHookRegistry.load(
-            runtime_root, defaults=self._response_hook_defaults,
+            runtime_root, defaults=self._response_hook_defaults, native_only=native_only,
         )
         before = {endpoint.endpoint_id for endpoint in self.endpoint_resolver.endpoints}
         previous_endpoints = self.endpoint_resolver.endpoints
@@ -2619,7 +2621,7 @@ class LLMRuntime:
         endpoint_request = replace(request, model_hint=endpoint.model_id)
         hooked = (
             endpoint_request
-            if bool(request.metadata.get("model_hooks_already_applied"))
+            if self._native_policy_owner() or bool(request.metadata.get("model_hooks_already_applied"))
             else self.model_adapters[endpoint.endpoint_id].apply(endpoint_request)
         )
         if (hooked.native_history_projection is not None
@@ -2853,6 +2855,10 @@ class LLMRuntime:
 
     def _native_model_required(self) -> bool:
         return isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_required
+
+    def _native_policy_owner(self) -> bool:
+        invoker = self.endpoint_invoker
+        return self._native_model_required() or (isinstance(invoker, SemanticRetryInvokerPort) and invoker.owns_logical_retry)
 
     def _native_program_for(self, request: LLMRequestIR, *, projection=None, generation_plan=None) -> bool:
         invoker = self.endpoint_invoker
@@ -3774,27 +3780,36 @@ def _provider_error_reason(detail: Any) -> str:
 
 
 def _llm_failure_reason(exc: Exception) -> str:
-    from pal.llm.sdk_errors import sdk_status_error
     from pal.llm.chatgpt import ChatGPTError
     from pal.llm.transport_contracts import LLMHTTPTransportError
 
-    current: BaseException | None = exc
-    seen: set[int] = set()
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
+    chain = _exception_chain(exc)
+    native = next((item for item in chain if isinstance(item, NativeModelError)), None)
+    # Native receipts already carry a typed provider error. Do not import
+    # or reflect on the Python SDK just to render a native failure.
+    if native is not None:
+        for item in chain:
+            if isinstance(item, ChatGPTError):
+                return _provider_error_reason(item.diagnostic or {"code": item.code})
+            if isinstance(item, LLMHTTPTransportError):
+                return _provider_error_reason(item.payload)
+        return diagnostic_text(native.failure.diagnostic, limit=500) if native.failure.diagnostic else exception_reason(exc)
+    if isinstance(exc, (NativeBudgetError, NativeLeftError, NativePollError, NativeModelMountError, LLMRequestPreparationError)):
+        return exception_reason(exc)
+
+    from pal.llm.sdk_errors import sdk_status_error
+    for current in chain:
         if isinstance(current, ChatGPTError):
             detail = current.diagnostic or {"code": current.code}
-        elif (sdk_error := sdk_status_error(current)) is not None:
-            detail = sdk_error.body or str(sdk_error)
         elif isinstance(current, LLMHTTPTransportError):
             detail = current.payload
+        elif (sdk_error := sdk_status_error(current)) is not None:
+            detail = sdk_error.body or str(sdk_error)
         else:
-            current = current.__cause__
             continue
         logging.getLogger(__name__).warning("%s", exception_report(exc))
         return _provider_error_reason(detail)
     return exception_reason(exc)
-
 
 def _accounted_response_error(endpoint: Any, response: LLMResponseIR) -> LLMEndpointResponseError:
     reason = _provider_error_reason(thaw_json(response.message.metadata.get("provider_error")) or response.text)

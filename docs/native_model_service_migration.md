@@ -794,3 +794,31 @@ Regression: real role gateway with one 429 followed by streamed tool
 receipts, exact identical wire, then three exhausted 429 attempts (five
 physical sends total, no second worker RPC) and independent Manager/role
 usage counts. 68 role/runtime/contract regressions passed. No live change.
+
+### Native-only cold endpoint composition and external image declaration
+
+The complete native profile no longer constructs a Python shape codec,
+provider SDK/WebSocket/HTTP carrier, or live credential resolver at its
+cold endpoint binding. It uses explicit refusal descriptors instead.
+Native response hooks are data-only image identities; Python model,
+provider and endpoint hook files are rejected before any module executes.
+Portable hook registries and codecs remain available only to the oracle
+and explicit portable compositions. Native terminal diagnostics use typed
+lower error evidence rather than importing the SDK for exception probing.
+
+Trusted endpoint capabilities may now declare `native_model` with a local
+versioned assembly identity, independent common-strategy identity,
+explicit replay contract, host mechanism declarations and opaque assembly
+options. Compatible image replacement passes the existing model refresh
+fence; changing the replay contract requires an offline history handoff.
+The resident ABI remains unchanged. No arbitrary path, Python hook
+substitution or failed-image fallback is accepted.
+
+Verification: 477 combined native runtime, provider, role, hook, portable
+and architecture regressions passed; mypy 102. A real strict runtime
+changed only the strategy image through endpoint refresh and observed
+the changed cache marker wire on the next request, without restarting
+the core. Untrusted-looking Python hook files were refused without
+executing their sentinel side effect. Read-only cold audit of the actual
+22 enabled endpoint configuration rows: 22/22 direct, 22/22 native
+codec and frame fences; no live secret store read or network request.

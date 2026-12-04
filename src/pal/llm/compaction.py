@@ -62,6 +62,9 @@ def native_origin(endpoint: Any) -> str:
     identity = [endpoint.model_id, endpoint.wire_shape, endpoint.base_url.rstrip("/"),
                 endpoint.auth_kind, endpoint.credential_ref,
                 endpoint.capabilities_blob.get("access_profile", "")]
+    native = endpoint.capabilities_blob.get("native_model")
+    if isinstance(native, Mapping):
+        identity.append(native.get("replay_contract", ""))
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 

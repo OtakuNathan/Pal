@@ -159,6 +159,12 @@ class ShapeEndpointInvoker:
                     or not host.secret_store_configured or not host.supports_api_key_access
                     or not host.supports_subscription_access):
                 raise RuntimeError("native-only model composition is missing its direct access capabilities")
+            self.response_hooks = self.response_hooks.native_only()
+            if self.model_hooks.hooks:
+                raise RuntimeError("native-only model composition refuses Python model hooks")
+            if not isinstance(self.transport, DirectEndpointTransport):
+                raise RuntimeError("native-only model composition requires cold endpoint bindings")
+            self.transport.require_native_only()
         if isinstance(self.transport, DirectEndpointTransport):
             self.transport.configure_response_hooks(self.response_hooks)
             self.transport.configure_model_hooks(self.model_hooks)
@@ -258,6 +264,8 @@ class ShapeEndpointInvoker:
             return current[1]
 
     def configure_response_hooks(self, registry: ProviderResponseHookRegistry) -> None:
+        if self.native_model_required:
+            registry = registry.native_only()
         with self._binding_lock:
             self.clear_keepalive()
             self.response_hooks = registry
@@ -266,6 +274,8 @@ class ShapeEndpointInvoker:
                 self.transport.configure_response_hooks(registry)
 
     def configure_model_hooks(self, registry: ModelHookRegistry) -> None:
+        if self.native_model_required and registry.hooks:
+            raise RuntimeError("native-only model composition refuses Python model hooks")
         with self._binding_lock:
             self.clear_keepalive()
             self.model_hooks = registry
@@ -1109,9 +1119,6 @@ class ShapeEndpointInvoker:
                 first_frame_seconds = time.monotonic() - started_at
 
         try:
-            hook_context = ProviderResponseHookContext(
-                str(endpoint.endpoint_id), str(endpoint.provider), str(endpoint.model_id), shape, request,
-            )
             if native_host is not None:
                 decoded = iterate_native_model(
                     native_host, binding, request, encoded, stream=stream,
@@ -1129,6 +1136,9 @@ class ShapeEndpointInvoker:
                     on_retry_opened=retry_opened if retry_limit > 1 else None,
                 )
             else:
+                hook_context = ProviderResponseHookContext(
+                    str(endpoint.endpoint_id), str(endpoint.provider), str(endpoint.model_id), shape, request,
+                )
                 capture = decode_with_capture(
                     codec.split(observed_frames(), context),
                     endpoint_id=str(endpoint.endpoint_id), model_id=str(endpoint.model_id),

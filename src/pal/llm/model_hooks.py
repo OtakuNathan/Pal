@@ -77,7 +77,7 @@ class ModelHookRegistry:
         object.__setattr__(self, "hooks", MappingProxyType(dict(self.hooks)))
 
     @classmethod
-    def load(cls, runtime_root: Path) -> "ModelHookRegistry":
+    def load(cls, runtime_root: Path, *, native_only: bool = False) -> "ModelHookRegistry":
         root = Path(runtime_root) / "llm" / "models"
         hooks: dict[str, ModelHook] = {}
         if not root.is_dir():
@@ -85,6 +85,8 @@ class ModelHookRegistry:
         for path in sorted(root.rglob("*.py")):
             if path.name.startswith("_"):
                 continue
+            if native_only:
+                raise ModelHookError("native model composition requires model image hooks, not Python modules: " + path.name)
             hook = _load_hook(path)
             if hook.model_id in hooks:
                 raise ModelHookError(

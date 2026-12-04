@@ -45,6 +45,8 @@ class BoundResponseHooks:
         if ((self.provider_id and context.provider_id.strip().lower() != self.provider_id)
                 or (self.endpoint_id and context.endpoint_id != self.endpoint_id)):
             raise ProviderResponseHookError("response-hook binding does not match request endpoint")
+        if self.native_assembly is not None and self.provider is None:
+            raise ProviderResponseHookError("native-only response hook cannot run a portable response program")
         normalized = self.provider(context, updates) if self.provider is not None else updates
         normalized = self.endpoint(context, normalized) if self.endpoint is not None else normalized
         yield from normalized

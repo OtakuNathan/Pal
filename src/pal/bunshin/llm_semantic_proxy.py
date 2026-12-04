@@ -108,8 +108,10 @@ class NativeSemanticBroker:
         host = NativeModelHost(load_native_extension())
         try:
             host.configure_secrets(runtime_root)
-            invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=_NativeCredentialFence().resolve),
-                native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True),
+            from pal.llm.response_hooks import ProviderResponseHookRegistry
+            hooks = ProviderResponseHookRegistry.native_builtin()
+            invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=_NativeCredentialFence().resolve, response_hooks=hooks),
+                response_hooks=hooks, native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True),
                 native_model_auto=True, native_model_required=True)
             endpoints = EndpointResolver(repository=LLMEndpointRepository())
             settings = RuntimeSettingSnapshot(RuntimeSettingRepository(),

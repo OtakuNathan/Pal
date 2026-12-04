@@ -61,7 +61,7 @@ class SemanticCompactResult:
 class ManagerSemanticInvoker:
     runtime_root: Path
     run_id: str
-    response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.builtin)
+    response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.native_builtin)
     _attempt_sink: Callable[[LLMAttemptResult], Any] | None = field(default=None, init=False, repr=False)
     _controls: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
@@ -81,7 +81,7 @@ class ManagerSemanticInvoker:
 
     def configure_response_hooks(self, registry: ProviderResponseHookRegistry) -> None:
         # Introspection compatibility only. The Manager owns actual hooks.
-        self.response_hooks = registry
+        self.response_hooks = registry.native_only()
 
     def configure_attempt_sink(self, sink: Callable[[LLMAttemptResult], Any]) -> None:
         self._attempt_sink = sink

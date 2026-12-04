@@ -281,7 +281,7 @@ class NativeProjectionBridge:
 _LOCAL_POLICY_FIELDS = frozenset({
     "replay_endpoint_aliases", "max_output_recovery", "max_output_recovery_attempts",
     "max_output_tokens_upper_limit", "prompt_cache", "allow_long_context_pricing",
-    "physical_context_window", "request_instruction_mode",
+    "physical_context_window", "request_instruction_mode", "native_model",
 })
 
 _RESPONSE_POLICY_FIELDS = _LOCAL_POLICY_FIELDS | frozenset({
@@ -317,10 +317,10 @@ def _native_model_assembly(binding: EndpointCodec) -> str | None:
     # An endpoint override is never silently substituted by a built-in image.
     if hooks.endpoint is not None:
         return None
-    if native_subscription_account(binding) is not None and hooks.provider is None:
-        return "chatgpt_assembly"
     if hooks.native_assembly and binding.context.wire_shape in hooks.native_shapes:
         return hooks.native_assembly
+    if native_subscription_account(binding) is not None and hooks.provider is None:
+        return "chatgpt_assembly"
     # Cold image selection only; the resident and HTTP transport do not
     # decide which provider continuation policy to execute.
     if (hooks.provider is None and binding.context.wire_shape is WireShape.GEMINI_INTERACTIONS
@@ -329,9 +329,22 @@ def _native_model_assembly(binding: EndpointCodec) -> str | None:
     return None
 
 
+def _native_access_image(binding: EndpointCodec) -> bool:
+    image = binding.spec.native_model
+    return _native_model_assembly(binding) == "chatgpt_assembly" or (
+        image is not None and "subscription_access" in image.features)
+
+
+def _native_continuation_image(binding: EndpointCodec) -> bool:
+    image = binding.spec.native_model
+    return _native_model_assembly(binding) == "gemini_assembly" or (
+        image is not None and "response_continuation" in image.features)
+
+
 def _supports_native_policy(binding: LLMEndpoint, *, shape_policy: bool = False) -> bool:
     spec = binding.spec
-    if (binding.response_hooks.provider or binding.response_hooks.endpoint) and not (shape_policy and _native_model_assembly(binding)):
+    hooks = binding.response_hooks
+    if (hooks.provider or hooks.endpoint or hooks.native_assembly) and not (shape_policy and _native_model_assembly(binding)):
         return False
     if binding.context.wire_shape == WireShape.OPENAI_RESPONSE:
         allowed = _RESPONSE_POLICY_FIELDS
@@ -386,9 +399,9 @@ class NativeRouteAdmission:
         spec = binding.spec
         vision = vision_projection and spec.supports_vision
         subscription = (subscription_access and shape_policy and native_subscription_account(binding) is not None
-                        and _native_model_assembly(binding) == "chatgpt_assembly")
+                        and _native_access_image(binding))
         if not subscription and (spec.transport != "http" or spec.auth_kind != "api_key_ref" or binding.auth.force_stream or (
-                spec.supports_response_continuation and not (shape_policy and _native_model_assembly(binding) == "gemini_assembly"))):
+                spec.supports_response_continuation and not (shape_policy and _native_continuation_image(binding)))):
             return NativeRouteReason.ACCESS
         if not _supports_native_policy(binding, shape_policy=shape_policy):
             return NativeRouteReason.EXTENSION
@@ -520,7 +533,7 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
         raise _unsupported("unbound endpoint")
     spec = binding.spec
     subscription = (subscription_access and shape_policy and native_subscription_account(binding) is not None
-                    and _native_model_assembly(binding) == "chatgpt_assembly")
+                    and _native_access_image(binding))
     if chain or (subscription and (encoded is not None or not stream or not split)) or (
             not subscription and (spec.transport != "http" or spec.auth_kind != "api_key_ref")):
         raise _unsupported("endpoint access or continuation policy")
@@ -535,7 +548,7 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
         scoped_route = supports_turn_scoped_instructions(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
         effort_route = supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
         if (not split or (binding.auth.force_stream and not subscription)
-                or (spec.supports_response_continuation and not (subscription or (shape_policy and _native_model_assembly(binding) == "gemini_assembly")))
+                or (spec.supports_response_continuation and not (subscription or (shape_policy and _native_continuation_image(binding))))
                 or (request.policy.thinking_budget_tokens is not None and not (shape_policy and binding.context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
                 or (scoped_route and not anthropic_scope)
                 or (not responses and ((not shape_policy and request.policy.thinking_level not in {None, ThinkingLevel.OFF})
@@ -951,7 +964,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     native_key = account is None and spec.auth_kind == "api_key_ref" and host.supports_api_key_access and host.secret_store_configured
     key_access: dict[str, str] | None = None
     if account is not None:
-        if auxiliary or not native_subscription_available(host) or _native_model_assembly(bound) != "chatgpt_assembly":
+        if auxiliary or not native_subscription_available(host) or not _native_access_image(bound):
             raise _unsupported("native subscription access binding")
         # Only a stable profile identity is cached. The model image resolves
         # and rotates actual tokens inside its transactional native owner.
@@ -1111,9 +1124,13 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         )
     if host.supports_shape_policy and spec.capabilities_blob.get("sampling_policy") is not None:
         options["sampling_policy"] = _sampling_option(spec.capabilities_blob["sampling_policy"])
+    image = spec.native_model
+    if image is not None and image.options:
+        options["assembly_options"] = thaw_json(image.options)
     config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url.rstrip("/") if account is not None else spec.base_url, spec.wire_shape,
                                   scope, () if account is not None or key_access is not None else ((header, prefix + key),), options=options,
-                                  model_assembly=_native_model_assembly(bound) or "default_assembly")
+                                  model_assembly=_native_model_assembly(bound) or "default_assembly",
+                                  common_strategy=image.common_strategy if image is not None else "common_strategies")
     return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings), affinity_identity)
             if host.retains_mount_plan else config)
 

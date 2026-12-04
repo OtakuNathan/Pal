@@ -7,7 +7,7 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
-Current composed model ABI (62) mounts an explicit model assembly image,
+Current composed model ABI (67) mounts an explicit model assembly image,
 shape image and common-strategy image. Their C descriptors are validated
 before the detached candidate binds; exception and Lease-checking mode
 bits must match. The registry pins all three executable images in one
@@ -16,6 +16,25 @@ read-only owner-lane StrategyAccess. The strategy image's stateless policy
 has image lifetime, not per-request ownership. The service and all retained
 projections release their read capabilities before any image unload.
 No direct shape retry follows a failed composed mount.
+
+The endpoint's trusted capability metadata may select its native model and
+common policy images without changing the resident. For example:
+
+```json
+{"native_model":{"assembly":"example_assembly_v2","common_strategy":"common_strategies",
+                 "replay_contract":"example-v1","features":[],"options":{}}}
+```
+
+Names refer to `pal_model_<identity>.so` within the trusted image root, not
+arbitrary paths. Use a new artifact identity for a new image; do not replace
+an already loaded file in place. A replay-contract change requires the
+existing offline handoff/compact fence; replacing a compatible assembly or
+strategy retains the contract. Model-specific `options` pass through as
+opaque assembly options, to be validated by the model image itself. Missing
+or refused images are explicit failures, never Python execution. The
+native-only endpoint facade retains only cold identity/capability values
+and refuses Python model/provider/endpoint hook modules, SDK/frame ports,
+credential resolution and codec calls.
 
 The common-strategy image currently owns S/T + explicit chase-tail and
 hybrid anchor selection. Shape codecs retain bounded candidate coordinates,

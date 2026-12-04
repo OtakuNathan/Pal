@@ -1,7 +1,7 @@
 """Model request hooks and compaction policy, bound once per endpoint generation."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
 from pal.llm.context_budget import count_payload, counting_shape
@@ -83,5 +83,12 @@ def bind_model_adapter(
         raise ValueError(f"{spec.endpoint_id}: native compaction requires a verified official OpenAI HTTP Responses model")
     registry = responses or ProviderResponseHookRegistry.builtin()
     response_hooks = registry.bind(endpoint_id=spec.endpoint_id, provider_id=spec.provider)
+    if (image := spec.native_model) is not None:
+        if response_hooks.endpoint is not None or response_hooks.provider is not None and response_hooks.native_assembly is None:
+            raise ValueError("explicit native model image conflicts with a Python-only response hook")
+        response_hooks = replace(response_hooks, provider=None, endpoint=None, native_assembly=image.assembly,
+            native_shapes=frozenset({WireShape(spec.wire_shape)}),
+            native_omits_unsigned_reasoning="unsigned_reasoning" in image.features,
+            native_private_recovery_replay="private_recovery_replay" in image.features)
     return BoundModelAdapter(spec, hook, response_hooks, str(strategy), registry.revision,
                              input_counter=counting_shape(spec))

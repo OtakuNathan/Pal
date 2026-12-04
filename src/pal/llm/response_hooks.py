@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 
@@ -18,7 +18,7 @@ from pal.llm.response_hook_contracts import (
 @dataclass(frozen=True)
 class ProviderResponseHook:
     provider_id: str
-    normalize_updates: ResponseNormalizer
+    normalize_updates: ResponseNormalizer | None
     native_assembly: str | None = None
     native_shapes: frozenset[WireShape] = frozenset()
     native_omits_unsigned_reasoning: bool = False
@@ -26,8 +26,9 @@ class ProviderResponseHook:
 
     def __post_init__(self) -> None:
         key = str(self.provider_id or "").strip().lower()
-        if not key or not callable(self.normalize_updates):
-            raise ValueError("provider hook requires an identity and callable normalizer")
+        if not key or (not callable(self.normalize_updates) and not (
+                self.normalize_updates is None and self.native_assembly and self.native_shapes)):
+            raise ValueError("provider hook requires an identity and callable normalizer or native assembly")
         object.__setattr__(self, "provider_id", key)
 
 
@@ -73,9 +74,35 @@ class ProviderResponseHookRegistry:
         return cls({hook.provider_id: hook})
 
     @classmethod
+    def native_builtin(cls) -> "ProviderResponseHookRegistry":
+        # A cold image descriptor, not an imported Python response normalizer.
+        hook = ProviderResponseHook(
+            "deepseek", None, native_assembly="deepseek_assembly",
+            native_shapes=frozenset({WireShape.ANTHROPIC_MESSAGES}),
+            native_omits_unsigned_reasoning=True, native_private_recovery_replay=True,
+        )
+        return cls({hook.provider_id: hook}, revision="native-builtin-v1")
+
+    def native_only(self) -> "ProviderResponseHookRegistry":
+        if self.endpoint_hooks or any(not hook.native_assembly or not hook.native_shapes for hook in self.hooks.values()):
+            raise ProviderResponseHookError("native model composition refuses Python-only response hooks")
+        if all(hook.normalize_updates is None for hook in self.hooks.values()):
+            return self
+        return ProviderResponseHookRegistry(
+            {key: replace(hook, normalize_updates=None) for key, hook in self.hooks.items()},
+            revision="native-only:" + self.revision,
+        )
+
+    @classmethod
     def load(
-        cls, runtime_root: Path, *, defaults: "ProviderResponseHookRegistry | None" = None,
+        cls, runtime_root: Path, *, defaults: "ProviderResponseHookRegistry | None" = None, native_only: bool = False,
     ) -> "ProviderResponseHookRegistry":
+        if native_only:
+            result = defaults.native_only() if defaults is not None else cls.native_builtin()
+            for root in (Path(runtime_root) / "llm/providers", Path(runtime_root) / "llm/endpoints"):
+                if root.is_dir() and any(not path.name.startswith("_") for path in root.rglob("*.py")):
+                    raise ProviderResponseHookError("native model composition requires response image hooks, not Python modules")
+            return result
         base = defaults if defaults is not None else cls.builtin()
         providers, endpoints = dict(base.hooks), dict(base.endpoint_hooks)
         provider_hooks, provider_revision = _load_hook_files(
@@ -110,6 +137,8 @@ class ProviderResponseHookRegistry:
         invoker contract already guarantees adapted, validated semantic IR.
         """
         bound = self.bind(endpoint_id=endpoint_id, provider_id=provider_id)
+        if bound.native_assembly is not None and bound.provider is None:
+            raise ProviderResponseHookError("native-only response hook cannot run a portable response program")
         if bound.provider is None and bound.endpoint is None:
             yield from updates
             return

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, fields
 from functools import cached_property
 from typing import Any, ClassVar, Mapping
@@ -14,6 +15,41 @@ from pal.shared.json_values import freeze_json_mapping, thaw_json
 
 class LLMEndpointSpecError(ValueError):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class NativeModelImageSpec:
+    """Cold data-only model image selection; the .so owns all interpretation."""
+    assembly: str
+    common_strategy: str
+    replay_contract: str
+    features: frozenset[str]
+    options: Mapping[str, Any]
+
+
+def _native_model_image(value: object) -> NativeModelImageSpec | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or set(value) - {
+        "assembly", "common_strategy", "replay_contract", "features", "options",
+    }:
+        raise LLMEndpointSpecError("native_model must be a data-only model image declaration")
+    assembly = value.get("assembly")
+    strategy = value.get("common_strategy", "common_strategies")
+    contract = value.get("replay_contract")
+    if any(type(name) is not str or re.fullmatch(r"[a-z0-9_]{1,64}", name) is None for name in (assembly, strategy)):
+        raise LLMEndpointSpecError("native_model image names must be local artifact identities")
+    if type(contract) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", contract) is None:
+        raise LLMEndpointSpecError("native_model requires an explicit replay_contract")
+    features = value.get("features", ())
+    known = {"unsigned_reasoning", "private_recovery_replay", "subscription_access", "response_continuation"}
+    if (not isinstance(features, (list, tuple)) or any(type(item) is not str or item not in known for item in features)
+            or len(features) != len(set(features))):
+        raise LLMEndpointSpecError("native_model contains an invalid host mechanism declaration")
+    options = value.get("options", {})
+    if not isinstance(options, Mapping):
+        raise LLMEndpointSpecError("native_model options must be an object")
+    return NativeModelImageSpec(assembly, strategy, contract, frozenset(features), freeze_json_mapping(options))
 
 
 @dataclass(frozen=True)
@@ -43,6 +79,10 @@ class LLMEndpointSpec:
     notes: str | None
     transport: str = "http"
     _validated: ClassVar[bool] = False
+
+    @cached_property
+    def native_model(self) -> NativeModelImageSpec | None:
+        return _native_model_image(self.capabilities_blob.get("native_model"))
 
     @cached_property
     def request_capabilities(self) -> Mapping[str, Any]:
@@ -120,6 +160,7 @@ class LLMEndpointSpec:
             endpoint_id=endpoint_id,
         )
         capabilities = _json_mapping(source.get("capabilities_blob"))
+        _native_model_image(capabilities.get("native_model"))
         aliases = capabilities.get("replay_endpoint_aliases", {})
         if not isinstance(aliases, Mapping) or any(
             not isinstance(alias, str) or not alias.strip() or not isinstance(origin, str)

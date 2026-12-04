@@ -25,13 +25,12 @@ def build_default_endpoint_invoker(
     native_model_auto: bool = False, native_model_required: bool = False,
 ) -> ManagedEndpointInvokerPort:
     resolver = credentials or LLMCredentialResolver()
-    hooks = response_hooks if response_hooks is not None else ProviderResponseHookRegistry.load(
-        Path(runtime_root or ".")
-    )
+    hooks = (ProviderResponseHookRegistry.load(Path(runtime_root or "."), defaults=response_hooks, native_only=True)
+             if native_model_required else response_hooks if response_hooks is not None else ProviderResponseHookRegistry.load(Path(runtime_root or ".")))
     if native_projection and native_model_host is None:
         raise RuntimeError("native projection requires the native model host")
     return ShapeEndpointInvoker(
-        transport=DirectEndpointTransport(credential_resolver=resolver.resolve_api_key, native_http=native_http, native_ws=native_ws),
+        transport=DirectEndpointTransport(credential_resolver=resolver.resolve_api_key, native_http=native_http, native_ws=native_ws, response_hooks=hooks),
         response_hooks=hooks, native_model_host=native_model_host, native_model_auto=native_model_auto, native_model_required=native_model_required,
         native_projection_bridge=NativeProjectionBridge(native_model_host, direct=native_direct_projection) if native_projection and native_model_host is not None else None,
     )

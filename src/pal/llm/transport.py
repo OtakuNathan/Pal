@@ -11,8 +11,8 @@ from typing import Any
 from pal.foundation.http_contracts import HttpPort
 from pal.foundation.native_websocket import WebSocketPort
 from pal.llm.chatgpt import is_chatgpt
-from pal.llm.endpoint_auth import ChatGPTEndpointAuth, EndpointAuth
-from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
+from pal.llm.endpoint_auth import ChatGPTEndpointAuth, EndpointAuth, NativeEndpointAuth
+from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, NativeCodecFence, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.http_transport import DefaultSDKClientFactory, SDKClientFactory, SDKJSONTransport
 from pal.llm.models import LLMEndpointModel
@@ -28,6 +28,27 @@ from pal.llm.transport_contracts import (
 from pal.llm.websocket_transport import ResponsesWebSocketTransport
 
 
+def _native_credential_fence(_endpoint: LLMEndpointSpec) -> str | None:
+    raise LLMTransportError("native-only endpoint has no Python credential capability")
+
+
+class NativeFrameFence:
+    """Stateless refusal port used only by cold native endpoint bindings."""
+    __slots__ = ()
+
+    def frames(self, request: AuthenticatedTransportRequest) -> Iterator[_JSONFrame]:
+        raise LLMTransportError("native-only endpoint refuses Python provider frames")
+
+    def activate_endpoint(self, endpoint_id: str) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+_NATIVE_FRAME_FENCE = NativeFrameFence()
+
+
 @dataclass
 class DirectEndpointTransport:
     """Compile configured endpoints once; inference executes their fixed components."""
@@ -38,11 +59,21 @@ class DirectEndpointTransport:
     websocket_transport: AuthenticatedFrameTransport | None = None
     native_http: HttpPort | None = field(default=None, kw_only=True)
     native_ws: WebSocketPort | None = field(default=None, kw_only=True)
+    native_only: bool = field(default=False, kw_only=True)
     response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.builtin)
     model_hooks: ModelHookRegistry = field(default_factory=lambda: ModelHookRegistry({}))
     _endpoints: dict[str, LLMEndpoint] = field(default_factory=dict, init=False, repr=False)
     _fingerprints: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
+
+    def require_native_only(self) -> None:
+        with self._lock:
+            if self._endpoints or self.sdk_transport is not None or self.websocket_transport is not None:
+                raise LLMTransportError("native-only binding refuses existing portable provider resources")
+            self.native_only = True
+            self.credential_resolver = _native_credential_fence
+            self.native_http = None
+            self.native_ws = None
 
     def bind(self, endpoint: LLMEndpointModel | LLMEndpointSpec, *, compiled: EndpointCodec | None = None) -> LLMEndpoint:
         spec = LLMEndpointSpec.from_value(endpoint)
@@ -51,24 +82,31 @@ class DirectEndpointTransport:
         with self._lock:
             if self._fingerprints.get(spec.endpoint_id) == fingerprint:
                 return self._endpoints[spec.endpoint_id]
-            compiled = compiled or compile_endpoint_codec(spec, self.response_hooks, self.model_hooks)
+            if self.native_only and compiled is not None and not isinstance(compiled.codec, NativeCodecFence):
+                raise LLMTransportError("native-only binding refuses a portable compiled endpoint")
+            compiled = compiled or compile_endpoint_codec(spec, self.response_hooks, self.model_hooks, native_only=self.native_only)
             # Access profile selects credential/failure policy, never transport.
-            auth_type = ChatGPTEndpointAuth if is_chatgpt(spec) else EndpointAuth
-            auth = auth_type(compiled.spec, self.credential_resolver)
             http_count_frames = None
-            if spec.transport == "websocket":
-                if compiled.adapter is not None and compiled.adapter.input_counter is not None:
-                    http_count_frames = partial(self._http_count_frames, compiled=compiled)
-                port = self.websocket_transport or ResponsesWebSocketTransport(native_port=self.native_ws)
-            elif (self.native_http is not None and self.sdk_transport is None
-                  and ((spec.auth_kind == "api_key_ref" and not spec.capabilities_blob.get("access_profile"))
-                       or is_chatgpt(spec))):
-                # Explicit native pilot admission: ordinary API-key and verified subscription HTTP only.
-                # A native error never silently retries via a different backend.
-                from pal.llm.native_http_codec import bind_http_endpoint
-                port = bind_http_endpoint(compiled, self.native_http)
+            port: AuthenticatedFrameTransport
+            if self.native_only:
+                auth = NativeEndpointAuth(compiled.spec, _native_credential_fence, force_stream=is_chatgpt(spec))
+                port = _NATIVE_FRAME_FENCE
             else:
-                port = self.sdk_transport or SDKJSONTransport()
+                auth_type = ChatGPTEndpointAuth if is_chatgpt(spec) else EndpointAuth
+                auth = auth_type(compiled.spec, self.credential_resolver)
+                if spec.transport == "websocket":
+                    if compiled.adapter is not None and compiled.adapter.input_counter is not None:
+                        http_count_frames = partial(self._http_count_frames, compiled=compiled)
+                    port = self.websocket_transport or ResponsesWebSocketTransport(native_port=self.native_ws)
+                elif (self.native_http is not None and self.sdk_transport is None
+                      and ((spec.auth_kind == "api_key_ref" and not spec.capabilities_blob.get("access_profile"))
+                           or is_chatgpt(spec))):
+                    # Explicit native pilot admission: ordinary API-key and verified subscription HTTP only.
+                    # A native error never silently retries via a different backend.
+                    from pal.llm.native_http_codec import bind_http_endpoint
+                    port = bind_http_endpoint(compiled, self.native_http)
+                else:
+                    port = self.sdk_transport or SDKJSONTransport()
             bound = LLMEndpoint(compiled.spec, compiled.codec, compiled.context, auth, port,
                                 response_hooks=compiled.response_hooks, adapter=compiled.adapter,
                                 http_count_frames=http_count_frames)
@@ -121,7 +159,7 @@ class DirectEndpointTransport:
     def prepare_endpoints(self, endpoints: Iterable[LLMEndpointModel | LLMEndpointSpec]) -> None:
         specs = tuple(LLMEndpointSpec.from_value(endpoint) for endpoint in endpoints)
         # Validate the whole replacement before publishing any new generation.
-        staged = tuple(compile_endpoint_codec(spec, self.response_hooks, self.model_hooks) for spec in specs)
+        staged = tuple(compile_endpoint_codec(spec, self.response_hooks, self.model_hooks, native_only=self.native_only) for spec in specs)
         for compiled in staged:
             self.bind(compiled.spec, compiled=compiled)
         live = {spec.endpoint_id for spec in specs}
@@ -136,12 +174,17 @@ class DirectEndpointTransport:
             endpoint.retire(close_transport=id(endpoint.transport) not in retained_ports)
 
     def frames(self, endpoint: LLMEndpointModel, request: EncodedTransportRequest) -> Iterator[_JSONFrame]:
+        if self.native_only:
+            raise LLMTransportError("native-only endpoint refuses Python provider frames")
         yield from self.bind(endpoint).frames(request)
 
     def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
         self.bind(endpoint).auth.resume()
 
     def refresh_credentials(self) -> bool:
+        if self.native_only:
+            self.close()  # cold binding retirement, no Python secret access
+            return True
         owner = getattr(self.credential_resolver, "__self__", None)
         refresh = getattr(owner, "refresh", None)
         if not callable(refresh):

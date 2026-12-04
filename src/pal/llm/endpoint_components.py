@@ -1,7 +1,7 @@
 """Immutable endpoint composition; credentials and connections remain renewable."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from threading import RLock
 
@@ -13,14 +13,15 @@ from pal.llm.chatgpt import is_chatgpt
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.response_hook_contracts import BoundResponseHooks
 from pal.llm.response_hooks import ProviderResponseHookRegistry
-from pal.llm.ir import WireShape
+from pal.llm.ir import LLMRequestIR, LLMResponseUpdate, WireShape
 from pal.llm.shapes import codec_for_shape
-from pal.llm.shapes.base import ShapeCodec, ShapeContext, _JSONFrame
+from pal.llm.shapes.base import EncodedRequest, ShapeCodec, ShapeContext, _JSONFrame
+from pal.llm.response_blocks import ResponseBlockUpdate
 from pal.llm.shapes.openai_response import OpenAIResponseCodec
 from pal.llm.transport_contracts import (
     AuthenticatedFrameTransport, AuthenticatedTransportRequest, CloseableFrameIterator,
     EncodedTransportRequest,
-    LLMEndpointSpecStaleError,
+    LLMEndpointSpecStaleError, LLMTransportError,
 )
 
 
@@ -33,14 +34,34 @@ class EndpointCodec:
     adapter: BoundModelAdapter | None = field(default=None, kw_only=True)
 
 
+@dataclass(frozen=True, slots=True)
+class NativeCodecFence:
+    """Cold shape identity only; no Python request/response codec authority."""
+    wire_shape: WireShape
+
+    def encode(self, request: LLMRequestIR, context: ShapeContext) -> EncodedRequest:
+        raise LLMTransportError("native-only endpoint refuses Python request encoding")
+
+    def prepare_keepalive(self, encoded: EncodedRequest, context: ShapeContext) -> EncodedRequest | None:
+        raise LLMTransportError("native-only endpoint refuses Python keepalive encoding")
+
+    def decode(self, frames: Iterable[_JSONFrame], context: ShapeContext) -> Iterator[LLMResponseUpdate]:
+        raise LLMTransportError("native-only endpoint refuses Python response decoding")
+
+    def split(self, frames: Iterable[_JSONFrame], context: ShapeContext) -> Iterator[ResponseBlockUpdate]:
+        raise LLMTransportError("native-only endpoint refuses Python response splitting")
+
+
 def compile_endpoint_codec(
     spec: LLMEndpointSpec, response_hooks: ProviderResponseHookRegistry | None = None,
-    model_hooks: ModelHookRegistry | None = None,
+    model_hooks: ModelHookRegistry | None = None, *, native_only: bool = False,
 ) -> EndpointCodec:
     spec = LLMEndpointSpec.from_value(spec)
+    if spec.native_model is not None and not native_only:
+        raise LLMTransportError("endpoint declares a native model image; portable composition is forbidden")
     shape = WireShape(spec.wire_shape)
-    codec = codec_for_shape(shape)
-    if isinstance(codec, OpenAIResponseCodec):
+    codec: ShapeCodec = NativeCodecFence(shape) if native_only else codec_for_shape(shape)
+    if not native_only and isinstance(codec, OpenAIResponseCodec):
         codec = replace(codec, subscription=is_chatgpt(spec))
     registry = response_hooks if response_hooks is not None else ProviderResponseHookRegistry.builtin()
     adapter = bind_model_adapter(spec, model_hooks, registry)
