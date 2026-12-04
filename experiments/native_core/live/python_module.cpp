@@ -665,6 +665,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "COMPACT_CHECKPOINT_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROMPT_PLAN_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_TEXT_CONTEXT_DIGEST_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RECORD_ACTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_REPLAY_REPAIR_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ACTIVE_RECORD_ENABLED", payload_enabled) != 0 ||

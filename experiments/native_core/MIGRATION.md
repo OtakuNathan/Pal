@@ -1463,3 +1463,20 @@ Existing public/portable prompt construction and earlier images retain
 their explicit full-output contract. The native table still consumes
 authored candidates through its typed value boundary; diagnostic metadata
 retains the existing shape.
+
+## Native canonical text candidate identity
+
+The native L1 context owner can consume canonical text candidate parts
+and derive their semantic SHA-256 identity directly. The facade no longer
+makes and transmits a second full JSON spelling of ordinary text
+fragments. Native hashing preserves the exact portable JSON key order,
+spacing, Unicode bytes and escaping, so existing context revisions and
+deduplication identities do not change on upgrade. The typed boundary
+recognizes only exact ordinary text parts; image data, rich annotations,
+and noncanonical shapes retain their explicit authored semantic value.
+
+The planner reuses one EVP digest context and bounded staging buffer
+across candidates, streams ordinary byte spans directly, and scans
+escapes with bounded SSE2 loads where available (scalar otherwise).
+Invalid typed input or digest failures are reported instead of silently
+switching identities. No new lifecycle state machine is introduced.

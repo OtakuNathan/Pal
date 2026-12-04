@@ -17,7 +17,7 @@ from pal.shared.json_values import thaw_json
 
 
 BodyPartWire = tuple[int, str, str | None]
-CandidateWire = tuple[int, str, str, str, str, str, bool, bool, int | None, str, str, str, str, tuple[BodyPartWire, ...]]
+CandidateWire = tuple[int, str, str, str, str, str, bool, bool, int | None, str | None, str, str, str, tuple[BodyPartWire, ...]]
 ChecklistWire = tuple[bool, tuple[str, ...]]
 PromptPlanWire = tuple[str, str, str | tuple[str, int, int], tuple[CandidateWire, ...], ChecklistWire | None, tuple[object, ...], tuple[str, ...]]
 
@@ -33,7 +33,7 @@ def encode_stable(messages: Sequence[LLMMessageIR]) -> str:
     return "[" + ",".join(_encode_message(message) for message in messages) + "]"
 
 
-def encode_candidate(candidate: Mapping[str, Any]) -> CandidateWire:
+def encode_candidate(candidate: Mapping[str, Any], *, native_text_digest: bool = False) -> CandidateWire:
     item = thaw_json(candidate)
     kind = item.get("kind", "state")
     if kind not in {"state", "event"}:
@@ -48,8 +48,15 @@ def encode_candidate(candidate: Mapping[str, Any]) -> CandidateWire:
         parts = [{"type": "text", "text": parts}]
     withdrawn = bool(item.get("withdrawn"))
     instruction = bool(item.get("instruction"))
-    semantic = json.dumps({"parts": parts, "role": role, "withdrawn": withdrawn, "instruction": instruction},
-                          sort_keys=True, ensure_ascii=False, allow_nan=False)
+    # Ordinary text candidates already cross the boundary as typed parts.
+    # Select the exact native semantic spelling only when it can reproduce
+    # every authored part, including the singular canonical empty text.
+    canonical_text = (native_text_digest and not item.get("ir_message") and isinstance(parts, list) and bool(parts)
+        and all(isinstance(part, Mapping) and set(part) == {"type", "text"} and part["type"] == "text"
+                and isinstance(part["text"], str) and (len(parts) == 1 or bool(part["text"])) for part in parts))
+    semantic = None if canonical_text else json.dumps(
+        {"parts": parts, "role": role, "withdrawn": withdrawn, "instruction": instruction},
+        sort_keys=True, ensure_ascii=False, allow_nan=False)
     revision = item.get("source_revision") if kind == "state" else None
     if revision is not None and (type(revision) is not int or not 1 <= revision < 2**64):
         raise ValueError("source revision must be a positive integer")

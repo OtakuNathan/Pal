@@ -2556,3 +2556,55 @@ def test_growing_active_projection_budget_and_usage_match_portable(native_module
     finally:
         assert host.shutdown()
         host.close()
+
+
+def test_native_text_context_digest_matches_authored_json_and_old_state(native_module, table_factory, monkeypatch):
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory import native_turn_storage
+    from pal.memory.native_prompt_inputs import encode_candidate
+
+    if not getattr(native_module, "HISTORY_TEXT_CONTEXT_DIGEST_ENABLED", False):
+        pytest.skip("native canonical text context contract required")
+    base = L1TurnIR.begin("digest", user_text="fixed")
+    native = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,), table_factory=table_factory)))
+    portable = MemoryService(l1_store=InMemoryL1Store(L1TurnStore((base,))))
+    table = native.l1_store.turns._records
+    special = 'a\x00\x01\b\f\n\r\t"\\\x7f中文🙂\u2028\u2029'
+    candidates = [
+        {"key": "instruction", "role": "developer", "content": special, "instruction": True},
+        {"key": "reference", "role": "user", "parts": [{"type": "text", "text": special},
+                                                      {"type": "text", "text": "second"}]},
+        {"key": "empty", "content": ""},
+        {"key": "runtime", "kind": "event", "event_id": "event-1", "content": special},
+        {"key": "annotated", "role": "user", "parts": [{"type": "text", "text": "a", "future": True}]},
+        {"key": "multiple-empty", "role": "user", "parts": [{"type": "text", "text": ""},
+                                                          {"type": "text", "text": "other"}]},
+        {"key": "rich", "role": "user", "parts": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]},
+    ]
+    # Persist the identical source using the former authored JSON contract.
+    table._native_text_context_digest = False
+    _, expected = portable.prepare_l1_prompt_context_record("digest", [], candidates, boundary="fixed")
+    _, first = native.prepare_l1_prompt_context_record("digest", [], candidates, boundary="fixed")
+    assert first.metadata == expected.metadata and first.revision == expected.revision
+    table._native_text_context_digest = True
+    observed = []
+    def capture(candidate, **kwargs):
+        assert kwargs["native_text_digest"]
+        encoded = encode_candidate(candidate, **kwargs)
+        observed.append((encoded[1], encoded[9] is None))
+        return encoded
+    monkeypatch.setattr(native_turn_storage, "encode_candidate", capture)
+    _, unchanged = native.prepare_l1_prompt_context_record("digest", [], candidates, boundary="fixed")
+    assert unchanged.revision == first.revision and unchanged.metadata == expected.metadata
+    assert observed == [(item["key"], index < 4) for index, item in enumerate(candidates)]
+    changed = [{**item, "content": special + " changed"} if item["key"] == "instruction" else item for item in candidates]
+    _, expected = portable.prepare_l1_prompt_context_record("digest", [], changed, boundary="fixed")
+    _, actual = native.prepare_l1_prompt_context_record("digest", [], changed, boundary="fixed")
+    assert actual.metadata == expected.metadata and actual.revision == expected.revision
+    assert native.active_l1_turn("digest") == expected
+
+    wrong = list(encode_candidate(candidates[-1], native_text_digest=False))
+    wrong[9] = None  # native text semantic cannot be backed by an image
+    with pytest.raises(TypeError):
+        table._native.prepare_prompt_plan("digest", ("fixed", "", "[]", (tuple(wrong),), None, (), ()), False)
+    assert native.active_l1_turn("digest") == expected

@@ -3,6 +3,14 @@
 #include "visibility.hpp"
 #include "submission.hpp"
 #include "pal_native/utf8_whitespace.hpp"
+#include "pal_native/json_values.hpp"
+#include <openssl/evp.h>
+#include <memory>
+#include <bit>
+#include <cstring>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <openssl/sha.h>
 #include <array>
 #include <limits>
@@ -15,6 +23,7 @@ constexpr std::string_view state_key = "prompt_context_state";
 constexpr std::string_view context_kind = "pal_prompt_context";
 constexpr std::string_view summary_key = "reference:memory.prompt.default:memory_current_summary:Conversation summary";
 enum class Kind { state, event };
+enum class SemanticSource : std::uint8_t { authored_json, canonical_text };
 
 struct Candidate {
   Kind kind = Kind::state;
@@ -27,6 +36,7 @@ struct Candidate {
   // source digest preserves the existing portable canonical JSON spelling.
   std::string semantic, body, event_id, event_key;
   std::vector<ir::Part> body_parts;
+  SemanticSource semantic_source = SemanticSource::authored_json;
 };
 struct Checklist {
   bool active = false;
@@ -113,6 +123,136 @@ inline Result<std::string> digest(std::string_view semantic) {
   return out;
 }
 inline std::string_view role_name(ir::Role role) noexcept { return role == ir::Role::user ? "user" : "developer"; }
+// Ordinary context fragments carry canonical text parts directly. Reuse
+// one EVP context for the plan and hash the exact portable JSON spelling
+// without allocating or transporting a second copy of the body.
+class TextSemanticDigest {
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context_{nullptr, EVP_MD_CTX_free};
+  std::array<char, 4096> buffer_;
+  std::size_t used_ = 0;
+  bool valid_ = true;
+  void flush() noexcept {
+    if(valid_ && used_ && EVP_DigestUpdate(context_.get(), buffer_.data(), used_) != 1) valid_ = false;
+    used_ = 0;
+  }
+  void write(std::string_view bytes) noexcept {
+    if(!valid_ || bytes.empty()) return;
+    if(bytes.size() >= buffer_.size()) {
+      flush();
+      if(valid_ && EVP_DigestUpdate(context_.get(), bytes.data(), bytes.size()) != 1) valid_ = false;
+      return;
+    }
+    if(bytes.size() > buffer_.size() - used_) flush();
+    if(!valid_) return;
+    std::memcpy(buffer_.data() + used_, bytes.data(), bytes.size());
+    used_ += bytes.size();
+  }
+  static constexpr bool needs_escape(unsigned char c) noexcept { return c < 0x20 || c == '"' || c == '\\'; }
+  static std::size_t escaped_stop(std::string_view text, std::size_t cursor) noexcept {
+    auto const end = cursor + std::min<std::size_t>(8, text.size() - cursor);
+    while(cursor < end && !needs_escape(static_cast<unsigned char>(text[cursor]))) ++cursor;
+    if(cursor != end) return cursor;
+#if defined(__SSE2__)
+    while(text.size() - cursor >= 16) {
+      auto v = _mm_loadu_si128(reinterpret_cast<__m128i const*>(text.data() + cursor));
+      auto controls = _mm_cmpeq_epi8(_mm_min_epu8(v, _mm_set1_epi8(0x1f)), v);
+      auto reserved = _mm_or_si128(controls, _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')), _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))));
+      auto mask = static_cast<unsigned>(_mm_movemask_epi8(reserved));
+      if(mask) return cursor + std::countr_zero(mask);
+      cursor += 16;
+    }
+#endif
+    while(cursor < text.size() && !needs_escape(static_cast<unsigned char>(text[cursor]))) ++cursor;
+    return cursor;
+  }
+  void string(std::string_view text) noexcept {
+    if(!ir::valid_utf8(text)) {
+      valid_ = false;
+      return;
+    }
+    write("\"");
+    std::size_t cursor = 0;
+    constexpr char hex[] = "0123456789abcdef";
+    while(cursor < text.size()) {
+      auto stop = escaped_stop(text, cursor);
+      write(text.substr(cursor, stop - cursor));
+      if(stop == text.size()) break;
+      unsigned char c = text[stop];
+      switch(c) {
+      case '\"':
+        write("\\\"");
+        break;
+      case '\\':
+        write("\\\\");
+        break;
+      case '\b':
+        write("\\b");
+        break;
+      case '\f':
+        write("\\f");
+        break;
+      case '\n':
+        write("\\n");
+        break;
+      case '\r':
+        write("\\r");
+        break;
+      case '\t':
+        write("\\t");
+        break;
+      default: {
+        char escaped[] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]};
+        write(std::string_view(escaped, sizeof(escaped)));
+        break;
+      }
+      }
+      cursor = stop + 1;
+    }
+    write("\"");
+  }
+
+public:
+  Result<std::string> hash(Candidate const& candidate) {
+    if(!candidate.body.empty() || !candidate.semantic.empty()) return Failure{"invalid native text context semantic"};
+    if(!context_) context_.reset(EVP_MD_CTX_new());
+    if(!context_ || EVP_DigestInit_ex(context_.get(), EVP_sha256(), nullptr) != 1) return Failure{"context digest failed"};
+    valid_ = true;
+    used_ = 0;
+    write(candidate.instruction ? "{\"instruction\": true, \"parts\": [" : "{\"instruction\": false, \"parts\": [");
+    auto part = [&](std::string_view text) {
+      write("{\"text\": ");
+      string(text);
+      write(", \"type\": \"text\"}");
+    };
+    if(candidate.body_parts.empty()) part("");
+    else {
+      bool first = true;
+      for(auto const& value : candidate.body_parts) {
+        auto* text = std::get_if<ir::Text>(&value);
+        if(!text || text->text.empty()) return Failure{"invalid native text context semantic"};
+        if(!first) write(", ");
+        first = false;
+        part(text->text);
+      }
+    }
+    write("], \"role\": ");
+    string(role_name(candidate.role));
+    write(candidate.withdrawn ? ", \"withdrawn\": true}" : ", \"withdrawn\": false}");
+    flush();
+    std::array<unsigned char, SHA256_DIGEST_LENGTH> value{};
+    unsigned size = 0;
+    if(!valid_ || EVP_DigestFinal_ex(context_.get(), value.data(), &size) != 1 || size != value.size()) return Failure{"context digest failed"};
+    constexpr char hex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(value.size() * 2);
+    for(auto b : value) {
+      out += hex[b >> 4];
+      out += hex[b & 15];
+    }
+    return out;
+  }
+};
+
 inline std::string withdrawal_semantic(ir::Role role, bool instruction) {
   return std::string("{\"instruction\": ") + (instruction ? "true" : "false") + ", \"parts\": [{\"text\": \"\", \"type\": \"text\"}], \"role\": \"" +
          std::string(role_name(role)) + "\", \"withdrawn\": true}";
@@ -378,7 +518,11 @@ PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, Messa
   ordered.reserve(input.candidates.size() + sources.size());
   for(auto& item : input.candidates) {
     if(item.role != ir::Role::user && item.role != ir::Role::developer) return Failure{"invalid prompt context role"};
-    if(item.semantic.empty() || (item.kind == Kind::event && item.event_key.empty())) return Failure{"invalid authored context identity"};
+    if((item.semantic_source == SemanticSource::authored_json && item.semantic.empty()) ||
+       (item.semantic_source == SemanticSource::canonical_text && (!item.semantic.empty() || !item.body.empty())) ||
+       (item.semantic_source != SemanticSource::authored_json && item.semantic_source != SemanticSource::canonical_text) ||
+       (item.kind == Kind::event && item.event_key.empty()))
+      return Failure{"invalid authored context identity"};
     if(item.kind != Kind::state && item.kind != Kind::event) return Failure{"unknown prompt context kind"};
     if(item.kind == Kind::event) events.push_back(std::move(item));
     else {
@@ -403,8 +547,9 @@ PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, Messa
   for(auto& item : events) ordered.push_back(std::move(item));
   Plan plan;
   plan.additions.reserve(ordered.size() + bool(input.checklist));
+  TextSemanticDigest text_digest;
   for(auto& item : ordered) {
-    auto computed = digest(item.semantic);
+    auto computed = item.semantic_source == SemanticSource::canonical_text ? text_digest.hash(item) : digest(item.semantic);
     if(auto* error = std::get_if<Failure>(&computed)) return *error;
     auto hash = std::get<std::string>(std::move(computed));
     std::uint64_t revision = 1;

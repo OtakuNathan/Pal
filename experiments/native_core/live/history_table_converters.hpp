@@ -712,13 +712,21 @@ template <> struct py_backend::converter<::pal::native_v1::history::PromptPlanIn
       auto* withdrawn = PyTuple_GET_ITEM(row, 6);
       auto* instruction = PyTuple_GET_ITEM(row, 7);
       auto* revision = PyTuple_GET_ITEM(row, 8);
-      auto semantic = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 9));
+      auto* semantic_value = PyTuple_GET_ITEM(row, 9);
+      auto semantic_source = prompt_context::SemanticSource::authored_json;
+      std::string semantic;
+      if(semantic_value == Py_None) semantic_source = prompt_context::SemanticSource::canonical_text;
+      else {
+        auto authored = converter<std::string>::from(ctx, semantic_value);
+        if(!authored) return {};
+        semantic = std::move(*authored);
+      }
       auto body = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 10));
       auto event_id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 11));
       auto event_key = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 12));
       auto* body_parts = PyTuple_GET_ITEM(row, 13);
-      if(!kind || (*kind != 1 && *kind != 2) || !key || !role || !title || !coverage || !content || !PyBool_Check(withdrawn) || !PyBool_Check(instruction) ||
-         !semantic || !body || !event_id || !event_key)
+      if(!kind || (*kind != 1 && *kind != 2) || !key || !role || (*role != "user" && *role != "developer") || !title || !coverage || !content ||
+         !PyBool_Check(withdrawn) || !PyBool_Check(instruction) || !body || !event_id || !event_key)
         return {};
       std::optional<std::uint64_t> source_revision;
       if(revision != Py_None) {
@@ -735,12 +743,13 @@ template <> struct py_backend::converter<::pal::native_v1::history::PromptPlanIn
                                                                     withdrawn == Py_True,
                                                                     instruction == Py_True,
                                                                     source_revision,
-                                                                    std::move(*semantic),
+                                                                    std::move(semantic),
                                                                     std::move(*body),
                                                                     std::move(*event_id),
                                                                     std::move(*event_key),
-                                                                    {}};
-      if(!authored.body.empty() && PyTuple_GET_SIZE(body_parts)) return {};
+                                                                    {},
+                                                                    semantic_source};
+      if(!authored.body.empty() && (PyTuple_GET_SIZE(body_parts) || semantic_source == prompt_context::SemanticSource::canonical_text)) return {};
       authored.body_parts.reserve(PyTuple_GET_SIZE(body_parts));
       for(Py_ssize_t part_index = 0; part_index < PyTuple_GET_SIZE(body_parts); ++part_index) {
         auto* part = PyTuple_GET_ITEM(body_parts, part_index);
@@ -750,7 +759,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::PromptPlanIn
         auto* media = PyTuple_GET_ITEM(part, 2);
         if(!tag || !source || source->empty()) return {};
         if(*tag == 1 && media == Py_None) authored.body_parts.emplace_back(::pal::native_v1::ir::Text{std::move(*source)});
-        else if(*tag == 2) {
+        else if(*tag == 2 && semantic_source == prompt_context::SemanticSource::authored_json) {
           std::optional<std::string> media_type;
           if(media != Py_None) {
             auto value = converter<std::string>::from(ctx, media);

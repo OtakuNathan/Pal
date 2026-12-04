@@ -665,6 +665,42 @@ void context_publication_and_active_facts() {
   check(table.prepare_context("ctx", p, false).outcome.code == TableCode::schema);
   check(table.lookup("ctx").token.value == draft.token.value);
 }
+void prompt_text_digest() {
+  namespace pc = prompt_context;
+  pc::Candidate candidate;
+  candidate.instruction = true;
+  candidate.semantic_source = pc::SemanticSource::canonical_text;
+  std::string control = "a";
+  control.push_back('\0');
+  control += "\x01\b\f\n\r\t\"\\\x7f中文🙂\u2028\u2029";
+  candidate.body_parts.emplace_back(ir::Text{std::move(control)});
+  candidate.body_parts.emplace_back(ir::Text{"second"});
+  pc::TextSemanticDigest digest;
+  auto hashed = digest.hash(candidate);
+  check(std::get<std::string>(hashed) == "25907eb426d00ca7cd9eddc346860569de40549e0132e1c6e7a12f42e302468f");
+  candidate.body_parts.clear();
+  candidate.instruction = false;
+  auto empty = digest.hash(candidate);
+  check(std::get<std::string>(empty) ==
+        std::get<std::string>(pc::digest(R"({"instruction": false, "parts": [{"text": "", "type": "text"}], "role": "developer", "withdrawn": false})")));
+  for(auto extent : {7u, 8u, 15u, 16u, 17u, 31u, 32u, 4095u, 4096u, 4097u}) {
+    std::string text(extent, 'a');
+    text += "继续🙂\\\"\n\x7f";
+    text += std::string(extent, 'b');
+    candidate.body_parts = {ir::Text{text}};
+    candidate.role = ir::Role::user;
+    candidate.withdrawn = true;
+    auto semantic = std::string("{\"instruction\": false, \"parts\": [{\"text\": ") + ir::Json(text).dump() +
+                    ", \"type\": \"text\"}], \"role\": \"user\", \"withdrawn\": true}";
+    check(std::get<std::string>(digest.hash(candidate)) == std::get<std::string>(pc::digest(semantic)));
+  }
+  candidate.body_parts.clear();
+  candidate.body_parts.emplace_back(ir::Image{"url", {}});
+  check(std::holds_alternative<pc::Failure>(digest.hash(candidate)));
+  candidate.body_parts.clear();
+  candidate.body_parts.emplace_back(ir::Text{std::string("\xc0\x80", 2)});
+  check(std::holds_alternative<pc::Failure>(digest.hash(candidate)));
+}
 void prompt_plan_publication() {
   namespace pc = prompt_context;
   TurnTable table;
@@ -907,6 +943,7 @@ int main(int argc, char** argv) {
   opening_publication();
   effort_opening_publication();
   interjection_publication();
+  prompt_text_digest();
   prompt_plan_publication();
   record_actions();
 
