@@ -23,15 +23,18 @@ def stats(values):
     return {"median_us": median(values), "p95_us": sorted(values)[ceil(.95 * len(values)) - 1]}
 
 
-def run(messages: int, size: int, samples: int) -> dict:
+def run(messages: int, size: int, samples: int, segmented: bool = False) -> dict:
     import _pal_native_resident as native
 
     def authored(i: int, chars: int) -> LLMMessageIR:
         return LLMMessageIR(MessageRole.USER, (TextPartIR(f"{i}:" + "x" * chars),), message_id=f"m{i}")
 
-    turn = L1TurnIR("r", tuple(authored(i, size) for i in range(messages)))
+    turn = L1TurnIR("r", tuple(authored(i, size) for i in range(1 if segmented else messages)))
     store = L1TurnStore((turn,), table_factory=native_turn_table_factory(native))
     memory = MemoryService(l1_store=InMemoryL1Store(store))
+    if segmented:
+        for i in range(1, messages):
+            assert memory.publish_native_l1_user("r", authored(i, size))
     host = NativeModelHost(native)
     tail = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("dynamic suffix"),),
                         message_id="tail", prompt_region=PromptRegionIR.ACTIVE_DYNAMIC)
@@ -61,7 +64,7 @@ def run(messages: int, size: int, samples: int) -> dict:
         # The only whole transcript read in the test, outside every timed stage.
         oracle = host.measure_budget("endpoint", "oracle", "boundary", replace(request, messages=tuple(right)))
         assert oracle.estimate == prior
-        return {"messages": messages, "bytes_per_message": size, "samples": samples,
+        return {"messages": messages, "bytes_per_message": size, "samples": samples, "segmented": segmented,
                 **{name: stats(times) for name, times in results.items()}}
     finally:
         assert host.shutdown()
@@ -73,7 +76,8 @@ if __name__ == "__main__":
     parser.add_argument("--messages", type=int, required=True)
     parser.add_argument("--bytes", type=int, required=True)
     parser.add_argument("--samples", type=int, default=41)
+    parser.add_argument("--segmented", action="store_true")
     args = parser.parse_args()
     if min(args.messages, args.bytes, args.samples) <= 0:
         parser.error("positive workload sizes required")
-    print(json.dumps(run(args.messages, args.bytes, args.samples)))
+    print(json.dumps(run(args.messages, args.bytes, args.samples, args.segmented)))

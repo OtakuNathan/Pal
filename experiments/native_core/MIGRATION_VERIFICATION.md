@@ -5571,3 +5571,104 @@ decrease by about 89% and 90% respectively. The genuinely segmented
 workloads also improve despite descriptor copying. These measurements
 cover physical record mutation, not the model-facing projection,
 whole-turn latency, or peak process memory.
+
+## Model-facing active R ranges and independent wire cache
+
+Business commit `7affb74f` introduces the typed sealed `ir::ActiveInput`
+for complete persistent model-facing active ranges. History projects
+visible runs by exact raw leaf identity, selected extent and first-user
+region. Appending to a physical record carries just the shared-prefix
+projection evidence. Each new receipt owns the original projected run
+pins, not a flattened active record. Stale, substituted or incompatible
+inputs refuse; detached earlier receipts remain valid. A changed draft
+or visibility run receives a separate seal. The Python-facing handle
+remains opaque and the previous contiguous-batch reader remains an
+explicit old-image path.
+
+The native budget owner retains exact range facts separately from L;
+an appended range fingerprints only its changed messages. The count
+and generation receipts also retain the exact measured active seal,
+and reject a different seal even if its content is equal. Native L
+admission checks active IDs for overlap. The retained count layout
+can compose a cold leading range inventory without copying either
+L or R messages. The request order is leading L/detached input,
+active ranges and authored tail; native compact successor construction
+preserves that order while concatenating owning ranges.
+
+Each model image separately caches the leading projection and its
+active-prefix wire state. Exact R hits or extensions retain earlier
+wire chunks, while an interior replacement rebuilds R from the
+unchanged leading state. Failed or inspection-only projections cannot
+displace a successfully encoded cache. Shape image ABI 17 retains
+the exception-mode bit; IR soname 17 and host soname 15 protect the
+new request and seed layout from incompatible images. No new state
+machine was created.
+
+The no-exception history driver checks projected range identity
+across append, draft replacement and earlier detached receipts. The
+left/count driver verifies exact seed substitution refusal, L ID
+overlap and retained projection order. The Python oracle exercises
+growing R with retained usage boundaries and old receipts. The real
+libcurl projection driver tests all four shape images against the
+Python codecs: exact wire on repeated/rolled-back requests, shared
+L and R upload chunks on append, L reuse on a changed R, and no
+HTTP admission or cache replacement on a rejected run. Each test
+reuses over 450,000 wire bytes for a warm unchanged R or append,
+and seals under 10,000 new bytes. The end-to-end provider count
+fixture exercises retained active pins on both ordinary and L/R
+layouts without Python request re-encoding.
+
+304 initial targeted tests passed. The exact final build passed 41
+CTest targets and 208 focused model/auxiliary/budget/history tests
+with eight configuration skips. Domain mypy checked 102 files,
+and formal inventory matched. Actual TLC for turn program,
+publication, round, compact-run and model-registry relations passed
+49 safe configurations and all 143 expected mutants.
+
+Standalone unsuppressed Memcheck freed all 339,168 history-driver
+allocations and all 1,104 left/count-driver allocations, with zero
+errors. Both UBSan drivers passed. Four integrated HTTP, retained
+provider count and active usage cases passed under default-allocator
+CPython Memcheck with no invalid accesses. The exit summary matched
+the previous process exactly (2,664 definitely lost, zero indirectly
+lost, 1,264 possibly lost bytes from preexisting extension/loader
+stacks). This is not a whole-process leak-free claim. The exact
+installed CPython 3.12 wheel passed 213 focused tests. All eight local
+CI batches passed: 9,450 native and 8,620 portable, with 99 and 929
+expected skips respectively, zero failures.
+
+Packaged ELF `.text` sizes (previous -> current): resident
+3,482,936 -> 3,498,424; model host 790,312 -> 805,672; IR
+256,629 -> 259,125; Completion shape 279,254 -> 283,766;
+Anthropic 299,445 -> 310,005; Responses 368,453 -> 377,253;
+Interactions 314,213 -> 319,333 bytes. No hardware I-cache counters
+were collected.
+
+The packaged CPython 3.12 benchmark
+`history/benchmark_active_series.py` compares identical growing active
+records in the previous and current images. The flat cases begin with
+one restored contiguous leaf; segmented cases create the initial
+record through individual native appends. Each sample appends one
+64-byte authored user message outside timing, reads the raw record
+identity outside timing, then measures active projection, the first
+budget measurement for the new exact record, and a second warm budget
+measurement. Each run uses eight warmups and 41 samples; four pinned
+cores (2–5) reverse image order. The final explicit portable budget
+oracle agrees, and the native view does not materialize during timing.
+Cells are median across four runs of per-run median / nearest-rank
+p95, in microseconds.
+
+| Prior R | Projection previous | Projection current | Budget previous | Budget current | Warm budget previous | Warm budget current |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Flat 16 × 64 | 14.16 / 18.65 | 10.77 / 12.61 | 160.62 / 206.84 | 47.93 / 53.89 | 30.71 / 33.94 | 31.09 / 33.78 |
+| Flat 256 × 1,024 | 99.52 / 120.27 | 24.27 / 27.31 | 1,816.39 / 1,876.89 | 49.80 / 59.10 | 42.80 / 50.20 | 31.52 / 34.31 |
+| Flat 512 × 8,192 | 653.36 / 719.37 | 40.55 / 44.93 | 17,490.81 / 18,451.89 | 52.13 / 59.53 | 88.33 / 101.40 | 32.61 / 35.07 |
+| Segmented 128 × 1,024 | 50.81 / 61.63 | 22.64 / 29.15 | 968.90 / 1,027.62 | 55.17 / 63.47 | 37.54 / 46.91 | 35.03 / 37.98 |
+| Segmented 256 × 64 | 58.22 / 66.57 | 32.85 / 40.39 | 794.50 / 847.30 | 60.14 / 66.36 | 36.91 / 47.94 | 36.78 / 39.06 |
+
+For the large restored R the local first budget p95 after append falls
+from 18.45 ms to 59.53 microseconds; its projection p95 falls from
+719.37 to 44.93 microseconds. Genuinely segmented warm workloads also
+improve, without claiming constant-time metadata/index scans. These
+are separate local stage timings, not whole-turn/provider latency or
+peak process memory measurements.
