@@ -5711,3 +5711,55 @@ lost bytes; the definite stacks are third-party extension/loader
 allocations, not a whole-process leak-free result. Packaged resident
 ELF .text was 3,498,424 -> 3,500,536 bytes. No I-cache count or latency
 improvement is claimed for this scalar business-owner change.
+
+## Native request-local root instructions
+
+Source commit `00a2d5ce` adds the bound shape instruction option and a
+separate amendable Completion wire head lane. Four-shape loopback tests
+verify cold, L/R/active input, instruction change/removal, empty and
+multi-part leading system cases, whitespace, Unicode, and absence of
+submission under missing policy authority. Actual uploaded bytes agree
+with the portable codecs; generation count matches the portable
+operation-specific request, and Responses compact omits generation
+instructions. Warm large projections reuse over 1 MB of sealed bytes
+and seal under 10 KB per request. The real stagnation HTTP cases now
+accept the final response through the native model service.
+
+The no-exceptions image build passed all 41 CTest targets, 44 projection
+tests, 137 runtime/model/history tests with one expected configuration
+skip, and 87 auxiliary/count/ABI tests with eight expected skips.
+Domain mypy checked 102 files. Actual TLC for the unchanged model
+registry suite passed 35 safe configurations and 113 expected mutants.
+The installed CPython 3.12 image passed 200 tests with one expected
+configuration skip. All eight local CI batches passed: 9,474 native
+and 8,620 portable, with 99 and 953 expected skips respectively.
+
+Four unsuppressed standalone Memcheck runs (all shapes, split root
+instruction seam cases) freed all allocations: 20,348; 20,768; 22,000;
+and 20,649, zero errors. Two integrated native stagnation HTTP cases
+passed default-allocator CPython Memcheck with zero invalid accesses.
+The exit summary retained 2,664 definitely lost and 1,264 possibly lost
+bytes, zero indirectly lost; same preexisting extension/loader report
+as earlier integrated tests, not a whole-process leak-free claim.
+
+Packaged ELF .text (previous -> current): resident 3,500,536 ->
+3,500,664 bytes; model host unchanged at 805,672; Completion 283,766 ->
+289,382; Messages 310,005 -> 311,477; Interactions 319,333 -> 321,669;
+Responses 377,253 -> 377,653. No hardware I-cache counters were taken.
+
+`model/benchmark_root_instructions.py` exercises the actual shape image
+and libcurl loopback. With 1,110,000 authored history bytes, each pair
+compares cold contiguous preparation with the same wire and changed
+temporary instruction using the warmed native L and R projection.
+The process is pinned to CPU 2; eight warmups and 41 measured pairs
+per shape. Every wire pair matches byte-for-byte and the portable
+oracle. Times are local Generate preparation only, not provider or
+whole-round delay; no claim of a direct speedup against the previous
+Python encoder is made.
+
+| Shape | Contiguous median / P95 (us) | Warm median / P95 (us) | Minimum reused bytes | Maximum new sealed bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Completion | 5,576.65 / 5,836.73 | 50.65 / 86.28 | 1,110,118 | 616 |
+| Messages | 3,290.74 / 3,970.45 | 75.92 / 85.89 | 1,110,168 | 561 |
+| Interactions | 3,202.67 / 4,271.64 | 58.55 / 110.55 | 1,110,187 | 607 |
+| Responses | 3,197.47 / 3,765.83 | 81.49 / 97.32 | 1,110,270 | 657 |
