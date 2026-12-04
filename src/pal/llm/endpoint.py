@@ -118,7 +118,8 @@ class ShapeEndpointInvoker:
             return NativeRouteAdmission.select(self._binding(endpoint), request,
                                                root_instructions=self.native_model_host.supports_root_instructions,
                                                shape_policy=self.native_model_host.supports_shape_policy,
-                                               anthropic_scope=self.native_model_host.supports_anthropic_scope) is NativeRouteReason.DIRECT
+                                               anthropic_scope=self.native_model_host.supports_anthropic_scope,
+                                               automatic_cache=self.native_model_host.supports_automatic_cache) is NativeRouteReason.DIRECT
 
     def native_direct_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None) -> bool:
         return self.native_direct_projection and self.native_model_for(endpoint, request)
@@ -599,7 +600,8 @@ class ShapeEndpointInvoker:
             with self._binding_lock:
                 reason = NativeRouteAdmission.select(binding, request, root_instructions=native_host.supports_root_instructions,
                                                    shape_policy=native_host.supports_shape_policy,
-                                                   anthropic_scope=native_host.supports_anthropic_scope)
+                                                   anthropic_scope=native_host.supports_anthropic_scope,
+                                                   automatic_cache=native_host.supports_automatic_cache)
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
@@ -613,12 +615,10 @@ class ShapeEndpointInvoker:
             raise LLMEndpointSpecStaleError("native route no longer admitted")
         native_direct = self.native_direct_projection and native_host is not None
         shape = binding.context.wire_shape
-        capabilities = dict(binding.context.capabilities)
         # Runtime installs the validated turn snapshot; direct invoker callers
         # still resolve trusted endpoint capabilities.
-        selection = request.metadata.get("cache_policy_selection")
-        if selection is not None:
-            capabilities["prompt_cache"] = dict(selection)
+        from pal.llm.cache_policy import request_cache_context
+        capabilities = dict(request_cache_context(binding.context, request.metadata).capabilities)
         from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
         capabilities[REPLAY_BINDINGS_KEY] = request.metadata.get(REPLAY_BINDINGS_KEY, ())
         context = replace(binding.context, capabilities=capabilities)

@@ -1,7 +1,8 @@
 """Trusted capability and mode selection, independent of mutable cache history."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Mapping
 from pal.llm.cache_capabilities import CacheProfileError, PromptCacheDialect
@@ -138,3 +139,55 @@ def resolve_dialect(context: ShapeContext) -> PromptCacheDialect:
 
 def validate_cache_policy(context: ShapeContext) -> None:
     resolve_dialect(context)
+
+
+class CacheAffinityKind(StrEnum):
+    NONE = "none"
+    KEY = "key"
+    SESSION = "session"
+    KEY_SESSION = "key_session"
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCacheAffinity:
+    """Cold shape binding for an automatic cache policy, never a marker plan."""
+    kind: CacheAffinityKind = CacheAffinityKind.NONE
+    profile: str = ""
+
+    @property
+    def identity(self) -> tuple[str, str]:
+        return self.kind.value, self.profile
+
+
+def request_cache_context(context: ShapeContext, metadata: Mapping[str, Any]) -> ShapeContext:
+    selection = metadata.get("cache_policy_selection")
+    if selection is None:
+        snapshot = metadata.get("cache_policy_snapshot")
+        if isinstance(snapshot, Mapping):
+            endpoint = snapshot.get(context.endpoint_id)
+            if isinstance(endpoint, Mapping):
+                selection = endpoint.get("policy")
+    if selection is None:
+        return context
+    if not isinstance(selection, Mapping):
+        raise CacheProfileError("cache policy selection must be an object")
+    return replace(context, capabilities={**context.capabilities, "prompt_cache": selection})
+
+
+def native_cache_affinity(context: ShapeContext, *, automatic: bool) -> NativeCacheAffinity | None:
+    mode = resolve_mode(context)
+    dialect = resolve_dialect(context)
+    if mode == "disabled" or (mode == "implicit" and dialect is PromptCacheDialect.NONE):
+        return NativeCacheAffinity()
+    if not automatic or mode != "implicit":
+        return None
+    if dialect is PromptCacheDialect.OPENROUTER_ANTHROPIC_AUTOMATIC:
+        return NativeCacheAffinity()
+    if dialect not in {PromptCacheDialect.OPENAI_AUTOMATIC, PromptCacheDialect.OPENROUTER_AUTOMATIC}:
+        return None
+    profile = cache_options(context).get("cache_profile") or ""
+    if not isinstance(profile, str):
+        return None
+    if dialect is PromptCacheDialect.OPENAI_AUTOMATIC:
+        return NativeCacheAffinity(CacheAffinityKind.KEY, profile)
+    return NativeCacheAffinity(CacheAffinityKind.KEY_SESSION if resolve_profile(context) else CacheAffinityKind.SESSION, profile)

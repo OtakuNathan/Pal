@@ -1005,3 +1005,14 @@ a valid scoped-instruction predecessor; the immutable L tail supplies that
 proof for the first R instruction. The scope-preserving history pin uses the
 same typed IR as the ordinary projection; the transport never sees the
 record's local reminder metadata.
+
+### Automatic cache affinity
+
+Image ABI 22 accepts the typed `cache_affinity` model option: kind `none`,
+`key`, `session`, or `key_session`, plus the optional profile name. It is
+bound by the validated endpoint policy, not the generic transport. The
+shape computes the portable stable affinity digest from endpoint, model,
+shape and request scope, applies only the appropriate generation root fields,
+and excludes cache affinity from count/compact wire schemas. Known replay
+control fields are stripped from protocol envelope copies before they are
+sealed; raw message history and tool-owned payloads are preserved.

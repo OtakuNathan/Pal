@@ -1,4 +1,5 @@
 #include "replay_repair.hpp"
+#include "cache_affinity.hpp"
 #include "tool_wire.hpp"
 #include "anthropic_decoder.hpp"
 namespace pal::native_v1::model::shapes {
@@ -9,6 +10,7 @@ struct AnthropicConverter {
     return value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh" || value == "max";
   }
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
+    if(key == "cache_affinity") return cache_affinity_option(value);
     if(key == "turn_scoped_instructions" || key == "effort_updates") return value.is_boolean();
     if(key == "thinking_levels") return value.is_array() && std::all_of(value.begin(), value.end(), valid_effort);
     if(key == "native_origin") {
@@ -59,6 +61,8 @@ struct AnthropicConverter {
         if(!payload.is_object() || payload.size() != 1 || !payload.contains("content") || !payload.at("content").is_array())
           return unsupported_request("messages replay envelope");
         blocks = payload.at("content");
+        if(owns_cache_affinity(config))
+          for(auto& block : blocks) strip_cache_control(block);
         SemanticDraftCore replay(m.message_id);
         for(std::size_t i = 0; i < blocks.size(); ++i) {
           auto decoded = read_anthropic_block(replay, blocks[i], i, false);
@@ -150,6 +154,9 @@ struct AnthropicConverter {
     return body;
   }
   static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& r) { return compose_projection<AnthropicConverter>(config, r); }
+  static ShapeStatus finalize_generation(EndpointConfig const& config, ir::Request const& request, ir::Json& payload) {
+    return apply_cache_affinity(config, request, payload);
+  }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
     auto url = trim_slash(config.base_url);
     if(!url.ends_with("/v1")) url += "/v1";
@@ -192,6 +199,7 @@ struct AnthropicConverter {
     auto body_result = payload(config, r);
     if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
     auto body = std::move(std::get<0>(body_result));
+    if(auto error = finalize_generation(config, r, body)) return std::move(*error);
     auto request = prepare_http(config, body, streaming);
     auto encoded = dump_wire(body);
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);

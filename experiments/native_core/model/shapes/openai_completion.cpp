@@ -1,11 +1,14 @@
 #include "replay_repair.hpp"
+#include "cache_affinity.hpp"
 #include "tool_wire.hpp"
 #include "completion_decoder.hpp"
 namespace pal::native_v1::model::shapes {
 struct CompletionConverter {
   static constexpr char const* shape = "openai_completion";
   static constexpr SemanticFeatures features{true, true, false, true};
-  static bool validate_model_option(std::string_view key, ir::Json const& value) { return generation_option(key, value); }
+  static bool validate_model_option(std::string_view key, ir::Json const& value) {
+    return key == "cache_affinity" ? cache_affinity_option(value) : generation_option(key, value);
+  }
 
   static ShapeResult<ir::Json> call_wire(ir::ToolCall const& call) {
     auto argument = argument_string(call.arguments);
@@ -16,7 +19,7 @@ struct CompletionConverter {
     WireArray head, messages;
     bool leading = true;
   };
-  static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, ir::MessageRange batch) {
+  static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
     auto& leading = state.leading;
     for(auto const& m : batch) {
       if(m.role == ir::Role::tool) {
@@ -55,12 +58,16 @@ struct CompletionConverter {
         SemanticDraftCore replay(m.message_id);
         if(auto batch = payload.find("messages"); batch != payload.end() && batch->is_array() && !batch->empty()) {
           for(auto const& message : *batch) {
-            if(auto error = read_completion_message(replay, message)) return request_ir_failure(*error);
-            messages.push_back(message);
+            auto emitted = message;
+            strip_cache_envelope(config, emitted);
+            if(auto error = read_completion_message(replay, emitted)) return request_ir_failure(*error);
+            messages.push_back(std::move(emitted));
           }
         } else if(auto message = payload.find("message"); message != payload.end()) {
-          if(auto error = read_completion_message(replay, *message)) return request_ir_failure(*error);
-          messages.push_back(*message);
+          auto emitted = *message;
+          strip_cache_envelope(config, emitted);
+          if(auto error = read_completion_message(replay, emitted)) return request_ir_failure(*error);
+          messages.push_back(std::move(emitted));
         } else return unsupported_request("completion replay envelope");
         auto matched = replay.matches_result(m.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
@@ -178,6 +185,9 @@ struct CompletionConverter {
     }
     return body;
   }
+  static ShapeStatus finalize_generation(EndpointConfig const& config, ir::Request const& request, ir::Json& payload) {
+    return apply_cache_affinity(config, request, payload);
+  }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
     auto url = trim_slash(config.base_url);
     if(!url.ends_with("/chat/completions")) url += "/chat/completions";
@@ -196,6 +206,7 @@ struct CompletionConverter {
     auto body_result = projection_payload(config, r, state);
     if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
     auto body = std::move(std::get<0>(body_result));
+    if(auto error = finalize_generation(config, r, body)) return std::move(*error);
     auto request = prepare_http(config, body, streaming);
     auto encoded = dump_wire(body);
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);

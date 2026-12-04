@@ -271,7 +271,7 @@ class NativeRouteAdmission:
 
     @staticmethod
     def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False,
-               shape_policy: bool = False, anthropic_scope: bool = False) -> NativeRouteReason:
+               shape_policy: bool = False, anthropic_scope: bool = False, automatic_cache: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -283,9 +283,9 @@ class NativeRouteAdmission:
         if adapter is not None and (adapter.hook.adjust_messages is not None or adapter.hook.adjust_tools is not None
                                     or adapter.hook.developer_instructions or adapter.hook.cache_profile_ref):
             return NativeRouteReason.EXTENSION
-        from pal.llm.cache_capabilities import (CacheProfileError, PromptCacheDialect, supports_effort_updates,
+        from pal.llm.cache_capabilities import (CacheProfileError, supports_effort_updates,
                                                supports_turn_scoped_instructions)
-        from pal.llm.cache_policy import resolve_dialect, resolve_mode
+        from pal.llm.cache_policy import native_cache_affinity, request_cache_context
         context = binding.context
         responses = context.wire_shape == WireShape.OPENAI_RESPONSE
         scoped_route = supports_turn_scoped_instructions(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
@@ -296,25 +296,12 @@ class NativeRouteAdmission:
                 or (not responses and ((not shape_policy and any(level != "off" for level in spec.thinking_levels_blob))
                     or (effort_route and not effort)))):
             return NativeRouteReason.WIRE_POLICY
-        if request is not None:
-            selection = request.metadata.get("cache_policy_selection")
-            if selection is None:
-                snapshot = request.metadata.get("cache_policy_snapshot")
-                if isinstance(snapshot, Mapping):
-                    endpoint_policy = snapshot.get(spec.endpoint_id)
-                    if isinstance(endpoint_policy, Mapping):
-                        selection = endpoint_policy.get("policy")
-            if selection is not None:
-                if not isinstance(selection, Mapping):
-                    return NativeRouteReason.WIRE_POLICY
-                context = replace(context, capabilities={**context.capabilities, "prompt_cache": selection})
         try:
-            mode = resolve_mode(context)
-            if mode != "disabled" and (resolve_dialect(context) is not PromptCacheDialect.NONE or mode != "implicit"):
+            context = request_cache_context(context, request.metadata if request is not None else {})
+            if native_cache_affinity(context, automatic=automatic_cache) is None:
                 return NativeRouteReason.WIRE_POLICY
         except CacheProfileError:
-            # The compatibility compiler reports the invalid selection. It is
-            # not a native operation refusal or an alternative provider send.
+            # The compatibility compiler reports the invalid selection.
             return NativeRouteReason.WIRE_POLICY
         if request is None:
             return NativeRouteReason.DIRECT
@@ -573,13 +560,30 @@ def _sampling_option(value: object) -> str:
     return value
 
 
-def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR) -> EndpointConfiguration:
+def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR, *, auxiliary: bool = False) -> EndpointConfiguration:
     key = bound.auth.resolve()
     spec = bound.spec
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
     bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
+    from pal.llm.cache_policy import NativeCacheAffinity, native_cache_affinity, request_cache_context
+    affinity = NativeCacheAffinity()
+    affinity_identity = affinity.identity
+    bind_affinity = host.supports_automatic_cache
+    if bind_affinity:
+        selected = native_cache_affinity(request_cache_context(bound.context, request.metadata), automatic=True)
+        if selected is None:
+            # Count and description do not encode generation cache controls.
+            # Preserve their independent admission; Compact explicitly refuses
+            # the marker policy below before staging a provider request.
+            if not auxiliary:
+                raise _unsupported("native automatic cache policy")
+            bind_affinity = False
+            affinity_identity = ("auxiliary_unbound", "")
+        else:
+            affinity = selected
+            affinity_identity = affinity.identity
     if host.retains_mount_plan:
-        cached = host.cached_endpoint_plan(spec.endpoint_id, bound.lineage_generation, key, bindings)
+        cached = host.cached_endpoint_plan(spec.endpoint_id, bound.lineage_generation, key, bindings, affinity_identity)
         if cached is not None:
             return cached
     header, prefix = _AUTH[bound.context.wire_shape]
@@ -587,6 +591,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))
     ).hexdigest()
     options: dict[str, Any] = {}
+    if bind_affinity and bound.context.wire_shape != WireShape.GEMINI_INTERACTIONS:
+        options["cache_affinity"] = {"kind": affinity.kind.value, "profile": affinity.profile}
     from pal.llm.compaction import native_origin
     target = (spec.wire_shape, spec.endpoint_id, spec.model_id)
     # This metadata is supplied by the runtime compiler from the loaded
@@ -660,7 +666,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         options["sampling_policy"] = _sampling_option(spec.capabilities_blob["sampling_policy"])
     config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
                                   scope, ((header, prefix + key),), options=options)
-    return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings))
+    return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings), affinity_identity)
             if host.retains_mount_plan else config)
 
 
@@ -688,7 +694,7 @@ def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProject
 def _open_retained_count(host: NativeModelHost, binding: LLMEndpoint, request: LLMRequestIR,
                          plan: NativeBudgetPlan, bridge: NativeProjectionBridge | None, timeout_ms: int, poll: bool):
     left, layout = _measured_layout(binding.spec.endpoint_id, request, bridge)
-    return host.open_retained_count(request, plan, _native_config(host, binding, request), timeout_ms=timeout_ms, poll=poll,
+    return host.open_retained_count(request, plan, _native_config(host, binding, request, auxiliary=True), timeout_ms=timeout_ms, poll=poll,
                                     left=left, skip=layout.skip, preamble=layout.preamble, leading=layout.leading, active=layout.active)
 
 
@@ -714,9 +720,8 @@ def iterate_native_auxiliary(
             or set(request.metadata) - _LOCAL_REQUEST):
         raise _unsupported("native auxiliary request instruction or metadata")
     if kind is NativeAuxKind.COMPACT:
-        from pal.llm.cache_policy import resolve_mode
-        context = replace(binding.context, capabilities={**binding.context.capabilities,
-            "prompt_cache": request.metadata.get("cache_policy_selection", binding.context.capabilities.get("prompt_cache", {}))})
+        from pal.llm.cache_policy import resolve_mode, request_cache_context
+        context = request_cache_context(binding.context, request.metadata)
         if resolve_mode(context) == "explicit":
             raise _unsupported("native compact explicit cache controls")
     if (compact_count is not None or owned_compact is not None) and measured_input is None:
@@ -729,7 +734,7 @@ def iterate_native_auxiliary(
                     or measured_input is not None or budget_plan is not None or compact_count is not None or owned_compact is not None):
                 raise NativeBudgetError(BudgetCode.INVALID, "invalid owned successor opening")
             attempt, context = owned_successor
-            receipt = host.open_owned_successor(attempt, context, _native_config(host, binding, request),
+            receipt = host.open_owned_successor(attempt, context, _native_config(host, binding, request, auxiliary=True),
                 timeout_ms=int(timeout_seconds * 1000), poll=poll)
         elif measured_input is not None:
             if (budget_plan is not None or measured_input.source() is not request or measured_input.endpoint != spec.endpoint_id
@@ -738,7 +743,7 @@ def iterate_native_auxiliary(
                                                      "retained auxiliary request binding changed"))
             left, layout = _measured_layout(spec.endpoint_id, request, projection_bridge)
             receipt = host.prepare_auxiliary(spec.endpoint_id, request, kind=kind, mode=mode, target=target,
-                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request), poll=poll, left=left,
+                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request, auxiliary=True), poll=poll, left=left,
                 measured_input=measured_input, layout=layout, compact_count=compact_count, owned_compact=owned_compact)
         elif budget_plan is not None and budget_plan.source is not None:
             if (kind is not NativeAuxKind.COUNT or mode is not NativeCountMode.GENERATION or target
@@ -756,7 +761,7 @@ def iterate_native_auxiliary(
                     if isinstance(native_request.messages, NativeRightMessages) else tuple(_sanitize_message(m) for m in native_request.messages),
                                          native_history_projection=None)
             receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
-                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request), poll=poll, left=left, budget_plan=budget_plan)
+                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request, auxiliary=True), poll=poll, left=left, budget_plan=budget_plan)
     if isinstance(receipt, (NativeCounted, NativeSourceTier, NativeCompactCount, NativeCompactionEvidence, NativeCompactDescription)):
         if control is not None:
             control.raise_if_cancelled()

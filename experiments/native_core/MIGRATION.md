@@ -1579,3 +1579,24 @@ materialization. Explicit provider cache-marker plans and custom hooks
 remain separate compatibility contracts, not a fallback after submission.
 Model image ABI 21, host soname 20 and prompt IR soname 18 fence these
 contract changes.
+
+## Shape-owned automatic cache affinity (image ABI 22)
+
+Implicit cache policy no longer disqualifies the ordinary OpenAI and
+OpenRouter endpoint families from native direct generation. The validated
+turn snapshot binds a typed affinity kind (none, cache key, sticky session,
+or both) and optional legacy profile. The model endpoint plan cache includes
+that exact policy identity; different logical scopes reuse the same bound
+shape generation. The shape synthesizes the same `pal-` SHA-256 affinity key
+from the small canonical routing identity, without serializing the prompt.
+Provider fields are emitted only by the shape converter. Count and compact
+retain their existing operation-specific schemas.
+
+Legacy cache-control fields on replay envelopes are removed before shape
+validation and L sealing, at the exact protocol node positions used by the
+portable cleaner. Tool arguments, schemas, and nested user data are not
+traversed. The raw history pin is unchanged. The Python cache coordinator
+retains attempt accounting for this slice without fabricating an encoded
+payload or prefix estimate. Explicit/hybrid marker planners are still
+separately admitted compatibility contracts. ABI 22 / host soname 21 fence
+the new model options; IR soname 18 is unchanged.

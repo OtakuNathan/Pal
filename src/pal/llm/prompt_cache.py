@@ -641,7 +641,7 @@ class PromptCacheCoordinator:
     def prepare_native_attempt(
         self, request: LLMRequestIR, context: ShapeContext, request_id: str,
     ) -> tuple[PromptCachePlan, dict[str, Any]]:
-        """Plan only the no-wire-controls dialect for a native-owned encode.
+        """Record the admitted automatic cache strategy for a native-owned encode.
 
         Native route receipts describe actual bytes later. Do not fabricate
         a Python payload, prefix hash, or marker estimate for this path.
@@ -649,8 +649,9 @@ class PromptCacheCoordinator:
         profile = _resolve_profile(context)
         dialect = _resolve_dialect(context)
         mode = resolve_mode(context)
-        if dialect is not PromptCacheDialect.NONE or mode not in {"implicit", "disabled"}:
-            raise CacheProfileError("native direct projection requires a no-wire-controls cache dialect")
+        from pal.llm.cache_policy import native_cache_affinity
+        if native_cache_affinity(context, automatic=True) is None:
+            raise CacheProfileError("native direct projection requires an automatic or disabled cache policy")
         scope = _scope_key(request, context, dialect)
         now = time.monotonic()
         turn_id = str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or "")

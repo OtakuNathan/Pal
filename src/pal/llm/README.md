@@ -227,8 +227,10 @@ Admitted direct profiles also use typed Count and Compact auxiliary receipts. Th
 `PAL_NATIVE_MODEL_PROJECTION_PILOT=1` enables frozen native L tokens and
 R-only generation input while retaining the compatibility wire proof.
 `PAL_NATIVE_MODEL_DIRECT_PILOT=1` additionally removes the Python wire
-encoder for admitted no-wire-controls endpoints. Other cache and model
-policies are typed refusals, not silent fallback. The direct history
+encoder for admitted automatic/disabled cache endpoints. Native shape images
+own automatic cache affinity fields without re-encoding the history; explicit
+marker plans and custom policy extensions select the compatibility route before
+submission. The direct history
 source and visibility compiler remain separate migration work.
 
 Native settled record tokens also publish detached input/replay capability facts;

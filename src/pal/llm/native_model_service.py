@@ -310,6 +310,7 @@ class _EndpointPlanCache:
     credential: str = field(repr=False)
     bindings: tuple[tuple[str, str, str], ...]
     plan: NativeEndpointPlan
+    cache_affinity: tuple[str, str] = ("none", "")
 
 
 EndpointConfiguration = NativeEndpointConfig | NativeEndpointPlan
@@ -630,6 +631,7 @@ class NativeModelModule(Protocol):
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
     MODEL_SHAPE_POLICY_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_ENABLED: int
+    MODEL_AUTOMATIC_CACHE_ENABLED: int
     __file__: str
     def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
     def ModelHost(self, capacity: int) -> NativeModelBinding: ...
@@ -670,6 +672,10 @@ class NativeModelHost:
             self.supports_anthropic_scope = binding_module.MODEL_ANTHROPIC_SCOPE_ENABLED == 1
         except AttributeError:
             self.supports_anthropic_scope = False
+        try:
+            self.supports_automatic_cache = binding_module.MODEL_AUTOMATIC_CACHE_ENABLED == 1
+        except AttributeError:
+            self.supports_automatic_cache = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
@@ -835,24 +841,26 @@ class NativeModelHost:
         )
 
     def cached_endpoint_plan(self, endpoint: str, generation: object, credential: str,
-                             bindings: object) -> NativeEndpointPlan | None:
+                             bindings: object, cache_affinity: tuple[str, str] = ("none", "")) -> NativeEndpointPlan | None:
         # Called within the existing short endpoint admission fence. Only
         # immutable, previously validated compiler facts can select a hit.
         cached = self._endpoint_plans.get(endpoint)
         if (cached is not None and cached.generation is generation and cached.credential == credential
-                and self._exact_plan_bindings(bindings) and cached.bindings == bindings):
+                and self._exact_plan_bindings(bindings) and cached.bindings == bindings
+                and cached.cache_affinity == cache_affinity):
             return cached.plan
         return None
 
     def remember_endpoint_plan(self, config: NativeEndpointConfig, generation: object, credential: str,
-                               bindings: tuple[tuple[str, str, str], ...]) -> NativeEndpointPlan:
+                               bindings: tuple[tuple[str, str, str], ...],
+                               cache_affinity: tuple[str, str] = ("none", "")) -> NativeEndpointPlan:
         plan = self.prepare_endpoint_plan(config)
         if not self._exact_plan_bindings(bindings):
             self._endpoint_plans.pop(config.endpoint_id, None)
             return plan
         if config.endpoint_id not in self._endpoint_plans and len(self._endpoint_plans) >= self._endpoint_plan_limit:
             self._endpoint_plans.pop(next(iter(self._endpoint_plans)))
-        self._endpoint_plans[config.endpoint_id] = _EndpointPlanCache(generation, credential, bindings, plan)
+        self._endpoint_plans[config.endpoint_id] = _EndpointPlanCache(generation, credential, bindings, plan, cache_affinity)
         return plan
 
     def prepare_replay_guard(self, spec: LLMEndpointSpec, bindings: ReplayBindings, *, check_route: bool) -> NativeReplayGuard:

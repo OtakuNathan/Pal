@@ -1,4 +1,5 @@
 #include "replay_repair.hpp"
+#include "cache_affinity.hpp"
 #include "responses_decoder.hpp"
 #include "tool_wire.hpp"
 
@@ -31,6 +32,7 @@ struct ResponsesConverter {
     return value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh" || value == "max";
   }
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
+    if(key == "cache_affinity") return cache_affinity_option(value);
     if(key == "effort_updates" || key == "instructions" || key == "reasoning_context" || key == "send_store" || key == "send_include" ||
        key == "send_temperature")
       return value.is_boolean();
@@ -177,7 +179,11 @@ struct ResponsesConverter {
     }
     // Opaque provider output is carried verbatim. It is not decoded into
     // executable semantic items or treated as a new response.
-    for(auto const& item : *output) push(config, state, item);
+    for(auto const& item : *output) {
+      auto emitted = item;
+      strip_cache_envelope(config, emitted);
+      push(config, state, std::move(emitted));
+    }
     if(emit_pin) update(config, state, pin->at("effective"));
     return {};
   }
@@ -205,9 +211,11 @@ struct ResponsesConverter {
           return unsupported_request("responses replay envelope");
         SemanticDraftCore replay(message.message_id);
         for(auto const& item : payload.at("output")) {
-          auto decoded = read_response_item(replay, item, input.size(), false);
+          auto emitted = item;
+          strip_cache_envelope(config, emitted);
+          auto decoded = read_response_item(replay, emitted, input.size(), false);
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-          push(config, state, item);
+          push(config, state, std::move(emitted));
         }
         auto matched = replay.matches_result(message.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
@@ -330,6 +338,9 @@ struct ResponsesConverter {
   static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& request) {
     return compose_projection<ResponsesConverter>(config, request);
   }
+  static ShapeStatus finalize_generation(EndpointConfig const& config, ir::Request const& request, ir::Json& payload) {
+    return apply_cache_affinity(config, request, payload);
+  }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
     auto url = trim_slash(config.base_url);
     if(!url.ends_with("/responses")) url += "/responses";
@@ -345,6 +356,7 @@ struct ResponsesConverter {
     auto body_result = payload(config, request);
     if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
     auto body = std::move(std::get<0>(body_result));
+    if(auto error = finalize_generation(config, request, body)) return std::move(*error);
     auto lower = prepare_http(config, body, streaming);
     auto encoded = dump_wire(body);
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);

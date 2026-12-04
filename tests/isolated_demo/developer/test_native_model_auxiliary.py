@@ -338,12 +338,15 @@ def test_compact_admission_limits_and_submission_receipts(native_module):
     assert gate(limit, 0, 0, False, False).source(limit - 1, limit)[:2] == (A.DESCRIBE, limit)
 
 
-def test_portal_native_compact_proposal_is_opaque_value(native_module):
+@pytest.mark.parametrize("affinity", [False, True])
+def test_portal_native_compact_proposal_is_opaque_value(native_module, affinity):
     from pal.llm.native_model_service import NativeEndpointConfig, NativeModelHost
     from pal.shared.json_values import thaw_json
 
     if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
         pytest.skip("model-enabled native extension required")
+    if affinity and not getattr(native_module, "MODEL_AUTOMATIC_CACHE_ENABLED", False):
+        pytest.skip("automatic cache image required")
     seen = []
     output = [{"type": "compaction", "encrypted_content": "opaque-local"}]
     usage = {"input_tokens": 2, "output_tokens": 1}
@@ -367,8 +370,11 @@ def test_portal_native_compact_proposal_is_opaque_value(native_module):
     thread.start()
     host = NativeModelHost(native_module)
     try:
+        options = {"count_input": True, "compact": True}
+        if affinity:
+            options["cache_affinity"] = {"kind": "key_session", "profile": "legacy"}
         host.mount(NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
-                                       "openai_response", "aux", options={"count_input": True, "compact": True}, direct=True))
+                                       "openai_response", "aux", options=options, direct=True))
         req = request()
         assert host.count("endpoint", req, timeout_ms=3000) == 12
         assert host.count("endpoint", req, timeout_ms=3000) == 12
@@ -386,6 +392,7 @@ def test_portal_native_compact_proposal_is_opaque_value(native_module):
         assert thaw_json(proposal.output) == output and thaw_json(proposal.usage) == usage
         assert proposal.output is proposal.output
         assert len(seen) == 2 and set(seen[-1][1]) == {"model", "input"}
+        assert all(not {"prompt_cache_key", "session_id", "prompt_cache_options"}.intersection(body) for _, body in seen)
     finally:
         host.close()
         server.shutdown()

@@ -352,8 +352,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         thread.join(2)
 
 
-@pytest.mark.parametrize("provider,expected_native", [("test", True), ("deepseek", False)])
+@pytest.mark.parametrize("provider,expected_native", [("test", True), ("openai", True), ("deepseek", False)])
 def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch, provider, expected_native):
+    if provider == "openai" and not getattr(native_module, "MODEL_AUTOMATIC_CACHE_ENABLED", False):
+        pytest.skip("automatic cache image required")
     from pal.llm.native_model_service import NativeModelHost
     from pal.llm.shapes.openai_completion import OpenAICompletionCodec
     from pal.llm.ir import NativeProjectedMessages, NativeRightMessages, NativePreviewParts, NativePresentationUpdate
@@ -669,6 +671,9 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     if getattr(native_module, "HISTORY_GENERATION_FACTS_ENABLED", False):
         assert generation_levels == ["off"] * 4
     assert len(wire) == 2
+    if provider == "openai":
+        assert wire[0]["prompt_cache_key"].startswith("pal-")
+        assert wire[0]["prompt_cache_key"] == wire[1]["prompt_cache_key"]
     if getattr(native_module, "HISTORY_SUBMISSION_ENABLED", False):
         assert submitted and any(submitted), "ordinary transport admission must hold a native proof"
         assert sum(accepted_proofs) == 2, "both real submissions must advance their exact captured cut"

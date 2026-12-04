@@ -472,9 +472,12 @@ public:
   }
   template <class Validate>
   ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate) {
-    return encode_with(
-        config, request, storage, std::forward<Validate>(validate),
-        [streaming](EndpointConfig const& c, ir::Json& root) -> ShapeResult<http::Request> { return Converter::prepare_http(c, root, streaming); });
+    return encode_with(config, request, storage, std::forward<Validate>(validate),
+                       [streaming, &request](EndpointConfig const& c, ir::Json& root) -> ShapeResult<http::Request> {
+                         if constexpr(requires { Converter::finalize_generation(c, request, root); })
+                           if(auto error = Converter::finalize_generation(c, request, root)) return std::move(*error);
+                         return Converter::prepare_http(c, root, streaming);
+                       });
   }
 };
 }
