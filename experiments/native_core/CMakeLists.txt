@@ -136,9 +136,11 @@ if(PAL_NATIVE_BUILD_APP)
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/(live|transport|ir|model)/")
 
     add_executable(pal-native-demo ${PAL_NATIVE_MODULE_SOURCES} demo/main.cpp)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(pal-native-demo PRIVATE
         pal_native_demo_core
         Python3::Python
+        OpenSSL::Crypto
         ${PAL_NATIVE_LIBUV_LIBRARY}
         ${CMAKE_DL_LIBS}
         pthread)

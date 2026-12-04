@@ -175,7 +175,9 @@ class LLMProjectionPort(Protocol):
 
     def endpoint_projection_session(
         self, scope_id: str, *, plan: LLMPreparedPlan | None = None, rebind: bool = True,
-    ) -> ProjectionSessionPort | None: ...
+    ) -> ProjectionSessionPort | None:
+        """With rebind=False, inspect only an already hosted lineage."""
+        ...
 
     def retire_projection_sessions(self) -> None: ...
 

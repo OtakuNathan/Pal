@@ -801,13 +801,17 @@ class LLMRuntime:
         a config fingerprint covering the validated capability profile) —
         never a placeholder identity derived from ``active_endpoint()``.
         Without a plan the binding is derived from the active endpoint with
-        the same strong builder.  ``rebind=False`` returns the hosted
-        session WITHOUT destroying a drifted lineage — post-commit
-        readers (the left-replacement rebase) must not lose the lineage
-        they are about to repair.  Returns None while no endpoint is
-        resolvable.
+        the same strong builder.  ``rebind=False`` is a lookup-only operation:
+        return the existing hosted lineage even if the active endpoint has
+        changed or disappeared, and return None if no compatibility lineage
+        exists. In particular, a native-direct compact must not manufacture
+        a Python projection just to rebase it.
         """
 
+        key = str(scope_id or "pal:resident").strip() or "pal:resident"
+        session = self._projection_sessions.get(key)
+        if not rebind:
+            return session
         if plan is not None:
             binding = plan.binding
             capabilities = plan.capabilities
@@ -825,14 +829,10 @@ class LLMRuntime:
                     endpoint, capabilities=capabilities)
             except Exception:
                 return None
-        key = str(scope_id or "pal:resident").strip() or "pal:resident"
-        session = self._projection_sessions.get(key)
         if session is None:
             session = EndpointProjectionSession(LogicalSessionId(key))
             self._projection_sessions[key] = session
         if session.binding is None or session.binding != binding:
-            if not rebind:
-                return session
             session.rebind(binding, capabilities=capabilities)
         return session
 

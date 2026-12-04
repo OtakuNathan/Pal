@@ -38,10 +38,13 @@ The isolated executable is the migration harness, not the deployment entrypoint.
   not just a successful build of the current candidate. See [contributor
   rules](AGENTS.md).
 
-## Native conformance gates
+## Native conformance gates (initial migration snapshot)
 
 The exception-free and generated-machine rules apply to the target, including
-all migrated resident C++ modules. This branch is not yet conformant:
+all migrated resident C++ modules. The initial stage was not yet conformant.
+The later follow-ups and verification records below supersede the earlier
+implementation and admission status; do not read the historical descriptions
+as a current capability inventory:
 IR parse/decode/encode/seal now return explicit typed outcomes and the
 standalone IR target compiles with exceptions disabled. Common shape request
 admission, Count response parsing, lower JSON exchange and the request-local
@@ -2129,3 +2132,19 @@ RPC, generation publication machine, model-image ABI, or fixed provider
 tool face. Cold authored registry compilation and explicit earlier-image
 compatibility remain separate. The capability is
 `EXECUTION_CATALOG_PRESENTATION_ENABLED`.
+
+### Lookup-only compatibility projection rebase
+
+A post-commit rebase is now a lookup of an actually hosted compatibility
+projection. It cannot create a lineage, re-resolve its endpoint or bind an
+unrelated generation. An ordinary direct-native history compact with no
+portable projection therefore returns before reading either L or R. A
+previously hosted compatibility lineage retains its existing binding even
+if the active endpoint has become unavailable.
+
+The explicit compatibility rebuild reads its selected model seed once,
+not a redundant raw L preceding that same selection. If the lineage has
+no frozen R message identities, it does not read R at all. Existing
+frozen wire ownership and the rebase failure-reporting contract remain
+unchanged. The isolated observable demo also explicitly links OpenSSL
+Crypto, required by the existing native stagnation digest.

@@ -132,3 +132,20 @@ def test_deferred_stream_preview_does_not_publish_assistant_or_terminal(round_li
     try: asyncio.run(scenario())
     finally:
         executor.context.execution_runtime.shutdown(); runtime.close()
+
+
+def test_projection_lookup_only_preserves_existing_lineage_without_resolving_endpoint(monkeypatch):
+    runtime = _runtime(CapturingTransport(["answer"]))
+    try:
+        session = runtime.endpoint_projection_session("pal:resident")
+        assert session is not None and session.binding is not None
+        original_binding = session.binding
+        def no_endpoint():
+            pytest.fail("lookup-only projection attempted to resolve an endpoint")
+        monkeypatch.setattr(runtime, "active_endpoint", no_endpoint)
+        assert runtime.endpoint_projection_session(" pal:resident ", rebind=False) is session
+        assert session.binding is original_binding
+        assert runtime.endpoint_projection_session("never-hosted", rebind=False) is None
+        assert tuple(runtime._projection_sessions) == ("pal:resident",)
+    finally:
+        runtime.close()

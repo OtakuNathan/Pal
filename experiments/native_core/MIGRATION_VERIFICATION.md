@@ -7387,3 +7387,49 @@ The tiny prompt-suffix access measures the cached immutable generation
 value, not a whole prompt compile. These are microbenchmarks, not model
 inference or whole-resident timing. Proofs:
 `/var/tmp/pal-native-presentation.O6DpN6`.
+
+All four local CI batches passed on catalog presentation revision
+`08fa1af5`: core-a 3,266 passed/1 skipped, core-b 3,091/12, bunshin-a
+1,852/33, bunshin-b 1,704/143 (9,913 passed, 189 skipped, zero failures).
+Proof: `/var/tmp/pal-local-ci-presentation.W58XKJ`.
+
+## Lookup-only compatibility projection rebase
+
+The audit reproduced a previously unhosted rebase creating a placeholder
+projection and reading raw L, then recording a spurious rebase error.
+The regression now prohibits all L/R reads on the no-lineage direct-native
+history case and confirms no session or diagnostic is manufactured. A
+separately hosted compatibility session still receives the correct model
+seed and its established identity, without a redundant raw L read or
+empty frozen-R scan. Read-only lookup works when endpoint resolution is
+unavailable and cannot silently create a new session.
+
+The adjacent history, compaction, replay, projection and architecture
+regression passed 208 cases; the full native build and 102-file contract
+mypy passed. Focused strict comparison retained the same 219 existing
+diagnostics and introduced none. Proof:
+`/var/tmp/pal-projection-rebase-audit.Q8MVmH`.
+
+The actual isolated differential app previously failed to link its
+existing stagnation digest in the standalone app-only configuration.
+The explicit Crypto link repairs the build. The patched private source
+tree's current observable corpus matched portable on all 13 scenario/wire
+pairs. Strict internal traces remain independently reported rather than
+normalized into a false internal equality claim. Proof: `/var/tmp/pal-final-observable.XXGDII`.
+
+### Complete native generated-machine audit
+
+All 19 native verification scripts were rerun on the current C++ business
+source, plus an independently regenerated and checked ResidentPhase.
+The final report set covers all 46 names declared by native
+`BEGIN_MACHINE` definitions, verifies 109 safe configurations and detects
+all 271 expected mutant counterexamples. One initial resident-journal
+mutant hit a TLC standard-library temporary-file parsing race during
+concurrent runs; the complete journal verifier rerun on its isolated
+temporary directory passed, including the intended ExactJoin mutant.
+The first failure log remains available and is not counted as a pass.
+The report-to-machine inventory is in
+`/var/tmp/pal-native-final-formal.grG8Kh/final-summary.json`.
+This verifies the declared bounded state relations and safety models,
+not arbitrary C++ business guards. The final lookup-only Python change
+and app link edit do not change those native relations.

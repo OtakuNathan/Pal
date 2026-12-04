@@ -642,3 +642,43 @@ def test_native_diagnostic_right_is_exact_detached_physical_suffix(native_root, 
     assert empty is not None and empty.read() == []
     with pytest.raises((TypeError, ValueError, RuntimeError)):
         native_module.read_diagnostic_right(object())
+
+
+def test_compact_rebase_does_not_make_a_compatibility_owner_or_read_unused_history(native_module, monkeypatch):
+    from pal.memory.service import MemoryService, InMemoryL1Store
+    from tests.test_v3_n3_vertical_trace import _runtime, _executor, CapturingTransport
+
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module))),
+                           history_owner_factory=native_history_owner_factory(native_module))
+    root = memory.history_root
+    root.store.append(L1TurnIR("L", (msg(MessageRole.USER, "input", "u"), msg(MessageRole.ASSISTANT, "answer", "a")),
+        state=L1TurnState.SETTLED))
+    root.promote()
+    root.begin_right_turn("R", user_message=msg(MessageRole.USER, "x" * 100_000, "r"))
+    runtime = _runtime(CapturingTransport(["answer"]))
+    projection = _executor(memory, runtime).projection
+    try:
+        def forbidden(*_):
+            pytest.fail("projection rebase read history without a corresponding compatibility owner")
+        with monkeypatch.context() as patch:
+            patch.setattr(root, "left_messages", forbidden)
+            patch.setattr(root, "left_turns", forbidden)
+            patch.setattr(root, "right_messages", forbidden)
+            projection.rebase(runtime, "pal:resident", root, memory_service=memory)
+        assert not runtime._projection_sessions
+        assert not projection.diagnostics
+
+        # An explicitly hosted portable lineage still receives the correct
+        # seed, but the raw left and empty frozen-right views are not read.
+        session = runtime.endpoint_projection_session("pal:resident")
+        assert session is not None and not session.frozen_message_ids()
+        with monkeypatch.context() as patch:
+            patch.setattr(root, "left_messages", forbidden)
+            patch.setattr(root, "right_messages", forbidden)
+            projection.rebase(runtime, "pal:resident", root, memory_service=memory)
+        assert not projection.diagnostics
+        assert session.history_left_revision == root.left_generation
+        assert {"u", "a"}.issubset(session.covered_message_ids())
+        assert "r" not in session.covered_message_ids()
+    finally:
+        runtime.close()

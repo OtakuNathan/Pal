@@ -486,7 +486,7 @@ class HistoryProjection:
         from pal.llm.projection_contracts import HistoryCursor
         from pal.llm.projection_session import LeftReplacement
 
-        seed_messages: tuple = tuple(root.left_messages())
+        seed_messages: tuple
         seed_coverage_ids: tuple[str, ...] = ()
         from pal.llm.ir import InstructionScopeIR
         preserve_scoped = bool(self.capabilities(session.binding.endpoint_id).get("supports_turn_scoped_instructions"))
@@ -494,8 +494,10 @@ class HistoryProjection:
             seed_messages, seed_coverage_ids = self.left_view(
                 memory_service, root, preserve_turn_scoped=preserve_scoped
             )
-        elif not preserve_scoped:
-            seed_messages = tuple(m for m in seed_messages if m.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE)
+        else:
+            seed_messages = tuple(root.left_messages())
+            if not preserve_scoped:
+                seed_messages = tuple(m for m in seed_messages if m.instruction_scope != InstructionScopeIR.NEXT_USER_MESSAGE)
         # F4 (review): the keeper is the session's ACTUAL frozen right
         # side — unfrozen right messages stay in the open tail and must
         # not claim chunk survival; a session with no committed chunks
@@ -506,7 +508,7 @@ class HistoryProjection:
             message
             for message in root.right_messages()
             if message.message_id in frozen_ids
-        )
+        ) if frozen_ids else ()
         left_revision = root.left_generation
         left_revision = int(left_revision or 0)
         digest = _hashlib.sha256(
