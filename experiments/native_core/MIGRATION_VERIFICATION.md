@@ -5405,3 +5405,90 @@ is slightly slower and structured/extension tail changes are modest.
 The resident ELF `.text` grows from 3,441,208 to 3,458,680 bytes
 (+17,472); model host (790,312) and IR (256,629) are unchanged.
 No hardware I-cache counters were collected.
+
+## Accepted native tool signature ownership
+
+Business commit `56ca236b` adds `TURN_STAGNATION_ACCEPTED_ENABLED`.
+The guard's typed observation carries the exact accepted response seal,
+part index and call identity; Python no longer thaws/serializes native
+tool arguments for stagnation. The immutable Facade call is still read as
+before for decorators and actual execution. The call-sequence receipt
+proves exact cache identity; a separately authored call, even if equal
+in value, remains on the authored compatibility contract. An invalid
+locator refuses without a stamp or fallback. The native writer orders
+UTF-8 keys in code-point order without modifying the ordered input,
+renders exact signed/unsigned and shortest round-trip Python float
+lexemes, and streams strings, arrays and objects into the existing EVP
+digest. Small key orders use a stack array; large/nested objects share
+the guard-owned numeric scratch, with disjoint recursion offsets and a
+retained capacity limit of 16,384 indices. No new lifecycle relation or
+state machine is introduced.
+
+The exception-disabled C++ driver exercises exact native pin lookup,
+wrong part and identity refusal, subsequent observation, and known
+Python signature/fingerprint bytes. The Python oracle supplied more
+than 8,000 finite random and boundary floats, nested arrays/objects,
+Unicode key ordering, 64-bit integer limits and wide/nested object
+scratch (including a 16,400-key object). The real HTTP/accepted pin/
+decorated tool/result fixture forbids both authored and prehashed
+signature paths while comparing the actual native observation against
+an independent portable digest window. The standalone and minimal
+non-IR driver passed; all 41 CTest targets passed; 76 focused source and
+architecture tests passed. Domain mypy checked 102 files and generated
+formal inventory matched. Actual turn program and turn publication
+TLC checks passed nine safe configurations and found all 24 expected
+mutant counterexamples. Standalone Memcheck freed all 611,061
+allocations with zero errors; ASan/UBSan exited successfully.
+
+The exact CPython 3.12 wheel passed 74 focused runtime tests, with one
+expected skip because an installed wheel does not contain the standalone
+test executable. Two real HTTP round cases under default-allocator
+CPython 3.13 Memcheck passed with no invalid accesses; the full-process
+leak summary exactly matches the preceding tranche (2,664 definite,
+zero indirect, 1,264 possible bytes, from extension/loader exit stacks).
+The separate `PYTHONMALLOC=malloc` diagnostic also passed the two
+cases with no invalid accesses but reports 4,623,169 definite, 64 indirect
+and 2,428,944 possible bytes in process exit allocations; it is not
+comparable to the default-allocator result. CPython 3.12 import-only
+default-allocator comparisons of the two installed wheels both report
+zero definite/indirect/possible loss. With `PYTHONMALLOC=malloc`,
+the import-only reports 65,493 vs 65,566 definitely lost bytes and
+104 possible bytes in both. The allocation stack diff contains one
+additional 73-byte name from `PyModule_AddIntConstant` for the new
+feature marker; no guard observation/digest frames are reported.
+This is not a whole-process leak-free claim.
+
+The packaged resident ELF `.text` grows from 3,458,680 to 3,481,400
+bytes (+22,720); model host and IR sizes are unchanged (790,312 and
+256,629 bytes). No hardware I-cache counters were collected.
+
+The additional full Python-oracle fixture also passed ASan/UBSan and
+unsuppressed Memcheck (49,618 allocations, all freed, zero errors).
+All eight local CI batches completed with 9,444 native and 8,620
+portable passes, 99 and 923 expected skips, and zero failures. The
+first archive-only CI checkout lacked Git metadata, producing 17
+input-binding/verifier failures in each Bunshin-B batch. Both complete
+batches were rerun from a detached Git worktree at the exact business
+commit and passed; the initial logs are retained separately.
+
+Packaged CPython 3.12 observation benchmark captures the exact admitted
+call pin from the real HTTP round (43 JSON characters of arguments),
+then compares the previous authored observation, the new image's
+authored compatibility path, and its direct native pin path. The timed
+interval includes the old facade argument thaw and canonical serialization
+where applicable, Portal transfer, native digest and verdict decoding.
+Fresh result text is allocated before timing. Four separate pinned cores
+(2–5) reverse mode/image order; each uses eight warmups and five groups
+of 1,000 samples per result size. These measurements are the median of
+four grouped-mean medians / per-run p95, in microseconds. The first
+contended benchmark was preserved separately; the following run began
+after the local CI and integrated Memcheck completed.
+
+| Result payload | Previous authored | Current authored | Current accepted |
+| --- | ---: | ---: | ---: |
+| Scalar | 4.98 / 5.11 | 5.04 / 5.20 | 2.17 / 2.27 |
+| 8 KiB ASCII | 9.25 / 9.53 | 9.23 / 9.48 | 6.29 / 6.43 |
+
+Direct pin observation reduces the previous-image p95 by roughly 56%
+and 33% for these two local workloads. No claim is made about whole-turn
+latency, arbitrary argument sizes or hardware instruction-cache effects.
