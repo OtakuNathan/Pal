@@ -7045,3 +7045,36 @@ passed under unsuppressed Memcheck: no invalid access or indirect
 loss, and the same independently reproduced 240-byte Pydantic import
 loss (exit 99). These are not whole Python-process leak-free claims.
 Proofs: `/var/tmp/pal-gemini-evidence.8J3Ud4`.
+
+### ABI 44 private resident acceptance and long-history comparison
+
+The actual default native resident SSE → accepted native tool call →
+decorated Facade → native result/snapshot → clean shutdown fixture
+passed under unsuppressed Valgrind. It reproduced the earlier private
+runtime's 2,664 definitely lost bytes in 23 dependency/loader contexts,
+zero indirect loss and 1,264 possible bytes; no invalid accesses were
+reported. Exit 99 is preserved. No running user resident was touched.
+
+Two sequential private 12-turn SSE benchmark pairs used identical 32 KiB
+synthetic input per measured turn and the same loopback Completion
+provider. Both pairs matched all settled history (396,933 serialized
+bytes), exited normally, and the native boot logs report the default
+native execution/history/model/direct/persistence profile. Python
+emitted 13 httpx requests per pair and the native process emitted none.
+No compilation or test batch overlapped these pairs.
+
+| Metric | Python pair 1 / 2 | Native pair 1 / 2 |
+|---|---:|---:|
+| Resident CPU seconds | 0.87 / 0.89 | 0.33 / 0.33 |
+| Settled PSS KiB | 203498 / 203450 | 183489 / 183691 |
+| Settled RSS KiB | 221096 / 221040 | 201356 / 201536 |
+| Median local round ms | 69.23 / 69.57 | 65.92 / 64.26 |
+| Sample p95 local round ms | 116.82 / 118.01 | 71.71 / 68.64 |
+
+The fixture shows about 62–63% less resident CPU, about 9.7–9.8%
+less settled PSS and about 39–42% lower sampled tail latency. This is
+a whole-process local comparison on one machine, not a universal
+speedup or claim about external model inference, network latency or
+sidecars. The current records include the full identical history and
+boot logs; private scratch was removed after both child processes joined.
+Proofs: `/var/tmp/pal-gemini-evidence.8J3Ud4`.
