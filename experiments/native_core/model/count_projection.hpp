@@ -4,15 +4,16 @@
 namespace pal::native_v1::model {
 // The budget owner has already decoded the inline suffix and sealed its tools.
 // Projection supplies only prefix pins and an offset into the measured messages.
-inline bool valid_measured_prefix(CountProjection const& layout, std::optional<LeftAccess> const& left) noexcept {
-  return (!layout.skip || left) && (!left || (!layout.detached && layout.leading.empty() && layout.preamble.empty()));
+inline bool valid_measured_prefix(CountProjection const& layout, std::optional<LeftAccess> const& left, ir::ActiveInput const& measured = {}) noexcept {
+  return layout.active_input == measured && (!layout.skip || left) && (!left || (!layout.detached && layout.leading.empty() && layout.preamble.empty()));
 }
 inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestRef source, CountProjection layout) {
   auto invalid = [](std::string_view reason) { return host_failure(FailureKind::invalid_request, Extent::not_submitted, std::string(reason)); };
   if(!source || !source->messages || source->has_prefix()) return invalid("invalid retained count input");
-  if(layout.detached && (layout.active || layout.skip || !layout.leading.empty() || !layout.preamble.empty()))
+  if(layout.detached && (layout.active || layout.active_input || layout.skip || !layout.leading.empty() || !layout.preamble.empty()))
     return invalid("conflicting retained count prefixes");
-  if(layout.skip > source->messages->size() || (layout.active && layout.skip)) return invalid("invalid retained count offset");
+  if(layout.skip > source->messages->size() || ((layout.active || layout.active_input) && layout.skip) || (layout.active && layout.active_input))
+    return invalid("invalid retained count offset");
   auto tail = std::span<ir::Message const>(*source->messages).subspan(layout.skip);
   auto pinned = layout.active ? std::span<ir::Message const>(*layout.active) : std::span<ir::Message const>{};
   bool normalize = false;
@@ -29,6 +30,21 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     auto batch = ir::decode_messages(std::move(std::get<ir::Json>(parsed)));
     if(auto* error = std::get_if<ir::Error>(&batch)) return invalid(error->diagnostic);
     layout.leading.prepend(std::move(std::get<ir::MessageBatch>(batch)));
+  }
+  if(layout.active_input && !layout.leading.empty()) {
+    std::vector<ir::MessageSlice> ranges;
+    ranges.reserve(layout.leading.size());
+    for(std::size_t i = 0; i < layout.leading.size(); ++i) {
+      auto const& prefix = layout.leading[i];
+      if(!prefix) return invalid("missing retained leading batch");
+      auto range = ir::MessageSlice::select(prefix, 0, prefix->size());
+      if(auto* error = std::get_if<ir::Error>(&range)) return invalid(error->diagnostic);
+      if(!prefix->empty()) ranges.push_back(std::get<ir::MessageSlice>(std::move(range)));
+    }
+    auto sealed = ir::NativeValues::seal_input(std::move(ranges));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid(error->diagnostic);
+    layout.detached = std::get<ir::FrozenInput>(std::move(sealed));
+    layout.leading = {};
   }
   ir::MessageBatch batch;
   if(layout.leading.empty() && pinned.empty() && !layout.skip && !normalize) batch = source->messages;
@@ -60,7 +76,7 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid(error->diagnostic);
     batch = std::move(std::get<ir::MessageBatch>(sealed));
   }
-  if(batch == source->messages && !layout.detached && source->metadata.empty()) return source;
+  if(batch == source->messages && !layout.detached && !layout.active_input && source->metadata.empty()) return source;
   ir::Request wire{std::move(batch),
                    source->tools,
                    source->policy,
@@ -69,7 +85,8 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
                    ir::Json::object(),
                    source->request_instructions,
                    {},
-                   std::move(layout.detached)};
+                   std::move(layout.detached),
+                   std::move(layout.active_input)};
   auto sealed = ir::NativeValues::seal_request(std::move(wire));
   if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid(error->diagnostic);
   return std::move(std::get<ir::RequestRef>(sealed));

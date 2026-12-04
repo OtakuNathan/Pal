@@ -320,20 +320,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRequest> {
     }
     ir::MessageBatch right;
     ir::FrozenInput frozen;
+    ir::ActiveInput active;
     if(tuple(value, 4) || (tools && PyTuple_GET_ITEM(value, 3) != Py_None)) {
       auto* item = PyTuple_GET_ITEM(value, 3);
-      if(auto prefix = converter<ir::FrozenInput>::from(ctx, item)) frozen = std::move(*prefix);
+      if(auto input = converter<ir::ActiveInput>::from(ctx, item)) active = std::move(*input);
+      else if(auto prefix = converter<ir::FrozenInput>::from(ctx, item)) frozen = std::move(*prefix);
       else if(auto batch = converter<ir::MessageBatch>::from(ctx, item)) right = std::move(*batch);
       else return {};
     }
-    return m::HostRequest{std::move(*endpoint),
-                          std::move(request->bytes),
-                          static_cast<std::uint32_t>(*timeout),
-                          std::move(right),
-                          std::move(tools),
-                          std::move(frozen),
-                          std::move(request->slots),
-                          request->policy};
+    return m::HostRequest{std::move(*endpoint),      std::move(request->bytes), static_cast<std::uint32_t>(*timeout),
+                          std::move(right),          std::move(tools),          std::move(frozen),
+                          std::move(request->slots), request->policy,           std::move(active)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::LeftAccess> {
@@ -552,9 +549,11 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
     }
     ir::MessageBatch right_batch;
     ir::FrozenInput frozen;
+    ir::ActiveInput active;
     if(tuple(value, 8) || (tools && PyTuple_GET_ITEM(value, 7) != Py_None)) {
       auto* item = PyTuple_GET_ITEM(value, 7);
-      if(auto prefix = converter<ir::FrozenInput>::from(ctx, item)) frozen = std::move(*prefix);
+      if(auto input = converter<ir::ActiveInput>::from(ctx, item)) active = std::move(*input);
+      else if(auto prefix = converter<ir::FrozenInput>::from(ctx, item)) frozen = std::move(*prefix);
       else if(auto batch = converter<ir::MessageBatch>::from(ctx, item)) right_batch = std::move(*batch);
       else return {};
     }
@@ -569,7 +568,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Input>
                             std::move(frozen),
                             std::move(right->slots),
                             right->policy,
-                            std::move(surface)};
+                            std::move(surface),
+                            std::move(active)};
   }
 };
 namespace model_host_py_detail {
@@ -989,7 +989,8 @@ inline optional<Opening> read_opening(py_backend::context_t& ctx, PyObject* valu
   projection.preamble = std::move(*preamble);
   projection.leading = std::move(*pins);
   if(active != Py_None) {
-    if(auto batch = py_backend::converter<ir::MessageBatch>::from(ctx, active)) projection.active = std::move(*batch);
+    if(auto input = py_backend::converter<ir::ActiveInput>::from(ctx, active)) projection.active_input = std::move(*input);
+    else if(auto batch = py_backend::converter<ir::MessageBatch>::from(ctx, active)) projection.active = std::move(*batch);
     else if(auto frozen = py_backend::converter<ir::FrozenInput>::from(ctx, active)) projection.detached = std::move(*frozen);
     else return {};
   }

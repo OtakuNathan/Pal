@@ -819,6 +819,25 @@ Result<Json> encode_messages(MessageBatch const& batch) {
   }
   return out;
 }
+Result<ActiveInput> NativeValues::seal_active_input(std::vector<MessageSlice> slices) {
+  for(auto const& slice : slices) {
+    IR_REQUIRE(bool(slice), "missing active input range");
+    for(auto message : slice.view().messages())
+      IR_REQUIRE(message.state == State::complete && message.instruction_scope == Scope::persistent, "active input requires complete persistent messages");
+  }
+  IR_TRY(value, seal_input(std::move(slices)));
+  return ActiveInput(std::move(value));
+}
+Result<FrozenInput> NativeValues::append_active(FrozenInput const& prefix, ActiveInput const& active) {
+  IR_REQUIRE(prefix && active, "missing native active input");
+  if(active->count > std::numeric_limits<std::size_t>::max() - prefix->count) return Error{ErrorKind::limit, "frozen active input size overflow"};
+  if(!active->count) return prefix;
+  auto ranges = *prefix->inventory_;
+  auto const& right = *active->inventory_;
+  ranges.insert(ranges.end(), right.begin(), right.end());
+  auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(ranges)));
+  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(inventory), prefix->count + active->count, prefix->selection_}));
+}
 Result<FrozenInput> NativeValues::seal_input(std::vector<MessageSlice> slices) {
   std::size_t count = 0;
   for(auto const& slice : slices) {
@@ -973,11 +992,13 @@ Result<RequestRef> decode_request_with_input(Json v, MessageBatch prefix, ToolBa
   return decode_request_with_policy(std::move(v), std::move(prefix), std::move(frozen), std::move(input), {}, hint);
 }
 Result<RequestRef> decode_request_with_policy(Json v, MessageBatch prefix, ToolBatch frozen, FrozenInput input, std::optional<ResolvedPolicy> policy,
-                                              std::size_t hint) {
+                                              std::size_t hint, ActiveInput active) {
   IR_REQUIRE(!input || !prefix, "conflicting native input pins");
+  IR_REQUIRE(!active || !prefix, "conflicting native active pins");
   IR_STATUS(fields(v, {"messages", "tools", "policy", "model_hint", "logical_scope_id", "metadata", "request_instructions"}));
   Request request;
   request.frozen_input = std::move(input);
+  request.active_input = std::move(active);
   auto& suffix = field(v, "messages");
   IR_STATUS(array(suffix));
   if(prefix && suffix.empty()) request.messages = std::move(prefix);
@@ -1031,6 +1052,10 @@ Result<Json> encode_request(Request const& request) {
     if(request.frozen_input->count > std::numeric_limits<std::size_t>::max() - count) return Error{ErrorKind::limit, "request message count overflow"};
     count += request.frozen_input->count;
   }
+  if(request.active_input) {
+    if(request.active_input->count > std::numeric_limits<std::size_t>::max() - count) return Error{ErrorKind::limit, "request message count overflow"};
+    count += request.active_input->count;
+  }
   messages.get_ref<Json::array_t&>().reserve(count);
   if(request.frozen_input)
     for(auto const& slice : request.frozen_input->slices())
@@ -1051,6 +1076,12 @@ Result<Json> encode_request(Request const& request) {
       }
     }
   }
+  if(request.active_input)
+    for(auto const& slice : request.active_input->slices())
+      for(auto const& m : slice.messages()) {
+        IR_TRY(value, encode_message(m));
+        messages.push_back(std::move(value));
+      }
   for(auto const& m : *request.messages) {
     IR_TRY(value, encode_message(m));
     messages.push_back(std::move(value));

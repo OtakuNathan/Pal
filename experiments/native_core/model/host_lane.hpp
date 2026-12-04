@@ -36,10 +36,11 @@ inline Failure request_failure(ir::Error error) {
 }
 inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value, ir::MessageBatch right = {}, ir::ToolBatch tools = {},
                                                                  ir::FrozenInput input = {}, std::vector<replay::CompactMessageSlot> slots = {},
-                                                                 std::optional<ir::ResolvedPolicy> policy = {}) {
+                                                                 std::optional<ir::ResolvedPolicy> policy = {}, ir::ActiveInput active = {}) {
   auto parsed = replay::parse_request_envelope(value, std::move(slots));
   if(auto* error = std::get_if<ir::Error>(&parsed)) return request_failure(*error);
-  auto decoded = ir::decode_request_with_policy(std::move(std::get<ir::Json>(parsed)), std::move(right), std::move(tools), std::move(input), policy);
+  auto decoded =
+      ir::decode_request_with_policy(std::move(std::get<ir::Json>(parsed)), std::move(right), std::move(tools), std::move(input), policy, 0, std::move(active));
   if(auto* error = std::get_if<ir::Error>(&decoded)) return request_failure(*error);
   return std::get<ir::RequestRef>(std::move(decoded));
 }
@@ -462,9 +463,9 @@ public:
   }
   std::variant<ir::RequestRef, Failure> decode_projection(std::string encoded, std::optional<LeftAccess> left_access, ir::MessageBatch right,
                                                           ir::ToolBatch tools, ir::FrozenInput input, std::vector<replay::CompactMessageSlot> slots,
-                                                          std::optional<ir::ResolvedPolicy> policy) {
+                                                          std::optional<ir::ResolvedPolicy> policy, ir::ActiveInput active = {}) {
     if(input && left_access) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "conflicting frozen prefixes");
-    auto decoded = decode_host_request(std::move(encoded), std::move(right), std::move(tools), std::move(input), std::move(slots), policy);
+    auto decoded = decode_host_request(std::move(encoded), std::move(right), std::move(tools), std::move(input), std::move(slots), policy, std::move(active));
     return bind_left(std::move(decoded), std::move(left_access));
   }
   std::variant<ir::RequestRef, Failure> bind_left(std::variant<ir::RequestRef, Failure> decoded, std::optional<LeftAccess> left_access) {
@@ -474,8 +475,8 @@ public:
     if(left_access) {
       if(request->logical_scope_id != left_access->key.scope)
         return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left scope mismatch");
-      auto left = lefts_.read([left = std::move(*left_access), right = request->messages](LeftTable const& table) mutable {
-        return table.resolve(std::move(left), std::move(right));
+      auto left = lefts_.read([left = std::move(*left_access), right = request->messages, active = request->active_input](LeftTable const& table) mutable {
+        return table.resolve(std::move(left), std::move(right), std::move(active));
       });
       if(auto* failed = std::get_if<LeftReceipt>(&left)) {
         auto kind = failed->code == LeftCode::stale ? FailureKind::unavailable : FailureKind::invalid_request;
@@ -515,7 +516,7 @@ public:
     auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
                             : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
                                                 std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.compact_slots),
-                                                input.input.resolved_policy);
+                                                input.input.resolved_policy, std::move(input.input.active_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostGenerateResult(std::move(*error)));
       return;
@@ -611,6 +612,7 @@ public:
     auto request = candidate.request();
     budget::Input context{{input.mount.spec().endpoint_id, std::move(input.scope)}, std::move(input.boundary), "[]", {}, {}, std::move(input.guard)};
     context.frozen_input = request->frozen_input;
+    context.active_input = request->active_input;
     context.frozen_tools = request->tools;
     auto measured = measure_request(std::move(context), false, request);
     if(!measured.reply) {
@@ -707,11 +709,11 @@ public:
       done(HostAuxResult(host_failure(FailureKind::closed)));
       return;
     }
-    bool split = bool(input.left) || bool(input.input.frozen_input) || (retained && retained->has_prefix());
+    bool split = bool(input.left) || bool(input.input.frozen_input) || bool(input.input.active_input) || (retained && retained->has_prefix());
     auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
                             : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
                                                 std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.compact_slots),
-                                                input.input.resolved_policy);
+                                                input.input.resolved_policy, std::move(input.input.active_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostAuxResult(std::move(*error)));
       return;
@@ -803,7 +805,7 @@ public:
       return;
     }
     auto decoded = decode_host_request(std::move(input.request), std::move(input.right_batch), std::move(input.frozen_tools), std::move(input.frozen_input),
-                                       std::move(input.compact_slots), input.resolved_policy);
+                                       std::move(input.compact_slots), input.resolved_policy, std::move(input.active_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(CountResult(std::move(*error)));
       return;
@@ -819,7 +821,8 @@ public:
       return;
     }
     auto decoded = decode_host_request(std::move(input.input.request), std::move(input.input.right_batch), std::move(input.input.frozen_tools),
-                                       std::move(input.input.frozen_input), std::move(input.input.compact_slots), input.input.resolved_policy);
+                                       std::move(input.input.frozen_input), std::move(input.input.compact_slots), input.input.resolved_policy,
+                                       std::move(input.input.active_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(CompactResult(std::move(*error)));
       return;
@@ -1033,9 +1036,10 @@ private:
         generation.emplace(budget::GenerateSeed{measured.endpoint,
                                                 measured.right,
                                                 {limits.standard},
-                                                {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target}});
+                                                {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target},
+                                                measured.active_input});
       std::optional<budget::CountSeed> seed;
-      if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms});
+      if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms, measured.active_input});
       done(budget::PreparedGeneration{{{std::move(plan), std::move(seed)}, std::move(measured.usage)}, std::move(generation)});
     });
   }
@@ -1128,7 +1132,7 @@ private:
   template <class Result, class Input, class Start> Result open_measured(GenerateOpening opening, Input input, Start start) noexcept {
     if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained request binding mismatch");
-    if(!valid_measured_prefix(opening.projection, opening.left))
+    if(!valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained request prefix");
     input.input = {std::move(opening.seed.endpoint), {}, opening.timeout_ms};
     input.mount.emplace(std::move(opening.mount));
@@ -1207,7 +1211,7 @@ public:
     auto& opening = input.opening;
     if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained request binding mismatch");
-    if(!valid_measured_prefix(opening.projection, opening.left))
+    if(!valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained request prefix");
     auto mode = stage == compact::CountStage::source ? CountMode::compact_source : CountMode::generation;
     auto facts = opening.seed.compact_facts;
@@ -1234,7 +1238,7 @@ private:
   template <class Opening> HostBudgetOpening open_measured_count(Opening input, CountMode mode, HostCountPolicy terms) noexcept {
     if(!input.seed.right || input.seed.endpoint != input.mount.endpoint() || !input.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained count binding mismatch");
-    if(!valid_measured_prefix(input.projection, input.left))
+    if(!valid_measured_prefix(input.projection, input.left, input.seed.active_input))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained count prefix binding");
     HostAux args{{std::move(input.seed.endpoint), {}, input.timeout_ms}, AuxKind::count, mode, 0, std::move(input.mount), input.poll, std::move(input.left)};
     return open_count(std::move(args), terms, std::move(input.seed.right), std::move(input.projection));

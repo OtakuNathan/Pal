@@ -602,6 +602,9 @@ void context_publication_and_active_facts() {
   auto start = table.prepare(TableChange::append, {{payload.dump()}});
   check(bool(start.outcome) && bool(table.publish(start.ticket)));
   auto original = table.active_record("ctx", table.lookup("ctx").token);
+  auto original_wire = table.project_active("ctx", original.token);
+  check(bool(original_wire.batch.outcome) && original_wire.active->count == 1);
+
   check(bool(original.outcome) && original.revision == 0 && original.last_role == ir::Role::user && original.raw_ids.size() == 1);
   auto user = fragment("user", "interjection", ir::Role::user);
   ContextAppend input{ContextAppendKind::user, {{user}}, {}, "", "null", "stamp"};
@@ -612,6 +615,10 @@ void context_publication_and_active_facts() {
   auto again = table.prepare_context("ctx", input, true);
   check(bool(again.outcome) && !again.changed && !again.ticket.value && again.token.value == one.token.value && !again.references.value);
   auto current = table.active_record("ctx", one.token);
+  auto current_wire = table.project_active("ctx", one.token);
+  check(bool(current_wire.batch.outcome) && current_wire.active->count == 2);
+  check(original_wire.active->slices().front().identity().matches(current_wire.active->slices().front()));
+
   check(current.revision == 1 && current.raw_ids.size() == 2);
   check(current.raw.value->messages->back().metadata["conversation_timestamp"] == "stamp");
   check(original.raw.value->messages->size() == 1);
@@ -974,9 +981,10 @@ int main(int argc, char** argv) {
   auto base_token = table.lookup("R").token;
   check(!table.cached_active_projection("R", base_token));
   auto active = table.project_active("R", base_token);
-  check(bool(active.batch.outcome) && active.batch.messages->size() == 1 && active.batch.messages->front().prompt_region == ir::Region::active_input);
+  check(bool(active.batch.outcome) && active.active && !active.batch.messages && active.active->count == 1 &&
+        active.active->slices().front().messages().front().prompt_region == ir::Region::active_input);
   auto active_hit = table.cached_active_projection("R", base_token);
-  check(active_hit && active_hit->batch.messages == active.batch.messages && active_hit->raw.value == active.raw.value);
+  check(active_hit && active_hit->active == active.active && active_hit->raw.value == active.raw.value);
   auto prefix = std::get<MessageSeries>(table.read_messages("R", base_token));
   auto before_draft = table.select_history("");
   auto one = table.stream_assistant("R", fragment("a", "first"));
@@ -984,9 +992,10 @@ int main(int argc, char** argv) {
   check(bool(one.outcome) && table.open_round("R").token.value == one.token.value);
   check(table.project_active("R", base_token).batch.outcome.code == TableCode::stale);
   auto with_draft = table.project_active("R", one.token);
-  check(bool(with_draft.batch.outcome) && with_draft.batch.messages->size() == 2 &&
-        with_draft.batch.messages->back().prompt_region == ir::Region::active_history);
-  check(active.batch.messages->size() == 1 && active.raw.value->messages->size() == 1);
+  check(bool(with_draft.batch.outcome) && with_draft.active->count == 2 &&
+        with_draft.active->slices().back().messages().front().prompt_region == ir::Region::active_history);
+  check(active.active->count == 1 && active.raw.value->messages->size() == 1);
+  check(active.active->slices().front().identity().matches(with_draft.active->slices().front()));
   SubmissionFence draft_fence{"inc", "cut2", 1, {1, 1}};
   auto candidates = table.submission_candidates({1, 1});
   check(bool(candidates.outcome) && candidates.ids == std::vector<std::string>{"a"});
@@ -1006,11 +1015,16 @@ int main(int argc, char** argv) {
   auto two = table.stream_assistant_value("R", value);
   check(bool(two.outcome) && table.publish(pending.ticket).code == TableCode::stale);
   check(!table.validate_submission(draft_proof.pin, draft_fence, {1, 2}, {{"a"}}).seen);
-  check(std::get<ir::Text>(with_draft.batch.messages->back().parts[0]).text == "first");
+  check(std::get<ir::Text>(with_draft.active->slices().back().messages().front().parts[0]).text == "first");
   check(std::get<ir::Text>(with_draft.raw.value->messages->back().parts[0]).text == "first");
   check(table.prepare_submission(draft_fence, {{"a"}}, candidates.epoch.value).outcome.code == TableCode::stale);
   check(bool(table.abort(pending.ticket)));
   check(table.read_round("R", one.token).outcome.code == TableCode::stale);
+  auto second_wire = table.project_active("R", two.token);
+  check(bool(second_wire.batch.outcome) && second_wire.active->count == 2);
+  check(active.active->slices().front().identity().matches(second_wire.active->slices().front()));
+  check(!with_draft.active->slices().back().identity().matches(second_wire.active->slices().back()));
+  check(std::get<ir::Text>(second_wire.active->slices().back().messages().front().parts[0]).text == "second");
   auto second = std::get<VisibleMessages>(table.project_messages("R", two.token));
   check(second.base == prefix && second.revision == 2 && std::get<ir::Text>(second.draft->parts[0]).text == "second");
   check(std::get<ir::Text>(snapshot->back().parts[0]).text == "first");

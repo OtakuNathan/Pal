@@ -1,4 +1,5 @@
 #include "left_table.hpp"
+#include "count_projection.hpp"
 #include "owner_cell.hpp"
 #include "turn_table.hpp"
 #include <cstdlib>
@@ -34,6 +35,30 @@ int main() {
   check(bool(append) && append.count == 2 && append.token != first.token);
   auto stale = owner.read([key, first, right](m::LeftTable const& table) mutable { return table.resolve({key, first.token}, std::move(right)); });
   check(std::get<m::LeftReceipt>(stale).code == m::LeftCode::stale);
+  auto active = std::get<ir::ActiveInput>(ir::NativeValues::seal_active_input({std::get<ir::MessageSlice>(ir::MessageSlice::select(right, 0, 1))}));
+  auto substituted = std::get<ir::ActiveInput>(ir::NativeValues::seal_active_input({std::get<ir::MessageSlice>(ir::MessageSlice::select(right, 0, 1))}));
+  m::CountProjection layout;
+  layout.active_input = active;
+  check(m::valid_measured_prefix(layout, m::LeftAccess{key, append.token}, active));
+  check(!m::valid_measured_prefix(layout, m::LeftAccess{key, append.token}, substituted));
+  check(!m::valid_measured_prefix(layout, m::LeftAccess{key, append.token}));
+  auto conflicting = std::get<ir::ActiveInput>(ir::NativeValues::seal_active_input({std::get<ir::MessageSlice>(ir::MessageSlice::select(next, 0, 1))}));
+  auto bad_active = owner.read([key, append, right, conflicting](m::LeftTable const& table) mutable {
+    return table.resolve({key, append.token}, std::move(right), std::move(conflicting));
+  });
+  check(std::get<m::LeftReceipt>(bad_active).code == m::LeftCode::schema);
+  auto tail = batch("tail", "dynamic", ir::Region::active_dynamic);
+  ir::Request input{tail};
+  input.policy.max_output_tokens = 128;
+  auto measured = std::get<ir::RequestRef>(ir::NativeValues::seal_request(std::move(input)));
+  layout.leading = {start, next};
+  auto wire = m::project_measured_input(measured, layout);
+  check(std::holds_alternative<ir::RequestRef>(wire));
+  auto request = std::get<ir::RequestRef>(wire);
+  check(request->active_input == active && request->messages == measured->messages && request->frozen_input->count == 2);
+  auto payload = std::get<ir::Json>(ir::encode_request(*request));
+  check(payload["messages"].size() == 4 && payload["messages"][0]["message_id"] == "a" && payload["messages"][1]["message_id"] == "b" &&
+        payload["messages"][2]["message_id"] == "r" && payload["messages"][3]["message_id"] == "tail");
   auto duplicate =
       owner.write([key, append, start](m::LeftTable& table) mutable { return table.update({key, append.token}, m::LeftChange::append, std::move(start)); });
   check(duplicate.code == m::LeftCode::schema);

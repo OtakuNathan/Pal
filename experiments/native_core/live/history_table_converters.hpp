@@ -110,7 +110,8 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpo
   }
 };
 namespace table_py_detail {
-inline PyObject* projection(py_backend::context_t& ctx, TableProjectionBatch const& value, bool include_facts) {
+inline PyObject* projection(py_backend::context_t& ctx, TableProjectionBatch const& value, bool include_facts,
+                            ::pal::native_v1::ir::ActiveInput const& active = {}) {
   using namespace table_py_detail;
   py_backend::object_ref ids(history_py_detail::checked(PyTuple_New(value.ids.size())), py_backend::ref_policy::owned);
   for(std::size_t i = 0; i < value.ids.size(); ++i)
@@ -127,7 +128,8 @@ inline PyObject* projection(py_backend::context_t& ctx, TableProjectionBatch con
       history_py_detail::checked(Py_BuildValue("(NNNNN)", PyBool_FromLong(f.image), PyBool_FromLong(f.native_window), PyBool_FromLong(f.unbound_reasoning),
                                                PyBool_FromLong(f.effort_update), bindings.release())),
       py_backend::ref_policy::owned);
-  auto* batch = py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value.messages);
+  auto* batch = active ? py_backend::converter<::pal::native_v1::ir::ActiveInput>::to(ctx, active)
+                       : py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value.messages);
   if(!batch) return nullptr;
   return history_py_detail::checked(Py_BuildValue("(iNNNNNN)", static_cast<int>(value.outcome.code), diagnostic(ctx, value.outcome), number(value.table),
                                                   number(value.token.value), ids.release(), batch, facts.release()));
@@ -135,6 +137,14 @@ inline PyObject* projection(py_backend::context_t& ctx, TableProjectionBatch con
 }
 template <> struct py_backend::converter<::pal::native_v1::history::TableProjectionBatch> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableProjectionBatch const& value) { return table_py_detail::projection(ctx, value, false); }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::ProjectionHead> {
+  static optional<::pal::native_v1::history::ProjectionHead> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1;
+    if(auto batch = converter<ir::MessageBatch>::from(ctx, value)) return history::ProjectionHead(std::move(*batch));
+    if(auto active = converter<ir::ActiveInput>::from(ctx, value)) return history::ProjectionHead(std::move(*active));
+    return {};
+  }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableSeedProjection> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSeedProjection const& value) {
@@ -868,7 +878,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableActiveR
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableActiveProjection> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableActiveProjection const& value) {
-    return history_py_detail::checked(Py_BuildValue("(NN)", table_py_detail::projection(ctx, value.batch, true),
+    return history_py_detail::checked(Py_BuildValue("(NN)", table_py_detail::projection(ctx, value.batch, true, value.active),
                                                     converter<::pal::native_v1::history::TableSelectionPin>::to(ctx, value.raw)));
   }
 };
@@ -928,6 +938,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableRoundSa
 template <> struct py_backend::converter<::pal::native_v1::history::CompactInputView> {
   static optional<::pal::native_v1::history::CompactInputView> from(context_t& ctx, PyObject* value) {
     if(auto input = converter<::pal::native_v1::ir::FrozenInput>::from(ctx, value)) return ::pal::native_v1::history::CompactInputView(std::move(*input));
+    if(auto active = converter<::pal::native_v1::ir::ActiveInput>::from(ctx, value)) return ::pal::native_v1::history::CompactInputView(active->pin());
     if(auto batch = converter<::pal::native_v1::ir::MessageBatch>::from(ctx, value)) return ::pal::native_v1::history::CompactInputView(std::move(*batch));
     return {};
   }

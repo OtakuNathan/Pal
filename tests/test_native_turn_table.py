@@ -2514,3 +2514,45 @@ def test_many_native_right_publications_remain_portably_identical(native_module,
             assert direct.active_l1_turn("r") == portable.active_l1_turn("r")
     for record, expected in old_records:
         assert record.materialize() == expected
+
+
+def test_growing_active_projection_budget_and_usage_match_portable(native_module, table_factory):
+    """A new R seal must preserve the exact old budget facts and usage match."""
+    from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole,
+                            NativeRightMessages, TextPartIR)
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    if not getattr(native_module, "HISTORY_ACTIVE_PROJECTION_ENABLED", False):
+        pytest.skip("native active projection required")
+    store = L1TurnStore((L1TurnIR.begin("r", user_text="initial request"),), table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    host = NativeModelHost(native_module)
+    old_views = []
+    try:
+        for i in range(12):
+            assert memory.publish_native_l1_user("r", LLMMessageIR(
+                MessageRole.USER, (TextPartIR(f"question {i}" + "x" * (i % 3) * 1024),), message_id=f"u{i}"))
+            selected = store.native_active_projection(memory.active_l1_record("r"))
+            assert selected is not None
+            view = NativeRightMessages(selected.batch, (), selected.projected_right)
+            request = LLMRequestIR(view, (), GenerationPolicyIR(128), logical_scope_id="native")
+            measured = host.measure_budget("endpoint", "native", "boundary", request)
+            warm = host.measure_budget("endpoint", "native", "boundary", request)
+            assert not view.materialized and measured.estimate == warm.estimate
+            oracle = replace(request, messages=tuple(view), logical_scope_id="portable")
+            expected = host.measure_budget("endpoint", "portable", "boundary", oracle)
+            assert (measured.estimate, measured.growth, measured.baseline, measured.matched) == (
+                expected.estimate, expected.growth, expected.baseline, expected.matched)
+            if i:
+                assert measured.matched
+            response = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(f"answer {i}"),), message_id=f"a{i}")
+            host.remember_budget("endpoint", "native", "boundary", request, response, 100 + i)
+            host.remember_budget("endpoint", "portable", "boundary", oracle, response, 100 + i)
+            old_views.append((selected, tuple(view)))
+            memory.history.stream_assistant("r", response)
+        for selected, expected in old_views:
+            assert selected.projected_right() == expected
+    finally:
+        assert host.shutdown()
+        host.close()

@@ -313,3 +313,63 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
     assert rows[2]["reused"] >= 100_000 and rows[2]["sealed"] < 10_000
     assert bodies[0] == bodies[1]
     assert json.loads(bodies[0]) == expected(shape, replace(request, messages=(user, *request.messages)))
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_active_right_sealed_ranges_reuse_left_and_append_wire_chunks(build, shape):
+    left = (
+        text(MessageRole.SYSTEM, "frozen system " * 25_000, "system", region=PromptRegionIR.STABLE_SYSTEM),
+        text(MessageRole.USER, "old request", "left-user"),
+        text(MessageRole.ASSISTANT, "old response", "left-answer"),
+    )
+    first = (
+        text(MessageRole.USER, "active body 😀 " * 18_000, "r1", region=PromptRegionIR.ACTIVE_INPUT),
+        text(MessageRole.ASSISTANT, "previous answer", "r2", region=PromptRegionIR.ACTIVE_HISTORY),
+    )
+    ask = (text(MessageRole.USER, "followup", "r3", region=PromptRegionIR.ACTIVE_INPUT),)
+    call = (LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("observed", "lookup", {"q": "value"}),), message_id="call"),)
+    result = (LLMMessageIR(MessageRole.TOOL, (ToolResultIR("observed", "lookup", "result body"),), message_id="result"),)
+    replacement = (replace(first[0], parts=(TextPartIR("changed " * 20_000),)), first[1])
+    bad = (replace(text(MessageRole.USER, "bad", "bad"), metadata={"unknown_policy": True}),)
+    tail = (text(MessageRole.USER, "new authored tail", "tail", region=PromptRegionIR.ACTIVE_DYNAMIC),)
+    base = tool_request()
+
+    def req(messages):
+        return replace(base, messages=tuple(messages))
+
+    def active(action, order, *, additions=(), segment=None, left_stamp=None, refused=False):
+        step = entry(action, req(tail), segment=segment, left_stamp=left_stamp)
+        step["active_order"] = order
+        if additions:
+            step["active_leaves"] = [[message_to_payload(m) for m in leaf] for leaf in additions]
+        if refused:
+            step["expect_unsupported"] = True
+        return step
+
+    steps = [
+        entry("full", req(left + first + tail)),
+        active("seal", [0], additions=(first,), segment=left, left_stamp=stamp(1)),
+        active("reuse", [0]),
+        active("reuse", [0, 1, 2, 3], additions=(ask, call, result)),
+        active("reuse", [4, 1, 2, 3], additions=(replacement,)),
+        active("reuse", [4, 1, 2, 3, 5], additions=(bad,), refused=True),
+        active("reuse", [4, 1, 2, 3]),
+        active("reuse", [0, 1, 2, 3]),
+    ]
+    metrics, seen = exchange(build, shape, steps)
+    expected_requests = (
+        left + first + tail,
+        left + first + tail,
+        left + first + tail,
+        left + first + ask + call + result + tail,
+        left + replacement + ask + call + result + tail,
+        left + replacement + ask + call + result + tail,
+        left + first + ask + call + result + tail,
+    )
+    assert [json.loads(value) for value in seen] == [expected(shape, req(value)) for value in expected_requests]
+    assert seen[1] == seen[2] and seen[4] == seen[5] and seen[3] == seen[6]
+    assert metrics[2]["reused"] > 450_000 and metrics[2]["sealed"] < 10_000
+    assert metrics[3]["reused"] > 450_000 and metrics[3]["sealed"] < 10_000
+    assert metrics[4]["reused"] > 300_000 and metrics[4]["sealed"] > 100_000
+    assert metrics[5]["admissions"] == 0
+    assert metrics[6]["reused"] > 400_000 and metrics[6]["sealed"] < 10_000

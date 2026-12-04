@@ -138,6 +138,34 @@ template <> struct py_backend::converter<::pal::native_v1::ir::FrozenInput> {
     return capsule;
   }
 };
+namespace active_input_py_detail {
+using Input = ::pal::native_v1::ir::ActiveInput;
+inline constexpr char capsule_name[] = "pal.native.active_input.v1";
+inline void destroy(PyObject* object) noexcept {
+  auto* value = static_cast<Input*>(PyCapsule_GetPointer(object, capsule_name));
+  if(value) delete value;
+  else PyErr_Clear();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::ir::ActiveInput> {
+  using Input = ::pal::native_v1::ir::ActiveInput;
+  static optional<Input> from(context_t&, PyObject* value) {
+    using namespace active_input_py_detail;
+    if(!PyCapsule_IsValid(value, capsule_name)) return {};
+    auto* owned = static_cast<Input*>(PyCapsule_GetPointer(value, capsule_name));
+    if(!owned || !*owned) return {};
+    return *owned;
+  }
+  static PyObject* to(context_t&, Input value) {
+    using namespace active_input_py_detail;
+    if(!value) return Py_NewRef(Py_None);
+    auto pin = std::unique_ptr<Input>(new(std::nothrow) Input(std::move(value)));
+    if(!pin) return PyErr_NoMemory();
+    auto* capsule = PyCapsule_New(pin.get(), capsule_name, destroy);
+    if(capsule) (void)pin.release();
+    return capsule;
+  }
+};
 namespace native_tools_py_detail {
 using Batch = ::pal::native_v1::ir::ToolBatch;
 inline constexpr char capsule_name[] = "pal.native.tool_batch.v2";

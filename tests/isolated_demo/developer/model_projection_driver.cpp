@@ -166,6 +166,7 @@ int main(int argc, char** argv) {
     }
     ir::FrozenLeftRef left;
     ir::MessageBatch backing;
+    std::vector<ir::MessageBatch> active_leaves;
     std::optional<ir::FrozenInput::Identity> previous_input;
     struct Pending {
       m::StreamId id;
@@ -219,6 +220,16 @@ int main(int argc, char** argv) {
         request.frozen_input = ir_test::take(ir::NativeValues::seal_input(std::move(slices)));
         if(step.value("model_metadata", false)) request.frozen_input = ir_test::take(ir::NativeValues::model_input(request.frozen_input));
         previous_input = request.frozen_input.identity();
+      }
+      if(auto additions = step.find("active_leaves"); additions != step.end())
+        for(auto& leaf : *additions) active_leaves.push_back(ir_test::take(ir::decode_messages(std::move(leaf))));
+      if(auto selected = step.find("active_order"); selected != step.end()) {
+        std::vector<ir::MessageSlice> slices;
+        for(auto const& index : *selected) {
+          auto const& leaf = active_leaves[index.get<std::size_t>()];
+          slices.push_back(ir_test::take(ir::MessageSlice::select(leaf, 0, leaf->size())));
+        }
+        request.active_input = ir_test::take(ir::NativeValues::seal_active_input(std::move(slices)));
       }
       auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
       std::uint64_t prepare_wall_ns = 0, prepare_cpu_ns = 0;

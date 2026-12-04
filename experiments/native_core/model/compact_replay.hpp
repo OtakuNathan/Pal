@@ -75,6 +75,9 @@ inline bool matches_successor(ir::RequestRef const& request, replay::CompactMark
   if(request->frozen_input)
     for(auto slice : request->frozen_input->slices())
       if(auto found = inspect(slice.messages())) return *found;
+  if(request->active_input)
+    for(auto slice : request->active_input->slices())
+      if(auto found = inspect(slice.messages())) return *found;
   return inspect(ir::MessageRange(*request->messages)).value_or(false);
 }
 
@@ -124,11 +127,16 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
     for(auto left = base->left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
     for(auto it = chain.rbegin(); it != chain.rend(); ++it)
       if(auto error = append((*it)->read([](ir::FrozenLeftData const& data) { return data.segment; }))) return *error;
-    if(auto error = append(base->messages)) return *error;
     auto joined = ir::NativeValues::seal_input(std::move(ranges));
     if(auto* error = std::get_if<ir::Error>(&joined)) return *error;
     frozen = std::get<ir::FrozenInput>(std::move(joined));
-  } else if(!base->messages->empty()) {
+  }
+  if(base->active_input) {
+    auto joined = ir::NativeValues::append_active(frozen, base->active_input);
+    if(auto* error = std::get_if<ir::Error>(&joined)) return *error;
+    frozen = std::get<ir::FrozenInput>(std::move(joined));
+  }
+  if(!base->messages->empty()) {
     auto appended = ir::NativeValues::splice_input(frozen, frozen->count, base->messages);
     if(auto* error = std::get_if<ir::Error>(&appended)) return *error;
     frozen = std::get<ir::FrozenInput>(std::move(appended));

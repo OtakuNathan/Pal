@@ -440,6 +440,11 @@ struct ResponsesConverter {
         if(!leading) break;
         visit(slice.messages());
       }
+    if(request.active_input)
+      for(auto const& slice : request.active_input->slices()) {
+        if(!leading) break;
+        visit(slice.messages());
+      }
     if(leading) visit(*request.messages);
     if(has_preamble && evidence.covered_prefix.empty()) evidence.covered_prefix.push_back({{"role", "user"}, {"content", "Continue."}});
     if(auto error = validate_wire_json(evidence.covered_prefix)) return request_ir_failure(*error);

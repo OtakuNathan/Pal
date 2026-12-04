@@ -944,3 +944,15 @@ external cache or model policy, a user-authored hook, or a custom hook
 implementation takes the explicit ordinary compiler before opening Count;
 a refusal on the admitted native operation never retries through it.
 Credential resolution and current route policy remain typed facade inputs.
+
+### Active model projection ABI 17
+
+The active native history handle is a distinct sealed `ActiveInput`
+of message ranges. Its ordering is frozen L or detached leading input,
+active R, then newly authored messages. The retained budget seeds pin
+the exact active input. A shape's leading and active encoded states
+are cached separately; an exact active-range extension reuses the
+previous chunk manifest and encodes the appended ranges. Failure and
+inspection leave the last successfully encoded state intact. The
+model host and IR library sonames are 15 and 17 respectively; dynamic
+images lacking this request contract are refused at registration.

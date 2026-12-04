@@ -572,8 +572,8 @@ The physical active record now holds an immutable series of sealed
 message leaves plus a round draft. Common tool and context appends share
 the entire previous visible prefix and seal only the new messages. Draft
 advance reuses the sealed prefix; exact rollback retains its predecessor
-series. See the physical R ownership follow-up below. Model-facing
-projection remains a separate contiguous batch in this image.
+series. See the physical R ownership and model-facing active ranges
+follow-ups below.
 
 ## Follow-up: native user/context publication and active-record facts
 
@@ -600,8 +600,8 @@ when necessary. Old preamble discovery remains a cold upgrade path.
 This removes the ordinary active-record Python materialization and native
 context-write round trip, not the entire prompt-context business planner:
 candidate revision/digest/coverage selection and checklist rendering are
-still Python; the model-facing active projection still has contiguous
-copy costs (physical native history appends now share their leaves).
+still Python; the physical and model-facing active paths now retain
+separate immutable leaves (see the later follow-ups).
 Those remain migration obligations.
 
 ## Follow-up: native Prompt Context planning
@@ -630,7 +630,7 @@ Python still converts newly authored plugin fragment values and preserves
 the original canonical semantic JSON spelling for the digest boundary.
 The portable planner remains the reference for differential checks and
 explicit compatibility selections. General prompt fragment composition,
-compatibility preamble views, contiguous model-facing active projection,
+compatibility preamble views, active projection bookkeeping,
 other TurnExecutor business logic and compact orchestration remain
 migration obligations.
 
@@ -1306,3 +1306,43 @@ contiguous sealed batch, and interruption which rewrites semantic parts
 remains a separate transformation. No native model/IR shared-library ABI
 or Python tool facade changed. See measured parity and tail costs in
 [MIGRATION_VERIFICATION.md](MIGRATION_VERIFICATION.md).
+
+## Follow-up: sealed model-facing active R ranges
+
+The active history projection now returns a distinct `ir::ActiveInput`
+capsule. Each visible contiguous run of a physical message leaf is
+normalized and sealed once, keyed by exact raw batch identity, selected
+extent and first-visible-user region. Append-only record publication
+transfers the prior projection-run evidence only for shared physical
+leaves. A changed draft or visibility run is rebuilt independently;
+the frozen L projection is not involved. Old detached receipts remain
+valid after replacement.
+
+The Portal request and budget converters distinguish active ranges from
+legacy contiguous batches and detached compact inputs. `Request` carries
+the active value after L (or the detached leading prefix) and before
+newly authored messages. The retained count/generation seeds bind the
+exact active seal used during measurement; a substituted, omitted or
+extra active pin refuses before model admission. The left owner also
+checks active IDs against frozen L. Retained count's cold leading
+composition takes slices instead of flattening L and R.
+
+The budget book retains immutable facts per active range separately from
+the stable recipe. An appended range prepares only its own fingerprints
+and size facts. Usage receipts retain exact ordered facts. Each model
+shape caches the frozen leading projection and the encoded active
+prefix as separate owning states: exact R hits and append-only R
+extensions reuse the previous chunks, while an interior visibility or
+payload change rebuilds R from the unchanged leading state. Inspection
+and refused encoding never replace an admitted cache. Native compact
+successor construction can concatenate the active ranges without
+materializing their message values.
+
+The shape image ABI moves from 16 to 17 (retaining the exception-mode
+bit); IR shared-library soname 17 and model host soname 15 reflect the
+request and seed layouts. The Python receipt shape remains compatible
+because its native owner handle was already opaque. Older resident
+images retain their explicit contiguous active-batch path. This does
+not claim constant-time descriptor scans or that arbitrary changed
+interior R content can preserve its old wire suffix without reencoding.
+See [MIGRATION_VERIFICATION.md](MIGRATION_VERIFICATION.md).

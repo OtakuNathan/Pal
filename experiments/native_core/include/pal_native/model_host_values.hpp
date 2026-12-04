@@ -110,6 +110,7 @@ struct Input {
   std::vector<replay::CompactMessageSlot> compact_slots{};
   std::optional<ir::ResolvedPolicy> resolved_policy{};
   std::optional<Surface> surface{};
+  ir::ActiveInput active_input{};
 };
 using Tokens = std::uint64_t;
 struct Limits {
@@ -153,8 +154,9 @@ struct MeasuredRequest {
   ir::RequestRef right{};
   std::string endpoint;
   UsagePrefix usage{};
-  MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}, UsagePrefix prefix = {}) noexcept
-      : reply(result), right(std::move(request)), endpoint(std::move(binding)), usage(std::move(prefix)) {}
+  ir::ActiveInput active_input{};
+  MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}, UsagePrefix prefix = {}, ir::ActiveInput active = {}) noexcept
+      : reply(result), right(std::move(request)), endpoint(std::move(binding)), usage(std::move(prefix)), active_input(std::move(active)) {}
   MeasuredRequest(Code code, std::string_view diagnostic) noexcept : reply{code, diagnostic} {}
 };
 // Only a pending Count retains the measured suffix. Endpoint binding stays
@@ -163,6 +165,7 @@ struct CountSeed {
   std::string endpoint;
   ir::RequestRef right;
   CountTerms terms;
+  ir::ActiveInput active_input{};
 };
 struct CountPlan {
   Planned plan;
@@ -179,6 +182,7 @@ struct GenerateSeed {
   ir::RequestRef right;
   SourcePrice source_price{};
   compact::Facts compact_facts{};
+  ir::ActiveInput active_input{};
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -294,6 +298,7 @@ struct HostRequest {
   ir::FrozenInput frozen_input{};
   std::vector<replay::CompactMessageSlot> compact_slots{};
   std::optional<ir::ResolvedPolicy> resolved_policy{};
+  ir::ActiveInput active_input{};
 };
 struct HostGenerate {
   HostRequest input;
@@ -324,6 +329,7 @@ struct CountProjection {
   ir::StableBatchList leading;
   ir::MessageBatch active{};
   ir::FrozenInput detached{};
+  ir::ActiveInput active_input{};
 };
 struct RetainedCount {
   budget::CountSeed seed;

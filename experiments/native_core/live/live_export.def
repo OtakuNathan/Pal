@@ -302,7 +302,7 @@ BEGIN_CLASS(pal_live, HistoryTable)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSuccess, const std::string&)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_request_seed)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSeedProjection, const std::string&, ::pal::native_v1::history::TableNumber, ::pal::native_v1::ir::MessageBatch)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSeedProjection, const std::string&, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::ProjectionHead)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_settled)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionBatch, const std::string&, ::pal::native_v1::history::TableNumber)

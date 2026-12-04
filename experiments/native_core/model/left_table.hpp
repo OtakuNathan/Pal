@@ -180,10 +180,14 @@ public:
     auto count = value->read([](ir::FrozenLeftData const& data) { return data.message_count; });
     return publish(found, std::move(base.key), append, identity, next_generation, revision, std::move(value), count, std::move(added), std::move(recipe));
   }
-  std::variant<ir::FrozenLeftRef, LeftReceipt> resolve(LeftAccess access, ir::MessageBatch right) const {
+  std::variant<ir::FrozenLeftRef, LeftReceipt> resolve(LeftAccess access, ir::MessageBatch right, ir::ActiveInput active = {}) const {
     auto found = values_.find(access.key);
     if(found == values_.end() || found->second.token != access.token || !access.token) return LeftReceipt{LeftCode::stale, "native left token stale"};
     if(!right) return LeftReceipt{LeftCode::schema, "missing right batch"};
+    if(active)
+      for(auto const& slice : active->slices())
+        for(auto message : slice.messages())
+          if(found->second.ids.contains(message.message_id)) return LeftReceipt{LeftCode::schema, "active right overlaps frozen left identity"};
     for(auto const& message : *right)
       if(found->second.ids.contains(message.message_id)) return LeftReceipt{LeftCode::schema, "right overlaps frozen left identity"};
     return found->second.value;

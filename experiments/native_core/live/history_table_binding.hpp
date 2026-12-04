@@ -155,7 +155,7 @@ public:
   auto lookup(std::string const& id) const {
     return read_owner([&id](Table const& table) { return table.lookup(id); });
   }
-  auto project_request_seed(std::string const& id, TableNumber token, ::pal::native_v1::ir::MessageBatch head) {
+  auto project_request_seed(std::string const& id, TableNumber token, ::pal::native_v1::history::ProjectionHead head) {
     using Result = ::pal::native_v1::history::TableSeedProjection;
     if(owner_ != std::this_thread::get_id()) return Result{{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}}};
     auto cached = table_.read([&id, token, &head](Table const& table) { return table.cached_request_seed(id, token, head); });

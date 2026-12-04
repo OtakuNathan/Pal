@@ -111,6 +111,16 @@ struct ProjectionFacts {
   // Control capture includes otherwise-expired next-user instructions.
   bool control_exact = true, control_handoff = false, control_unbound_opaque = false;
   std::set<std::array<std::string, 3>> replay_bindings;
+  void merge(ProjectionFacts const& value) {
+    image |= value.image;
+    native_window |= value.native_window;
+    unbound_reasoning |= value.unbound_reasoning;
+    effort_update |= value.effort_update;
+    control_exact &= value.control_exact;
+    control_handoff |= value.control_handoff;
+    control_unbound_opaque |= value.control_unbound_opaque;
+    replay_bindings.insert(value.replay_bindings.begin(), value.replay_bindings.end());
+  }
   void observe_replay(ir::Message const& message) {
     if(!message.replay) return;
     replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});
@@ -129,6 +139,7 @@ struct TableProjectionBatch {
 struct TableProjectionWithFacts {
   TableProjectionBatch batch;
 };
+using ProjectionHead = std::variant<ir::MessageBatch, ir::ActiveInput>;
 struct TableSeedProjection {
   TableProjectionBatch wire{};
   ir::MessageBatch raw{};
@@ -316,6 +327,7 @@ struct TableActiveRecord {
 struct TableActiveProjection {
   TableProjectionBatch batch{};
   TableSelectionPin raw{};
+  ir::ActiveInput active{};
 };
 struct TableSelectedRecord {
   std::string id;
@@ -665,6 +677,17 @@ template <class Messages>
 // not allocate or invoke callbacks. A reentrant writer advances the epoch,
 // making all older candidates stale without rejecting the legitimate writer.
 class TurnTable final {
+  struct ActiveRun {
+    ir::MessageBatch::Identity source;
+    std::size_t position, first, count;
+    bool first_input;
+    ir::MessageBatch projected;
+    ProjectionFacts facts;
+    bool matches(ir::MessageBatch const& batch, std::size_t offset, std::size_t extent, bool first) const noexcept {
+      return source.matches(batch) && this->first == offset && count == extent && first_input == first;
+    }
+  };
+  using ActiveRuns = std::vector<ActiveRun>;
   struct Record {
     std::uint64_t token;
     Turn turn;
@@ -676,6 +699,8 @@ class TurnTable final {
     ir::MessageBatch projection{};
     std::vector<std::string> projection_ids{};
     ProjectionFacts projection_facts{};
+    ir::ActiveInput active_projection{};
+    std::shared_ptr<ActiveRuns const> active_runs{};
     std::set<std::string, std::less<>> successful_tools{};
     std::string preamble_epoch{};
     std::optional<visibility::Facts> settled_view{};
@@ -1495,12 +1520,23 @@ public:
       return TableProjectionBatch{{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts};
     return {};
   }
-  [[nodiscard]] std::optional<TableSeedProjection> cached_request_seed(std::string const& id, TableNumber token, ir::MessageBatch const& head) const {
+  [[nodiscard]] std::optional<TableSeedProjection> cached_request_seed(std::string const& id, TableNumber token, ProjectionHead const& head) const {
     auto key = lookup(id);
     if(!key.outcome) return TableSeedProjection{{key.outcome}};
     if(key.token.value != token.value) return TableSeedProjection{{{TableCode::stale, "continuity record changed"}}};
-    if(!head) return TableSeedProjection{{{TableCode::invalid, "missing leading projection"}}};
-    if(!head->empty() && (head->front().role == ir::Role::system || head->front().role == ir::Role::developer))
+    bool valid = std::visit([](auto const& pin) { return bool(pin); }, head);
+    if(!valid) return TableSeedProjection{{{TableCode::invalid, "missing leading projection"}}};
+    std::optional<ir::Role> role;
+    if(auto batch = std::get_if<ir::MessageBatch>(&head)) {
+      if(!(*batch)->empty()) role = (*batch)->front().role;
+    } else {
+      for(auto const& slice : std::get<ir::ActiveInput>(head)->slices())
+        if(!slice.messages().empty()) {
+          role = slice.messages().front().role;
+          break;
+        }
+    }
+    if(role == ir::Role::system || role == ir::Role::developer)
       return TableSeedProjection{{{TableCode::unsupported, "continuity follows leading instructions"}}};
     auto const& record = *current_.index.find(id)->second;
     if(record.draft || record.turn.state == TurnState::active || record.turn.messages->size() != 1 ||
@@ -1509,7 +1545,7 @@ public:
     if(record.seed_projection && record.seed_projection->wire.token.value == token.value) return *record.seed_projection;
     return {};
   }
-  template <class Project> TableSeedProjection project_request_seed(std::string const& id, TableNumber token, ir::MessageBatch const& head, Project project) {
+  template <class Project> TableSeedProjection project_request_seed(std::string const& id, TableNumber token, ProjectionHead const& head, Project project) {
     if(auto cached = cached_request_seed(id, token, head)) return std::move(*cached);
     auto& record = *current_.index.find(id)->second;
     auto message = project(record.turn.messages->front());
@@ -1661,8 +1697,8 @@ public:
     if(key.token.value != token.value) return TableActiveProjection{{{TableCode::stale, "turn record changed"}}};
     auto const& record = *current_.index.find(id)->second;
     if(record.turn.state != TurnState::active) return TableActiveProjection{{{TableCode::unsupported, "closed turn is not an active projection"}}};
-    if(record.projection_token == record.token && record.projection && record.selected_token == record.token && record.selected_raw.value)
-      return TableActiveProjection{{{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts}, record.selected_raw};
+    if(record.projection_token == record.token && record.active_projection && record.selected_token == record.token && record.selected_raw.value)
+      return TableActiveProjection{{{}, table_id_, token, record.projection_ids, {}, record.projection_facts}, record.selected_raw, record.active_projection};
     return {};
   }
   [[nodiscard]] TableActiveProjection project_active(std::string const& id, TableNumber token) {
@@ -1672,34 +1708,80 @@ public:
     ensure_active_view(record);
     auto const& context = *record.active_view;
     if(context.code != visibility::Code::ok) return {{{TableCode::schema, "invalid active visibility metadata"}}};
-    std::vector<ir::Message> visible;
-    std::vector<std::string> ids;
-    ProjectionFacts facts;
-    visible.reserve(context.messages.size());
-    ids.reserve(context.messages.size());
-    for(auto const& position : context.messages) {
-      auto const& message = visible_at(record, position.position);
-      if(message.instruction_scope == ir::Scope::next_user_message) continue;
-      auto region =
-          message.role == ir::Role::user && (visible.empty() || message.semantic_kind == "user_request" || message.semantic_kind == "user_interjection")
-              ? ir::Region::active_input
-              : ir::Region::active_history;
-      auto projected = wire_projection(message, region, facts);
-      if(auto* error = std::get_if<TableOutcome>(&projected)) return {{*error}};
-      auto value = std::move(std::get<ir::Message>(projected));
-      ids.push_back(value.message_id);
-      visible.push_back(std::move(value));
-    }
-    auto sealed = ir::NativeValues::seal_messages(std::move(visible));
-    if(auto* error = std::get_if<ir::Error>(&sealed)) return {{table_error(*error)}};
     auto raw = pin_active_record(record);
     if(!raw) return {{raw}};
-    record.projection = std::move(std::get<ir::MessageBatch>(sealed));
+    auto const& messages = record.selected_raw.value->messages;
+    ActiveRuns runs;
+    std::vector<ir::MessageSlice> slices;
+    std::vector<std::string> ids;
+    ProjectionFacts facts;
+    runs.reserve(messages->leaf_count());
+    slices.reserve(messages->leaf_count());
+    ids.reserve(context.messages.size());
+    std::size_t cursor = 0;
+    while(cursor < context.messages.size()) {
+      auto position = context.messages[cursor++].position;
+      auto where = messages->locate(position);
+      auto const& contents = *where.batch;
+      auto const& first = contents[where.index];
+      if(first.instruction_scope == ir::Scope::next_user_message) continue;
+      bool first_input = ids.empty() && first.role == ir::Role::user;
+      std::size_t count = 1;
+      // Visibility can exclude positions within a leaf. A cached run must
+      // have exactly the same raw owner, extent and first-user region.
+      while(cursor < context.messages.size() && count < contents.size() - where.index && context.messages[cursor].position == position + count &&
+            contents[where.index + count].instruction_scope != ir::Scope::next_user_message) {
+        ++cursor;
+        ++count;
+      }
+      ActiveRun const* hit = nullptr;
+      if(record.active_runs) {
+        auto const& old = *record.active_runs;
+        auto match = [&](ActiveRun const& run) { return run.matches(where.batch, where.index, count, first_input); };
+        if(runs.size() < old.size() && match(old[runs.size()])) hit = std::addressof(old[runs.size()]);
+        else {
+          auto found = std::find_if(old.begin(), old.end(), match);
+          if(found != old.end()) hit = std::addressof(*found);
+        }
+      }
+      if(hit) {
+        runs.push_back(*hit);
+        runs.back().position = position;
+      } else {
+        std::vector<ir::Message> projected;
+        ProjectionFacts local;
+        projected.reserve(count);
+        for(std::size_t i = 0; i < count; ++i) {
+          auto const& message = contents[where.index + i];
+          auto region = message.role == ir::Role::user &&
+                                ((i == 0 && first_input) || message.semantic_kind == "user_request" || message.semantic_kind == "user_interjection")
+                            ? ir::Region::active_input
+                            : ir::Region::active_history;
+          auto value = wire_projection(message, region, local);
+          if(auto* error = std::get_if<TableOutcome>(&value)) return {{*error}};
+          projected.push_back(std::get<ir::Message>(std::move(value)));
+        }
+        auto sealed = ir::NativeValues::seal_messages(std::move(projected));
+        if(auto* error = std::get_if<ir::Error>(&sealed)) return {{table_error(*error)}};
+        runs.push_back({where.batch.identity(), position, where.index, count, first_input, std::get<ir::MessageBatch>(std::move(sealed)), std::move(local)});
+      }
+      auto const& run = runs.back();
+      facts.merge(run.facts);
+      for(auto const& message : *run.projected) ids.push_back(message.message_id);
+      auto range = ir::MessageSlice::select(run.projected, 0, count);
+      if(auto* error = std::get_if<ir::Error>(&range)) return {{table_error(*error)}};
+      slices.push_back(std::get<ir::MessageSlice>(std::move(range)));
+    }
+    auto sealed = ir::NativeValues::seal_active_input(std::move(slices));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return {{table_error(*error)}};
+    record.active_projection = std::get<ir::ActiveInput>(std::move(sealed));
+    record.active_runs = std::make_shared<ActiveRuns const>(std::move(runs));
     record.projection_ids = std::move(ids);
     record.projection_facts = std::move(facts);
     record.projection_token = record.token;
-    return {{{}, table_id_, token, record.projection_ids, record.projection, record.projection_facts}, record.selected_raw};
+    return {{{}, table_id_, token, record.projection_ids, {}, record.projection_facts}, record.selected_raw, record.active_projection};
   }
+
   // The selected projection and compatibility pin are issued by the same
   // native record authority; no Python L1 view is required as evidence.
   static std::variant<bool, TableOutcome> select_record(Record const& record, std::string const& input) {
@@ -2263,6 +2345,15 @@ private:
     next.projection_ids = prior.projection_ids;
     next.projection_facts = prior.projection_facts;
   }
+  static void inherit_active_runs(Record const& prior, Record& next) {
+    if(!prior.active_runs || prior.turn.state != TurnState::active || next.turn.state != TurnState::active) return;
+    auto const& before = prior.draft && prior.draft->snapshot ? prior.draft->snapshot : prior.turn.messages;
+    auto shared = next.turn.messages.shared_prefix(before, next.turn.messages->size());
+    auto const& runs = *prior.active_runs;
+    auto end = std::find_if(runs.begin(), runs.end(), [&](ActiveRun const& run) { return run.position > shared || run.count > shared - run.position; });
+    if(end == runs.end()) next.active_runs = prior.active_runs;
+    else if(end != runs.begin()) next.active_runs = std::make_shared<ActiveRuns const>(runs.begin(), end);
+  }
   template <class Decode> [[nodiscard]] TablePrepared prepare_values(TableChange kind, std::size_t count, Decode decode) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}, {}};
     if(kind != TableChange::append && kind != TableChange::replace && kind != TableChange::replace_all)
@@ -2290,7 +2381,10 @@ private:
       if(!preamble) return {preamble, {}, {}};
       node->protocol = std::move(value.protocol);
       index_record(*node);
-      if(previous != current_.index.end()) inherit_settled_projection(*previous->second, *node);
+      if(previous != current_.index.end()) {
+        inherit_settled_projection(*previous->second, *node);
+        inherit_active_runs(*previous->second, *node);
+      }
       for(auto const& alias : node->successful_tools) ++data.successes[alias];
       data.index.emplace(node->turn.id, node);
       tokens.push_back(token);

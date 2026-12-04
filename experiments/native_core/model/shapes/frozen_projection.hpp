@@ -312,6 +312,11 @@ template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConf
       if(auto error = validate_messages(config, slice.messages(), Converter::features)) return std::move(*error);
       if(auto error = Converter::append_projection(config, state, slice.messages())) return std::move(*error);
     }
+  if(request.active_input)
+    for(auto const& slice : request.active_input->slices()) {
+      if(auto error = validate_messages(config, slice.messages(), Converter::features)) return std::move(*error);
+      if(auto error = Converter::append_projection(config, state, slice.messages())) return std::move(*error);
+    }
   if(auto error = Converter::append_projection(config, state, *request.messages)) return std::move(*error);
   return Converter::projection_payload(config, request, state);
 }
@@ -329,6 +334,11 @@ template <class Converter> class ProjectionCache {
       return input &&
              (receipt.matches(input) || std::ranges::equal(ranges, input->slices(), [](auto const& range, auto const& slice) { return range.matches(slice); }));
     }
+    bool prefix_of(ir::FrozenInput const& input) const noexcept {
+      if(!input || ranges.size() > input->slices().size()) return false;
+      auto slices = input->slices();
+      return std::ranges::equal(ranges, slices | std::views::take(ranges.size()), [](auto const& range, auto const& slice) { return range.matches(slice); });
+    }
   };
   struct Entry {
     ir::FrozenLeftRef::Identity source;
@@ -339,6 +349,12 @@ template <class Converter> class ProjectionCache {
   };
   static_assert(std::is_nothrow_move_constructible_v<Entry>);
   std::optional<Entry> cached_;
+  struct ActiveEntry {
+    DetachedKey key;
+    State state;
+  };
+  static_assert(std::is_nothrow_move_constructible_v<ActiveEntry>);
+  std::optional<ActiveEntry> active_;
 
 public:
   template <class Output, class Validate, class Finish>
@@ -376,16 +392,45 @@ public:
       if(use == ProjectionUse::encode && request.frozen_input) detached.emplace(request.frozen_input);
       replacement.emplace(Entry{request.left.identity(), std::move(detached), std::move(candidate), key, omit_updates});
     }
-    // Inspection may borrow a hit. A different successor uses a disposable
-    // projection so the source Count's sealed chunks survive until Compact.
-    State current = replacement && use == ProjectionUse::inspect ? std::move(replacement->state) : (replacement ? replacement->state : cached_->state);
+    // Cached L/detached leading state and active state have separate
+    // ownership. Appending R must not invalidate the frozen L chunks.
+    auto const& base = replacement ? replacement->state : cached_->state;
+    std::optional<ActiveEntry> active_replacement;
+    State const* prefix = std::addressof(base);
+    if(request.active_input) {
+      auto input = request.active_input.pin();
+      bool active_hit = !replacement && active_ && active_->key.matches(input);
+      if(active_hit) prefix = std::addressof(active_->state);
+      else {
+        bool extending = !replacement && active_ && active_->key.prefix_of(input);
+        State candidate = extending ? active_->state : base;
+        std::size_t skip = extending ? active_->key.ranges.size() : 0;
+        for(auto const& slice : input->slices() | std::views::drop(skip)) {
+          if(auto error = validate(slice.messages())) return std::move(*error);
+          if(auto error = Converter::append_projection(config, candidate, slice.messages())) return std::move(*error);
+        }
+        if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
+        active_replacement.emplace(ActiveEntry{DetachedKey(input), std::move(candidate)});
+        prefix = std::addressof(active_replacement->state);
+      }
+    }
+    // Inspect uses disposable candidates. A failed or inspection-only
+    // successor does not displace the exact previous encoded prefix.
+    State current = use == ProjectionUse::inspect && active_replacement                     ? std::move(active_replacement->state)
+                    : use == ProjectionUse::inspect && replacement && !request.active_input ? std::move(replacement->state)
+                                                                                            : *prefix;
     if(auto error = Converter::append_projection(config, current, *request.messages)) return std::move(*error);
     auto payload = Converter::projection_payload(config, request, current);
     if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
     auto result = finish(current, std::get<0>(payload));
     if(use == ProjectionUse::encode && std::holds_alternative<Output>(result)) {
-      if(replacement) cached_.emplace(std::move(*replacement));
-      else if(cached_->input && !cached_->input->receipt.matches(request.frozen_input)) cached_->input->receipt = request.frozen_input.identity();
+      if(replacement) {
+        cached_.emplace(std::move(*replacement));
+        active_.reset();
+      } else if(cached_->input && !cached_->input->receipt.matches(request.frozen_input)) cached_->input->receipt = request.frozen_input.identity();
+      if(active_replacement) active_.emplace(std::move(*active_replacement));
+      else if(!request.active_input) active_.reset();
+      else if(active_) active_->key.receipt = request.active_input.pin().identity();
     }
     return result;
   }

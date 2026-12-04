@@ -271,6 +271,21 @@ public:
   auto slices() const&& = delete;
 };
 using FrozenInput = Ref<MessageSlices>;
+// Exact model-facing active R ranges, distinct from a detached compact
+// source or frozen L. The seal owns the projected values, not a table.
+class ActiveInput {
+  FrozenInput value_;
+  explicit ActiveInput(FrozenInput value) noexcept : value_(std::move(value)) {}
+  friend class NativeValues;
+
+public:
+  ActiveInput() noexcept = default;
+  explicit operator bool() const noexcept { return bool(value_); }
+  MessageSlices const* operator->() const noexcept { return value_.operator->(); }
+  FrozenInput pin() const noexcept { return value_; }
+  friend bool operator==(ActiveInput const&, ActiveInput const&) = default;
+};
+
 // Provider-neutral semantic assistant fragments. These are immutable
 // detached values, not transport state or execution authority.
 enum class AssistantItemKind { message, reasoning, tool_call, unknown };
@@ -345,7 +360,8 @@ struct Request {
   // The sealed L chain is not rescanned at the request boundary.
   FrozenLeftRef left = {};
   FrozenInput frozen_input{}; // Detached operation prefix, independent of generation promotion.
-  bool has_prefix() const noexcept { return bool(left) || bool(frozen_input); }
+  ActiveInput active_input{}; // Ordered after L / detached leading input, before authored tail.
+  bool has_prefix() const noexcept { return bool(left) || bool(frozen_input) || bool(active_input); }
 };
 using RequestRef = Ref<Request>;
 enum class Finish { stop, tool_calls, length, content_filter, error, stub, fallback, compact_required };
@@ -384,6 +400,8 @@ public:
   [[nodiscard]] static Result<ToolBatch> seal_provider_tools(std::vector<std::string>);
   [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
   [[nodiscard]] static Result<FrozenInput> seal_input(std::vector<MessageSlice>);
+  [[nodiscard]] static Result<ActiveInput> seal_active_input(std::vector<MessageSlice>);
+  [[nodiscard]] static Result<FrozenInput> append_active(FrozenInput const&, ActiveInput const&);
   [[nodiscard]] static Result<FrozenInput> insert_input(FrozenInput const&, std::size_t, MessageBatch);
   [[nodiscard]] static Result<FrozenInput> splice_input(FrozenInput const&, std::size_t, MessageBatch);
   [[nodiscard]] static Result<FrozenInput> model_input(FrozenInput const&);
@@ -413,7 +431,7 @@ public:
 [[nodiscard]] Result<RequestRef> decode_request_with_tools(Json, MessageBatch, ToolBatch, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<RequestRef> decode_request_with_input(Json, MessageBatch, ToolBatch, FrozenInput, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<RequestRef> decode_request_with_policy(Json, MessageBatch, ToolBatch, FrozenInput, std::optional<ResolvedPolicy>,
-                                                            std::size_t reserve_hint = 0);
+                                                            std::size_t reserve_hint = 0, ActiveInput active = {});
 [[nodiscard]] Result<Json> encode_request(Request const&);
 [[nodiscard]] Result<ResponseRef> decode_response(Json);
 [[nodiscard]] Result<Json> encode_response(Response const&);

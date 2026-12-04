@@ -317,6 +317,8 @@ class Book {
     std::optional<ir::StableBatchList::Identity> stable_identity;
     Segment stable_aggregate;
     std::optional<Stable> active;
+    std::optional<ir::FrozenInput::Identity> active_identity;
+    std::shared_ptr<StablePieces const> active_slices;
     std::uint64_t ordinal = 0;
   };
   struct BoundaryKey {
@@ -381,7 +383,8 @@ class Book {
     if(!valid(input)) return schema("invalid native budget identity");
     Prepared value;
     if(retained) {
-      if(retained->left || !input.right.empty() || input.surface || input.right_batch || !input.stable.empty() || retained->frozen_input != input.frozen_input)
+      if(retained->left || !input.right.empty() || input.surface || input.right_batch || !input.stable.empty() ||
+         retained->frozen_input != input.frozen_input || retained->active_input != input.active_input)
         return schema("invalid native prepared budget input");
       value.request = std::move(retained);
       value.frozen_tools = true;
@@ -419,6 +422,7 @@ class Book {
     }
     if(auto error = value.sequence.append(recipe.preamble)) return *error;
     if(input.frozen_input && (input.right_batch || !input.stable.empty())) return schema("conflicting detached budget prefix");
+    if(input.active_input && input.right_batch) return schema("conflicting native active budget inputs");
     auto* prior = previous == recipes_.end() ? nullptr : &previous->second;
     if(prior && prior->stable_identity && prior->stable_identity->matches(input.stable) && !input.frozen_input) {
       recipe.stable_identity = prior->stable_identity;
@@ -485,6 +489,38 @@ class Book {
       if(auto error = value.sequence.append(facts)) return *error;
       recipe.active.emplace(Stable{source.identity(), std::move(facts)});
     }
+    if(input.active_input) {
+      auto pin = input.active_input.pin();
+      if(prior && prior->active_identity && prior->active_identity->matches(pin) && prior->active_slices) {
+        recipe.active_identity = prior->active_identity;
+        recipe.active_slices = prior->active_slices;
+      } else {
+        StablePieces pieces;
+        pieces.reserve(input.active_input->slices().size());
+        for(auto const& slice : input.active_input->slices()) {
+          Segment facts;
+          if(prior && prior->active_slices) {
+            auto const& prior_pieces = *prior->active_slices;
+            auto matches = [&](auto const& part) { return part.first.matches(slice); };
+            if(pieces.size() < prior_pieces.size() && matches(prior_pieces[pieces.size()])) facts = prior_pieces[pieces.size()].second;
+            else {
+              auto found = std::find_if(prior_pieces.begin(), prior_pieces.end(), matches);
+              if(found != prior_pieces.end()) facts = found->second;
+            }
+          }
+          if(!facts) {
+            auto built = segment_facts(slice.messages());
+            if(auto* error = std::get_if<ir::Error>(&built)) return *error;
+            facts = std::get<0>(std::move(built));
+          }
+          pieces.emplace_back(slice.identity(), std::move(facts));
+        }
+        recipe.active_identity = pin.identity();
+        recipe.active_slices = std::make_shared<StablePieces const>(std::move(pieces));
+      }
+      for(auto const& part : *recipe.active_slices)
+        if(auto error = value.sequence.append(part.second)) return *error;
+    }
     if(!value.request->messages->empty()) {
       auto facts = segment_facts(*value.request->messages);
       if(auto* error = std::get_if<ir::Error>(&facts)) return *error;
@@ -522,6 +558,7 @@ public:
   explicit Book(std::size_t capacity = 256) : capacity_(std::max<std::size_t>(1, capacity)) {}
   Reply measure(Input input) { return measure_request(std::move(input)).reply; }
   MeasuredRequest measure_request(Input input, bool retain_usage = false, ir::RequestRef retained = {}) {
+    auto active = input.active_input;
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.key;
     // Keep the owning guard separate from the request consumed by prepare.
@@ -581,7 +618,7 @@ public:
                                                              value.request->request_instructions, partition(value.request->policy)});
     }
     commit_recipe(std::move(key), std::move(value.recipe));
-    return {result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix)};
+    return {result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix), std::move(active)};
   }
   Reply remember(Remember input) {
     if(boundary_empty(input.input.boundary) || input.input.key.scope.empty()) return {Code::invalid, "missing native budget boundary"};
