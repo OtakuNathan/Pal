@@ -124,10 +124,14 @@ inline PyObject* projection(py_backend::context_t& ctx, TableProjectionBatch con
   }
   py_backend::object_ref bindings(replay_bindings(ctx, value.facts), py_backend::ref_policy::owned);
   auto const& f = value.facts;
-  py_backend::object_ref facts(
-      history_py_detail::checked(Py_BuildValue("(NNNNNN)", PyBool_FromLong(f.image), PyBool_FromLong(f.native_window), PyBool_FromLong(f.unbound_reasoning),
-                                               PyBool_FromLong(f.effort_update), bindings.release(), PyBool_FromLong(f.scoped_instruction))),
-      py_backend::ref_policy::owned);
+  // Ordinary active projection can include current authored guidance.
+  // Expose its compact-scope proof separately from shape admission facts.
+  auto* fact_value =
+      active ? Py_BuildValue("(NNNNNNN)", PyBool_FromLong(f.image), PyBool_FromLong(f.native_window), PyBool_FromLong(f.unbound_reasoning),
+                             PyBool_FromLong(f.effort_update), bindings.release(), PyBool_FromLong(f.scoped_instruction), PyBool_FromLong(f.control_exact))
+             : Py_BuildValue("(NNNNNN)", PyBool_FromLong(f.image), PyBool_FromLong(f.native_window), PyBool_FromLong(f.unbound_reasoning),
+                             PyBool_FromLong(f.effort_update), bindings.release(), PyBool_FromLong(f.scoped_instruction));
+  py_backend::object_ref facts(history_py_detail::checked(fact_value), py_backend::ref_policy::owned);
   auto* batch = active ? py_backend::converter<::pal::native_v1::ir::ActiveInput>::to(ctx, active)
                        : py_backend::converter<::pal::native_v1::ir::MessageBatch>::to(ctx, value.messages);
   if(!batch) return nullptr;

@@ -129,12 +129,36 @@ class ChannelMessageReceipt:
     status: Literal["accepted"] = "accepted"
 
 
+@dataclass(frozen=True, slots=True)
+class SlashCommandInput:
+    """Channel-owned control syntax, never part of a model message."""
+
+    command_name: str = ""
+    argv: tuple[str, ...] | None = None
+    raw_text: str = ""
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> "SlashCommandInput":
+        argv = payload.get("argv")
+        return cls(
+            command_name=str(payload.get("command_name") or payload.get("command") or ""),
+            argv=tuple(str(item) for item in argv) if isinstance(argv, (list, tuple)) else None,
+            raw_text=str(payload.get("raw_text") or ""),
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        return {**({"command_name": self.command_name} if self.command_name else {}),
+                **({"argv": self.argv} if self.argv is not None else {}),
+                **({"raw_text": self.raw_text} if self.raw_text else {})}
+
+
 @dataclass(frozen=True)
 class ChannelEnvelope:
     event: EventEnvelope
     endpoint: EndpointConfig
     response_handle: ResponseHandle
     opening_delivery_binding: "TurnDeliveryBinding | None" = None
+    slash_input: SlashCommandInput | None = None
 
 
 @dataclass(frozen=True)

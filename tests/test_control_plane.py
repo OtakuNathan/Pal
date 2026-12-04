@@ -545,10 +545,9 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertEqual(fallback_channel.event.event_kind, EventKind.USER_MESSAGE)
         self.assertIsInstance(fallback_channel.event.payload, LLMMessageIR)
         self.assertEqual(fallback_channel.event.payload.text, "/not_a_command should reach the model")
-        self.assertEqual(
-            tuple(fallback_channel.event.payload.metadata["control_payload"]["argv"]),
-            ("should", "reach", "the", "model"),
-        )
+        self.assertEqual(channel_envelope.slash_input.argv, ("should", "reach", "the", "model"))
+        self.assertEqual(dict(fallback_channel.event.payload.metadata), {})
+        self.assertIsNone(fallback_channel.slash_input)
         self.assertEqual(fallback_channel.event.event_id, "turn-1")
         self.assertEqual(fallback_channel.response_handle.reply_target["request_id"], "req-1")
 

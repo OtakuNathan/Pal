@@ -44,9 +44,12 @@ from pal.shared.json_values import thaw_json
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
 _LOCAL_REQUEST = NATIVE_LOCAL_REQUEST_FIELDS
-_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_id", "continuity_part_index", "interjection_sources"})
+_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_id", "continuity_part_index", "interjection_sources",
+                            "from_user_id", "source_metadata", "control_payload"})
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update"})
-_SCOPED_LOCAL_MESSAGE = frozenset({"pal_authored", "scope_turn_id", "context_key"})
+_AUTHORED_LOCAL_MESSAGE = frozenset({"pal_authored", "scope_turn_id", "context_key", "context_kind",
+    "context_title", "context_action", "source_revision", "withdrawn", "event_id", "replaces_revision", "history_fact",
+    "checklist_active", "remaining", "remaining_count"})
 _AUTH = {
     WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
     WireShape.OPENAI_RESPONSE: ("Authorization", "Bearer "),
@@ -64,9 +67,9 @@ def _unsupported(reason: str) -> NativeModelError:
 
 
 def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
-    if (message.role == MessageRole.DEVELOPER and message.instruction_scope == InstructionScopeIR.NEXT_USER_MESSAGE
+    if (message.role in {MessageRole.USER, MessageRole.DEVELOPER}
             and message.semantic_kind == "pal_prompt_context" and message.metadata.get("pal_authored") is True):
-        return _LOCAL_MESSAGE | _SCOPED_LOCAL_MESSAGE
+        return _LOCAL_MESSAGE | _AUTHORED_LOCAL_MESSAGE
     return _LOCAL_MESSAGE
 
 

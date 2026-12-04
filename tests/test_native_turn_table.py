@@ -2954,3 +2954,35 @@ def test_warm_range_composes_native_response_and_replay_without_python_body_read
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def test_local_channel_and_context_metadata_keep_native_active_projection(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR, PromptRegionIR
+    from pal.memory.turn_ir import L1TurnIR, L1TurnStore, L1TurnState
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="u",
+        metadata={"from_user_id": "legacy", "source_metadata": {"channel": "local"}})
+    context = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("current instruction"),),
+        message_id="c", semantic_kind="pal_prompt_context",
+        metadata={"pal_authored": True, "scope_turn_id": "turn", "context_key": "runtime:state",
+                  "context_kind": "state", "source_revision": 1, "withdrawn": False, "context_action": "replace"})
+    checklist = LLMMessageIR(MessageRole.USER, (TextPartIR("Checklist: 1 unfinished step."),),
+        message_id="fact", semantic_kind="pal_prompt_context", metadata={"pal_authored": True,
+        "history_fact": "checklist", "scope_turn_id": "turn", "context_kind": "fact",
+        "checklist_active": True, "remaining": ["step"], "remaining_count": 1})
+    store = L1TurnStore(table_factory=table_factory)
+    turn = L1TurnIR("turn", (user, context, checklist))
+    store.append(turn)
+    selected = store.native_active_projection(turn)
+    assert selected is not None and selected.batch.message_ids == ("u", "c", "fact")
+    assert tuple(m.metadata for m in selected.projected_right()) == tuple(m.metadata for m in turn.messages)
+    assert not selected.batch.facts.compact_scope_clean
+    from pal.llm.ir import NativeRightMessages, LLMRequestIR, GenerationPolicyIR
+    from pal.llm.compaction_engine import _replay_scope_safe
+    request = LLMRequestIR(NativeRightMessages(selected.batch, (), selected.projected_right),
+                           (), GenerationPolicyIR(128))
+    assert not _replay_scope_safe(request, preserve_turn_scoped=False)
+    settled = replace(turn, revision=1, state=L1TurnState.SETTLED)
+    store.replace(settled)
+    batch = store.native_projection_batch(settled)
+    assert batch is not None and batch.message_ids == ("u", "fact")
+    assert store.get("turn").messages == turn.messages

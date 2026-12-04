@@ -774,7 +774,11 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         _check("project active", code, diagnostic)
         if returned != token or handle is None or raw is None:
             raise L1TurnProtocolError("active projection receipt changed its source token")
-        batch = NativeHistoryBatch(table, token, ids, handle, NativeHistoryFacts(*facts, compact_scope_clean=self._compact_id_reader is not None), self._compact_id_reader, compose_ranges=self._range_composer)
+        # Active projections from newer images include the distinct proof
+        # that a compact scope cannot expire any of their authored guidance.
+        scope_clean = self._compact_id_reader is not None and (len(facts) == 6 or facts[6] is True)
+        batch = NativeHistoryBatch(table, token, ids, handle, NativeHistoryFacts(*facts[:6], compact_scope_clean=scope_clean),
+                                   self._compact_id_reader, compose_ranges=self._range_composer)
         return NativeActiveSelection(turn.turn_id, batch, raw, partial(_read_selected_turn, self._selection[0]), preserve_scoped, dynamic_id)
 
     def native_projection_batch(self, turn: L1TurnIR, *, preserve_scoped: bool = False) -> NativeHistoryBatch | None:

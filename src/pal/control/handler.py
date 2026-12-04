@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from pal.control.contracts import ControlAction, ControlEvent, InteractionResult
@@ -27,8 +26,10 @@ class ControlEventHandler(EventHandler):
         _ = context
         payload_source = event.payload
         route = None
+        slash_input = None
         if isinstance(payload_source, ChannelEnvelope):
             route = route_from_channel_envelope(payload_source)
+            slash_input = payload_source.slash_input
             payload_source = payload_source.event.payload
         if event.event_kind == EventKind.INTERACTION_RESULT:
             if not isinstance(payload_source, InteractionResult):
@@ -58,8 +59,7 @@ class ControlEventHandler(EventHandler):
         if isinstance(payload_source, dict):
             payload = payload_source
         elif isinstance(payload_source, LLMMessageIR):
-            control_payload = payload_source.metadata.get("control_payload")
-            payload = dict(control_payload) if isinstance(control_payload, Mapping) else {}
+            payload = slash_input.to_payload() if slash_input is not None else {}
             payload["text"] = extract_text_from_payload(payload_source)
         else:
             payload = {"text": extract_text_from_payload(payload_source)}

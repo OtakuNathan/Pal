@@ -92,7 +92,7 @@ class ChannelIngressIRTests(unittest.TestCase):
         self.assertEqual([part.artifact_id for part in refs], ["art-existing"])
         self.assertEqual(_artifact_ids_from_payload(compiled.event.payload), ("art-existing",))
 
-    def test_semantic_and_structured_slash_metadata_survive_ingress(self) -> None:
+    def test_structured_slash_input_stays_outside_ir(self) -> None:
         compiled = ChannelIngressCompiler().compile(
             _envelope(
                 {
@@ -107,10 +107,25 @@ class ChannelIngressIRTests(unittest.TestCase):
             )
         )
         message = compiled.event.payload
-        self.assertEqual(dict(message.metadata["control_payload"]), {"command_name": "model", "argv": ("fast",)})
-        self.assertEqual(message.metadata["from_user_id"], "42")
-        self.assertEqual(message.metadata["source_metadata"]["locale"], "zh-CN")
-        self.assertNotIn("chat_id", message.metadata)
+        self.assertEqual(compiled.slash_input.to_payload(), {"command_name": "model", "argv": ("fast",)})
+        self.assertEqual(dict(message.metadata), {})
+        self.assertIs(ChannelIngressCompiler().compile(compiled), compiled)
+
+    def test_raw_and_typed_user_input_drop_channel_private_fields(self) -> None:
+        compiler = ChannelIngressCompiler()
+        raw = compiler.compile(_envelope({"text": "hello", "from_user_id": "42",
+                                         "source_metadata": {"route": "secret-local"}, "command_name": "model"}))
+        self.assertEqual(raw.event.payload.text, "hello")
+        self.assertEqual(dict(raw.event.payload.metadata), {})
+        self.assertIsNone(raw.slash_input)
+        authored = LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), metadata={
+            "from_user_id": "42", "source_metadata": {"route": "secret-local"},
+            "control_payload": {"argv": ["wrong"]}, "continuity_id": "history-local"})
+        typed = compiler.compile(_envelope(authored))
+        self.assertEqual(dict(typed.event.payload.metadata), {"continuity_id": "history-local"})
+        self.assertEqual(typed.event.payload.message_id, authored.message_id)
+        self.assertEqual(typed.opening_delivery_binding.response_handle.reply_target, {"session_id": "a"})
+        self.assertIs(compiler.compile(typed), typed)
 
     def test_delivery_binding_is_deeply_immutable_and_serializable(self) -> None:
         envelope = _envelope({"text": "hello"})

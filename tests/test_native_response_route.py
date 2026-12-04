@@ -77,6 +77,9 @@ def test_default_marker_route_with_retained_native_history(native_module, monkey
         monkeypatch.setattr(host, "prepare_endpoint_plan", lambda config: prepare(replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
         stable = (message("s", MessageRole.SYSTEM, PromptRegionIR.STABLE_SYSTEM),)
         settled = tuple(message(f"history-{i}", MessageRole.USER, PromptRegionIR.SETTLED_HISTORY) for i in range(80))
+        # Legacy inbound attribution belongs only to local history. It must
+        # not reduce the provider feature set or alter frozen wire fingerprints.
+        settled = (replace(settled[0], metadata={"from_user_id": "channel-user", "source_metadata": {"update": "opaque"}}), *settled[1:])
         if raw_replay:
             if not host.shares_marker_aux_mount:
                 pytest.skip("image predates raw replay diagnostic parity")
@@ -86,7 +89,10 @@ def test_default_marker_route_with_retained_native_history(native_module, monkey
                     {"output": [{"type": "message", "id": "done", "role": "assistant", "status": "completed",
                         "content": [{"type": "output_text", "text": "done", "prompt_cache_breakpoint": {"mode": "explicit"}}]}]})))
         active = message("active", MessageRole.USER, PromptRegionIR.ACTIVE_INPUT)
-        dynamic = message("dynamic", MessageRole.DEVELOPER, PromptRegionIR.ACTIVE_DYNAMIC)
+        dynamic = replace(message("dynamic", MessageRole.DEVELOPER, PromptRegionIR.ACTIVE_DYNAMIC),
+            semantic_kind="pal_prompt_context", metadata={"pal_authored": True, "scope_turn_id": "turn",
+                "context_key": "runtime:checklist", "context_kind": "state", "context_title": "Checklist",
+                "source_revision": 3, "withdrawn": False, "context_action": "replace", "replaces_revision": 2})
         growth = message("growth", MessageRole.USER, PromptRegionIR.ACTIVE_HISTORY)
         store = L1TurnStore((L1TurnIR("settled", settled, L1TurnState.SETTLED),), table_factory=native_turn_table_factory(native_module))
         selected = store.select_native_history("")
@@ -414,7 +420,7 @@ def test_responses_compatibility_worker_detaches_native_history_on_owner(native_
             selected = store.select_native_history("")
             assert selected is not None
             active = replace(message("active", MessageRole.USER, PromptRegionIR.ACTIVE_INPUT),
-                             metadata={"source_metadata": {"channel": "fixture"}})
+                             metadata={"extension_policy": True})
             def projected():
                 return selected.projected_left()
             for phase in ("preflight", "generate"):

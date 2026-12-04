@@ -1494,13 +1494,15 @@ public:
     if(r.draft) return VisibleMessages{r.turn.messages, r.draft->prefix_count, r.draft->message, r.draft->revision};
     return VisibleMessages{r.turn.messages, r.turn.messages->size(), {}, r.turn.revision};
   }
-  static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const& message, ProjectionFacts& facts) {
+  static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const& message, ProjectionFacts& facts, bool active_generation = false) {
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
-    // HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: a published batch contains no
-    // authored developer context for a future compact scope to expire.
-    auto scoped = scoped_authored_context(message);
-    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && message.metadata.contains("pal_authored") && !scoped)
-      return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
+    // Active requests preserve authored control text. The compact/source
+    // path still refuses developer context whose lifetime cannot be proved.
+    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && message.metadata.contains("pal_authored") &&
+       message.instruction_scope != ir::Scope::next_user_message) {
+      if(!active_generation || !ir::authored_prompt_context(message)) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
+      facts.control_exact = false;
+    }
     for(auto const& part : message.parts) {
       if(std::holds_alternative<ir::ArtifactRef>(part)) return TableOutcome{TableCode::unsupported, "projection requires artifact exposure"};
       facts.image |= std::holds_alternative<ir::Image>(part);
@@ -1511,32 +1513,21 @@ public:
     bool normalize = false;
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
       if(it.key() == "committed_items" || it.key() == "pal_effort_update") continue;
-      if(!ir::history_local_field(it.key()) && !(scoped && scoped_context_field(it.key())))
-        return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
+      if(!ir::model_local_field(message, it.key())) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       normalize = true;
     }
     return normalize;
   }
-  static bool scoped_authored_context(ir::Message const& message) noexcept {
-    auto flag = message.metadata.find("pal_authored");
-    return message.role == ir::Role::developer && message.instruction_scope == ir::Scope::next_user_message && message.semantic_kind == "pal_prompt_context" &&
-           flag != message.metadata.end() && flag->is_boolean() && flag->get<bool>();
-  }
-  static bool scoped_context_field(std::string_view key) noexcept { return key == "pal_authored" || key == "scope_turn_id" || key == "context_key"; }
   static ir::Message normalized_message(ir::Message const& source) {
-    auto view = ir::MetadataView(source.metadata, ir::MetadataSelection::model);
+    auto view = ir::MetadataView(source, ir::MetadataSelection::model);
     auto metadata = view.materialize();
     if(view.continuity_start()) metadata["continuity_part_index"] = 0;
-    if(scoped_authored_context(source)) {
-      metadata.erase("pal_authored");
-      metadata.erase("scope_turn_id");
-      metadata.erase("context_key");
-    }
     return {source.role,   source.parts,        source.message_id,       source.state, source.semantic_kind, source.prompt_region,
             source.replay, std::move(metadata), source.instruction_scope};
   }
-  static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts) {
-    auto normalization = wire_needs_normalization(message, facts);
+  static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts,
+                                                                 bool active_generation = false) {
+    auto normalization = wire_needs_normalization(message, facts, active_generation);
     if(auto* error = std::get_if<TableOutcome>(&normalization)) return *error;
     auto value = std::get<bool>(normalization) ? normalized_message(message) : message;
     value.prompt_region = region;
@@ -1809,7 +1800,7 @@ public:
                             ? ir::Region::active_input
                             : ir::Region::active_history;
           if(dynamic_offset == i) region = ir::Region::active_dynamic;
-          auto value = wire_projection(message, region, local);
+          auto value = wire_projection(message, region, local, true);
           if(auto* error = std::get_if<TableOutcome>(&value)) return {{*error}};
           projected.push_back(std::get<ir::Message>(std::move(value)));
         }

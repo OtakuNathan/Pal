@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from pal.foundation import EventEnvelope
 from pal.control.routing import derive_control_scope_key
 from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole, TextPartIR
-from pal.shared.agent_io import ChannelEnvelope, TurnDeliveryBinding
+from pal.shared.agent_io import ChannelEnvelope, SlashCommandInput, TurnDeliveryBinding
 from pal.shared.payloads import extract_text_from_payload
 from pal.shared.enums import EventKind
 
@@ -30,7 +30,17 @@ class ChannelIngressCompiler:
         )
         payload = envelope.event.payload
         if isinstance(payload, LLMMessageIR):
-            return envelope
+            # A provider may supply an already normalized body. It has no
+            # authority to publish channel-private fields to model history.
+            local = set(payload.metadata) & _CHANNEL_METADATA
+            slash = envelope.slash_input if envelope.event.event_kind == EventKind.SLASH_COMMAND else None
+            legacy_control = payload.metadata.get("control_payload")
+            if slash is None and envelope.event.event_kind == EventKind.SLASH_COMMAND and isinstance(legacy_control, Mapping):
+                slash = SlashCommandInput.from_payload(legacy_control)
+            if not local and slash is envelope.slash_input:
+                return envelope
+            return replace(envelope, slash_input=slash, event=replace(envelope.event, payload=replace(
+                payload, metadata={k: v for k, v in payload.metadata.items() if k not in _CHANNEL_METADATA})))
 
         text = extract_text_from_payload(payload)
         parts: list[Any] = []
@@ -43,7 +53,6 @@ class ChannelIngressCompiler:
             role=MessageRole.USER,
             parts=tuple(parts),
             semantic_kind="user_request",
-            metadata=_compile_message_metadata(payload),
         )
         event = envelope.event
         return ChannelEnvelope(
@@ -58,6 +67,8 @@ class ChannelIngressCompiler:
             endpoint=envelope.endpoint,
             response_handle=envelope.response_handle,
             opening_delivery_binding=envelope.opening_delivery_binding,
+            slash_input=SlashCommandInput.from_payload(payload) if (
+                envelope.event.event_kind == EventKind.SLASH_COMMAND and isinstance(payload, Mapping)) else None,
         )
 
     @staticmethod
@@ -83,6 +94,7 @@ class ChannelIngressCompiler:
                 envelope,
                 control_scope_key=control_scope_key,
             ),
+            slash_input=envelope.slash_input,
         )
 
     def _compile_artifacts(self, payload: dict[str, Any], envelope: ChannelEnvelope) -> list[ArtifactRefPartIR]:
@@ -154,29 +166,6 @@ def _artifact_part(ref: Any) -> ArtifactRefPartIR:
     )
 
 
-def _compile_message_metadata(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        return {}
-    metadata: dict[str, Any] = {}
-    for key in ("from_user_id", "source_metadata"):
-        value = payload.get(key)
-        if value not in (None, "", {}, []):
-            metadata[key] = _json_safe(value)
-    control_payload = {
-        key: _json_safe(payload[key])
-        for key in ("command_name", "command", "argv", "raw_text")
-        if key in payload
-    }
-    if control_payload:
-        metadata["control_payload"] = control_payload
-    return metadata
-
-
-def _json_safe(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [_json_safe(item) for item in value]
-    return str(value)
+# Older typed channel providers may still carry these fields. Keep routing
+# and control data at the envelope boundary, not in the canonical user body.
+_CHANNEL_METADATA = frozenset({"from_user_id", "source_metadata", "control_payload"})

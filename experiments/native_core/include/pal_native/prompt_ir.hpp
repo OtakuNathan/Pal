@@ -106,18 +106,39 @@ struct Message {
 enum class MetadataSelection { all, model };
 inline bool history_local_field(std::string_view key) noexcept {
   return key == "conversation_origin" || key == "conversation_timestamp" || key == "result_snapshots" || key == "continuity_part_index" ||
-         key == "continuity_id" || key == "interjection_sources";
+         key == "continuity_id" || key == "interjection_sources" || key == "from_user_id" || key == "source_metadata" ||
+         key == "control_payload"; // historical channel ingress fields; never provider data
+}
+// Authored context metadata controls local visibility, never provider grammar.
+inline bool authored_prompt_context(Message const& message) noexcept {
+  auto flag = message.metadata.find("pal_authored");
+  return (message.role == Role::user || message.role == Role::developer) && message.semantic_kind == "pal_prompt_context" && flag != message.metadata.end() &&
+         flag->is_boolean() && flag->get<bool>();
+}
+inline bool authored_context_field(std::string_view key) noexcept {
+  return key == "pal_authored" || key == "scope_turn_id" || key == "context_key" || key == "context_kind" || key == "context_title" ||
+         key == "context_action" || key == "source_revision" || key == "withdrawn" || key == "event_id" || key == "replaces_revision" ||
+         key == "history_fact" || key == "checklist_active" || key == "remaining" || key == "remaining_count";
+}
+inline bool model_local_field(Message const& message, std::string_view key) noexcept {
+  return history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message));
 }
 // Borrows only while the enclosing immutable batch is pinned. Unknown fields
 // remain visible so a shape can apply its own contract or return a refusal.
 class MetadataView {
   Json const& fields_;
   MetadataSelection selection_;
-  bool visible(std::string_view key) const noexcept { return selection_ == MetadataSelection::all || !history_local_field(key); }
+  bool authored_ = false;
+  bool visible(std::string_view key) const noexcept {
+    return selection_ == MetadataSelection::all || (!history_local_field(key) && !(authored_ && authored_context_field(key)));
+  }
 
 public:
   MetadataView(Json const& fields, MetadataSelection selection) noexcept : fields_(fields), selection_(selection) {}
   MetadataView(Json&&, MetadataSelection) = delete;
+  MetadataView(Message const& message, MetadataSelection selection) noexcept
+      : fields_(message.metadata), selection_(selection), authored_(authored_prompt_context(message)) {}
+  MetadataView(Message&&, MetadataSelection) = delete;
   bool is_object() const noexcept { return fields_.is_object(); }
   std::size_t size() const {
     if(selection_ == MetadataSelection::all) return fields_.size();
@@ -156,7 +177,7 @@ struct MessageView {
   Scope instruction_scope;
   MessageView(Message const& m, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
       : role(m.role), parts(m.parts), message_id(m.message_id), state(m.state), semantic_kind(m.semantic_kind), prompt_region(region.value_or(m.prompt_region)),
-        replay(m.replay), metadata(m.metadata, selection), instruction_scope(m.instruction_scope) {}
+        replay(m.replay), metadata(m, selection), instruction_scope(m.instruction_scope) {}
   MessageView(Message&&, MetadataSelection = MetadataSelection::all, std::optional<Region> = {}) = delete;
 };
 struct ReadMessage {

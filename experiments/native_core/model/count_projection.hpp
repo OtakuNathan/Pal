@@ -19,7 +19,7 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
   bool normalize = false;
   for(auto const& message : tail) {
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-      if(ir::history_local_field(it.key())) normalize = true;
+      if(ir::model_local_field(message, it.key())) normalize = true;
       else if(it.key() != "committed_items" && it.key() != "pal_effort_update")
         return host_failure(FailureKind::unsupported, Extent::not_submitted, "message metadata");
     }
@@ -69,7 +69,7 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     }
     joined.insert(joined.end(), pinned.begin(), pinned.end());
     for(auto const& m : tail) {
-      auto view = ir::MetadataView(m.metadata, ir::MetadataSelection::model);
+      auto view = ir::MetadataView(m, ir::MetadataSelection::model);
       auto metadata = view.materialize();
       if(view.continuity_start()) metadata["continuity_part_index"] = 0;
       joined.push_back({m.role, m.parts, m.message_id, m.state, m.semantic_kind, m.prompt_region, m.replay, std::move(metadata), m.instruction_scope});
