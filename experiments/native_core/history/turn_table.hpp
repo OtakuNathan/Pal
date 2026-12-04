@@ -1508,7 +1508,9 @@ public:
   }
   static bool scoped_context_field(std::string_view key) noexcept { return key == "pal_authored" || key == "scope_turn_id" || key == "context_key"; }
   static ir::Message normalized_message(ir::Message const& source) {
-    auto metadata = ir::MetadataView(source.metadata, ir::MetadataSelection::model).materialize();
+    auto view = ir::MetadataView(source.metadata, ir::MetadataSelection::model);
+    auto metadata = view.materialize();
+    if(view.continuity_start()) metadata["continuity_part_index"] = 0;
     if(scoped_authored_context(source)) {
       metadata.erase("pal_authored");
       metadata.erase("scope_turn_id");
@@ -2354,6 +2356,8 @@ public:
 
 private:
   static bool same_model_fields(ir::Json const& a, ir::Json const& b) {
+    if(ir::MetadataView(a, ir::MetadataSelection::model).continuity_start() != ir::MetadataView(b, ir::MetadataSelection::model).continuity_start())
+      return false;
     auto left = a.begin(), right = b.begin();
     for(;;) {
       while(left != a.end() && ir::history_local_field(left.key())) ++left;

@@ -125,6 +125,12 @@ public:
     for(auto it = fields_.begin(); it != fields_.end(); ++it) count += visible(it.key());
     return count;
   }
+  // This is local projection evidence, not a provider JSON field. It remains
+  // available even when the view filters the record's ordinary metadata.
+  [[nodiscard]] bool continuity_start() const noexcept {
+    auto value = fields_.find("continuity_part_index");
+    return value != fields_.end() && ((value->is_number() && *value == 0) || (value->is_boolean() && !value->get<bool>()));
+  }
   [[nodiscard]] Json const* lookup(std::string_view key) const {
     if(!visible(key)) return nullptr;
     auto it = fields_.find(key);

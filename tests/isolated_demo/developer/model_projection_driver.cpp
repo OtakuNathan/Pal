@@ -62,7 +62,8 @@ struct HostHttp final : m::HttpIo {
       for(auto const& chunk : r.chunk_body->chunks) {
         check(bool(chunk));
         submitted += chunk.bytes().size();
-        if(std::find(storage->new_chunks.begin(), storage->new_chunks.end(), chunk) == storage->new_chunks.end()) reused += chunk.bytes().size();
+        if(std::none_of(storage->new_chunks.begin(), storage->new_chunks.end(), [&](auto const& created) { return chunk.shares_backing(created); }))
+          reused += chunk.bytes().size();
       }
     } else if(r.body) submitted = r.body->size();
     return pool->submit(std::move(r));
@@ -101,7 +102,7 @@ ir::LeftStamp stamp(ir::Json const& value) {
 }
 int main(int argc, char** argv) {
   check(argc == 4 || argc == 5);
-  if(argc == 5) check(std::string_view(argv[4]) == "instructions");
+  if(argc == 5) check(std::string_view(argv[4]) == "instructions" || std::string_view(argv[4]) == "marker-explicit");
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
   auto steps = ir_test::take(ir::parse_json(input));
   check(steps.is_array());
@@ -115,7 +116,12 @@ int main(int argc, char** argv) {
     m::Registry registry;
     auto config = m::EndpointConfig{"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()};
     if(config.shape.value != "openai_completion") config.model_options = {{"count_input", true}};
-    if(argc == 5) config.model_options["instructions"] = true;
+    if(argc == 5 && std::string_view(argv[4]) == "instructions") config.model_options["instructions"] = true;
+    if(argc == 5 && std::string_view(argv[4]) == "marker-explicit") {
+      check(config.shape.value == "openai_response");
+      config.model_options["cache_affinity"] = {{"kind", "key"}, {"profile", ""}};
+      config.model_options["cache_marker_policy"] = {{"mode", "explicit"}, {"gateway", false}, {"lookup_limit", 4}};
+    }
     check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
     auto service = registry.bind("endpoint");
     // This uses the actual loaded shape, not a standalone serializer.

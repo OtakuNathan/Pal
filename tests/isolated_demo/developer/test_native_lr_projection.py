@@ -63,7 +63,7 @@ def build():
     return Path(root).resolve()
 
 
-def exchange(build, shape, steps, *, instructions=False):
+def exchange(build, shape, steps, *, instructions=False, marker=False):
     seen = []
     lock = threading.Lock()
 
@@ -93,7 +93,7 @@ def exchange(build, shape, steps, *, instructions=False):
     try:
         result = subprocess.run([str(build / "native_model_projection_driver"), str(build / f"pal_model_{shape.value}.so"),
                                  shape.value, f"http://127.0.0.1:{server.server_port}/v1",
-                                 *(["instructions"] if instructions else [])],
+                                 *(["instructions"] if instructions else ["marker-explicit"] if marker else [])],
                                 input=json.dumps(steps, ensure_ascii=False), text=True, capture_output=True, timeout=40)
         assert result.returncode == 0, (result.stdout, result.stderr)
         return json.loads(result.stdout), seen
@@ -444,3 +444,40 @@ def test_request_root_instruction_empty_and_split_head_seams(build, shape):
     assert [json.loads(body) for body in bodies] == want
     for i in range(0, len(bodies), 3):
         assert bodies[i] == bodies[i+1] == bodies[i+2]
+
+
+def test_responses_marker_chase_reuses_unmarked_frozen_bytes(build):
+    from pal.llm.prompt_cache import PromptCacheCoordinator
+    from pal.shared.json_values import thaw_json
+
+    shape = WireShape.OPENAI_RESPONSE
+    base = tool_request()
+    ctx = ShapeContext(shape, "endpoint", "offline", capabilities={"prompt_cache": {
+        "protocol": "openai_responses_explicit", "mode": "explicit"}}, base_url="http://127.0.0.1:1/v1")
+    left = (text(MessageRole.SYSTEM, 'root } \" 中文 ' * 12000, "s", region=PromptRegionIR.STABLE_SYSTEM),
+            *(text(MessageRole.USER, f"retained {i} " * 16000, f"u{i}", region=PromptRegionIR.SETTLED_HISTORY) for i in range(8)))
+    r1 = (text(MessageRole.USER, "tail one", "r1", region=PromptRegionIR.ACTIVE_INPUT),)
+    r2 = (*r1, text(MessageRole.USER, "tail two", "r2", region=PromptRegionIR.ACTIVE_HISTORY))
+    r3 = (*r2, text(MessageRole.USER, "tail three", "r3", region=PromptRegionIR.ACTIVE_HISTORY))
+    req = lambda values: replace(base, messages=tuple(values), logical_scope_id="marker-reuse")
+    steps = [entry("full", req(left + r1)), entry("seal", req(r1), segment=left, left_stamp=stamp(1)),
+             entry("reuse", req(r2)), entry("storage_refused", req(r2), segment=left, left_stamp=stamp(2, 1)),
+             entry("reuse", req(r3))]
+    metrics, seen = exchange(build, shape, steps, marker=True)
+    print("marker projection metrics:", json.dumps(metrics, separators=(",", ":")))
+    coordinator = PromptCacheCoordinator()
+    expected_payloads = []
+    for current in (r1, r1, r2, r3):
+        complete = req(left + current)
+        raw = codec_for_shape(shape).encode(complete, ctx)
+        plan = coordinator.plan(complete, ctx, raw)
+        encoded = coordinator.inject(raw, plan)
+        expected_payloads.append({**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)})
+    assert [json.loads(raw) for raw in seen] == expected_payloads
+    assert seen[0] == seen[1]
+    assert metrics[1]["chunked"] and metrics[1]["reused"] == 0
+    assert metrics[3]["admissions"] == 0
+    for metric_index, wire_index in ((2, 2), (4, 3)):
+        assert metrics[metric_index]["reused"] > 1_000_000
+        assert metrics[metric_index]["sealed"] < 4096
+        assert metrics[metric_index]["submitted"] == len(seen[wire_index])

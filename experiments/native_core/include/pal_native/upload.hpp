@@ -33,6 +33,7 @@ public:
     if(!bytes_ || offset > size_ || size > size_ - offset) return {};
     return UploadChunk(bytes_, offset_ + offset, size);
   }
+  [[nodiscard]] bool shares_backing(UploadChunk const& other) const noexcept { return bytes_ && bytes_ == other.bytes_; }
   friend bool operator==(UploadChunk const&, UploadChunk const&) = default;
 };
 struct ChunkBody {

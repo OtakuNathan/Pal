@@ -612,6 +612,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_SHAPE_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_SCOPE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_AUTOMATIC_CACHE_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_RESPONSE_MARKER_WIRE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SLOTS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SUCCESSOR_ENABLED", model_enabled) != 0 ||

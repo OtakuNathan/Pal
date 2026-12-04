@@ -1614,3 +1614,28 @@ The actual libcurl upload/reuse/cancellation loopback driver uses the
 subrange/overlay contract with repeated multi-megabyte immutable bytes.
 The shape image ABI 23 and host soname 22 fence the changed upload value
 layout; prompt IR soname 18 remains unchanged.
+
+## Native Responses explicit marker wire compiler (image ABI 24)
+
+The Responses shape accepts a validated `cache_marker_policy` for explicit
+chase-tail or hybrid fixed-anchor projection. The shape folds the same
+chronological candidate rules as the portable planner: closed tool batches,
+stable/first/active/continuity anchors, the bounded recent path inventory,
+and the dynamic-region cut. Compaction windows reset candidate lineage;
+restored preamble spans preserve their exact marker positions, whereas
+replaced spans are invalidated. The continuity-start local fact survives
+history normalization and participates in projection reuse equality.
+
+On each new frozen segment, the shape records the structural block-closing
+byte offsets while serializing canonical unmarked JSON. Selected old
+locations reference the original exact chunk pins. A request-local overlay
+inserts one shared marker fragment through checked byte subranges; the
+canonical L is not rewritten. The mutable R is edited only at selected
+content blocks. No recursive scans of tool schemas/arguments occur. Count
+and compact do not emit generation marker controls. Wire affinity is
+validated before provider admission. The production low-level shape wire
+contract is now independently parity-tested; direct resident admission of
+explicit/hybrid cache modes still requires the small native marker evidence
+and keepalive/telemetry ownership contract. Completion and Messages marker
+policies remain separate migration work. ABI 24 / host soname 23 fence the
+new shape option; prompt IR soname 18 is unchanged.

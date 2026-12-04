@@ -1016,3 +1016,17 @@ shape and request scope, applies only the appropriate generation root fields,
 and excludes cache affinity from count/compact wire schemas. Known replay
 control fields are stripped from protocol envelope copies before they are
 sealed; raw message history and tool-owned payloads are preserved.
+
+### Responses explicit and hybrid marker compilation
+
+The shape option `cache_marker_policy` carries `mode`, `gateway`, and
+`lookup_limit` (4 or 52 for explicit, 2 for hybrid). The incremental
+candidate fold retains at most the configured recent limit plus fixed
+coordinates. It is pure candidate selection, not another asynchronous
+state machine. A canonical byte slot is produced only when a fresh item
+is sealed, with the exact source pin and structural block-closing offset.
+The request-local generation projection attaches the shared sealed marker
+fragment at selected coordinates, preserving the original L allocation.
+This is a lower shape contract; it intentionally does not imply that the
+Python resident's explicit-cache lifecycle/keepalive route is already
+admitted to native direct generation.

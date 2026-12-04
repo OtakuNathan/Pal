@@ -319,7 +319,8 @@ template <class Converter> auto projection_key(ir::Request const& request) {
   if constexpr(requires { Converter::projection_key(request); }) return Converter::projection_key(request);
   else return std::monostate{};
 }
-template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConfig const& config, ir::Request const& request, bool omit_updates = false) {
+template <class Converter, class Finalize>
+ShapeResult<ir::Json> compose_projection_with(EndpointConfig const& config, ir::Request const& request, bool omit_updates, Finalize&& finalize) {
   auto state = projection_state<Converter>(request, omit_updates);
   std::vector<ir::FrozenLeftRef> chain;
   for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
@@ -339,7 +340,13 @@ template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConf
       if(auto error = Converter::append_projection(config, state, slice.messages())) return std::move(*error);
     }
   if(auto error = Converter::append_projection(config, state, *request.messages)) return std::move(*error);
-  return Converter::projection_payload(config, request, state);
+  auto payload = Converter::projection_payload(config, request, state);
+  if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
+  if(auto error = finalize(state, std::get<ir::Json>(payload))) return std::move(*error);
+  return payload;
+}
+template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConfig const& config, ir::Request const& request, bool omit_updates = false) {
+  return compose_projection_with<Converter>(config, request, omit_updates, [](auto&, auto&) -> ShapeStatus { return {}; });
 }
 enum class ProjectionUse { inspect, encode };
 template <class Converter> class ProjectionCache {
@@ -460,7 +467,10 @@ public:
                                          bool omit_updates = false) {
     return project<http::Request>(config, request, storage, std::forward<Validate>(validate), omit_updates, ProjectionUse::encode,
                                   [&](State& current, ir::Json& root) -> ShapeResult<http::Request> {
-                                    auto prepared = prepare(config, root);
+                                    auto prepared = [&] {
+                                      if constexpr(requires { prepare(config, current, root); }) return prepare(config, current, root);
+                                      else return prepare(config, root);
+                                    }();
                                     if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
                                     auto lower = std::move(std::get<0>(prepared));
                                     auto splices = Converter::projection_splices(std::move(current));
@@ -473,9 +483,12 @@ public:
   template <class Validate>
   ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate) {
     return encode_with(config, request, storage, std::forward<Validate>(validate),
-                       [streaming, &request](EndpointConfig const& c, ir::Json& root) -> ShapeResult<http::Request> {
-                         if constexpr(requires { Converter::finalize_generation(c, request, root); })
+                       [streaming, &request](EndpointConfig const& c, State& current, ir::Json& root) -> ShapeResult<http::Request> {
+                         if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root); }) {
+                           if(auto error = Converter::finalize_projection_generation(c, request, current, root)) return std::move(*error);
+                         } else if constexpr(requires { Converter::finalize_generation(c, request, root); }) {
                            if(auto error = Converter::finalize_generation(c, request, root)) return std::move(*error);
+                         }
                          return Converter::prepare_http(c, root, streaming);
                        });
   }

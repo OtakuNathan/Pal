@@ -87,6 +87,7 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter message feature not yet implemented");
     // Committed item evidence is local metadata, not wire authority.
     auto fields = m.metadata.size();
+    if(m.metadata.lookup("continuity_part_index") && m.metadata.continuity_start()) --fields;
     if(fields) {
       auto committed = m.metadata.lookup("committed_items");
       auto effort = m.metadata.lookup("pal_effort_update");

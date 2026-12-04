@@ -6083,3 +6083,25 @@ Valgrind freed all 4,556 allocations and reported zero errors or leaks.
 All 42 exception-disabled CTests passed; actual HTTP-pool TLC passed six
 safe configurations and detected all 13 expected mutants. No new async
 state-machine topology was introduced. Proof: `/var/tmp/pal-upload-slice.0Xnm9W`.
+
+## Native Responses marker wire compiler (focused proof)
+
+Sixty actual loopback parity cases passed, spanning explicit lookup limits
+4/52, hybrid, direct/gateway affinity, contiguous and three split layouts,
+raw versus native history pins, restored/replaced compact-window spans,
+continuity anchor replacement, tool-call closure and dynamic cuts. The
+extra invalid-mount, mismatched-affinity and failed-storage/reuse cases
+passed (six including the real wire metrics driver). The broad native
+suite passed 317 tests. The proof keeps direct resident explicit-cache
+admission separate; it validates the lower shape compiler, not an
+unimplemented cache lifecycle.
+
+For the real native/libcurl driver with a 1,613,469-byte initial body,
+contiguous encode and cold L prepare transmitted byte-identical JSON.
+Two warm marker-chase requests reused 1,612,633 bytes each and newly
+sealed 904 and 974 bytes respectively. A refused replacement published
+zero HTTP admissions, and the previous L still produced the correct
+next warm request. In the final focused sample, cold prepare CPU was
+4.556 ms and warm prepare CPU was 90/57 us (isolated driver measurements,
+not end-to-end inference latency; no hardware I-cache counter sampled).
+Proof: `/var/tmp/pal-response-marker.8UaODD`.

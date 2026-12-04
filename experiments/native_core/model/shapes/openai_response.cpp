@@ -1,5 +1,6 @@
 #include "replay_repair.hpp"
 #include "cache_affinity.hpp"
+#include "cache_marker.hpp"
 #include "responses_decoder.hpp"
 #include "tool_wire.hpp"
 
@@ -33,6 +34,7 @@ struct ResponsesConverter {
   }
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
     if(key == "cache_affinity") return cache_affinity_option(value);
+    if(key == "cache_marker_policy") return parse_marker_policy(value).has_value();
     if(key == "effort_updates" || key == "instructions" || key == "reasoning_context" || key == "send_store" || key == "send_include" ||
        key == "send_temperature")
       return value.is_boolean();
@@ -102,10 +104,11 @@ struct ResponsesConverter {
     // L and its request-local derived projection. The corresponding sealed
     // wire chunks are independently droppable from the *local* manifest.
     std::vector<std::shared_ptr<ir::Json const>> frozen_preamble;
+    std::optional<MarkerProjection> markers;
   };
   static auto projection_key(ir::Request const& request) { return request.policy.thinking_level; }
   static ProjectionState projection_state(ir::Request const& request, bool omit_updates) {
-    return {WireArray{}, request.policy.thinking_level, omit_updates, {}, 0, {}};
+    return {WireArray{}, request.policy.thinking_level, omit_updates, {}, 0, {}, {}};
   }
   static void push(EndpointConfig const& config, ProjectionState& state, ir::Json item) {
     // Preserve barriers in the original logical sequence even when the
@@ -124,7 +127,8 @@ struct ResponsesConverter {
   static void update(EndpointConfig const& config, ProjectionState& state, ir::Json effort) {
     push(config, state, {{"type", "configuration_update"}, {"reasoning", {{"effort", std::move(effort)}}}});
   }
-  static ShapeStatus append_native_window(EndpointConfig const& config, ProjectionState& state, ir::Json const& payload) {
+  static ShapeStatus append_native_window(EndpointConfig const& config, ProjectionState& state, ir::Json const& payload, std::size_t& first_item,
+                                          bool& preserves_spans) {
     auto marker = payload.find("_pal_compaction"), output = payload.find("output");
     auto origin = config.model_options.find("native_origin");
     if(marker == payload.end() || !marker->is_object() || output == payload.end() || !opaque_output(*output) || !marker->contains("version") ||
@@ -175,8 +179,18 @@ struct ResponsesConverter {
         state.input.frozen.resize(state.input.frozen.size() - remove_frozen);
         state.input.frozen_items -= remove_frozen;
         state.suppressible -= prefix->size();
+        auto first_removed = state.input.frozen_items + items.size();
+        if(state.markers) state.markers->discard_from(first_removed);
+        preserves_spans = output->size() >= prefix->size();
+        if(preserves_spans)
+          for(std::size_t i = 0; i < prefix->size(); ++i)
+            if(!equivalent_json((*output)[i], (*prefix)[i])) {
+              preserves_spans = false;
+              break;
+            }
       }
     }
+    first_item = state.input.frozen_items + items.size();
     // Opaque provider output is carried verbatim. It is not decoded into
     // executable semantic items or treated as a new response.
     for(auto const& item : *output) {
@@ -198,13 +212,40 @@ struct ResponsesConverter {
     if(has_content && marker.at("effort") != "off") update(config, state, marker.at("effort"));
     return {};
   }
+  static std::optional<MarkerPath> continuity_path(ProjectionState const& state, ir::MessageView message, std::size_t first) {
+    if(!message.metadata.continuity_start() || first < state.input.frozen_items || first - state.input.frozen_items >= state.input.tail.size()) return {};
+    auto const& item = state.input.tail[first - state.input.frozen_items];
+    auto content = item.find("content");
+    if(content == item.end() || !content->is_array() || content->empty() || !marker_block(content->front())) return {};
+    return MarkerPath{first, MarkerLane::content, 0};
+  }
+  static void observe_marker(ProjectionState& state, ir::MessageView message, std::size_t first, std::optional<MarkerPath> last = {}) {
+    if(state.markers) state.markers->index().observe(message, last, continuity_path(state, message, first));
+  }
   static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
+    if(!state.omit_updates && !state.markers) {
+      auto option = config.model_options.find("cache_marker_policy");
+      if(option != config.model_options.end()) {
+        auto policy = parse_marker_policy(*option);
+        if(!policy) return invalid_shape_request("invalid responses marker policy");
+        state.markers.emplace(*policy);
+      }
+    }
     auto& input = state.input.tail;
     for(auto const& message : batch) {
+      auto first = state.input.frozen_items + input.size();
+      std::optional<MarkerPath> last;
       if(message.replay) {
         auto const& payload = message.replay->payload;
         if(payload.is_object() && payload.contains("_pal_compaction")) {
-          if(auto error = append_native_window(config, state, payload)) return error;
+          bool preserves_spans = true;
+          if(auto error = append_native_window(config, state, payload, first, preserves_spans)) return error;
+          if(state.markers) {
+            auto& index = state.markers->index();
+            if(!preserves_spans) index.invalidate_spans();
+            if(message.state == ir::State::complete && message.prompt_region != ir::Region::active_dynamic) index.window(preserves_spans);
+          }
+          observe_marker(state, message, first);
           continue;
         }
         if(!payload.is_object() || payload.size() != 1 || !payload.contains("output") || !payload.at("output").is_array())
@@ -220,6 +261,7 @@ struct ResponsesConverter {
         auto matched = replay.matches_result(message.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
         if(!std::get<0>(matched)) return unsupported_request("responses replay semantics");
+        observe_marker(state, message, first);
         continue;
       }
       if(message.role == ir::Role::assistant) {
@@ -241,13 +283,16 @@ struct ResponsesConverter {
                {{"type", "function_call_output"},
                 {"call_id", result.call_id},
                 {"output", ir::Json::array({{{"type", "input_text"}, {"text", result.content}}})}});
+          last = MarkerPath{state.input.frozen_items + input.size() - 1, MarkerLane::output, 0};
         }
       } else if(message.role == ir::Role::system || message.role == ir::Role::developer) {
         auto text = message_text(message);
-        if(!text.empty())
+        if(!text.empty()) {
           push(config, state,
                {{"role", message.role == ir::Role::system ? "system" : "developer"},
                 {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(text)}}})}});
+          last = MarkerPath{state.input.frozen_items + input.size() - 1, MarkerLane::content, 0};
+        }
       } else {
         ir::Json content = ir::Json::array();
         for(auto const& part : message.parts) {
@@ -256,8 +301,13 @@ struct ResponsesConverter {
         }
         if(auto marker = message.metadata.lookup("pal_effort_update"))
           if(auto error = append_user_effort(config, state, *marker, !content.empty())) return error;
-        if(!content.empty()) push(config, state, {{"role", "user"}, {"content", std::move(content)}});
+        if(!content.empty()) {
+          auto block = content.size() - 1;
+          push(config, state, {{"role", "user"}, {"content", std::move(content)}});
+          last = MarkerPath{state.input.frozen_items + input.size() - 1, MarkerLane::content, block};
+        }
       }
+      observe_marker(state, message, first, last);
     }
     return {};
   }
@@ -271,17 +321,23 @@ struct ResponsesConverter {
       return invalid_shape_request("responses frozen preamble extent");
     auto keep = state.suppressible - frozen;
     auto count = wire.tail.size() - keep;
-    if(auto error = freeze_array_values(wire.frozen, wire.frozen_items, wire.tail, count, storage)) return error;
+    if(state.markers) {
+      if(auto error = state.markers->freeze(wire.frozen, wire.frozen_items, wire.tail, 0, count, storage)) return error;
+    } else if(auto error = freeze_array_values(wire.frozen, wire.frozen_items, wire.tail, count, storage)) return error;
     for(std::size_t i = count; i < wire.tail.size(); ++i) {
-      if(wire.frozen_items == std::numeric_limits<std::size_t>::max()) return invalid_shape_request("responses wire item count overflow");
-      auto bytes = dump_wire(wire.tail[i]);
-      if(auto* error = std::get_if<Failure>(&bytes)) return std::move(*error);
-      auto encoded = std::move(std::get<0>(bytes));
-      if(wire.frozen_items) encoded.insert(encoded.begin(), ',');
-      auto chunk = seal_bytes(storage, std::move(encoded));
-      if(auto* error = std::get_if<Failure>(&chunk)) return std::move(*error);
-      wire.frozen.push_back(std::move(std::get<0>(chunk)));
-      ++wire.frozen_items;
+      if(state.markers) {
+        if(auto error = state.markers->freeze(wire.frozen, wire.frozen_items, wire.tail, i, 1, storage)) return error;
+      } else {
+        if(wire.frozen_items == std::numeric_limits<std::size_t>::max()) return invalid_shape_request("responses wire item count overflow");
+        auto bytes = dump_wire(wire.tail[i]);
+        if(auto* error = std::get_if<Failure>(&bytes)) return std::move(*error);
+        auto encoded = std::move(std::get<0>(bytes));
+        if(wire.frozen_items) encoded.insert(encoded.begin(), ',');
+        auto chunk = seal_bytes(storage, std::move(encoded));
+        if(auto* error = std::get_if<Failure>(&chunk)) return std::move(*error);
+        wire.frozen.push_back(std::move(std::get<0>(chunk)));
+        ++wire.frozen_items;
+      }
       state.frozen_preamble.push_back(std::make_shared<ir::Json const>(std::move(wire.tail[i])));
     }
     wire.tail = ir::Json::array();
@@ -338,8 +394,17 @@ struct ResponsesConverter {
   static ShapeResult<ir::Json> payload(EndpointConfig const& config, ir::Request const& request) {
     return compose_projection<ResponsesConverter>(config, request);
   }
-  static ShapeStatus finalize_generation(EndpointConfig const& config, ir::Request const& request, ir::Json& payload) {
-    return apply_cache_affinity(config, request, payload);
+  static ShapeStatus finalize_projection_generation(EndpointConfig const& config, ir::Request const& request, ProjectionState& state, ir::Json& payload) {
+    if(auto error = apply_cache_affinity(config, request, payload)) return error;
+    if(!state.markers) return {};
+    auto policy = state.markers->index().policy();
+    if(!payload.contains("prompt_cache_key") ||
+       (policy.gateway && (!payload.contains("session_id") || payload.at("session_id") != payload.at("prompt_cache_key"))) ||
+       (!policy.gateway && payload.contains("session_id")))
+      return invalid_shape_request("responses marker affinity mismatch");
+    if(!policy.gateway || policy.mode == MarkerMode::explicit_tail)
+      payload["prompt_cache_options"] = {{"mode", policy.mode == MarkerMode::explicit_tail ? "explicit" : "implicit"}, {"ttl", "30m"}};
+    return state.markers->apply(payload.at("input"), state.input.frozen, state.input.frozen_items);
   }
   static http::Request prepare_http(EndpointConfig const& config, ir::Json& body, bool streaming) {
     auto url = trim_slash(config.base_url);
@@ -353,10 +418,10 @@ struct ResponsesConverter {
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
   static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming) {
-    auto body_result = payload(config, request);
+    auto body_result = compose_projection_with<ResponsesConverter>(
+        config, request, false, [&](ProjectionState& state, ir::Json& body) { return finalize_projection_generation(config, request, state, body); });
     if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
     auto body = std::move(std::get<0>(body_result));
-    if(auto error = finalize_generation(config, request, body)) return std::move(*error);
     auto lower = prepare_http(config, body, streaming);
     auto encoded = dump_wire(body);
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
