@@ -159,3 +159,22 @@ def test_frozen_model_tools_preserve_budget_and_revoke_on_override(native_module
     finally:
         host.close()
         runtime.shutdown()
+
+
+def test_terminal_host_retirement_releases_frozen_surface_for_overlay_cleanup(constructor):
+    runtime = ExecutionRuntime()
+    try:
+        original = mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE))
+        runtime.freeze_tool_surface(constructor)
+        incompatible = build_test_capability_handle(**_kwargs(
+            "late_direct", execution=DIRECT_NONE))
+        # Runtime changes are still rejected before process retirement.
+        with pytest.raises(SurfaceContractError):
+            runtime.mount_subtree(incompatible)
+        runtime.retire_tool_surface_for_shutdown()
+        assert runtime.frozen_tool_surface is None
+        runtime.unmount_subtree(original)
+        runtime.mount_subtree(incompatible)
+        runtime.unmount_subtree(incompatible)
+    finally:
+        runtime.shutdown()

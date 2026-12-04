@@ -189,7 +189,10 @@ class PluginHost:
                 self._management_handle.shutdown_sync = None
         for plugin_id in reversed(self._topological_order(attached_only=True)):
             if self._detach_generation(plugin_id) != RuntimeStatus.OK:
-                raise RuntimeError(f"plugin '{plugin_id}' cleanup remains owned; dependencies retained")
+                record = self._record(plugin_id)
+                diagnostic = record.last_error if record is not None else ""
+                raise RuntimeError(f"plugin '{plugin_id}' cleanup remains owned; dependencies retained"
+                                   + (f": {diagnostic}" if diagnostic else ""))
         if self.generations or self._pending_rollbacks:
             raise RuntimeError("plugin shutdown retained lifecycle owners")
         if self._management_handle is not None:

@@ -8,7 +8,9 @@ from pathlib import Path
 
 from pal.channel.source import ChannelEventSource
 from pal.control.runtime_contracts import CORE_CONTROL
-from pal.control.contracts import ControlAction, ControlRoute
+from pal.control.contracts import ControlAction, ControlCommandSpec, ControlRoute
+from pal.core.control_action_registry import ControlActionSpec
+from pal.core.module_registry import ModuleHandle
 from pal.control.capabilities import register_with_core as register_control
 from pal.control.service import ControlPlane
 from pal.core.capabilities import register_native_with_core
@@ -110,6 +112,44 @@ def test_native_core_host_real_channel_and_package_source_control_port(native_mo
             await until(core.bridge, lambda view: any('Pal status' in text for text in queued_texts())
                         and not view['owner_work_active'] and not view['source_scan_pending']
                         and not channel.mailbox.has_pending())
+
+            # Plugin contributions keep their own command and action names.
+            # The same registered ingress must dispatch canonical, alias and
+            # withdrawn commands through the native owner without a Python main loop.
+            invocations = []
+            def plugin_command(invocation):
+                return ControlAction(action_kind='plugin_trial_action', target_scope='trial_plugin',
+                                     route=invocation.route, args={'argv': list(invocation.argv)})
+            async def plugin_action(action):
+                invocations.append(action.args['argv'])
+                await control.reply(action, 'plugin action completed')
+            plugin = ModuleHandle(module_id='trial_plugin', tier='detachable', detachable=True,
+                control_commands=(ControlCommandSpec(name='trial_plugin', aliases=('trial_alias',),
+                    description='Test plugin-owned command', handler=plugin_command),),
+                control_action_handlers={'plugin_trial_action': ControlActionSpec(plugin_action)})
+            context.register_module(plugin)
+            def slash(identity, text):
+                return ChannelEnvelope(EventEnvelope(event_kind=EventKind.SLASH_COMMAND,
+                    source_kind=SourceKind.CHANNEL, event_id=identity, payload={'text':text}),
+                    EndpointConfig('endpoint','fixture','route'),
+                    ResponseHandle('endpoint',{'message_id':identity}))
+            try:
+                for index, command in enumerate(('/trial_plugin a', '/trial_alias b')):
+                    channel.emit(slash(f'plugin-{index}', command))
+                    await until(core.bridge, lambda view: len(invocations)==index+1
+                                and not view['owner_work_active'] and not view['source_scan_pending'])
+                assert invocations == [['a'], ['b']]
+            finally:
+                context.unregister_module(plugin)
+            # Unknown slash commands intentionally become ordinary input in
+            # both old and new residents. Check withdrawal without starting a
+            # generation or changing the existing unknown-command policy.
+            plane = context.require_port('control:control')
+            assert plane.registry.resolve('trial_plugin') is None
+            assert plane.registry.resolve('trial_alias') is None
+            assert context.control_action_registry.resolve('plugin_trial_action') is None
+            assert invocations == [['a'], ['b']]
+            await until(core.bridge, lambda view: not view['owner_work_active'] and not view['source_scan_pending'])
             token=await control.try_enter_memory_maintenance_async()
             assert token is not None
             control.begin_memory_sleep(token,component='dreaming')

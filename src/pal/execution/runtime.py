@@ -332,6 +332,16 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 raise RuntimeError("model tool surface is already frozen")
             self._frozen_tool_surface = FrozenToolSurface(self._registry_generation, constructor)
 
+    def retire_tool_surface_for_shutdown(self) -> None:
+        """Release the lifetime-frozen manifest after resident admission has closed.
+
+        Shutdown must be able to withdraw direct tools and restore execution
+        overlays without pretending that those changes are an online update.
+        This operation belongs to the terminal host shutdown path only.
+        """
+        with self._registry_lock:
+            self._frozen_tool_surface = None
+
     @property
     def capability_registry(self):
         return self.registry_generation.capability_registry
@@ -2232,15 +2242,16 @@ class ExecutionRuntime(ExecutionRuntimePort):
             details=details,
         )
 
-    @staticmethod
+    @classmethod
     def _canonical_result_from_invocation(
+        cls,
         alias: str,
         call_id: str | None,
         result: ToolInvocationResult,
         *,
         output_rules: OutputRulesPort = PYTHON_OUTPUT_RULES,
     ) -> ToolExecutionResult:
-        rendered = ExecutionRuntime._render_invocation_for_llm(result, output_rules=output_rules)
+        rendered = cls._render_invocation_for_llm(result, output_rules=output_rules)
         if isinstance(result, CompleteResult):
             structured = result.output if isinstance(result.output, dict) else {"output": result.output}
             return ToolExecutionResult(

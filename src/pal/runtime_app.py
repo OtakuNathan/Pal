@@ -281,6 +281,8 @@ class PalRuntimeApp:
             prepare_execution = getattr(core.context.execution_runtime, "prepare_shutdown_async", None)
             if callable(prepare_execution):
                 await prepare_execution()
+            if core.state.resident_drained_event.is_set():
+                core.context.execution_runtime.retire_tool_surface_for_shutdown()
             await self._publish_checkpoint_async()
             self.last_checkpoint_status = "l1_saved"
             self.last_checkpoint_error = ""
@@ -308,6 +310,9 @@ class PalRuntimeApp:
             if not report["clean"]:
                 core.state.diagnostics.append({"kind": "native.resident.drain_incomplete", "report": report})
             await core.context.execution_runtime.prepare_shutdown_async()
+            # The native resident is joined. No later request can consume its
+            # frozen direct-tool manifest; terminal plugin withdrawal is legal.
+            core.context.execution_runtime.retire_tool_surface_for_shutdown()
             await self._publish_checkpoint_async()
             self.last_checkpoint_status = "l1_saved"
             self.last_checkpoint_error = ""
