@@ -5672,3 +5672,42 @@ from 18.45 ms to 59.53 microseconds; its projection p95 falls from
 improve, without claiming constant-time metadata/index scans. These
 are separate local stage timings, not whole-turn/provider latency or
 peak process memory measurements.
+
+## Native tool-loop finalization owner
+
+Source commit `3cd9f37a` joins a typed tool-loop recommendation only after
+the exact recorded invocation. The Jacquard ToolLoopMode retains the
+terminal policy independently of the generated TurnProgram phase.
+The guarded TurnProgramSafety model proves that another batch cannot be
+accepted during finalization and that the mode cannot be reset by later
+rounds. Actual TLC (pinned jar) checked five safe configurations and
+eleven expected mutants in the foreground/turn-program suite, including
+the new finalization-batch and reset mutants. Generated-relation checks
+matched both the new mode and existing phase. Domain mypy checked 102
+source files and formal inventory matched.
+
+Eight actual bridge cases cover typed and JSON notices, a later result
+advising continuation, provider compaction with a consumed attempt,
+normal reply and an inconsistent accepted batch. The refusal preserves an
+uncertain schema diagnostic and does not submit another Invoke. Four
+loopback HTTP cases retain the accepted result pin and compare the real
+one-result stagnation policy with the ordinary answer path. The real
+stagnation mode proves the request includes the finalization directive.
+The preexisting Completion request-local instruction compatibility policy
+is explicitly visible in that source image; its native shape encoding
+is separate work, not lost business behavior.
+
+The exact build passed all 41 CTest targets. The packaged CPython 3.12
+wheel passed 175 installed-image tests (standalone developer executables
+are not shipped or counted in this check). All eight local CI batches
+passed: 9,460 native and 8,620 portable, with 99 and 939 expected skips
+respectively, zero failures.
+
+Unsuppressed standalone resident Memcheck freed all 395 allocations, no
+errors. Twelve integrated native bridge/HTTP cases ran under CPython
+Memcheck with no invalid memory accesses. The process-exit heap summary
+retains 2,544 definitely lost, zero indirectly lost and 1,384 possibly
+lost bytes; the definite stacks are third-party extension/loader
+allocations, not a whole-process leak-free result. Packaged resident
+ELF .text was 3,498,424 -> 3,500,536 bytes. No I-cache count or latency
+improvement is claimed for this scalar business-owner change.
