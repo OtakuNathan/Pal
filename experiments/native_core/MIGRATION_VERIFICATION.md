@@ -5492,3 +5492,82 @@ after the local CI and integrated Memcheck completed.
 Direct pin observation reduces the previous-image p95 by roughly 56%
 and 33% for these two local workloads. No claim is made about whole-turn
 latency, arbitrary argument sizes or hardware instruction-cache effects.
+
+## Physical active R message leaves
+
+Business commit `4dd997bd` replaces the physical Turn's single
+contiguous IR batch with a detached immutable `MessageSeries`.
+Its exact sealed message leaves are retained by an immutable descriptor
+vector of prefix ends. Synchronous iterators traverse leaves without
+repeated random lookup. A common append shares every preceding leaf
+and seals only the new messages. A round snapshot shares its immutable
+prefix and seals its current draft once for that revision. Context
+append, tool result, exact rollback, metadata-only publication, draft
+advance, discard, ordinary close and compact suffix use the same
+detached ownership. Partial boundary leaves are resealed to avoid
+keeping retired payload alive merely through a retained slice. The
+projection/compact reader resolves the original leaf pins, and frozen
+proof validation skips the exact shared prefix before comparing any
+changed content. Compatibility encoding still emits the original
+ordered messages directly; it does not construct a flat batch first.
+The model-facing active projection remains contiguous. The descriptor
+index, protocol, reference and visibility scans are not claimed to be
+incremental.
+
+No new state machine, Python ABI, model image ABI or IR library ABI is
+introduced. The existing generated TurnPublication and HistoryRound
+admission/retirement relations still own the lifecycle. The no-exception
+driver now checks address identity across common appends, draft advance,
+rollback and normal closure; iterator boundary arithmetic and reverse
+traversal; typed invalid ranges/new values; partial-leaf destruction;
+retained exact leaf identity and immutable old snapshots. The Python
+differential fixture runs 32 mixed user/tool rounds and repeated rollback
+with Unicode and large result bodies, retaining detached old record
+pins. 250 targeted source/architecture tests passed. The exact final
+native no-exception build passed all 41 CTest targets; mypy checked 102
+sources. Generated inventory and actual TLC for turn publication,
+history round, history cut and compact run passed.
+
+The TLC checks covered 12 safe configurations and all 23 expected
+mutant counterexamples. The exact standalone Memcheck freed all
+339,123 allocations with zero errors; the UBSan driver exited
+successfully. Three real HTTP/segmented-round cases under integrated
+default-allocator CPython Memcheck passed without invalid accesses.
+The exit leak summary is unchanged from the previous tranche:
+2,664 definite, zero indirect and 1,264 possible bytes in preexisting
+third-party and loader stacks; this is not a whole-process leak-free
+claim. The installed CPython 3.12 wheel passed 211 focused tests.
+All eight local CI batches passed (9,445 native, 8,620 portable; 99
+and 924 expected skips respectively, zero failures).
+
+The packaged resident ELF `.text` grows by 1,536 bytes, from
+3,481,400 to 3,482,936. Model host (790,312) and IR (256,629) are
+unchanged. No hardware I-cache counters were collected.
+
+The packaged CPython 3.12 benchmark
+`history/benchmark_right_leaves.py` compares identical Portal
+prepare/publish operations on the preceding and current images,
+excluding base loading, streamed assistant setup, and the final
+explicit transcript read. The flat tool profile captures rollback;
+the flat context profile appends one 64-byte message; segmented context
+first builds the prior record through individual appends and measures
+a growing suffix of 41 more appends. Four independently pinned cores
+(2–5) reverse image order, with eight warmups and 41 samples each.
+The table reports the median across four runs of their per-run median
+and nearest-rank p95, in microseconds.
+
+| Profile | Prior R messages × bytes | Previous median / p95 | Current median / p95 |
+| --- | ---: | ---: | ---: |
+| Flat tool | 16 × 64 | 5.81 / 6.30 | 3.12 / 3.32 |
+| Flat tool | 256 × 1,024 | 91.55 / 113.02 | 21.47 / 24.00 |
+| Flat tool | 512 × 8,192 | 1,317.86 / 1,538.62 | 116.97 / 167.73 |
+| Flat context | 256 × 1,024 | 80.36 / 99.22 | 36.28 / 38.39 |
+| Flat context | 512 × 8,192 | 794.37 / 981.24 | 85.79 / 98.99 |
+| Segmented context | 128 × 1,024 | 37.87 / 45.71 | 16.17 / 18.18 |
+| Segmented context | 256 × 64 | 54.89 / 58.89 | 25.68 / 27.81 |
+
+The 512-message large-payload tool and context publication p95s
+decrease by about 89% and 90% respectively. The genuinely segmented
+workloads also improve despite descriptor copying. These measurements
+cover physical record mutation, not the model-facing projection,
+whole-turn latency, or peak process memory.
