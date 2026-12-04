@@ -5956,3 +5956,16 @@ Twenty-one integrated real wire/resident cases passed Memcheck
 zero indirectly lost; loss contexts were not counted as access errors.
 This is not whole-process leak freedom. Proof:
 `/var/tmp/pal-shape-policy.g61DX7`.
+
+### Private presentation poll benchmark (d3ad0dd5)
+
+A same-image loopback stream emitted 100 heartbeat comments, one answer,
+and the joined terminal. Seven alternating raw/filtered pairs produced
+identical answer text. Median raw/filtered counts were 100/3 poll
+tickets and 97/0 headless Activity receipts. Process CPU was
+21,454.53/14,678.76 microseconds, including the local server thread and
+native host; wall time is intentionally dominated by the heartbeat
+schedule. The FF continuation's capture is statically checked to fit
+its SBO storage. This is not a claim that every component of a lower
+Portal invocation is allocation-free. Proof:
+`/var/tmp/pal-filtered-presentation.r7zdqC/benchmark.log`.
