@@ -33,7 +33,7 @@ from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem, materialize_presentation
 from pal.llm.native_model_service import NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
-from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
+from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
 from pal.llm.ir import (
@@ -364,6 +364,9 @@ class LLMRuntime:
 
     def _count_native_input_legacy(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False) -> int:
         invoker = self.endpoint_invoker
+        if isinstance(invoker, SemanticRequestInvokerPort):
+            count_control = control.for_auxiliary_request() if control is not None else None
+            return invoker.count_request(endpoint, request, compact_source=compact_source, stream_control=count_control)
         if not isinstance(invoker, ModelAdapterInvokerPort):
             raise LLMRequestPreparationError("Native history requires an endpoint with exact token counting")
         encoded = invoker.encode_request(endpoint, request)
@@ -895,6 +898,10 @@ class LLMRuntime:
         path (no endpoint, or compilation refused).
         """
 
+        if isinstance(self.endpoint_invoker, SemanticRequestInvokerPort):
+            # A sidecar's process-bound invoker owns provider compilation;
+            # a worker must never prepare a competing wire projection.
+            return None
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception:

@@ -630,3 +630,27 @@ receipt ownership, semantic worker client, auxiliary orchestration and
 production routing remain to be implemented. Verification: 29 semantic
 contract tests, 38 existing raw broker/role endpoint regressions, 22
 architecture checks, and mypy 102 files. No production router changed.
+
+Semantic broker execution prerequisite: a dedicated v3 streaming RPC is
+admitted by the existing authenticated role gateway. An explicitly
+configured native broker refuses v2 provider wire and worker-supplied
+usage receipts; it drives the bound native model's async pull program and
+only publishes a semantic terminal after the native stream/attempt joins.
+The role-side invoker transfers semantic IR through the lease-owned
+sidecar stream, reconstructs typed text/tool/item/terminal updates, and
+does not compile a provider projection or decode provider frames. Its
+count operation also delegates semantic values. Native standalone count
+and compact proposal RPCs are independently typed and tested.
+
+The broker currently proves same-attempt provider replay from exact
+Manager-emitted accepted message receipts (message identity, state, parts
+and replay), refuses forged/cross-scope replay, and records provider usage
+on the Manager rather than trusting the worker. An actual role-gateway
+socket and worker LLMRuntime exercised native generation and SSE tool
+receipts with the portable codec/credential/transport paths prohibited.
+A separate loopback verifies semantic token count and standalone compact
+proposal without a generation fallback. The full role migration is NOT
+yet enabled: checkpoint-seeded replay, durable scope retirement,
+standalone compact transaction/successor validation, typed failures and
+cold production selection remain open. Verification: 134 focused
+native/worker/portable/architecture regressions and mypy 102 files.

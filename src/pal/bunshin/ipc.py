@@ -23,6 +23,7 @@ BUNSHIN_RUNTIME_DB_PATH_ENV = "PAL_BUNSHIN_RUNTIME_DB_PATH"
 # An older Manager silently treated every request as generation. A new method
 # name makes a mixed worker/Manager generation fail before provider submission.
 LLM_TRANSPORT_STREAM_METHOD = "llm_transport_stream_v2"
+LLM_SEMANTIC_STREAM_METHOD = "llm_semantic_stream_v3"
 
 
 def bunshin_runtime_dir(runtime_root: Path) -> Path:

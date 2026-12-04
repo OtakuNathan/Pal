@@ -23,14 +23,15 @@ from pal.bunshin.producer_tool_diagnostics import (
     MAX_PRODUCER_TOOL_DIAGNOSTICS, ProducerToolDiagnostic, is_producer_pack,
 )
 from pal.bunshin.catalog import BunshinCatalogService
-from pal.bunshin.llm_admission import authorize_role_request
+from pal.bunshin.llm_admission import authorize_role_request, authorize_role_semantic_request
+from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
 from pal.bunshin.llm_proxy import LLMProxy, serve_llm_stream
 from pal.bunshin.run_ledger import BunshinRunState, ProcessStatusView, RunLedger
 from pal.bunshin.config import effective_bunshin_runtime_config
 from pal.bunshin.event_delivery import BunshinEventDelivery
 from pal.bunshin.event_contracts import channel_result_requested, terminal_has_user_actions
 from pal.bunshin.ipc import (
-    LLM_TRANSPORT_STREAM_METHOD,
+    LLM_TRANSPORT_STREAM_METHOD, LLM_SEMANTIC_STREAM_METHOD,
     cleanup_manager_endpoint,
     cleanup_role_gateway_endpoint,
     start_manager_server,
@@ -85,6 +86,7 @@ class BunshinManager:
     _close_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     run_ledger: RunLedger = field(init=False, repr=False)
     llm_proxy: LLMProxy = field(init=False, repr=False)
+    native_semantic_broker: NativeSemanticBroker | None = field(default=None, init=False, repr=False)
     _shutdown_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _drain_requested: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _wake_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
@@ -530,11 +532,17 @@ class BunshinManager:
     ) -> None:
         async def open_stream() -> AsyncGenerator[dict[str, Any], None]:
             method = request.get("method")
-            if method != LLM_TRANSPORT_STREAM_METHOD:
+            if method not in {LLM_TRANSPORT_STREAM_METHOD, LLM_SEMANTIC_STREAM_METHOD}:
                 raise ValueError(f"sidecar method is not streamable: {method}")
             params = dict(request.get("params") or {})
             if worker:
                 params = await self._authorize_worker_broker_params(params)
+            if method == LLM_SEMANTIC_STREAM_METHOD:
+                if self.native_semantic_broker is None:
+                    raise ValueError("native semantic LLM broker is not configured")
+                return self.llm_semantic_stream_updates(params)
+            if self.native_semantic_broker is not None:
+                raise ValueError("encoded provider wire is not admitted by the semantic LLM broker")
             return self.llm_transport_stream_frames(params)
 
         await serve_llm_stream(
@@ -1152,8 +1160,21 @@ class BunshinManager:
         )
         return result
 
+    async def llm_semantic_stream_updates(self, params: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
+        state = self._require_broker_run(params)
+        broker = self.native_semantic_broker
+        if broker is None:
+            raise ValueError("native semantic LLM broker is not configured")
+        accepted = authorize_role_semantic_request(state.pack.metadata, params,
+            run_id=state.run_id, attempt_id=state.attempt_id)
+        async with contextlib.aclosing(broker.stream(accepted)) as stream:
+            async for update in stream:
+                yield update
+
     async def llm_transport_stream_frames(self, params: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
         state = self._require_broker_run(params)
+        if self.native_semantic_broker is not None:
+            raise ValueError("encoded provider wire is not admitted by the semantic LLM broker")
         endpoint, request = authorize_role_request(state.pack.metadata, params)
         async with contextlib.aclosing(self.llm_proxy.stream(state.run_id, state.attempt_id, endpoint, request)) as stream:
             async for frame in stream:
@@ -1161,6 +1182,8 @@ class BunshinManager:
 
     async def llm_usage_receipt(self, params: dict[str, Any]) -> dict[str, Any]:
         state = self._require_broker_run(params)
+        if self.native_semantic_broker is not None:
+            raise ValueError("semantic attempt usage is Manager-owned")
         return self.llm_proxy.record_usage(state.run_id, state.attempt_id, params)
 
     async def refresh_llm_endpoints(self, _params: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -1422,6 +1445,9 @@ class BunshinManager:
                 if self._host_tool_bundle is not None:
                     await self._host_tool_bundle.close()
                     self._host_tool_bundle = None
+        if self.native_semantic_broker is not None:
+            await self.native_semantic_broker.aclose()
+            self.native_semantic_broker = None
         await self.llm_proxy.retire_transport()
 
     def _install_signal_handlers(self):

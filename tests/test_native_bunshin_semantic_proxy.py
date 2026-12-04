@@ -1,0 +1,354 @@
+"""The Manager-side semantic broker uses the native provider service."""
+import asyncio
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from pal.bunshin.llm_admission import authorize_role_semantic_request
+from pal.bunshin.llm_proxy import LLMProxyError
+from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
+from pal.llm.endpoint import ShapeEndpointInvoker
+from pal.llm.endpoint_spec import endpoint_spec_fingerprint
+from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR, WireShape
+from pal.llm.native_model_invocation import NativeProjectionBridge
+from pal.llm.native_model_service import NativeModelHost
+from pal.llm.secret_store import EncryptedFileSecretStore, SecretRef
+from pal.llm.serde import request_to_payload, response_from_payload
+from pal.llm.shapes import codec_for_shape
+from pal.llm.transport import DirectEndpointTransport
+from tests.test_model_switch import endpoint
+from tests.test_native_live_bridge import native_module  # noqa: F401
+from tests.test_native_vision_projection import LocalImageProvider
+
+
+def test_semantic_broker_native_generation_receipts_and_scope(native_module, monkeypatch, tmp_path):
+    import pal.bunshin.llm_admission as admission
+
+    fixture = LocalImageProvider(WireShape.OPENAI_RESPONSE)
+    host = NativeModelHost(native_module)
+    EncryptedFileSecretStore(tmp_path / "secrets.json").set_secret(SecretRef("fixture"), "synthetic-key")
+    monkeypatch.delenv("fixture", raising=False)
+    spec = endpoint("route", "vision", transport="http", base_url=fixture.url, credential_ref="fixture", supports_streaming=True)
+    monkeypatch.setattr(admission, "LLMEndpointRepository", lambda: SimpleNamespace(get=lambda name: spec))
+    monkeypatch.setattr(admission, "RuntimeSettingRepository", lambda: SimpleNamespace(get_active_llm_endpoint_id=lambda: "route"))
+
+    def forbidden(*_, **__):
+        pytest.fail("semantic broker cannot invoke portable credentials, transport or codec")
+
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    broker = None
+    base = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="u"),), (),
+                         GenerationPolicyIR(128), metadata={"bunshin_run_id": "worker", "turn_id": "pal:resident"})
+
+    def command(request, identity, attempt="attempt"):
+        return authorize_role_semantic_request({"preferred_endpoint_id": "route"}, {
+            "run_id": "role", "request_id": identity, "endpoint_id": "route", "operation": "generate",
+            "wire_shape": "openai_response", "endpoint_spec_fingerprint": endpoint_spec_fingerprint(spec),
+            "request": request_to_payload(request), "timeout_seconds": 4, "stream": False,
+        }, run_id="role", attempt_id=attempt)
+
+    try:
+        host.configure_secrets(tmp_path)
+        broker = NativeSemanticBroker(invoker)
+        monkeypatch.setattr(invoker.transport, "frames", forbidden)
+        monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
+
+        async def run(command):
+            return [event async for event in broker.stream(command)]
+
+        first = asyncio.run(run(command(base, "first")))
+        assert first[0] == {"event": "provider_started"}
+        assert first[-1]["delta_kind"] == "state"
+        assert first[-1]["sequence"] == 0
+        response = response_from_payload(first[-1]["response"])
+        assert response.text == "ok" and response.message.replay is not None
+        request = replace(base, messages=(*base.messages, response.message,
+            LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="u2")))
+        second = asyncio.run(run(command(request, "second")))
+        assert second[-1]["response"]["message"]["parts"] == first[-1]["response"]["message"]["parts"]
+        assert len(fixture.requests) == 2
+        assert fixture.headers[-1]["Authorization"] == "Bearer synthetic-key"
+        with pytest.raises(LLMProxyError, match="no Manager-owned receipt"):
+            asyncio.run(run(command(request, "cross-scope", attempt="different")))
+        forged = replace(response.message, parts=(TextPartIR("forged"),))
+        with pytest.raises(LLMProxyError, match="no Manager-owned receipt"):
+            asyncio.run(run(command(replace(request, messages=(*base.messages, forged)), "forged")))
+        with pytest.raises(LLMProxyError, match="already used"):
+            asyncio.run(run(command(base, "first")))
+        assert len(fixture.requests) == 2
+        usage = broker.usage.snapshot()
+        assert usage["successful_request_count"] == 2
+        assert usage["provider_response_count"] == 2
+    finally:
+        if broker is not None:
+            broker.close()
+        else:
+            invoker.close()
+        fixture.close()
+
+
+def test_semantic_role_gateway_rejects_raw_wire_and_wrong_attempt(native_module, monkeypatch, tmp_path):
+    from pal.bunshin.ipc import (BunshinRoleGatewayClient, LLM_SEMANTIC_STREAM_METHOD,
+        LLM_TRANSPORT_STREAM_METHOD, start_role_gateway_server, cleanup_role_gateway_endpoint)
+    from pal.bunshin.manager import BunshinRunState
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+    from pal.shared import BunshinInvocationPack
+    from tests.test_bunshin_llm_transport import _manager
+
+    fixture = LocalImageProvider(WireShape.OPENAI_RESPONSE)
+    database, manager = _manager(tmp_path)
+    host = NativeModelHost(native_module)
+    EncryptedFileSecretStore(tmp_path / "secrets.json").set_secret(SecretRef("fixture"), "synthetic-key")
+    monkeypatch.delenv("fixture", raising=False)
+
+    def forbidden(*_, **__):
+        pytest.fail("role gateway cannot use Python provider transport or credentials")
+
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    model = endpoint("openai-vision", "vision", transport="http", base_url=fixture.url, credential_ref="fixture", supports_streaming=False)
+    configured = LLMEndpointRepository().upsert(**LLMEndpointSpec.from_value(model).to_payload())
+    RuntimeSettingRepository().set_active_llm_endpoint_id(configured.endpoint_id)
+    manager.runs["run"] = BunshinRunState("session", "run",
+        BunshinInvocationPack(invocation_id="session", metadata={"preferred_endpoint_id": configured.endpoint_id}),
+        assignment_id="assignment", attempt_id="attempt")
+
+    def authorize(token):
+        if token != "synthetic-role-token":
+            raise PermissionError("invalid assignment token")
+        return {"assignment": {"session_id": "session"}, "attempt_id": "attempt"}
+
+    monkeypatch.setattr(manager.role_gateway, "authorize", authorize)
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("fixture"),)),), (), GenerationPolicyIR(128))
+    params = {"run_id": "run", "request_id": "semantic", "endpoint_id": configured.endpoint_id,
+              "endpoint_spec_fingerprint": endpoint_spec_fingerprint(configured), "wire_shape": "openai_response",
+              "operation": "generate", "stream": False, "timeout_seconds": 5, "request": request_to_payload(request)}
+
+    async def run():
+        host.configure_secrets(tmp_path)
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage)
+        server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
+        client = BunshinRoleGatewayClient(tmp_path, "synthetic-role-token", request_timeout_seconds=5)
+        denied = BunshinRoleGatewayClient(tmp_path, "invalid-token", request_timeout_seconds=5)
+
+        def stream(client, method, payload):
+            return list(client.stream_sync(method, payload))
+
+        try:
+            with pytest.raises(RuntimeError):
+                await asyncio.to_thread(stream, denied, LLM_SEMANTIC_STREAM_METHOD, params)
+            with pytest.raises(RuntimeError, match="encoded provider wire"):
+                await asyncio.to_thread(stream, client, LLM_TRANSPORT_STREAM_METHOD, params)
+            assert not fixture.requests
+            events = await asyncio.to_thread(stream, client, LLM_SEMANTIC_STREAM_METHOD, params)
+            assert events[0] == {"event": "provider_started"}
+            assert response_from_payload(events[-1]["response"]).text == "ok"
+            assert len(fixture.requests) == 1
+            from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
+            from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV
+            from pal.llm.runtime import EndpointResolver, LLMRuntime
+            from pal.llm.contracts import collect_generation
+            from pal.core.runtime_config import RuntimeConfig
+            monkeypatch.setenv(ROLE_GATEWAY_TOKEN_ENV, "synthetic-role-token")
+            monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
+            worker = ManagerSemanticInvoker(tmp_path, "run")
+            runtime = LLMRuntime(endpoint_resolver=EndpointResolver(repository=LLMEndpointRepository()),
+                settings_repository=RuntimeSettingRepository(), endpoint_invoker=worker,
+                config=RuntimeConfig(runtime_root=tmp_path))
+            try:
+                assert runtime.prepare_generation_plan(request) is None
+                result = await collect_generation(runtime.generate(request))
+                assert result.response.text == "ok"
+            finally:
+                runtime.close()
+            assert len(fixture.requests) == 2
+            manager.runs["run"].attempt_id = "other"
+            with pytest.raises(RuntimeError, match="current broker attempt"):
+                await asyncio.to_thread(stream, client, LLM_SEMANTIC_STREAM_METHOD, {**params, "request_id": "other"})
+            assert len(fixture.requests) == 2
+            assert manager.llm_proxy.usage.snapshot()["successful_request_count"] == 2
+        finally:
+            server.close()
+            await server.wait_closed()
+            await cleanup_role_gateway_endpoint(tmp_path)
+            await manager.native_semantic_broker.aclose()
+            manager.native_semantic_broker = None
+
+    try:
+        asyncio.run(run())
+    finally:
+        invoker.close()
+        database.close()
+        fixture.close()
+
+
+def test_semantic_broker_native_count_and_compact(native_module, monkeypatch, tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import json
+    import threading
+    import pal.bunshin.llm_admission as admission
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append((self.path, self.headers["Authorization"], json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            result = ({"input_tokens": 31} if self.path.endswith("/input_tokens") else
+                      {"output": [{"type": "compaction", "encrypted_content": "fictional"}],
+                       "usage": {"input_tokens": 31, "output_tokens": 5}})
+            body = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    store = EncryptedFileSecretStore(tmp_path / "secrets.json")
+    store.set_secret(SecretRef("fixture"), "synthetic-key")
+    monkeypatch.delenv("fixture", raising=False)
+    spec = endpoint("route", "gpt-6.2-sol", transport="http", base_url="https://api.openai.com/v1",
+                    credential_ref="fixture", supports_streaming=False)
+    monkeypatch.setattr(admission, "LLMEndpointRepository", lambda: SimpleNamespace(get=lambda name: spec))
+
+    def forbidden(*_, **__):
+        pytest.fail("semantic auxiliary cannot use Python provider codec, credentials or transport")
+
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    broker = None
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("fixture"),)),), (), GenerationPolicyIR(128))
+    common = {"run_id": "run", "endpoint_id": "route", "endpoint_spec_fingerprint": endpoint_spec_fingerprint(spec),
+              "wire_shape": "openai_response", "stream": False, "timeout_seconds": 5, "request": request_to_payload(request)}
+
+    def command(request_id, operation, **options):
+        return authorize_role_semantic_request({"preferred_endpoint_id": "route"},
+            {**common, "request_id": request_id, "operation": operation, **options}, run_id="run", attempt_id="attempt")
+
+    async def call(command):
+        return [event async for event in broker.stream(command)]
+
+    try:
+        host.configure_secrets(tmp_path)
+        prepare = host.prepare_endpoint_plan
+        monkeypatch.setattr(host, "prepare_endpoint_plan",
+            lambda config: prepare(replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
+        monkeypatch.setattr(invoker.transport, "frames", forbidden)
+        monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
+        broker = NativeSemanticBroker(invoker)
+        count = asyncio.run(call(command("count", "input_tokens")))
+        assert count[-1] == {"event": "semantic_count", "input_tokens": 31}
+        compact = asyncio.run(call(command("compact", "compact", compact_target=1024)))
+        assert compact[-1]["event"] == "semantic_compact"
+        assert compact[-1]["output"] == [{"type": "compaction", "encrypted_content": "fictional"}]
+        assert [row[:2] for row in seen] == [("/v1/responses/input_tokens", "Bearer synthetic-key"),
+                                              ("/v1/responses/compact", "Bearer synthetic-key")]
+    finally:
+        if broker is not None:
+            broker.close()
+        else:
+            invoker.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch, tmp_path):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV, start_role_gateway_server, cleanup_role_gateway_endpoint
+    from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
+    from pal.bunshin.manager import BunshinRunState
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+    from pal.llm.ir import LLMFinishReason, LLMResponseDeltaKind
+    from pal.shared import BunshinInvocationPack
+    from pal.shared.tool_protocol import ToolDefinitionIR
+    from tests.test_bunshin_llm_transport import _manager
+
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            frames = [{"id": "fixture", "model": "vision", "choices": [{"index": 0, "delta": {
+                        "role": "assistant", "content": "checking", "tool_calls": [{"index": 0, "id": "fixture-call",
+                        "type": "function", "function": {"name": "echo", "arguments": "{\"value\":1}"}}]}}]},
+                      {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                      {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 3}}]
+            body = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    provider = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    database, manager = _manager(tmp_path)
+    host = NativeModelHost(native_module)
+    EncryptedFileSecretStore(tmp_path / "secrets.json").set_secret(SecretRef("fixture"), "synthetic-key")
+    monkeypatch.delenv("fixture", raising=False)
+    spec = endpoint("openai-vision", "vision", transport="http", wire_shape="openai_completion",
+                    base_url=f"http://127.0.0.1:{provider.server_port}/v1", credential_ref="fixture", supports_streaming=True)
+    configured = LLMEndpointRepository().upsert(**LLMEndpointSpec.from_value(spec).to_payload())
+    RuntimeSettingRepository().set_active_llm_endpoint_id(configured.endpoint_id)
+    manager.runs["run"] = BunshinRunState("session", "run", BunshinInvocationPack(invocation_id="session",
+        metadata={"preferred_endpoint_id": configured.endpoint_id}), assignment_id="assignment", attempt_id="attempt")
+    monkeypatch.setattr(manager.role_gateway, "authorize", lambda token: {"assignment": {"session_id": "session"}, "attempt_id": "attempt"})
+    monkeypatch.setenv(ROLE_GATEWAY_TOKEN_ENV, "synthetic-token")
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("portable key resolution")),
+        native_model_host=host, native_model_auto=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("question"),)),),
+        (ToolDefinitionIR("echo", "fixture", {"type": "object"}),), GenerationPolicyIR(128))
+    worker = ManagerSemanticInvoker(tmp_path, "run")
+    submissions = []
+    attempts = []
+
+    async def run():
+        host.configure_secrets(tmp_path)
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage)
+        server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
+        try:
+            worker.configure_attempt_sink(attempts.append)
+            updates = await asyncio.to_thread(lambda: list(worker.invoke_updates(configured, request,
+                timeout_seconds=4, submission_sink=submissions.append)))
+            assert any(update.delta_kind is LLMResponseDeltaKind.TEXT and update.text_delta == "checking" for update in updates)
+            assert any(update.delta_kind is LLMResponseDeltaKind.TOOL_CALL and update.tool_call.call_id == "fixture-call" for update in updates)
+            terminal = updates[-1]
+            assert terminal.delta_kind is LLMResponseDeltaKind.STATE
+            assert terminal.response.finish_reason is LLMFinishReason.TOOL_CALLS
+            assert terminal.response.tool_calls[0].arguments == {"value": 1}
+            assert len(submissions) == len(attempts) == 1
+            assert len(requests) == 1
+            assert manager.llm_proxy.usage.snapshot()["provider_response_count"] == 1
+        finally:
+            worker.close()
+            server.close()
+            await server.wait_closed()
+            await cleanup_role_gateway_endpoint(tmp_path)
+            await manager.native_semantic_broker.aclose()
+            manager.native_semantic_broker = None
+
+    try:
+        asyncio.run(run())
+    finally:
+        invoker.close()
+        database.close()
+        provider.shutdown()
+        provider.server_close()
+        thread.join(2)

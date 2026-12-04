@@ -215,6 +215,7 @@ class RoleSemanticRequest:
     """Manager-admitted semantic operation, never provider wire or send authority."""
     request_id: str
     endpoint: LLMEndpointSpec
+    configured_endpoint: LLMEndpointSpec
     request: LLMRequestIR
     operation: SemanticOperation
     stream: bool
@@ -248,7 +249,7 @@ def authorize_role_semantic_request(
         raise PermissionError("semantic RPC does not own the active run")
     if params.get("_broker_attempt_id", attempt_id) != attempt_id:
         raise PermissionError("semantic RPC attempt changed before admission")
-    _, endpoint = _authorize_role_endpoint(pack_metadata, params)
+    configured, endpoint = _authorize_role_endpoint(pack_metadata, params)
     request_id = params.get("request_id")
     if (type(request_id) is not str or not 1 <= len(request_id) <= 128
             or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in request_id)):
@@ -294,5 +295,5 @@ def authorize_role_semantic_request(
                   "preferred_model_id", "preferred_endpoint_source", "model_hooks_already_applied"):
         metadata.pop(field, None)
     request = replace(request, model_hint=endpoint.model_id, logical_scope_id=scope, metadata=metadata)
-    return RoleSemanticRequest(request_id, endpoint, request, operation, stream,
+    return RoleSemanticRequest(request_id, endpoint, LLMEndpointSpec.from_value(configured), request, operation, stream,
                                _bounded_transport_timeout(params.get("timeout_seconds")), compact_source, target)

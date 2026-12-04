@@ -1,0 +1,255 @@
+"""Role-side semantic RPC facade. It owns no provider codec or credentials."""
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import RLock
+from typing import Any
+from uuid import uuid4
+
+from pal.bunshin.ipc import BunshinManagerClient, BunshinRoleGatewayClient, LLM_SEMANTIC_STREAM_METHOD, ROLE_GATEWAY_TOKEN_ENV
+from pal.foundation.fd_lease import FdCloseOutcome, FdLease
+from pal.foundation.sidecar import SidecarRpcError
+from pal.llm.attempts import LLMAttemptResult
+from pal.llm.endpoint_spec import endpoint_spec_fingerprint
+from pal.llm.ir import LLMFinishReason, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate
+from pal.llm.models import LLMEndpointModel
+from pal.llm.request_contracts import RequestSubmission
+from pal.llm.response_hooks import ProviderResponseHookRegistry
+from pal.llm.serde import part_from_payload, request_to_payload, response_from_payload
+from pal.llm.shapes.base import EncodedRequest
+from pal.llm.transport_contracts import LLMEndpointSpecStaleError, LLMProviderStartedError, LLMStreamControl, LLMTransportError
+from pal.shared.tool_protocol import ToolCallIR
+
+
+@dataclass
+class _SemanticStream:
+    stream: Any = None
+
+    def close(self) -> FdCloseOutcome:
+        if self.stream is not None:
+            self.stream.close()
+        return FdCloseOutcome.detached()
+
+    def interrupt(self, _reason: str) -> None:
+        if self.stream is not None:
+            self.stream.interrupt()
+
+    def open(self, client, parameters):
+        if self.stream is not None:
+            raise RuntimeError("semantic broker stream already opened")
+        self.stream = client.stream_sync(LLM_SEMANTIC_STREAM_METHOD, parameters)
+
+    def next(self):
+        if self.stream is None:
+            raise RuntimeError("semantic broker stream not opened")
+        return next(self.stream)
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticCompactResult:
+    output: tuple[Mapping[str, Any], ...]
+    usage: Mapping[str, Any]
+    diagnostics: Mapping[str, Any]
+
+
+@dataclass
+class ManagerSemanticInvoker:
+    runtime_root: Path
+    run_id: str
+    response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.builtin)
+    _attempt_sink: Callable[[LLMAttemptResult], Any] | None = field(default=None, init=False, repr=False)
+    _controls: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
+    _lock: RLock = field(default_factory=RLock, init=False, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
+
+    def _client(self, timeout: float):
+        token = str(os.environ.get(ROLE_GATEWAY_TOKEN_ENV) or "").strip()
+        if token:
+            return BunshinRoleGatewayClient(self.runtime_root, token, request_timeout_seconds=timeout)
+        if os.environ.get("PAL_BUNSHIN_SANDBOXED") == "1":
+            raise LLMTransportError("sandboxed role has no assignment-scoped gateway token")
+        return BunshinManagerClient(self.runtime_root, request_timeout_seconds=timeout)
+
+    def configure_response_hooks(self, registry: ProviderResponseHookRegistry) -> None:
+        # Introspection compatibility only. The Manager owns actual hooks.
+        self.response_hooks = registry
+
+    def configure_attempt_sink(self, sink: Callable[[LLMAttemptResult], Any]) -> None:
+        self._attempt_sink = sink
+
+    def prepare_endpoints(self, _endpoints: Iterable[LLMEndpointModel]) -> None:
+        pass
+
+    def resume_subscription(self, _endpoint: LLMEndpointModel) -> None:
+        raise PermissionError("role cannot resume a host subscription")
+
+    def refresh_credentials(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            controls = tuple(self._controls.values())
+        for control in controls:
+            control.cancel("semantic_invoker_close")
+
+    def _events(self, endpoint, request, *, operation, stream, timeout, control, request_id, **options):
+        parameters = {
+            "run_id": self.run_id, "request_id": request_id, "endpoint_id": str(endpoint.endpoint_id),
+            "endpoint_spec_fingerprint": endpoint_spec_fingerprint(endpoint), "wire_shape": str(endpoint.wire_shape),
+            "operation": operation, "stream": stream, "timeout_seconds": float(timeout),
+            "request": request_to_payload(request), **options,
+        }
+        resource = _SemanticStream()
+        owner = FdLease(resource_kind="llm.semantic_broker", _resource=resource,
+                        closer_sync=lambda value: value.close(), hard_closer_sync=lambda value: value.close())
+        capability = owner.acquire(operation_id=request_id, interrupt=lambda value, reason: value.interrupt(reason))
+        bound = False
+        try:
+            with self._lock:
+                if self._closed:
+                    raise LLMTransportError("semantic invoker is closed")
+                self._controls[request_id] = control
+            control.bind(capability)
+            bound = True
+            control.raise_if_cancelled()
+            capability.call_sync(lambda value: value.open(self._client(timeout), parameters))
+            while True:
+                try:
+                    event = capability.call_sync(lambda value: value.next())
+                except StopIteration:
+                    break
+                control.raise_if_cancelled()
+                if not isinstance(event, Mapping):
+                    raise LLMTransportError("malformed semantic broker event")
+                if event.get("event") == "provider_started":
+                    if control.provider_started:
+                        raise LLMTransportError("duplicate semantic provider acceptance")
+                    control.mark_provider_started()
+                elif control.provider_started:
+                    control.touch_network()
+                elif event.get("event") == "semantic_update":
+                    raise LLMTransportError("semantic generation update omitted provider admission")
+                yield event
+            control.raise_if_cancelled()
+        except SidecarRpcError as exc:
+            control.raise_if_cancelled()
+            evidence = dict(exc.payload or {})
+            started = control.provider_started or bool(evidence.get("provider_started"))
+            if started:
+                control.mark_provider_started()
+            failure = evidence.get("chatgpt_failure")
+            if isinstance(failure, Mapping):
+                from pal.llm.chatgpt import ChatGPTError
+                raise ChatGPTError.from_dict(failure) from None
+            if exc.kind == "endpoint_spec_stale" and not started:
+                raise LLMEndpointSpecStaleError(str(exc)) from exc
+            if started:
+                raise LLMProviderStartedError(str(exc)) from exc
+            raise LLMTransportError(str(exc)) from exc
+        finally:
+            try:
+                capability.release_sync(reuse=False)
+            finally:
+                if bound:
+                    control.unbind(capability)
+                with self._lock:
+                    self._controls.pop(request_id, None)
+
+    def _updates(self, endpoint, request, *, stream, timeout, control, projection, submission_sink):
+        if projection is not None:
+            raise LLMTransportError("semantic RPC does not accept provider projections")
+        request_id = "llm_" + uuid4().hex
+        sequence = 0
+        terminal = None
+        events = self._events(endpoint, request, operation="generate", stream=stream, timeout=timeout,
+                              control=control, request_id=request_id)
+        try:
+            for event in events:
+                if event.get("event") == "provider_started":
+                    if submission_sink is not None:
+                        submission_sink(RequestSubmission(request_id, str(endpoint.endpoint_id), str(endpoint.model_id), request.message_ids()))
+                    continue
+                if (terminal is not None or event.get("event") != "semantic_update"
+                        or type(event.get("sequence")) is not int or event["sequence"] != sequence):
+                    raise LLMTransportError("invalid semantic broker update sequence")
+                payload = event.get("response")
+                if not isinstance(payload, Mapping):
+                    raise LLMTransportError("invalid semantic broker response")
+                response = response_from_payload(payload)
+                call = part_from_payload(event["tool_call"]) if event.get("tool_call") is not None else None
+                if call is not None and not isinstance(call, ToolCallIR):
+                    raise LLMTransportError("semantic broker tool receipt is not a call")
+                update = LLMResponseUpdate(response, LLMResponseDeltaKind(event["delta_kind"]),
+                    text_delta=str(event.get("text_delta") or ""), tool_call=call,
+                    item_id=str(event.get("item_id") or ""), item_kind=event.get("item_kind"))
+                sequence += 1
+                if update.delta_kind is LLMResponseDeltaKind.STATE:
+                    terminal = update
+                else:
+                    yield update
+            if terminal is None:
+                raise LLMTransportError("semantic broker omitted terminal response")
+            response = terminal.response
+            if self._attempt_sink is not None and response.attempt_ids:
+                self._attempt_sink(LLMAttemptResult(
+                    attempt_id=response.attempt_ids[-1], endpoint_id=str(endpoint.endpoint_id), model_id=str(endpoint.model_id),
+                    provider=str(endpoint.provider), status="failed" if response.finish_reason is LLMFinishReason.ERROR else "success",
+                    usage=response.usage, provider_generation_id=response.provider_generation_id, returned_model=response.returned_model,
+                    actual_provider=response.actual_provider, service_tier=response.service_tier))
+            yield terminal
+        finally:
+            events.close()
+
+    def invoke(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, stream: bool = False,
+               timeout_seconds: float = 600.0, projection: EncodedRequest | None = None,
+               submission_sink: Callable[[RequestSubmission], None] | None = None) -> tuple[LLMResponseIR, tuple[LLMResponseUpdate, ...]]:
+        updates = tuple(self._updates(endpoint, request, stream=stream, timeout=timeout_seconds,
+                                      control=LLMStreamControl(), projection=projection, submission_sink=submission_sink))
+        return updates[-1].response, updates
+
+    def invoke_updates(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, timeout_seconds: float = 600.0,
+                       stream_control: LLMStreamControl | None = None, projection: EncodedRequest | None = None,
+                       submission_sink: Callable[[RequestSubmission], None] | None = None) -> Iterator[LLMResponseUpdate]:
+        yield from self._updates(endpoint, request, stream=bool(endpoint.supports_streaming), timeout=timeout_seconds,
+            control=stream_control or LLMStreamControl(), projection=projection, submission_sink=submission_sink)
+
+    def _auxiliary(self, endpoint, request, operation, *, stream_control, timeout_seconds, **options):
+        events = self._events(endpoint, request, operation=operation, stream=False, timeout=timeout_seconds,
+            control=stream_control or LLMStreamControl(), request_id="llm_" + uuid4().hex, **options)
+        try:
+            receipt = None
+            for event in events:
+                if event.get("event") == "provider_started":
+                    continue
+                if receipt is not None:
+                    raise LLMTransportError("duplicate semantic auxiliary receipt")
+                receipt = event
+            if receipt is None:
+                raise LLMTransportError("semantic auxiliary omitted receipt")
+            return receipt
+        finally:
+            events.close()
+
+    def count_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, compact_source: bool = False,
+                      timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> int:
+        receipt = self._auxiliary(endpoint, request, "input_tokens", compact_source=compact_source,
+                                  timeout_seconds=timeout_seconds, stream_control=stream_control)
+        count = receipt.get("input_tokens")
+        if receipt.get("event") != "semantic_count" or type(count) is not int or count < 0:
+            raise LLMTransportError("invalid semantic count receipt")
+        return count
+
+    def compact_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, target: int,
+                        timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> SemanticCompactResult:
+        receipt = self._auxiliary(endpoint, request, "compact", compact_target=target,
+                                  timeout_seconds=timeout_seconds, stream_control=stream_control)
+        output, usage, diagnostics = receipt.get("output"), receipt.get("usage"), receipt.get("diagnostics")
+        if (receipt.get("event") != "semantic_compact" or not isinstance(output, list)
+                or not all(isinstance(item, Mapping) for item in output)
+                or not isinstance(usage, Mapping) or not isinstance(diagnostics, Mapping)):
+            raise LLMTransportError("invalid semantic compact receipt")
+        return SemanticCompactResult(tuple(output), usage, diagnostics)

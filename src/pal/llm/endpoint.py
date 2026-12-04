@@ -568,13 +568,14 @@ class ShapeEndpointInvoker:
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
         presentation: bool = False,
+        stream: bool | None = None,
     ) -> Iterator[NativeUpdate]:
         if self.native_model_host is None:
             raise RuntimeError("native update program requires the model host")
         yield from self._update_program(
             endpoint, request, timeout_seconds=timeout_seconds, stream_control=stream_control,
             projection=projection, generation_input=generation_input, native_sink=native_sink, submission_sink=submission_sink,
-            poll_native=True, presentation=presentation,
+            poll_native=True, presentation=presentation, stream=stream,
         )
 
     def native_auxiliary_program(
@@ -686,14 +687,15 @@ class ShapeEndpointInvoker:
         generation_input: NativeGenerationInput | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None,
         submission_sink: Callable[[RequestSubmission], None] | None, poll_native: bool,
-        presentation: bool = False,
+        presentation: bool = False, stream: bool | None = None,
     ) -> Iterator[NativeUpdate]:
-        updates = self._iterate(endpoint, request, stream=bool(endpoint.supports_streaming),
+        streaming = bool(endpoint.supports_streaming and stream is not False)
+        updates = self._iterate(endpoint, request, stream=streaming,
                                 timeout_seconds=timeout_seconds, stream_control=stream_control,
                                 projection=projection, generation_input=generation_input, native_sink=native_sink,
-                                submission_sink=submission_sink, poll_native=poll_native, presentation=presentation and bool(endpoint.supports_streaming))
+                                submission_sink=submission_sink, poll_native=poll_native, presentation=presentation and streaming)
         with contextlib.closing(updates):
-            if endpoint.supports_streaming:
+            if streaming:
                 yield from updates
             else:
                 terminal = None
