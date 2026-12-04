@@ -32,7 +32,7 @@ from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, iterate_native_auxiliary, iterate_native_model
+from pal.llm.native_model_invocation import NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -524,12 +524,18 @@ class ShapeEndpointInvoker:
         def prepared_compact(count: int | None) -> None:
             nonlocal marker_count
             marker_count = count
+        host = self.native_model_host
+        from pal.llm.cache_policy import request_cache_context
+        economic = (self.prompt_cache.anthropic_policy(request_cache_context(binding.context, request.metadata))
+                    if host.supports_anthropic_wire_diagnostics and host.supports_anthropic_provider_evidence
+                    and host.supports_anthropic_acceptance else None)
         program = iterate_native_auxiliary(
             self.native_model_host, binding, request, kind=kind, mode=mode, target=target,
             timeout_seconds=timeout_seconds, control=stream_control, admission=self._native_admission,
             poll=poll_native, projection_bridge=self.native_projection_bridge, budget_plan=budget_plan, measured_input=measured_input,
             compact_count=compact_count, owned_compact=owned_compact, owned_successor=owned_successor,
             on_compact_prepared=prepared_compact if kind is NativeAuxKind.COMPACT else None,
+            anthropic_policy=economic,
         )
         if kind is not NativeAuxKind.COMPACT:
             return (yield from program)
@@ -692,7 +698,9 @@ class ShapeEndpointInvoker:
             plan, diagnostics = self.prompt_cache.prepare_native_attempt(request, context, request_id,
                 marker_evidence=native_host is not None and native_host.supports_marker_evidence,
                 completion_marker_evidence=native_host is not None and native_host.supports_completion_wire_diagnostics
-                    and native_host.supports_completion_provider_evidence)
+                    and native_host.supports_completion_provider_evidence,
+                anthropic_evidence=native_host is not None and native_host.supports_anthropic_wire_diagnostics
+                    and native_host.supports_anthropic_provider_evidence and native_host.supports_anthropic_acceptance)
             encoded = None
         else:
             raw_encoded = projection if projection is not None else codec.encode(request, context)
@@ -805,6 +813,14 @@ class ShapeEndpointInvoker:
 
         prepared_receipt: NativePreparedEvidence | None = None
 
+        native_settlement: NativeGenerationSettlement | None = None
+
+        def joined_generation(value: NativeGenerationSettlement) -> None:
+            nonlocal native_settlement
+            if native_settlement is not None:
+                raise LLMTransportError("duplicate native generation acceptance authority")
+            native_settlement = value
+
         def native_prepared(value: NativePreparedEvidence) -> None:
             nonlocal plan, prepared_receipt
             if native_direct:
@@ -813,6 +829,8 @@ class ShapeEndpointInvoker:
                              else self._native_completion_marker_generation(native_host)) and value.wire_description is None):
                     raise LLMTransportError("native marker generation omitted wire diagnostics")
                 plan = self.prompt_cache.bind_native_markers(plan, request, context, value.markers,
+                    request_id=request_id, diagnostics=diagnostics, wire_description=value.wire_description)
+                plan = self.prompt_cache.bind_native_anthropic(plan, request, context, value.anthropic,
                     request_id=request_id, diagnostics=diagnostics, wire_description=value.wire_description)
                 if epoch and not self.keepalive.consume_native_compact(epoch, endpoint_spec_fingerprint(binding.spec), value.markers):
                     raise ValueError("hot cache compaction prefix no longer matches")
@@ -841,6 +859,8 @@ class ShapeEndpointInvoker:
                     admission=self._native_admission, poll=poll_native,
                     projection_bridge=self.native_projection_bridge, generation_input=generation_input if native_direct else None,
                     presentation=presentation, on_evidence=evidence.observe_native,
+                    anthropic_policy=plan.native_anthropic_policy,
+                    on_settlement=joined_generation if plan.native_anthropic_policy is not None else None,
                 )
             else:
                 capture = decode_with_capture(
@@ -927,100 +947,112 @@ class ShapeEndpointInvoker:
                 exc.llm_attempt_recorded = self.attempt_sink is not None
             raise
         finally:
-            # Compatibility observer: expose a derived view of accepted replay,
-            # never the independent pre-hook capture used for diagnostics.
-            if native_sink is not None and status == "success" and last is not None:
-                try:
-                    from pal.llm.replay_acceptance import native_candidate_from_accepted_message
-
-                    candidate = native_candidate_from_accepted_message(last.response.message)
-                except Exception:
-                    candidate = None
-                if candidate is not None:
+            try:
+                # Compatibility observer: expose a derived view of accepted replay,
+                # never the independent pre-hook capture used for diagnostics.
+                if native_sink is not None and status == "success" and last is not None:
                     try:
-                        native_sink(candidate)
+                        from pal.llm.replay_acceptance import native_candidate_from_accepted_message
+
+                        candidate = native_candidate_from_accepted_message(last.response.message)
                     except Exception:
-                        pass
-            for iterator in (decoded, frames):
-                close = getattr(iterator, "close", None)
-                if callable(close):
-                    with contextlib.suppress(Exception):
-                        close()
-            usage = evidence.usage
-            attempt = LLMAttemptResult(
-                attempt_id=request_id, endpoint_id=str(endpoint.endpoint_id),
-                model_id=str(endpoint.model_id), provider=str(endpoint.provider),
-                status=status, usage=usage,
-                provider_generation_id=evidence.provider_generation_id,
-                returned_model=evidence.returned_model, actual_provider=evidence.actual_provider,
-                service_tier=evidence.service_tier, elapsed_seconds=time.monotonic() - started_at,
-                error_type=error_type,
-                native_payload_json=(
-                    _captured_native_payload(capture) if capture is not None else ""
-                ),
-            )
-            diag = dict(
-                diagnostics, request_id=request_id, endpoint_id=attempt.endpoint_id,
-                model_id=attempt.model_id, provider_id=attempt.provider, wire_shape=shape.value,
-                finish_reason=(last.response.finish_reason.value if last is not None else
-                               last_preview.finish_reason.value if last_preview is not None else ""),
-                elapsed_seconds=attempt.elapsed_seconds, provider_generation_id=attempt.provider_generation_id,
-                returned_model=attempt.returned_model, actual_provider=attempt.actual_provider,
-                service_tier=attempt.service_tier,
-                reasoning_context=evidence.reasoning_context, wire_sends=wire_sends,
-                first_frame_seconds=first_frame_seconds,
-                prompt_cache_diagnostics=evidence.prompt_cache_diagnostics,
-                input_transformations=evidence.input_transformations,
-                output_reasoning_ids=evidence.output_reasoning_ids,
-            )
-            first_settlement = self.attempt_sink(attempt) if self.attempt_sink is not None else True
-            if first_settlement is False:
-                self.prompt_cache.discard_accounted_attempt(plan, request_id)
-            else:
-                _log_input_transformations(evidence, endpoint=endpoint, request_id=request_id,
-                    operation=str(diagnostics.get("operation") or "generate"), status=status,
-                    turn_id=str(diagnostics.get("turn_id") or ""),
-                    round_index=diagnostics.get("round_index"), prefix_diagnostics=diagnostics)
-                if status == "success":
-                    self.prompt_cache.record_success(plan, usage,
-                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else
-                            tuple(point.message_id for point in plan.native_markers.points) if plan.native_markers is not None else (), **diag)
-                    if (resident and submitted and plan.reminder and plan.mode == "explicit"
-                            and (encoded is not None and encoded.applied_cache_breakpoint_message_ids
-                                 or plan.native_markers is not None and plan.native_markers.points)):
+                        candidate = None
+                    if candidate is not None:
                         try:
-                            profile = keepalive_profile(binding.spec, tuple(p.ttl for p in plan.breakpoints))
-                            if profile is not None and plan.reminder.ttl_seconds < profile.ttl_seconds:
-                                profile = replace(profile, ttl_seconds=plan.reminder.ttl_seconds)
-                            if profile is not None:
-                                material = None
-                                heartbeat = codec.prepare_keepalive(encoded, context) if encoded is not None else None
-                                if (encoded is None and prepared_receipt is not None and plan.native_markers is not None and
-                                        native_host is not None and native_host.supports_provider_evidence):
-                                    candidate = NativeKeepaliveMaterial(request, plan.native_markers, prepared_receipt.left)
-                                    if candidate.supported(context):
-                                        material = candidate
-                                if heartbeat is not None or material is not None:
-                                    self.keepalive.capture(epoch=plan.reminder.observation_id, endpoint_id=binding.spec.endpoint_id,
-                                        binding=endpoint_spec_fingerprint(binding.spec), scope_key=plan.scope_key,
-                                        turn_id=str(request.metadata.get("turn_id") or ""), encoded=encoded,
-                                        native=material, plan_sequence=plan.plan_sequence, profile=profile, usage=usage, started_at=started_at,
-                                        provider=evidence.actual_provider)
+                            native_sink(candidate)
                         except Exception:
-                            # Optional idle optimization must never fail an accepted response.
-                            logger.exception("Could not retain a keepalive anchor")
+                            pass
+                for iterator in (decoded, frames):
+                    close = getattr(iterator, "close", None)
+                    if callable(close):
+                        with contextlib.suppress(Exception):
+                            close()
+                usage = evidence.usage
+                attempt = LLMAttemptResult(
+                    attempt_id=request_id, endpoint_id=str(endpoint.endpoint_id),
+                    model_id=str(endpoint.model_id), provider=str(endpoint.provider),
+                    status=status, usage=usage,
+                    provider_generation_id=evidence.provider_generation_id,
+                    returned_model=evidence.returned_model, actual_provider=evidence.actual_provider,
+                    service_tier=evidence.service_tier, elapsed_seconds=time.monotonic() - started_at,
+                    error_type=error_type,
+                    native_payload_json=(
+                        _captured_native_payload(capture) if capture is not None else ""
+                    ),
+                )
+                diag = dict(
+                    diagnostics, request_id=request_id, endpoint_id=attempt.endpoint_id,
+                    model_id=attempt.model_id, provider_id=attempt.provider, wire_shape=shape.value,
+                    finish_reason=(last.response.finish_reason.value if last is not None else
+                                   last_preview.finish_reason.value if last_preview is not None else ""),
+                    elapsed_seconds=attempt.elapsed_seconds, provider_generation_id=attempt.provider_generation_id,
+                    returned_model=attempt.returned_model, actual_provider=attempt.actual_provider,
+                    service_tier=attempt.service_tier,
+                    reasoning_context=evidence.reasoning_context, wire_sends=wire_sends,
+                    first_frame_seconds=first_frame_seconds,
+                    prompt_cache_diagnostics=evidence.prompt_cache_diagnostics,
+                    input_transformations=evidence.input_transformations,
+                    output_reasoning_ids=evidence.output_reasoning_ids,
+                )
+                first_settlement = self.attempt_sink(attempt) if self.attempt_sink is not None else True
+                if native_settlement is not None:
+                    native_settlement.finish(status == "success" and first_settlement is not False
+                        and self.prompt_cache.native_anthropic_accepts(plan)
+                        and not (stream_control and stream_control.cancelled))
+                elif plan.native_anthropic_policy is not None and status == "success":
+                    raise LLMTransportError("native Anthropic success omitted acceptance authority")
+                if first_settlement is False:
+                    self.prompt_cache.discard_accounted_attempt(plan, request_id)
                 else:
-                    self.prompt_cache.record_attempt(plan, status=status, usage=usage,
-                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else
-                            tuple(point.message_id for point in plan.native_markers.points) if plan.native_markers is not None else (),
-                        error=error_type, **diag)
-                transport = self._transport()
-                if isinstance(transport, LLMTransportAttemptReporter):
-                    transport.report_attempt(endpoint, attempt)
-                else:
-                    report_usage = getattr(self._transport(), "report_usage", None)
-                    if callable(report_usage):
-                        report_usage(endpoint, request_id=request_id, usage=usage, provider_response_count=1)
+                    _log_input_transformations(evidence, endpoint=endpoint, request_id=request_id,
+                        operation=str(diagnostics.get("operation") or "generate"), status=status,
+                        turn_id=str(diagnostics.get("turn_id") or ""),
+                        round_index=diagnostics.get("round_index"), prefix_diagnostics=diagnostics)
+                    if status == "success":
+                        self.prompt_cache.record_success(plan, usage,
+                            applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else
+                                tuple(point.message_id for point in plan.native_markers.points) if plan.native_markers is not None else
+                                plan.native_anthropic.applied if plan.native_anthropic is not None else (), **diag)
+                        if (resident and submitted and plan.reminder and plan.mode == "explicit"
+                                and (encoded is not None and encoded.applied_cache_breakpoint_message_ids
+                                     or plan.native_markers is not None and plan.native_markers.points)):
+                            try:
+                                profile = keepalive_profile(binding.spec, tuple(p.ttl for p in plan.breakpoints))
+                                if profile is not None and plan.reminder.ttl_seconds < profile.ttl_seconds:
+                                    profile = replace(profile, ttl_seconds=plan.reminder.ttl_seconds)
+                                if profile is not None:
+                                    material = None
+                                    heartbeat = codec.prepare_keepalive(encoded, context) if encoded is not None else None
+                                    if (encoded is None and prepared_receipt is not None and plan.native_markers is not None and
+                                            native_host is not None and native_host.supports_provider_evidence):
+                                        candidate = NativeKeepaliveMaterial(request, plan.native_markers, prepared_receipt.left)
+                                        if candidate.supported(context):
+                                            material = candidate
+                                    if heartbeat is not None or material is not None:
+                                        self.keepalive.capture(epoch=plan.reminder.observation_id, endpoint_id=binding.spec.endpoint_id,
+                                            binding=endpoint_spec_fingerprint(binding.spec), scope_key=plan.scope_key,
+                                            turn_id=str(request.metadata.get("turn_id") or ""), encoded=encoded,
+                                            native=material, plan_sequence=plan.plan_sequence, profile=profile, usage=usage, started_at=started_at,
+                                            provider=evidence.actual_provider)
+                            except Exception:
+                                # Optional idle optimization must never fail an accepted response.
+                                logger.exception("Could not retain a keepalive anchor")
+                    else:
+                        self.prompt_cache.record_attempt(plan, status=status, usage=usage,
+                            applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else
+                                tuple(point.message_id for point in plan.native_markers.points) if plan.native_markers is not None else
+                                plan.native_anthropic.applied if plan.native_anthropic is not None else (),
+                            error=error_type, **diag)
+                    transport = self._transport()
+                    if isinstance(transport, LLMTransportAttemptReporter):
+                        transport.report_attempt(endpoint, attempt)
+                    else:
+                        report_usage = getattr(self._transport(), "report_usage", None)
+                        if callable(report_usage):
+                            report_usage(endpoint, request_id=request_id, usage=usage, provider_response_count=1)
+            finally:
+                if native_settlement is not None and not native_settlement.settled:
+                    native_settlement.finish(False)
 
     def _transport(self) -> LLMJSONTransportPort:
         if self.transport is None:

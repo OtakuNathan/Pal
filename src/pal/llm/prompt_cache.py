@@ -15,7 +15,7 @@ from pal.llm.cache_capabilities import explicit_lookup_limit
 from pal.llm.cache_policy import (
     CacheProfile, CacheProfileError, CACHE_PROFILES, PromptCacheDialect,
     resolve_profile as _resolve_profile, resolve_dialect as _resolve_dialect,
-    resolve_mode, OPENAI_EXPLICIT, validate_cache_policy, NativeGenerationMarkerPolicy, native_response_marker_policy, native_completion_marker_policy, native_generation_marker_policy,
+    resolve_mode, OPENAI_EXPLICIT, validate_cache_policy, NativeGenerationMarkerPolicy, native_response_marker_policy, native_completion_marker_policy, native_generation_marker_policy, NativeAnthropicPolicy, native_anthropic_policy,
 )
 
 from pal.llm.ir import (
@@ -32,6 +32,7 @@ from pal.shared.json_values import thaw_json
 
 if TYPE_CHECKING:
     from pal.llm.native_model_service import NativeCacheMarkerEvidence, NativeWireDescription
+    from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicTrack
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,8 @@ class PromptCachePlan:
     prepared_encoded: EncodedRequest | None = field(default=None, repr=False, compare=False)
     native_marker_policy: NativeGenerationMarkerPolicy | None = field(default=None, repr=False, compare=False)
     native_markers: NativeCacheMarkerEvidence | None = field(default=None, repr=False, compare=False)
+    native_anthropic_policy: NativeAnthropicPolicy | None = field(default=None, repr=False, compare=False)
+    native_anthropic: NativeAnthropicEvidence | None = field(default=None, repr=False, compare=False)
     lookup_limit: int = 4
     turn_id: str = ""
     scope_identity: object | None = field(default=None, repr=False, compare=False)
@@ -107,7 +110,7 @@ class PromptCachePlan:
 
     @property
     def audited_markers(self) -> bool:
-        return self.prepared_encoded is not None or self.native_marker_policy is not None
+        return self.prepared_encoded is not None or self.native_marker_policy is not None or self.native_anthropic_policy is not None
 
     @property
     def enabled(self) -> bool:
@@ -650,9 +653,12 @@ class PromptCacheCoordinator:
         """Usage ledger owns receipt deduplication; marker planning has no pending ACK."""
         return
 
+    def anthropic_policy(self, context: ShapeContext) -> NativeAnthropicPolicy | None:
+        return native_anthropic_policy(context, minimum=self.minimum_prefix_tokens, threshold=self.rolling_net_threshold_tokens)
+
     def prepare_native_attempt(
         self, request: LLMRequestIR, context: ShapeContext, request_id: str,
-        *, marker_evidence: bool = False, completion_marker_evidence: bool = False,
+        *, marker_evidence: bool = False, completion_marker_evidence: bool = False, anthropic_evidence: bool = False,
     ) -> tuple[PromptCachePlan, dict[str, Any]]:
         """Reserve a native-owned encode attempt; bind marker facts only from its receipt.
 
@@ -664,7 +670,9 @@ class PromptCacheCoordinator:
         from pal.llm.cache_policy import native_cache_affinity
         marker_policy = (native_response_marker_policy(context) if marker_evidence else None) or (
             native_completion_marker_policy(context) if completion_marker_evidence else None)
-        if marker_policy is None and native_cache_affinity(context, automatic=True) is None:
+        economic = self.anthropic_policy(context) if anthropic_evidence else None
+        deferred = marker_policy is not None or economic is not None
+        if not deferred and native_cache_affinity(context, automatic=True) is None:
             raise CacheProfileError("native direct projection requires a supported cache policy")
         scope = (_tail_scope_key(request, context, dialect, mode) if marker_policy is not None
                  else _scope_key(request, context, dialect))
@@ -677,7 +685,7 @@ class PromptCacheCoordinator:
             stats.last_access_at = now
             gap = now - stats.last_request_at if stats.last_request_at else None
             attempt_index = stats.round_attempt_count + 1 if stats.last_round_index == round_index and stats.last_turn_id == turn_id else 1
-            if marker_policy is None:
+            if not deferred:
                 stats.round_attempt_count = attempt_index
                 stats.last_round_index = round_index
                 stats.last_turn_id = turn_id
@@ -694,16 +702,17 @@ class PromptCacheCoordinator:
             decision=("session_chase_tail" if mode == "explicit" else "hybrid_fixed_anchors" if mode == "hybrid"
                       else "provider_automatic" if mode == "implicit" else "disabled"),
             profile_id=profile.profile_id if profile else "",
-            strategy=(POLICY if mode == "explicit" else "fixed_anchors" if mode == "hybrid" else profile.strategy if profile else ""),
-            native_marker_policy=marker_policy,
+            strategy=(POLICY if mode == "explicit" and economic is None else
+                      "fixed_anchors" if mode == "hybrid" else profile.strategy if profile else ""),
+            native_marker_policy=marker_policy, native_anthropic_policy=economic,
             lookup_limit=marker_policy.lookup_limit if marker_policy is not None else 4,
-            turn_id=turn_id if marker_policy is not None else "",
-            scope_identity=identity if marker_policy is not None else None,
+            turn_id=turn_id if deferred else "",
+            scope_identity=identity if deferred else None,
             profile_version=profile.version if profile else "",
             profile_origin=str(options.get("origin") or ("endpoint" if profile else "default")),
             profile_generation=str(options.get("generation") or "0"),
         )
-        if marker_policy is None:
+        if not deferred:
             plan = self._remember(plan, request=request, context=context)
         diagnostics = {
             "task_id": str(request.metadata.get("task_id") or ""), "turn_id": turn_id,
@@ -714,7 +723,7 @@ class PromptCacheCoordinator:
             "operation": "generate", "native_projection": True,
             "wire_description_available": False, "prefix_estimate_available": False,
         }
-        if marker_policy is None:
+        if not deferred:
             self.record_attempt(plan, status="prepared", request_id=request_id, **diagnostics)
         return plan, diagnostics
 
@@ -793,6 +802,87 @@ class PromptCacheCoordinator:
             self.record_attempt(plan, status="prepared", request_id=request_id, **diagnostics)
         return plan
 
+    @staticmethod
+    def _economic_track(value: NativeAnthropicTrack) -> PromptCacheTrackPlan:
+        submitted, target = value.submitted, value.target
+        return PromptCacheTrackPlan(
+            name=value.track.name.lower(), ttl=value.ttl.wire, decision=value.decision.name.lower(),
+            epoch_key=value.epoch[0] + ":" + value.epoch[1] if value.epoch else "",
+            submitted_message_id=submitted.message_id if submitted else "",
+            submitted_fingerprint=submitted.fingerprint if submitted else "",
+            submitted_prefix_tokens=submitted.prefix_tokens if submitted else 0,
+            target_message_id=target.message_id if target else "",
+            target_fingerprint=target.fingerprint if target else "",
+            target_prefix_tokens=target.prefix_tokens if target else 0,
+            candidate_message_id=target.message_id if value.candidate and target else "",
+            planning_base_tokens=value.base, reprocessed_delta_tokens=value.delta,
+            projected_reprocessed_tokens=value.projected, estimated_net_tokens=value.net,
+        )
+
+    def bind_native_anthropic(self, plan: PromptCachePlan, request: LLMRequestIR, context: ShapeContext,
+                             evidence: NativeAnthropicEvidence | None, *, request_id: str,
+                             diagnostics: dict[str, Any], wire_description: NativeWireDescription | None) -> PromptCachePlan:
+        policy = plan.native_anthropic_policy
+        if policy is None:
+            if evidence is not None:
+                raise CacheProfileError("unexpected native Anthropic economic receipt")
+            return plan
+        if (evidence is None or wire_description is None or plan.native_anthropic is not None
+                or policy != self.anthropic_policy(context)
+                or evidence.logical_scope != (request.logical_scope_id or "default") or evidence.turn != plan.turn_id
+                or plan.scope_key != _scope_key(request, context, plan.dialect)
+                or evidence.frontier.epoch is not None and evidence.frontier.epoch[0] != str(request.metadata.get("turn_id", ""))):
+            raise CacheProfileError("native Anthropic economic receipt does not match admitted request")
+        spans = [p.span for p in evidence.points]
+        spans.extend(span for track in (evidence.anchor, evidence.frontier) for span in (track.submitted, track.target) if span is not None)
+        if any(s.message_position >= len(request.messages) or request.message_id_at(s.message_position) != s.message_id for s in spans):
+            raise CacheProfileError("native Anthropic economic span identity changed")
+        anchor, frontier = self._economic_track(evidence.anchor), self._economic_track(evidence.frontier)
+        # Portable Anthropic plans do not carry the injected structural path
+        # in their breakpoint DTO; the native receipt supplies it separately.
+        points = tuple(PromptCacheBreakpoint(p.label.name.lower(), p.span.message_id, p.ttl.wire,
+                                             p.span.prefix_tokens) for p in evidence.points)
+        plan = replace(plan, native_anthropic=evidence, anchor=anchor, frontier=frontier, breakpoints=points,
+                       decision=f"anchor:{anchor.decision};frontier:{frontier.decision}", estimated_prefix_tokens=evidence.estimated_prefix_tokens)
+        with self._lock:
+            stats = self._stats.get(plan.scope_key)
+            if stats is None or stats.identity is not plan.scope_identity or plan.turn_id in self._closed_turns:
+                raise CacheProfileError("native Anthropic scope changed before submission")
+            now = time.monotonic()
+            first_request = not stats.last_request_at
+            previous = stats.native_wire_description
+            if previous is None and stats.wire_description is not None:
+                from pal.llm.native_model_service import NativeWireDescription
+                previous = NativeWireDescription.from_portable(stats.wire_description)
+            diagnostics.update(wire_description.compare(previous).diagnostics())
+            if previous is None and not first_request:
+                diagnostics.update(change_reason="route_changed", prefix_preserved=False)
+            diagnostics.update(
+                prefix_estimate_available=True, applied_marker_paths=evidence.applied_paths(),
+                previous_request_gap=now - stats.last_request_at if stats.last_request_at else None,
+                attempt_index=stats.round_attempt_count + 1 if stats.last_round_index == int(diagnostics["round_index"]) and stats.last_turn_id == plan.turn_id else 1,
+                started_at=time.time(), operation="semantic_compact" if request.metadata.get("compaction_policy") else "btw" if request.metadata.get("transient_history") else "generate",
+                session_key_hash=_short_hash(plan.cache_key if policy.gateway else ""),
+            )
+            stats.native_wire_description = wire_description
+            stats.wire_description = None
+            stats.last_request_at = stats.last_access_at = now
+            stats.last_round_index, stats.last_turn_id = int(diagnostics["round_index"]), plan.turn_id
+            stats.round_attempt_count = int(diagnostics["attempt_index"])
+            stats.last_decision = plan.decision
+            # Native sequence is its own owner ticket. The Python sequence
+            # remains only an observer identity (including route changes).
+            plan = self._remember(plan, request=request, context=context, retain=plan.plan_sequence > stats.last_native_bound_sequence)
+            stats.last_native_bound_sequence = max(stats.last_native_bound_sequence, plan.plan_sequence)
+            self.record_attempt(plan, status="prepared", request_id=request_id, **diagnostics)
+        return plan
+
+    def native_anthropic_accepts(self, plan: PromptCachePlan) -> bool:
+        with self._lock:
+            stats = self._stats.get(plan.scope_key)
+            return bool(plan.native_anthropic is not None and plan.admission.observed and stats is not None
+                        and stats.identity is plan.scope_identity and plan.turn_id not in self._closed_turns)
+
     def prepare_attempt(self, request: LLMRequestIR, context: ShapeContext,
                         raw_encoded: EncodedRequest, request_id: str, *,
                         finalize_request: Callable[[EncodedRequest], EncodedRequest] | None = None):
@@ -850,9 +940,12 @@ class PromptCacheCoordinator:
             stats.last_access_at = now
             if plan.prepared_encoded is not None:
                 stats.next_plan_sequence = max(stats.next_plan_sequence, plan.plan_sequence)
-            for track, track_plan in (() if plan.prepared_encoded is not None else ((stats.anchor, plan.anchor), (stats.frontier, plan.frontier))):
-                _record_track_success(track, track_plan, plan_sequence=plan.plan_sequence,
-                    applied_breakpoint_ids=frozenset(encoded.applied_cache_breakpoint_message_ids), observed_at=now)
+            # Anthropic economics credit only accepted provider completions,
+            # never merely prepared requests (including pre-submit failures).
+            if plan.prepared_encoded is None and not _uses_anthropic_breakpoints(plan.dialect):
+                for track, track_plan in ((stats.anchor, plan.anchor), (stats.frontier, plan.frontier)):
+                    _record_track_success(track, track_plan, plan_sequence=plan.plan_sequence,
+                        applied_breakpoint_ids=frozenset(encoded.applied_cache_breakpoint_message_ids), observed_at=now)
             self._prune_scopes_locked(now=now, keep=plan.scope_key)
             diagnostics = {
                 **{k: v for k, v in description.items() if not k.startswith("_")}, **changes,
@@ -879,7 +972,8 @@ class PromptCacheCoordinator:
         provider usage is irrelevant.
         """
         with self._lock:
-            if plan.native_marker_policy is not None and plan.native_markers is None:
+            if ((plan.native_marker_policy is not None and plan.native_markers is None)
+                    or (plan.native_anthropic_policy is not None and plan.native_anthropic is None)):
                 raise CacheProfileError("cannot submit an unbound native cache marker attempt")
             if plan.admission.observed:
                 return
@@ -1042,7 +1136,7 @@ class PromptCacheCoordinator:
                         usage.cached_input_tokens if usage and usage.has("cached_input_tokens") else None,
                         usage.cache_write_input_tokens if usage and usage.has("cache_write_input_tokens") else None,
                         elapsed_seconds)
-        if log_enabled and (plan.prepared_encoded is not None or plan.native_markers is not None):
+        if log_enabled and (plan.prepared_encoded is not None or plan.native_markers is not None or plan.native_anthropic is not None):
             event = {key: log_record.get(key) for key in (
                 "attempt_id", "status", "turn_id", "round_index", "cache_mode", "strategy", "planned_markers",
                 "applied_marker_paths", "wire_audit_fingerprint", "cache_tail",
@@ -1117,13 +1211,14 @@ class PromptCacheCoordinator:
                             max(0, int(usage.cache_write_input_tokens)),
                         )
                     )
-                _record_track_success(
-                    stats.anchor,
-                    plan.anchor,
-                    plan_sequence=plan.plan_sequence,
-                    applied_breakpoint_ids=applied_breakpoint_ids,
-                    observed_at=now,
-                )
+                if plan.native_anthropic is None:
+                    _record_track_success(
+                        stats.anchor,
+                        plan.anchor,
+                        plan_sequence=plan.plan_sequence,
+                        applied_breakpoint_ids=applied_breakpoint_ids,
+                        observed_at=now,
+                    )
                 # READ-evidence anchor confirmation (dffb210 boundary): the
                 # provider itself must report the anchor prefix served from
                 # cache on a LATER request — strictly after the write.
@@ -1140,7 +1235,7 @@ class PromptCacheCoordinator:
                     >= evidence.prefix_tokens
                 ):
                     evidence.confirmed_at = now
-                if plan.frontier.epoch_key == stats.frontier_epoch:
+                if plan.native_anthropic is None and plan.frontier.epoch_key == stats.frontier_epoch:
                     _record_track_success(
                         stats.frontier,
                         plan.frontier,
@@ -1383,9 +1478,10 @@ class PromptCacheCoordinator:
             # Side questions share the provider cache key, but must not become
             # the resident warm-request anchor or take over its reminder.
             return replace(plan, reminder=None)
-        if context is not None and plan.native_markers is not None:
+        native_evidence = plan.native_markers or plan.native_anthropic
+        if context is not None and native_evidence is not None:
             plan = replace(plan, reminder=reminder_basis_from_estimate(
-                request, context, mode=plan.mode, estimated_context_tokens=plan.native_markers.estimated_context_tokens,
+                request, context, mode=plan.mode, estimated_context_tokens=native_evidence.estimated_context_tokens,
                 requested_ttls=tuple(point.ttl for point in plan.breakpoints),
             ))
         elif context is not None and encoded is not None:
@@ -1444,6 +1540,9 @@ class PromptCacheCoordinator:
             if point is not None:
                 message_id, fingerprint, prefix_tokens, ttl, position = (
                     point.message_id, point.fingerprint, point.prefix_tokens, "30m", point.message_position)
+        elif plan.native_anthropic is not None:
+            if plan.native_anthropic.anchor.submitted is not None:
+                position = plan.native_anthropic.anchor.submitted.message_position
         elif plan.prepared_encoded is not None:
             from pal.shared.tool_protocol import ToolResultIR
 
@@ -1481,7 +1580,7 @@ class PromptCacheCoordinator:
         # request which may also contain later dynamic messages or R content.
         # The native path keeps the immutable source and the exact cut. Only
         # a cold handoff reader materializes a partial native history span.
-        prefix_count = position + 1 if plan.native_markers is not None else None
+        prefix_count = position + 1 if plan.native_markers is not None or plan.native_anthropic is not None else None
         prefix_request = request if prefix_count is not None else replace(
             request.with_message_suffix((), keep=position + 1), request_instructions="")
         self._anchor_evidence[plan.scope_key] = _AnchorReadEvidence(

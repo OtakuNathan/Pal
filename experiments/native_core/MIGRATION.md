@@ -1780,3 +1780,25 @@ reconstruct provider payloads or maintain an economic ledger.
 The remaining production work is to bind this receipt to the existing
 attempt observer, explicit accepted-response close, scope retirement,
 and keepalive behavior, then enable default Anthropic explicit routing.
+
+## Anthropic accepted-attempt endpoint bridge
+
+The production invoker's explicitly selected native route now binds
+the cold economic policy and the typed turn/frontier admission scope
+to the native generation owner. The existing attempt observer consumes
+the bounded marker/track receipt and pinned wire description; it does
+not run the Python encoder, planner, injector or track-success fold.
+The joined stream transfers its exact lease-backed settlement authority
+to the outer accepted-attempt boundary. Acceptance commits once;
+deduplicated, rejected, abandoned and failing attempts discard. Raw
+count shares the endpoint mount but does not acquire economic credit.
+
+The portable Anthropic observer no longer credits a merely prepared
+request before transport submission. Its accepted-success path is the
+differential oracle for native settlement.
+
+Automatic admission is still fenced. The native book must be retired
+at the correct turn/profile lifecycle boundary, its authoritative
+post-settlement observation exposed without a duplicate Python ledger,
+and native keepalive material and compaction proof integrated before
+enabling the default route.

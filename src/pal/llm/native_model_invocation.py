@@ -23,10 +23,11 @@ from pal.llm.ir import (
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
 from pal.llm.response_evidence import NativeProviderEvidence
+from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
-    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence,
+    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope,
 )
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest
@@ -447,12 +448,13 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
     return binding, replace(request, messages=messages, metadata={}), proof
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _Stream:
     host: NativeModelHost
     number: int
     poll_fd: int | None = None
     presentation_id: str | None = None
+    closed: bool = False
 
     def pull(self) -> NativeObservation:
         return self.host.next(self.number)
@@ -512,15 +514,47 @@ class _Stream:
     def cancel(self) -> None:
         self.host.cancel(self.number)
 
+    def accept(self) -> None:
+        if self.closed:
+            raise LLMProviderStartedError("native generation already closed")
+        if self.poll_fd is not None:
+            self.host.close_poll(self.number)
+            self.poll_fd = None
+        self.host.accept_stream(self.number)
+        self.closed = True
+
     def close(self) -> FdCloseOutcome:
+        if self.closed:
+            return FdCloseOutcome.detached()
         try:
             if self.poll_fd is not None:
                 self.host.close_poll(self.number)
+                self.poll_fd = None
             self.host.close_stream(self.number)
+            self.closed = True
         except (NativeModelError, NativePollError):
             return FdCloseOutcome.uncertain("native model stream close unconfirmed")
         return FdCloseOutcome.detached()
 
+
+
+@dataclass(slots=True)
+class NativeGenerationSettlement:
+    """Exact joined generation authority, handed off only after native completion."""
+    capability: FdCapability[_Stream]
+    settled: bool = False
+
+    def finish(self, accepted: bool) -> None:
+        if self.settled:
+            raise LLMProviderStartedError("native generation acceptance already settled")
+        self.settled = True
+        try:
+            if accepted:
+                self.capability.call_sync(lambda stream: stream.accept())
+        finally:
+            outcome = self.capability.release_sync(reuse=False)
+            if outcome is not None and not outcome.is_detached:
+                raise LLMProviderStartedError("native generation settlement close unconfirmed")
 
 
 @dataclass(slots=True)
@@ -594,7 +628,8 @@ def _sampling_option(value: object) -> str:
     return value
 
 
-def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR, *, auxiliary: bool = False) -> EndpointConfiguration:
+def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR, *, auxiliary: bool = False,
+                   anthropic_policy: NativeAnthropicPolicy | None = None) -> EndpointConfiguration:
     key = bound.auth.resolve()
     spec = bound.spec
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
@@ -614,7 +649,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         compact_policy = None
     compact_scope = (str(request.metadata.get("prompt_cache_scope_id") or "pal:resident") if not request.logical_scope_id else "pal:resident") if compact_policy is not None else ""
     if bind_affinity:
-        selected = marker_policy.affinity if marker_policy is not None else native_cache_affinity(cache_context, automatic=True)
+        selected = anthropic_policy.affinity if anthropic_policy is not None else marker_policy.affinity if marker_policy is not None else native_cache_affinity(cache_context, automatic=True)
         if selected is None:
             # Count and description never inherit generation cache controls.
             # A separate operation-specific shape policy applies only to actual
@@ -626,7 +661,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
                                  if compact_policy is not None else ("auxiliary_unbound", ""))
         else:
             affinity = selected
-            affinity_identity = marker_policy.identity if marker_policy is not None else affinity.identity
+            affinity_identity = anthropic_policy.identity if anthropic_policy is not None else marker_policy.identity if marker_policy is not None else affinity.identity
             if compact_policy is not None:
                 affinity_identity = (*affinity_identity, "compact_markers", compact_scope)
     if host.retains_mount_plan:
@@ -640,6 +675,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     options: dict[str, Any] = {}
     if bind_affinity and bound.context.wire_shape != WireShape.GEMINI_INTERACTIONS:
         options["cache_affinity"] = {"kind": affinity.kind.value, "profile": affinity.profile}
+    if anthropic_policy is not None:
+        options["anthropic_cache_policy"] = anthropic_policy.wire()
     if marker_policy is not None:
         options["cache_marker_policy"] = {"mode": marker_policy.mode, "gateway": marker_policy.gateway, "lookup_limit": marker_policy.lookup_limit}
     if compact_policy is not None:
@@ -748,9 +785,10 @@ def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProject
 
 
 def _open_retained_count(host: NativeModelHost, binding: LLMEndpoint, request: LLMRequestIR,
-                         plan: NativeBudgetPlan, bridge: NativeProjectionBridge | None, timeout_ms: int, poll: bool):
+                         plan: NativeBudgetPlan, bridge: NativeProjectionBridge | None, timeout_ms: int, poll: bool,
+                         anthropic_policy: NativeAnthropicPolicy | None = None):
     left, layout = _measured_layout(binding.spec.endpoint_id, request, bridge)
-    return host.open_retained_count(request, plan, _native_config(host, binding, request, auxiliary=True), timeout_ms=timeout_ms, poll=poll,
+    return host.open_retained_count(request, plan, _native_config(host, binding, request, auxiliary=True, anthropic_policy=anthropic_policy), timeout_ms=timeout_ms, poll=poll,
                                     left=left, skip=layout.skip, preamble=layout.preamble, leading=layout.leading, active=layout.active)
 
 
@@ -763,6 +801,7 @@ def iterate_native_auxiliary(
     measured_input: NativeGenerationInput | None = None, compact_count: CompactCountQuery | None = None, owned_compact: OwnedCompactQuery | None = None,
     owned_successor: OwnedSuccessorQuery | None = None,
     on_compact_prepared: Callable[[int | None], None] | None = None,
+    anthropic_policy: NativeAnthropicPolicy | None = None,
 ) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence | NativeCompactDescription]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
@@ -793,7 +832,7 @@ def iterate_native_auxiliary(
                     or measured_input is not None or budget_plan is not None or compact_count is not None or owned_compact is not None):
                 raise NativeBudgetError(BudgetCode.INVALID, "invalid owned successor opening")
             attempt, context = owned_successor
-            receipt = host.open_owned_successor(attempt, context, _native_config(host, binding, request, auxiliary=True),
+            receipt = host.open_owned_successor(attempt, context, _native_config(host, binding, request, auxiliary=True, anthropic_policy=anthropic_policy),
                 timeout_ms=int(timeout_seconds * 1000), poll=poll)
         elif measured_input is not None:
             if (budget_plan is not None or measured_input.source() is not request or measured_input.endpoint != spec.endpoint_id
@@ -802,14 +841,14 @@ def iterate_native_auxiliary(
                                                      "retained auxiliary request binding changed"))
             left, layout = _measured_layout(spec.endpoint_id, request, projection_bridge)
             receipt = host.prepare_auxiliary(spec.endpoint_id, request, kind=kind, mode=mode, target=target,
-                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request, auxiliary=True), poll=poll, left=left,
+                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request, auxiliary=True, anthropic_policy=anthropic_policy), poll=poll, left=left,
                 measured_input=measured_input, layout=layout, compact_count=compact_count, owned_compact=owned_compact)
         elif budget_plan is not None and budget_plan.source is not None:
             if (kind is not NativeAuxKind.COUNT or mode is not NativeCountMode.GENERATION or target
                     or budget_plan.source() is not request):
                 raise NativeBudgetError(BudgetCode.INVALID, "invalid retained generation count")
             receipt = _open_retained_count(host, binding, request, budget_plan, projection_bridge,
-                                           int(timeout_seconds * 1000), poll)
+                                           int(timeout_seconds * 1000), poll, anthropic_policy)
         else:
             native_request = replace(request, metadata={})
             left = None
@@ -820,7 +859,7 @@ def iterate_native_auxiliary(
                     if isinstance(native_request.messages, NativeRightMessages) else tuple(_sanitize_message(m) for m in native_request.messages),
                                          native_history_projection=None)
             receipt = host.prepare_auxiliary(spec.endpoint_id, native_request, kind=kind, mode=mode, target=target,
-                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request, auxiliary=True), poll=poll, left=left, budget_plan=budget_plan)
+                timeout_ms=int(timeout_seconds * 1000), config=_native_config(host, binding, request, auxiliary=True, anthropic_policy=anthropic_policy), poll=poll, left=left, budget_plan=budget_plan)
     if isinstance(receipt, (NativeCounted, NativeSourceTier, NativeCompactCount, NativeCompactionEvidence, NativeCompactDescription)):
         if control is not None:
             control.raise_if_cancelled()
@@ -896,7 +935,11 @@ def iterate_native_model(
     presentation: bool = False,
     on_evidence: Callable[[NativeProviderEvidence], None] | None = None,
     retained_prefix: NativeRetainedPrefix | None = None,
+    anthropic_policy: NativeAnthropicPolicy | None = None,
+    on_settlement: Callable[[NativeGenerationSettlement], None] | None = None,
 ) -> Iterator[NativeUpdate]:
+    if anthropic_policy is not None and (on_settlement is None or encoded is not None or not host.supports_anthropic_acceptance):
+        raise _unsupported("native Anthropic acceptance authority")
     if presentation and (not poll or not host.presents_native_updates):
         raise LLMTransportError("native presentation requires its admitted poll projection")
     if retained_prefix is not None and (encoded is not None or generation_input is not None or projection_bridge is not None or chain):
@@ -929,8 +972,10 @@ def iterate_native_model(
                 right_count = len(native_request.messages)
             source = projection_bridge.source_kind(left) if projection_bridge is not None else NativeProjectionSource.CONTIGUOUS
         receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
-                                expected_wire=proof, config=_native_config(host, bound, request), poll=poll, left=left,
-                                generation_input=generation_input, layout=layout)
+                                expected_wire=proof, config=_native_config(host, bound, request, anthropic_policy=anthropic_policy), poll=poll, left=left,
+                                generation_input=generation_input, layout=layout,
+                                cache_scope=NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
+                                        str(request.metadata.get("turn_id", ""))) if anthropic_policy is not None else None)
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
                                            right_count, source, receipt.markers, left, receipt.wire_description, receipt.anthropic))
@@ -944,6 +989,7 @@ def iterate_native_model(
         host.close_stream(receipt.stream_id)
         raise
     is_bound = False
+    handed_off = False
     parts: list[ContentPartIR] = []
     committed: dict[str, LLMResponseItemKind] = {}
     calls: dict[str, ToolCallIR] = {}
@@ -1058,6 +1104,10 @@ def iterate_native_model(
             elif isinstance(value, NativeComplete):
                 if value.evidence is not None and on_evidence is not None:
                     on_evidence(value.evidence)
+                if anthropic_policy is not None and value.response.finish_reason is not LLMFinishReason.ERROR:
+                    assert on_settlement is not None
+                    on_settlement(NativeGenerationSettlement(capability))
+                    handed_off = True
                 yield LLMResponseUpdate(value.response, LLMResponseDeltaKind.STATE)
                 return
             elif isinstance(value, NativeCancelled):
@@ -1070,9 +1120,10 @@ def iterate_native_model(
                 raise LLMProviderStartedError("invalid native model observation")
     finally:
         try:
-            outcome = capability.release_sync(reuse=False)
-            if outcome is not None and not outcome.is_detached:
-                raise LLMProviderStartedError("native model stream close unconfirmed")
+            if not handed_off:
+                outcome = capability.release_sync(reuse=False)
+                if outcome is not None and not outcome.is_detached:
+                    raise LLMProviderStartedError("native model stream close unconfirmed")
         finally:
             if is_bound and control is not None:
                 control.unbind(capability)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import StrEnum
+import math
 from types import MappingProxyType
 from typing import Any, Literal, Mapping
 from pal.llm.cache_capabilities import CacheProfileError, PromptCacheDialect, explicit_lookup_limit
@@ -192,6 +193,58 @@ def native_cache_affinity(context: ShapeContext, *, automatic: bool) -> NativeCa
     if dialect is PromptCacheDialect.OPENAI_AUTOMATIC:
         return NativeCacheAffinity(CacheAffinityKind.KEY, profile)
     return NativeCacheAffinity(CacheAffinityKind.KEY_SESSION if resolve_profile(context) else CacheAffinityKind.SESSION, profile)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAnthropicPolicy:
+    """Cold bound economics, never a Python moving cache ledger."""
+    gateway: bool
+    minimum: int
+    threshold: int
+    read: float
+    anchor_write: float
+    frontier_write: float
+    affinity: NativeCacheAffinity
+
+    @property
+    def identity(self) -> tuple[str, ...]:
+        return (*self.affinity.identity, "anthropic-economic", str(self.minimum), str(self.threshold),
+                str(self.read), str(self.anchor_write), str(self.frontier_write))
+
+    def wire(self) -> dict[str, Any]:
+        return {"gateway": self.gateway, "minimum": self.minimum, "threshold": self.threshold,
+                "read": self.read, "anchor_write": self.anchor_write, "frontier_write": self.frontier_write}
+
+
+def native_anthropic_policy(context: ShapeContext, *, minimum: int = 1024, threshold: int = 1024) -> NativeAnthropicPolicy | None:
+    dialect = resolve_dialect(context)
+    if (context.wire_shape is not WireShape.ANTHROPIC_MESSAGES or resolve_mode(context) != "explicit"
+            or dialect not in (PromptCacheDialect.ANTHROPIC_EXPLICIT, PromptCacheDialect.OPENROUTER_ANTHROPIC_EXPLICIT)):
+        return None
+    options = cache_options(context)
+    profile = options.get("cache_profile") or ""
+    if not isinstance(profile, str):
+        return None
+
+    def integer(key: str, default: int) -> int:
+        try:
+            return max(0, int(options[key])) if options.get(key) is not None else int(default)
+        except (TypeError, ValueError):
+            return int(default)
+
+    def real(key: str, default: float) -> float:
+        try:
+            return max(0., float(options[key])) if options.get(key) is not None else float(default)
+        except (TypeError, ValueError):
+            return float(default)
+
+    minimum, threshold = integer("minimum_tokens", minimum), integer("net_threshold_tokens", threshold)
+    read, anchor, frontier = real("read_multiplier", .1), real("anchor_write_multiplier", 2.), real("frontier_write_multiplier", real("write_multiplier", 1.25))
+    if not (0 <= minimum < 2**64 and 0 <= threshold < 2**64 and all(math.isfinite(n) and n >= 0 for n in (read, anchor, frontier))):
+        raise CacheProfileError("unrepresentable native Anthropic economics")
+    gateway = dialect is PromptCacheDialect.OPENROUTER_ANTHROPIC_EXPLICIT
+    return NativeAnthropicPolicy(gateway, minimum, threshold, read, anchor, frontier,
+        NativeCacheAffinity(CacheAffinityKind.SESSION if gateway else CacheAffinityKind.NONE, profile))
 
 
 @dataclass(frozen=True, slots=True)

@@ -6724,3 +6724,37 @@ invalid access was reported. Proof:
 Default explicit Anthropic admission is still fenced until production
 accepted-attempt settlement, scope/keepalive lifecycle and observation
 integration are wired. No push or live restart.
+
+## Anthropic production accepted-attempt bridge (explicit selection)
+
+The actual endpoint invoker, native host and loaded Anthropic image
+now match the portable prepare/submit/accepted-success oracle across
+direct/gateway, contiguous/retained and synchronous/poll variants.
+Eight tests each exercise rejected successful provider results,
+provider failure, an observer throwing, abandoned final output and
+accepted repeats/growth. The direct count operation shares the mount,
+emits raw count wire and does not change subsequent economic plans.
+Wire bodies, marker decisions, token estimates, component hashes,
+change reasons and applied paths agree. Tests forbid Python encode,
+plan, inject, track-success fold and retained history materialization.
+All host shutdowns join.
+
+The focused prompt-cache/provider/route/keepalive regression run
+passed 177 tests (before expanding the new route matrix); the final
+eight-case matrix and architecture boundary suite passed 30 tests.
+Domain mypy passed in 102 files. No native state machine changed.
+Under unsuppressed Memcheck with the normal Python allocator, two
+integrated route cases passed; strict exit 99 reports the independently
+reproduced 240 Pydantic-import definite bytes, zero indirect loss,
+and no invalid accesses. An additional forced PYTHONMALLOC=malloc run
+also passed both route cases but reports 4,153,476 definite bytes from
+the altered allocator configuration; this is not a leak-free claim.
+Its excess accounting has not been independently isolated.
+Proof logs: `/var/tmp/pal-accept-regression.iJlnP4`,
+`/var/tmp/pal-accept-final.mERoQj`,
+`/var/tmp/pal-accept-memcheck-default.jBMuCY`,
+`/var/tmp/pal-accept-memcheck.VYXcez`.
+
+The default route remains fenced for native scope/profile retirement,
+authoritative settlement observations, keepalive and compact claims.
+No push or live restart.
