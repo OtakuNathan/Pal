@@ -58,7 +58,8 @@ class NativeProviderEvidence:
         if "prompt_cache_diagnostics" in value and (not isinstance(diagnostics, dict) or not set(diagnostics) <= {
                 "type", "reason", "comparison_response_id"}):
             raise invalid()
-        identity = tuple(value.get(key) for key in ("provider_generation_id", "returned_model", "actual_provider", "service_tier"))
+        identity = (value.get("provider_generation_id"), value.get("returned_model"),
+                    value.get("actual_provider"), value.get("service_tier"))
         if any(item is not None and (not isinstance(item, str) or not item.strip()) for item in identity):
             raise invalid()
         usage = cls._read_usage(value["usage"]) if "usage" in value else None
@@ -94,7 +95,7 @@ class WireResponseEvidence:
     actual_provider: str = ""
     service_tier: str = ""
     reasoning_context: str = ""
-    prompt_cache_diagnostics: dict = field(default_factory=dict)
+    prompt_cache_diagnostics: dict[str, Any] = field(default_factory=dict)
     # None is unreported, not evidence that all reasoning was retained.
     input_transformations: list[dict[str, str]] | None = None
     output_reasoning_ids: tuple[str, ...] = ()
@@ -102,7 +103,7 @@ class WireResponseEvidence:
     last_provider_sequence: int = -1
 
     def observe_native(self, facts: NativeProviderEvidence) -> None:
-        if (self.wire_shape not in {WireShape.OPENAI_RESPONSE, WireShape.OPENAI_COMPLETION, WireShape.ANTHROPIC_MESSAGES}
+        if (self.wire_shape not in {WireShape.OPENAI_RESPONSE, WireShape.OPENAI_COMPLETION, WireShape.ANTHROPIC_MESSAGES, WireShape.GEMINI_INTERACTIONS}
                 or self.wire_shape is not WireShape.OPENAI_RESPONSE and (facts.reasoning_context is not None
                     or facts.input_transformations is not None or facts.output_reasoning_ids is not None)):
             raise LLMTransportError("native provider evidence has incorrect wire shape")

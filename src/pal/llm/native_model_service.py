@@ -887,6 +887,7 @@ class NativeModelModule(Protocol):
     MODEL_ANTHROPIC_WIRE_DIAGNOSTICS_ENABLED: int
     MODEL_ANTHROPIC_ACCEPTANCE_ENABLED: int
     MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED: int
+    MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED: int
     MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED: int
     MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED: int
@@ -983,6 +984,10 @@ class NativeModelHost:
             self.supports_anthropic_provider_evidence = binding_module.MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_anthropic_provider_evidence = False
+        try:
+            self.supports_gemini_provider_evidence = binding_module.MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED == 1
+        except AttributeError:
+            self.supports_gemini_provider_evidence = False
         try:
             self.supports_provider_evidence = binding_module.MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:

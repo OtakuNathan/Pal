@@ -1368,3 +1368,14 @@ policy. Heartbeat uses the exact shape carrier and provider-only
 terminal receipt; transient compact consumes the native claim without
 retaining a new resident anchor. Older/incomplete images remain
 negotiated before any native submission.
+
+### Native Gemini provider reporting
+
+ABI 44 publishes complete Gemini Interactions provider evidence over
+the existing Activity/Completed/Failure observation vocabulary.
+Selective root DFA fields feed a shared inclusive accounting owner,
+including nested/outer identity, safe cache diagnostics, partial
+usage and ordered provider facts. Semantic step admission and replay
+remain governed by the unchanged generated interaction-step machine.
+Valid-but-rejected JSON is inspected only on the cold refusal path
+to preserve already-reported provider billing evidence.

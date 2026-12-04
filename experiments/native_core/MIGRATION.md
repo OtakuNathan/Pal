@@ -1952,3 +1952,24 @@ prefix verification and before first pull. Rejection releases the
 claim; an accepted transient compact cannot retain a new resident
 anchor. The native host's identity fence and the upper scheduling
 expiration remain separate checks.
+
+### Gemini provider evidence (image ABI 44)
+
+The Interactions decoder now uses the same field-aware inclusive-cache
+accounting vocabulary as the other native shapes. Its selective SSE
+DFA extracts only reportable root fields and the existing nested
+interaction value; step text and semantic replay still follow the
+generated interaction-step relation. The reporter admits monotonically
+ordered provider evidence independently of semantic step transitions,
+retains partial counters and safe diagnostics, and attaches the exact
+last observation even when semantic parsing or transport settlement
+fails. Cumulative raw-counter order, aliases, costs, anomaly
+correction and partial-versus-terminal presence match the portable
+observer. Nested/outer reporting identity remains distinct from the
+semantic stream identity guard.
+
+The complete typed provider evidence capability is required for
+automatic Interactions admission; an older image is negotiated to
+compatibility before submission, not used to silently drop facts.
+ABI 44 / host soname 43 fences old shape images; no new state machine
+or Python provider JSON traversal is introduced.

@@ -6993,3 +6993,55 @@ memory access were reported. Proofs:
 
 Four local full CI batches have been started separately; their final
 results are not claimed here. No external push or live restart.
+
+### Complete local CI after default Anthropic admission
+
+Four Linux CI batches on the ABI 43 business revision `ec482f0f`
+completed with zero failures or errors:
+
+| Batch | Passed | Skipped |
+|---|---:|---:|
+| core-a | 3271 | 2 |
+| core-b | 3020 | 11 |
+| bunshin-a | 1852 | 33 |
+| bunshin-b | 1704 | 142 |
+| Total | 9847 | 188 |
+
+The run used the actual local exception-disabled live/model build.
+Skipped checks are recorded individually in the JUnit reports and
+logs, including optional real-provider tests (no credentials or paid
+requests), independently supplied native driver/sink fixtures, and the
+untracked legacy Rust HTTP pilot (not a current core dependency). This
+is local Linux evidence, not a macOS or real-provider certification.
+The scratch tree was removed after all four processes joined; small
+reports are retained in `/var/tmp/pal-local-ci.oJJTTN`.
+
+## Gemini native provider evidence (ABI 44)
+
+The previous image reproduced missing diagnostics, usage-alias refusal
+and partial-settlement mismatches across 16 actual HTTP scenarios.
+The new image passes 39 direct endpoint cases over JSON, SSE, descriptor
+poll and filtered presentation: normal and aliased usage, partial
+terminal usage, provider and malformed-event rejection, truncated
+stream, empty length, nested/outer identity, duplicate and unsigned
+64-bit reporting sequences. Both response and attempt receipts match
+the independent portable observer; Python request encoding is forbidden
+on the admitted route. The older-image admission gate and strict
+receipt typing are also tested.
+
+The final exception-disabled build passed all 43 CTests. The broader
+651-test model/history/cache/architecture regression passed 650,
+with one optional incompatible-image skip. The final expanded
+Gemini suite passed all 39. Domain mypy passed 102 selected files;
+the provider-evidence DTO module also passed strict mypy after
+fixing its two preexisting typing errors. Full native registry TLC
+again checked 40 safe configurations and detected all 133 expected
+counterexamples. No generated transition topology changed.
+
+Standalone Valgrind on the complete native shape-validation driver
+freed all 2,279,267 allocations, with zero errors. Two integrated
+Gemini cases (filtered SSE terminal and malformed-event failure)
+passed under unsuppressed Memcheck: no invalid access or indirect
+loss, and the same independently reproduced 240-byte Pydantic import
+loss (exit 99). These are not whole Python-process leak-free claims.
+Proofs: `/var/tmp/pal-gemini-evidence.8J3Ud4`.

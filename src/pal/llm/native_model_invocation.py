@@ -305,7 +305,8 @@ class NativeRouteAdmission:
     @staticmethod
     def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False,
                shape_policy: bool = False, anthropic_scope: bool = False, automatic_cache: bool = False,
-               response_markers: bool = False, completion_markers: bool = False, anthropic_economics: bool = False) -> NativeRouteReason:
+               response_markers: bool = False, completion_markers: bool = False, anthropic_economics: bool = False,
+               gemini_evidence: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -322,6 +323,8 @@ class NativeRouteAdmission:
         from pal.llm.cache_policy import native_cache_affinity, native_response_marker_policy, native_completion_marker_policy, native_anthropic_policy, request_cache_context
         context = binding.context
         responses = context.wire_shape == WireShape.OPENAI_RESPONSE
+        if context.wire_shape is WireShape.GEMINI_INTERACTIONS and not gemini_evidence:
+            return NativeRouteReason.WIRE_POLICY
         scoped_route = supports_turn_scoped_instructions(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
         effort_route = supports_effort_updates(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
         scoped = anthropic_scope and scoped_route

@@ -1,6 +1,7 @@
 #pragma once
 #include "codec_values.hpp"
 #include "gemini_event_parser.hpp"
+#include "provider_reporting.hpp"
 #define SM_DEF "interaction_step_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -120,7 +121,8 @@ class GeminiDecoder final {
   using Phase = InteractionStepMachine;
   Phase phase;
   SemanticDraftCore draft;
-  StreamUsageCore usage{false};
+  ProviderReporting reporting;
+  bool reported_frame = false;
   ir::Json steps = ir::Json::array();
   std::optional<ir::Json> active;
   std::string raw_arguments;
@@ -130,16 +132,33 @@ class GeminiDecoder final {
       std::terminate();
     }
   }
+  // Provider facts and semantic admission are intentionally separate:
+  // even a rejected or truncated interaction can incur reported usage.
+  static bool identity_object(ir::Json const& value) {
+    return value.contains("output") || value.contains("content") || value.contains("choices") || value.contains("steps");
+  }
+  void report_json(ir::Json const& value) {
+    reported_frame = true;
+    if(!value.is_object()) return;
+    if(auto sequence = value.find("sequence_number"); sequence != value.end() && !reporting.admit(*sequence)) return;
+    auto event = value.find("event_type");
+    bool unnamed = event == value.end() || event->is_null() || (event->is_string() && event->get_ref<std::string const&>().empty());
+    bool terminal = value.contains("steps") || (event != value.end() && *event == "interaction.completed") ||
+                    (unnamed && (value.contains("content") || value.contains("output")));
+    if(auto nested = value.find("interaction"); nested != value.end()) reporting.object(*nested, terminal, true);
+    reporting.object(value, terminal, identity_object(value));
+  }
+  void report_event(gemini_wire::Event const& event) {
+    reported_frame = true;
+    if(!reporting.admit(event.sequence)) return;
+    reporting.object(event.report_payload ? event.payload : event.nested, event.terminal, true);
+    reporting.identity(event.identity);
+    reporting.report(event.usage, event.diagnostics, event.terminal);
+  }
   ir::Status observe(ir::Json const& interaction) {
     GEMINI_STATUS(draft.identity_result(interaction));
     GEMINI_REQUIRE(!interaction_evidence(interaction, "previous_interaction_id"), "unexpected interaction parent");
-    if(!present(interaction, "usage")) return {};
-    auto const& v = interaction.at("usage");
-    GEMINI_STATUS(require_fields_result(v, {"total_input_tokens", "total_output_tokens", "total_cached_tokens", "total_thought_tokens", "total_tokens"}));
-    GEMINI_STATUS(usage.input_result(v, "total_input_tokens"));
-    GEMINI_STATUS(usage.output_result(v, "total_output_tokens"));
-    GEMINI_STATUS(usage.cached_result(v, "total_cached_tokens"));
-    return usage.reasoning_result(v, "total_thought_tokens");
+    return {};
   }
   ir::Status index_check(std::int64_t index) const {
     GEMINI_REQUIRE(phase.state() == Phase::State::StepOpen && active && std::uint64_t(index) == steps.size(), "interaction event outside active step");
@@ -150,7 +169,8 @@ class GeminiDecoder final {
     GEMINI_REQUIRE(!active && (phase.state() == Phase::State::Waiting || phase.state() == Phase::State::BetweenSteps),
                    "interaction terminal with unclosed step");
     GEMINI_TRY(status, required_text(interaction, "status"));
-    if(status == "failed" || present(interaction, "error") || interaction_evidence(interaction, "errors")) return Observation(provider_failure(interaction));
+    if(status == "failed" || present(interaction, "error") || interaction_evidence(interaction, "errors"))
+      return Observation(reporting.failed(provider_failure(interaction)));
     GEMINI_REQUIRE(status == "completed" || status == "incomplete" || status == "requires_action", "unsupported interaction terminal status");
     if(present(interaction, "steps")) {
       auto const& final = interaction.at("steps");
@@ -185,12 +205,13 @@ class GeminiDecoder final {
         if(!source) source = ir::Json{{"steps", steps}};
         step["arguments"] = ir::Json::object();
       }
-    GEMINI_TRY(accounting, usage.finish_result());
-    auto result = status == "incomplete" && !draft.has_parts()
-                      ? std::move(draft).seal_empty_length_result(config, std::move(steps), std::move(accounting))
-                      : std::move(draft).seal_result(config, {{"steps", std::move(steps)}}, std::move(accounting), std::move(source));
+    auto accounting = reporting.usage();
+    auto result =
+        status == "incomplete" && !draft.has_parts()
+            ? std::move(draft).seal_empty_length_result(config, std::move(steps), std::move(accounting), reporting.reported_identity())
+            : std::move(draft).seal_result(config, {{"steps", std::move(steps)}}, std::move(accounting), std::move(source), reporting.reported_identity());
     if(std::holds_alternative<ir::ResponseRef>(result)) transition<Phase::Event::Settle>();
-    return response_observation(std::move(result), ReplayProof::exact);
+    return response_observation(std::move(result), ReplayProof::exact, reporting.take());
   }
   ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& frame) {
     GEMINI_REQUIRE(frame.data != "[DONE]", "interaction stream lacks semantic terminal");
@@ -198,15 +219,18 @@ class GeminiDecoder final {
     GEMINI_TRY(wire, gemini_wire::parse(frame.data));
     if(wire.kind == bare) {
       GEMINI_TRY(value, ir::parse_json(frame.data));
-      if(present(value, "error") || interaction_evidence(value, "errors")) return ObservationBatchCore(provider_failure(std::move(value)));
+      report_json(value);
+      if(present(value, "error") || interaction_evidence(value, "errors")) return ObservationBatchCore(reporting.failed(provider_failure(std::move(value))));
       GEMINI_TRY(result, settle(config, value));
       return ObservationBatchCore(std::move(result));
     }
     GEMINI_STATUS(event_identity_result(frame, wire.name));
     if(wire.kind == error) {
       GEMINI_TRY(value, ir::parse_json(frame.data));
-      return ObservationBatchCore(provider_failure(std::move(value)));
+      report_json(value);
+      return ObservationBatchCore(reporting.failed(provider_failure(std::move(value))));
     }
+    report_event(wire);
     if(wire.kind == created || wire.kind == progress) {
       GEMINI_REQUIRE((wire.kind != created || phase.state() == Phase::State::Waiting) && phase.state() != Phase::State::Settled, "invalid interaction start");
       auto const& interaction = wire.payload;
@@ -294,17 +318,33 @@ class GeminiDecoder final {
 public:
   explicit GeminiDecoder(std::string id) : draft(std::move(id)) {}
   ObservationBatchCore feed(EndpointConfig const& config, http::SseEvent const& frame) {
+    reporting.begin_frame();
+    reported_frame = false;
     auto result = feed_result(config, frame);
-    if(auto* error = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*error);
-    return std::move(std::get<0>(result));
+    if(auto* error = std::get_if<ir::Error>(&result)) {
+      // A valid JSON envelope rejected by the selective grammar can still
+      // carry the last billable facts. Full parsing is only on refusal.
+      if(!reported_frame) {
+        auto raw = ir::parse_json(frame.data);
+        if(auto* value = std::get_if<ir::Json>(&raw)) report_json(*value);
+      }
+      return reporting.failed(ir_protocol_failure(*error));
+    }
+    auto batch = std::move(std::get<0>(result));
+    if(reporting.changed() && !semantic_terminal(batch.first)) {
+      if(!std::holds_alternative<Activity>(batch.first)) batch.tail.insert(batch.tail.begin(), std::move(batch.first));
+      batch.first = Activity{{}, {}, reporting.facts()};
+    }
+    return batch;
   }
-  Observation finish(EndpointConfig const&) && { return ir_protocol_failure(semantic_error("interaction stream missing semantic terminal")); }
+  Observation finish(EndpointConfig const&) && { return reporting.failed(ir_protocol_failure(semantic_error("interaction stream missing semantic terminal"))); }
   static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
-    if(present(value, "error") || interaction_evidence(value, "errors") || (present(value, "status") && value.at("status") == "failed"))
-      return provider_failure(std::move(value));
     GeminiDecoder decoder(std::move(id));
+    decoder.report_json(value);
+    if(present(value, "error") || interaction_evidence(value, "errors") || (present(value, "status") && value.at("status") == "failed"))
+      return decoder.reporting.failed(provider_failure(std::move(value)));
     auto result = decoder.settle(config, value);
-    if(auto* error = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*error);
+    if(auto* error = std::get_if<ir::Error>(&result)) return decoder.reporting.failed(ir_protocol_failure(*error));
     return std::move(std::get<0>(result));
   }
 };

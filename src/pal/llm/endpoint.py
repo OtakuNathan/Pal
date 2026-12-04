@@ -125,7 +125,8 @@ class ShapeEndpointInvoker:
                                                automatic_cache=self.native_model_host.supports_automatic_cache,
                                                response_markers=allow_marker_generation and self._native_marker_generation(self.native_model_host),
                                                completion_markers=allow_marker_generation and self._native_completion_marker_generation(self.native_model_host),
-                                               anthropic_economics=allow_marker_generation and self._native_anthropic_generation(self.native_model_host)) is NativeRouteReason.DIRECT
+                                               anthropic_economics=allow_marker_generation and self._native_anthropic_generation(self.native_model_host),
+                                               gemini_evidence=self.native_model_host.supports_gemini_provider_evidence) is NativeRouteReason.DIRECT
 
     def _native_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics
@@ -714,7 +715,8 @@ class ShapeEndpointInvoker:
                                                    automatic_cache=native_host.supports_automatic_cache,
                                                    response_markers=self._native_marker_generation(native_host),
                                                    completion_markers=self._native_completion_marker_generation(native_host),
-                                                   anthropic_economics=self._native_anthropic_generation(native_host))
+                                                   anthropic_economics=self._native_anthropic_generation(native_host),
+                                                   gemini_evidence=native_host.supports_gemini_provider_evidence)
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
@@ -964,7 +966,8 @@ class ShapeEndpointInvoker:
                         evidence.usage = response.usage
                     prefer_wire = (shape is WireShape.OPENAI_RESPONSE and native_host.supports_complete_provider_evidence
                                    or shape is WireShape.OPENAI_COMPLETION and native_host.supports_completion_provider_evidence
-                                   or shape is WireShape.ANTHROPIC_MESSAGES and native_host.supports_anthropic_provider_evidence)
+                                   or shape is WireShape.ANTHROPIC_MESSAGES and native_host.supports_anthropic_provider_evidence
+                                   or shape is WireShape.GEMINI_INTERACTIONS and native_host.supports_gemini_provider_evidence)
                     if response.provider_generation_id and (not prefer_wire or not evidence.provider_generation_id):
                         evidence.provider_generation_id = response.provider_generation_id
                     if response.returned_model and (not prefer_wire or not evidence.returned_model):

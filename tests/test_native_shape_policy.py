@@ -72,7 +72,7 @@ def test_native_shape_policy_wire_parity(native_module, shape, model, level, cap
         )
         if shape != WireShape.OPENAI_RESPONSE:
             assert NativeRouteAdmission.select(binding, request) != NativeRouteReason.DIRECT
-        assert NativeRouteAdmission.select(binding, request, shape_policy=True) == NativeRouteReason.DIRECT
+        assert NativeRouteAdmission.select(binding, request, shape_policy=True, gemini_evidence=True) == NativeRouteReason.DIRECT
         _, native_request, proof = _admit(binding, request, None, stream=False, chain=False, split=True,
                                           root_instructions=True, shape_policy=True)
         assert proof is None
@@ -135,4 +135,6 @@ def test_older_shape_images_do_not_claim_unported_policy(shape, model, capabilit
     request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="u"),), (),
                            GenerationPolicyIR(128, .2, ThinkingLevel.OFF))
     assert NativeRouteAdmission.select(binding, request) is NativeRouteReason.EXTENSION
-    assert NativeRouteAdmission.select(binding, request, shape_policy=True) is NativeRouteReason.DIRECT
+    if shape is WireShape.GEMINI_INTERACTIONS:
+        assert NativeRouteAdmission.select(binding, request, shape_policy=True) is NativeRouteReason.WIRE_POLICY
+    assert NativeRouteAdmission.select(binding, request, shape_policy=True, gemini_evidence=True) is NativeRouteReason.DIRECT

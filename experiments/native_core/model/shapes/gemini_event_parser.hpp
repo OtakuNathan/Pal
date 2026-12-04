@@ -1,12 +1,31 @@
 #pragma once
 #include "wire_dfa.hpp"
 #include "selective_event.hpp"
+#include "wire_identity.hpp"
 
 namespace pal::native_v1::model::shapes::gemini_wire {
 using wire_dfa::Name;
 using wire_dfa::NameDfa;
 namespace sw = selective_wire;
-enum class Root : std::uint8_t { type, index, interaction, step, delta, count };
+enum class Root : std::uint8_t {
+  type,
+  index,
+  interaction,
+  step,
+  delta,
+  usage,
+  diagnostics,
+  sequence,
+  id,
+  model,
+  provider,
+  tier,
+  content,
+  output,
+  choices,
+  steps,
+  count
+};
 enum class Delta : std::uint8_t { type, text, content, signature, arguments, count };
 struct Traits {
   using Root = gemini_wire::Root;
@@ -15,10 +34,15 @@ struct Traits {
   static constexpr auto delta_count = static_cast<std::size_t>(Delta::count);
   static constexpr Root delta_field = Root::delta;
   using RootDfa = NameDfa<Root, Name<"event_type", Root::type>, Name<"index", Root::index>, Name<"interaction", Root::interaction>, Name<"step", Root::step>,
-                          Name<"delta", Root::delta>>;
+                          Name<"delta", Root::delta>, Name<"usage", Root::usage>, Name<"prompt_cache_diagnostics", Root::diagnostics>,
+                          Name<"sequence_number", Root::sequence>, Name<"id", Root::id>, Name<"model", Root::model>, Name<"provider", Root::provider>,
+                          Name<"service_tier", Root::tier>, Name<"content", Root::content>, Name<"output", Root::output>, Name<"choices", Root::choices>,
+                          Name<"steps", Root::steps>>;
   using DeltaDfa = NameDfa<Delta, Name<"type", Delta::type>, Name<"text", Delta::text>, Name<"content", Delta::content>, Name<"signature", Delta::signature>,
                            Name<"arguments", Delta::arguments>>;
-  static constexpr bool retain_root(Root field) noexcept { return field == Root::interaction || field == Root::step; }
+  static constexpr bool retain_root(Root field) noexcept {
+    return field == Root::interaction || field == Root::step || field == Root::usage || field == Root::diagnostics || field == Root::sequence;
+  }
   static constexpr bool retain_delta(Delta field) noexcept { return field == Delta::content; }
 };
 enum class Kind : std::uint8_t { bare, error, created, progress, completed, step_start, step_delta, step_stop };
@@ -32,7 +56,9 @@ struct Event {
   Kind kind = Kind::bare;
   std::string name;
   std::int64_t index = 0;
-  ir::Json payload;
+  ir::Json payload, usage, diagnostics, nested, sequence;
+  ProviderIdentity identity;
+  bool report_payload = false, terminal = false;
   std::optional<DeltaKind> delta_kind;
   std::string text;
 };
@@ -50,6 +76,22 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
   Event event{};
   event.kind = *kind;
   event.name = std::move(name.text);
+  event.usage = std::move(root.get(Root::usage).retained);
+  event.diagnostics = std::move(root.get(Root::diagnostics).retained);
+  event.sequence = std::move(root.get(Root::sequence).retained);
+  event.terminal = *kind == Kind::completed || root.get(Root::steps).present();
+  if(root.seen & sw::mask<Root, Root::content, Root::output, Root::choices, Root::steps>) {
+    auto read = [&](Root field, std::string& target) {
+      auto& slot = root.get(field);
+      if(slot.type == sw::Type::string) target = std::move(slot.text);
+    };
+    read(Root::id, event.identity.generation);
+    read(Root::model, event.identity.model);
+    read(Root::provider, event.identity.provider);
+    read(Root::tier, event.identity.tier);
+  }
+  event.report_payload = *kind == Kind::created || *kind == Kind::progress || *kind == Kind::completed;
+  if(!event.report_payload) event.nested = std::move(root.get(Root::interaction).retained);
   if(*kind == Kind::created || *kind == Kind::progress || *kind == Kind::completed) {
     if(root.get(Root::interaction).type != sw::Type::object) return sw::schema("missing or invalid interaction payload");
     event.payload = std::move(root.get(Root::interaction).retained);
