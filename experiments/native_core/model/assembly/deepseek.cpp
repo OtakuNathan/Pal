@@ -1,6 +1,8 @@
 #include "pal_native/model_assembly.hpp"
 #include "deepseek/body.hpp"
 #include <map>
+#define SM_DEF "deepseek_recovery_phase.inc"
+#include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model {
 namespace {
@@ -65,8 +67,11 @@ std::string replay_text(ir::MessageView message) {
 }
 ir::Result<std::string> recovery_prefix(ir::RequestRef request) {
   if(!request || !request->messages) return grammar_error("DeepSeek missing request");
+  if(!request->messages->empty() && request->messages->back().semantic_kind != "output_continuation") return std::string{};
   std::vector<ir::MessageRange> active;
   // Never scan frozen L. A recovery continuation is part of current R.
+  if(request->frozen_input)
+    for(auto slice : request->frozen_input->slices()) active.push_back(slice.messages());
   if(request->active_input)
     for(auto slice : request->active_input->slices()) active.push_back(slice.messages());
   active.emplace_back(*request->messages);
@@ -238,7 +243,24 @@ class DeepSeekStream final : public ResponseHook {
           if(std::holds_alternative<ir::ToolCall>(p)) candidate.message.parts.push_back(std::move(p));
       }
       candidate.finish_reason = ir::Finish::tool_calls;
-      candidate.message.replay.reset();
+      if(!recovery_.empty() && calls_.empty()) {
+        // The accepted closing fragment has a new tool inventory. Retain
+        // the provider source and the exact accepted Messages replay,
+        // rather than leaving a mixed missing/present recovery chain.
+        // Raw earlier fragments are still required by the merge contract.
+        auto& replay = candidate.message.replay;
+        if(!replay || replay->shape.value != "anthropic_messages" || !replay->payload.is_object() || !replay->payload.contains("content") ||
+           !replay->payload.at("content").is_array())
+          return fail(std::move(completed), "DeepSeek recovery closure lacks replay");
+        auto content = ir::Json::array();
+        for(auto const& block : replay->payload.at("content"))
+          if(block.is_object() && block.contains("type") && block.at("type") != "text") content.push_back(block);
+        for(auto const& part : candidate.message.parts)
+          if(auto* call = std::get_if<ir::ToolCall>(&part))
+            content.push_back({{"type", "tool_use"}, {"id", call->call_id}, {"name", call->name}, {"input", call->arguments}});
+        if(!replay->source_payload) replay->source_payload = replay->payload;
+        replay->payload["content"] = std::move(content);
+      } else candidate.message.replay.reset();
     } else {
       candidate.message.parts = std::move(projected_);
       candidate.message.replay.reset();
@@ -275,12 +297,96 @@ public:
     return {std::move(value), {}};
   }
 };
+struct RecoveryMachine final : jacquard::DeepSeekRecoveryPhase::Machine<RecoveryMachine> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, RecoveryMachine&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(RecoveryMachine::validate_rulebook());
+
+// The comparison shares the response hook's own semantic normalization.
+// JSON objects compare by members rather than insertion order. Only a
+// rare provider-private replay fragment transfers the raw and safe values.
+bool same_parts(std::vector<ir::Part> left, std::vector<ir::Part> right) {
+  auto normalized = [](std::vector<ir::Part> source) {
+    std::vector<ir::Part> result;
+    for(auto& part : source) add_part(lease::access::make_rw(result), std::move(part));
+    return result;
+  };
+  left = normalized(std::move(left));
+  right = normalized(std::move(right));
+  if(left.size() != right.size()) return false;
+  for(std::size_t i = 0; i < left.size(); ++i) {
+    if(left[i].index() != right[i].index()) return false;
+    if(auto* text = std::get_if<ir::Text>(&left[i])) {
+      if(text->text != std::get<ir::Text>(right[i]).text) return false;
+    } else if(auto* reason = std::get_if<ir::Reasoning>(&left[i])) {
+      auto const& other = std::get<ir::Reasoning>(right[i]);
+      if(reason->text != other.text || reason->redacted != other.redacted) return false;
+    } else if(auto* call = std::get_if<ir::ToolCall>(&left[i])) {
+      auto const& other = std::get<ir::ToolCall>(right[i]);
+      if(call->call_id != other.call_id || call->name != other.name || nlohmann::json(call->arguments) != nlohmann::json(other.arguments)) return false;
+    } else return false;
+  }
+  return true;
+}
+bool safe_fragment(ReplayReviewInput input, bool continued, bool thinking) {
+  ir::Response raw;
+  raw.message.role = ir::Role::assistant;
+  raw.message.message_id = std::move(input.message_id);
+  raw.message.parts = std::move(input.raw);
+  raw.finish_reason = ir::Finish::length;
+  auto sealed = ir::NativeValues::seal_response(std::move(raw));
+  if(!std::holds_alternative<ir::ResponseRef>(sealed)) return false;
+  // This is a pure length projection. Nonempty prior context indicates
+  // that a preceding, already proved fragment reserved the body grammar.
+  DeepSeekStream review(thinking, continued ? "prior-proved-fragment" : "");
+  auto result = review.observe(Completed{std::move(std::get<0>(sealed))});
+  auto* complete = std::get_if<Completed>(&result.first);
+  if(!complete || !complete->response || !result.tail.empty()) return false;
+  auto& message = complete->response->message;
+  auto flag = message.metadata.find("preserve_replay_for_output_recovery");
+  return flag != message.metadata.end() && flag->is_boolean() && flag->get<bool>() && same_parts(message.parts, std::move(input.accepted));
+}
+class DeepSeekReplayReview final : public ReplayReview {
+  RecoveryMachine phase_;
+
+public:
+  std::unique_ptr<ReplayReview> clone() const noexcept override { return std::make_unique<DeepSeekReplayReview>(*this); }
+  ir::Status consume(ReplayReviewInput input) noexcept override {
+    using Event = RecoveryMachine::Event;
+    using State = RecoveryMachine::State;
+    if(!input.hidden_fragment) {
+      bool ok = input.continuation && input.role == ir::Role::user ? phase_.dispatch<Event::Continuation>() : phase_.dispatch<Event::OrdinaryMessage>();
+      return ok ? ir::Status{} : ir::Status{grammar_error("DeepSeek private replay chain interrupted")};
+    }
+    auto phase = phase_.state();
+    if(!input.exact_endpoint || input.role != ir::Role::assistant || input.region == ir::Region::stable_system || input.region == ir::Region::settled_history ||
+       (phase != State::Ordinary && phase != State::Ready))
+      return grammar_error("DeepSeek private replay chain authority");
+    // First fragments may have been produced with either supported
+    // thinking setting. Their *exact accepted semantic parts* must match
+    // the hook's projection; a marker by itself proves nothing.
+    bool continued = phase == State::Ready;
+    if(!safe_fragment(input, continued, false) && !safe_fragment(std::move(input), continued, true))
+      return grammar_error("DeepSeek private replay semantic mismatch");
+    if(!phase_.dispatch<Event::RecoveryFragment>()) return grammar_error("DeepSeek private replay phase refused");
+    return {};
+  }
+  ir::Status finish() const noexcept override {
+    auto review = phase_;
+    if(!review.dispatch<RecoveryMachine::Event::Seal>()) return grammar_error("DeepSeek private replay requires continuation instruction");
+    return {};
+  }
+};
 class DeepSeekHooks final : public ModelResponseHooks {
 public:
   ir::Result<ir::Json> normalize_tool_input(std::string name, ir::Json value) const noexcept override {
     return normalize_input(std::move(name), std::move(value));
   }
   bool requires_reasoning_signature() const noexcept override { return false; }
+  std::unique_ptr<ReplayReview> replay_review() const noexcept override { return std::make_unique<DeepSeekReplayReview>(); }
   HookStart start(ir::RequestRef request) const noexcept override {
     auto prefix = recovery_prefix(request);
     if(auto* error = std::get_if<ir::Error>(&prefix)) return hook_failure(std::string(error->diagnostic), Extent::not_submitted);

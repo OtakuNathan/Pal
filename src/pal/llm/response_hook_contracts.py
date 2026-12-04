@@ -37,6 +37,7 @@ class BoundResponseHooks:
     native_assembly: str | None = None
     native_shapes: frozenset[WireShape] = frozenset()
     native_omits_unsigned_reasoning: bool = False
+    native_private_recovery_replay: bool = False
 
     def normalize_blocks(
         self, context: ProviderResponseHookContext, updates: Iterable[ResponseBlockUpdate],

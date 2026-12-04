@@ -218,11 +218,47 @@ public:
   virtual ~ResponseHook() = default;
 };
 using HookStart = std::variant<std::unique_ptr<ResponseHook>, Failure>;
+// A model-owned proof fold over a request's replay inventory. Only
+// marked provider-private fragments carry copied semantic/raw parts.
+// Normal history does not transfer payloads into the model policy.
+struct ReplayReviewInput {
+  ir::Role role;
+  ir::Region region;
+  bool continuation, hidden_fragment, exact_endpoint;
+  std::string message_id;
+  std::vector<ir::Part> raw, accepted;
+};
+class ReplayReview {
+public:
+  virtual std::unique_ptr<ReplayReview> clone() const noexcept = 0;
+  virtual ir::Status consume(ReplayReviewInput) noexcept = 0;
+  virtual ir::Status finish() const noexcept = 0;
+  virtual ~ReplayReview() = default;
+};
+// Projection copies fork the proof state, never share a mutable validator.
+class ReplayReviewSlot {
+  std::unique_ptr<ReplayReview> value_;
+
+public:
+  ReplayReviewSlot() = default;
+  ReplayReviewSlot(ReplayReviewSlot const& other) : value_(other.value_ ? other.value_->clone() : nullptr) {}
+  ReplayReviewSlot(ReplayReviewSlot&&) noexcept = default;
+  ReplayReviewSlot& operator=(ReplayReviewSlot const& other) {
+    if(this != &other) value_ = other.value_ ? other.value_->clone() : nullptr;
+    return *this;
+  }
+  ReplayReviewSlot& operator=(ReplayReviewSlot&&) noexcept = default;
+  ir::Status consume(ReplayReviewInput input) noexcept { return value_ ? value_->consume(std::move(input)) : ir::Status{}; }
+  ir::Status finish() const noexcept { return value_ ? value_->finish() : ir::Status{}; }
+  bool bound() const noexcept { return bool(value_); }
+  void bind(std::unique_ptr<ReplayReview> value) noexcept { value_ = std::move(value); }
+};
 class ModelResponseHooks {
 public:
   virtual ir::Result<ir::Json> normalize_tool_input(std::string, ir::Json) const noexcept = 0;
   virtual bool requires_reasoning_signature() const noexcept = 0;
   virtual HookStart start(ir::RequestRef) const noexcept = 0;
+  virtual std::unique_ptr<ReplayReview> replay_review() const noexcept = 0;
   virtual ~ModelResponseHooks() = default;
 };
 using ModelHookAccess = lease::access::shared_access<ModelResponseHooks const>;

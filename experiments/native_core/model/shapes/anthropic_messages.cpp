@@ -75,6 +75,7 @@ struct AnthropicConverter {
   struct ProjectionState {
     WireArray messages, system;
     std::optional<EconomicProjection> economic;
+    ReplayReviewSlot recovery;
   };
   static ProjectionState projection_state(ir::Request const&, bool, ProjectionPurpose purpose) {
     ProjectionState state;
@@ -95,6 +96,18 @@ struct AnthropicConverter {
     if(audit)
       if(auto error = audit->begin()) return error;
     for(auto const& m : batch) {
+      auto flag = m.metadata.lookup("preserve_replay_for_output_recovery");
+      bool hidden_fragment = flag && flag->is_boolean() && flag->get<bool>();
+      // Ordinary history never allocates or calls a replay-review object.
+      // Only the first private R fragment opens the model-owned fold.
+      if(hidden_fragment && config.response_hooks && !state.recovery.bound()) {
+        state.recovery.bind((*config.response_hooks)->replay_review());
+        if(!state.recovery.bound()) return invalid_shape_request("model replay review unavailable");
+      }
+      if(state.recovery.bound() && !hidden_fragment) {
+        auto reviewed = state.recovery.consume({m.role, m.prompt_region, m.semantic_kind == "output_continuation", false, false, {}, {}, {}});
+        if(reviewed) return request_ir_failure(*reviewed);
+      }
       ir::Json blocks = ir::Json::array();
       if(m.instruction_scope == ir::Scope::next_user_message) {
         if(!model_boolean(config, "turn_scoped_instructions") || messages.empty() || (messages.back()["role"] != "user" && messages.back()["role"] != "system"))
@@ -141,9 +154,18 @@ struct AnthropicConverter {
           }();
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
         }
-        auto matched = replay.matches_result(m.parts);
-        if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
-        if(!std::get<0>(matched)) return unsupported_request("messages replay semantics");
+        if(hidden_fragment) {
+          if(!state.recovery.bound()) return invalid_shape_request("private replay without model review");
+          auto reviewed = state.recovery.consume(
+              {m.role, m.prompt_region, false, true,
+               m.replay->endpoint_id == config.endpoint_id && m.replay->model_id == config.model_id && m.replay->shape.value == config.shape.value,
+               m.message_id, replay.recovery_parts(), m.parts});
+          if(reviewed) return request_ir_failure(*reviewed);
+        } else {
+          auto matched = replay.matches_result(m.parts);
+          if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+          if(!std::get<0>(matched)) return unsupported_request("messages replay semantics");
+        }
       } else if(role == "assistant") {
         if(!text.empty()) blocks.push_back({{"type", "text"}, {"text", std::move(text)}});
         for(auto const& part : m.parts)
@@ -217,6 +239,7 @@ struct AnthropicConverter {
     return std::array{std::move(state.messages).take_splice("messages"), std::move(state.system).take_splice("system")};
   }
   template <class State> static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& r, State& state) {
+    if(auto error = state.recovery.finish()) return request_ir_failure(*error);
     auto& messages = state.messages.tail;
     bool economic = false;
     if constexpr(requires { state.economic; }) economic = bool(state.economic);
@@ -309,6 +332,7 @@ struct AnthropicConverter {
     struct ProjectionState {
       WireArray messages, system;
       anthropic_cache::WireDiagnostics diagnostics;
+      ReplayReviewSlot recovery;
       explicit ProjectionState(std::string guidance) : diagnostics(std::move(guidance)) {}
     };
     static std::string projection_key(ir::Request const& request) { return request.request_instructions; }

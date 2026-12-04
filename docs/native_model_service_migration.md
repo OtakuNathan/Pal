@@ -138,3 +138,36 @@ DeepSeek endpoints selected direct and completed isolated loopback calls
 with dummy credentials. No external provider submission or live activation.
 Actual TLC: 41 safe and 135 expected mutant counterexamples, including
 `ShapeHookBatchSafety` and deliberate lost-receipt/early-join mutants.
+
+
+DeepSeek private recovery milestone (ABI 50): a cloneable model-owned
+replay review folds the exact ordered private R fragments through a
+Jacquard-generated grammar. The shape supplies raw typed parts and owned
+accepted parts only for marked fragments. Same binding, active region,
+the exact safe semantic projection and an intervening continuation are
+required; neither a flag nor an alias grants replay authority. Normal
+history allocates no review. The closing fragment now owns the accepted
+Messages replay plus provider source, so a three-attempt chain can merge
+without losing the earlier provider replay. Retained budget generation
+input preserves the private metadata for model validation, not for L1.
+
+Verified: both contiguous and retained-budget native paths match the
+portable request wire and visible/tool semantics over three fragments,
+in JSON and per-character SSE. A production invoker test explicitly
+forbids Python transport and hook execution through all three attempts.
+Six malformed/tampered/foreign/frozen/interrupted replay cases refuse
+before HTTP. CTest 43/43; 366 focused Python/native cases, 1 opposite ABI
+skip, plus 11 direct/retained recovery regressions and 65 final
+native hook/retained-input regressions. Actual TLC: 43 safe
+models, 137 expected mutant counterexamples, including generated recovery
+phase and exact endpoint/semantic guard mutants. Mypy 102 files.
+
+Remaining replay debt identified by the parity audit: the portable
+invoker rebinds accepted native replay after the DeepSeek hook, even when
+its normalized response has no replay. The native hook currently clears
+ordinary adapted replay, and the merged recovery's subsequent ordinary
+history proof is still strict raw/semantic equality. This needs an
+explicit model-owned accepted-replay proof/repair (including raw source
+versus effective payload), rather than assuming that direct generation
+or the recovery merge alone establishes exact multi-turn replay parity.
+The recovery-loop orchestration itself remains Python in this stage.

@@ -91,6 +91,13 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     if(auto adapted = m.metadata.lookup("protocol_tool_inventory_adapted");
        m.role == ir::Role::assistant && adapted && adapted->is_boolean() && adapted->get<bool>())
       --fields;
+    if(auto flag = m.metadata.lookup("preserve_replay_for_output_recovery"); flag) {
+      if(!config.response_hooks || !flag->is_boolean() || !flag->get<bool>() || m.role != ir::Role::assistant || !m.replay ||
+         m.replay->endpoint_id != config.endpoint_id || m.replay->model_id != config.model_id || m.replay->shape.value != config.shape.value ||
+         m.prompt_region == ir::Region::stable_system || m.prompt_region == ir::Region::settled_history)
+        return invalid_shape_request("invalid private recovery replay");
+      --fields;
+    }
     if(fields) {
       auto committed = m.metadata.lookup("committed_items");
       auto effort = m.metadata.lookup("pal_effort_update");

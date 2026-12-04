@@ -22,6 +22,7 @@ class ProviderResponseHook:
     native_assembly: str | None = None
     native_shapes: frozenset[WireShape] = frozenset()
     native_omits_unsigned_reasoning: bool = False
+    native_private_recovery_replay: bool = False
 
     def __post_init__(self) -> None:
         key = str(self.provider_id or "").strip().lower()
@@ -67,6 +68,7 @@ class ProviderResponseHookRegistry:
             native_assembly="deepseek_assembly",
             native_shapes=frozenset({WireShape.ANTHROPIC_MESSAGES}),
             native_omits_unsigned_reasoning=True,
+            native_private_recovery_replay=True,
         )
         return cls({hook.provider_id: hook})
 
@@ -95,6 +97,7 @@ class ProviderResponseHookRegistry:
             provider.native_assembly if provider is not None and endpoint is None else None,
             provider.native_shapes if provider is not None and endpoint is None else frozenset(),
             bool(provider is not None and endpoint is None and provider.native_omits_unsigned_reasoning),
+            bool(provider is not None and endpoint is None and provider.native_private_recovery_replay),
         )
 
     def normalize(

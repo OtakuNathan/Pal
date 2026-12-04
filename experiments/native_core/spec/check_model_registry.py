@@ -276,6 +276,29 @@ def main() -> int:
             "--check", "--terminals", '{"Joined"}')
         check(shape, shape.stem)
         check(shape_safety, shape_safety.stem, extra_support=shape)
+        recovery_phase = SPEC / "DeepSeekRecoveryPhase.tla"
+        recovery_emitter = work / recovery_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="deepseek_recovery_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", recovery_emitter)
+        run(sys.executable, tool, "generate", "--emitter", recovery_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Sealed"}')
+        check(recovery_phase, recovery_phase.stem)
+        recovery_safety = SPEC / "DeepSeekRecoverySafety.tla"
+        check(recovery_safety, recovery_safety.stem, extra_support=recovery_phase)
+        recovery_mutants = (
+            ("recovery_accepts_foreign_endpoint", r"/\ exact /\ safe", r"/\ safe", "ExactEndpoint"),
+            ("recovery_accepts_wrong_semantics", r"/\ exact /\ safe", r"/\ exact", "ExactSemantics"),
+        )
+        for name, before, after, invariant in recovery_mutants:
+            path = work / name
+            path.mkdir()
+            module = path / recovery_safety.name
+            source = recovery_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=recovery_phase)
         hook_batch = SPEC / "ShapeHookBatchSafety.tla"
         check(hook_batch, hook_batch.stem, extra_support=shape)
         hook_mutants = (

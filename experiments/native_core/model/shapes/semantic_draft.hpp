@@ -121,6 +121,9 @@ public:
   std::string message_id() const { return response.message.message_id; }
   std::string generation_id() const { return response.provider_generation_id; }
   bool has_parts() const noexcept { return !response.message.parts.empty(); }
+  // A detached raw inventory for a model's rare recovery-replay proof.
+  // The ordinary replay match does not copy the draft.
+  std::vector<ir::Part> recovery_parts() const { return response.message.parts; }
   ir::Result<bool> matches_result(std::vector<ir::Part> const& parts) const { return equal_parts_result(response.message.parts, parts); }
   ir::Result<bool> matches_result(SemanticDraftCore const& other) const { return matches_result(other.response.message.parts); }
   std::optional<ir::Finish> finish_reason() const noexcept { return finish_; }

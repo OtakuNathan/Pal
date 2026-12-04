@@ -7,7 +7,7 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
-Current composed model ABI (49) mounts an explicit model assembly image,
+Current composed model ABI (50) mounts an explicit model assembly image,
 shape image and common-strategy image. Their C descriptors are validated
 before the detached candidate binds; exception and Lease-checking mode
 bits must match. The registry pins all three executable images in one
@@ -39,8 +39,21 @@ normalization and terminal adaptation. Its model-owned hook cannot execute
 a tool or install history. The built-in cold endpoint manifest selects the
 image; arbitrary Python hook overrides are not silently substituted.
 `ShapeHookBatchSafety` verifies the additional staged-receipt obligation
-against the generated stream topology. Truncated replay is retained, but
-recovery-chain admission and acceptance still require further migration.
+against the generated stream topology.
+
+ABI 50 adds model-owned, cloneable replay review for private length
+recovery fragments. Ordinary projections allocate no review object.
+The first hidden fragment opens a Jacquard proof fold; each subsequent
+fragment requires the exact endpoint, a matching typed semantic prefix
+and an intervening continuation instruction. Frozen settled history cannot
+authorize this exception. The shape parses raw parts, and the model image
+reuses its own normalization for the proof. The proof is copied with
+projection state, while the actual response hook reconstructs its private
+continuation prefix only from active/detached R. Retained budget seeds
+preserve the marker without granting replay authority. The closing fragment
+carries the accepted replay and the provider source, permitting the portable
+merge contract. Full native recovery orchestration and post-merge replay
+acceptance remain migration debt.
 
 Model ABI 16 carries an immutable tool-surface pin in the prompt request.
 The execution-owned surface, budget boundary and prepared provider request

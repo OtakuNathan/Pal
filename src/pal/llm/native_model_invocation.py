@@ -46,7 +46,7 @@ from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 _LOCAL_REQUEST = NATIVE_LOCAL_REQUEST_FIELDS
 _LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_id", "continuity_part_index", "interjection_sources",
                             "from_user_id", "source_metadata", "control_payload"})
-_WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update"})
+_WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update", "preserve_replay_for_output_recovery"})
 _AUTHORED_LOCAL_MESSAGE = frozenset({"pal_authored", "scope_turn_id", "context_key", "context_kind",
     "context_title", "context_action", "source_revision", "withdrawn", "event_id", "replaces_revision", "history_fact",
     "checklist_active", "remaining", "remaining_count"})
@@ -415,6 +415,14 @@ class NativeRouteAdmission:
             if "pal_effort_update" in message.metadata and not effort:
                 return False
             replay = message.replay
+            if "preserve_replay_for_output_recovery" in message.metadata:
+                if (not (_native_model_assembly(binding) and binding.response_hooks.native_private_recovery_replay)
+                        or message.metadata["preserve_replay_for_output_recovery"] is not True
+                        or message.role is not MessageRole.ASSISTANT or replay is None
+                        or (replay.wire_shape.value, replay.endpoint_id, replay.model_id)
+                            != (context.wire_shape.value, spec.endpoint_id, spec.model_id)
+                        or message.prompt_region in {PromptRegionIR.STABLE_SYSTEM, PromptRegionIR.SETTLED_HISTORY}):
+                    return False
             if replay is not None and (replay.wire_shape.value, replay.endpoint_id, replay.model_id) not in accepted:
                 # An opaque incompatibility is reported by the replay guard;
                 # nonopaque history may need the legacy semantic projection.

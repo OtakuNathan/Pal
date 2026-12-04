@@ -20,7 +20,13 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
   for(auto const& message : tail) {
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
       if(ir::model_local_field(message, it.key())) normalize = true;
-      else if(it.key() != "committed_items" && it.key() != "pal_effort_update")
+      else if(it.key() == "preserve_replay_for_output_recovery" && it->is_boolean() && it->get<bool>() && message.role == ir::Role::assistant &&
+              message.state == ir::State::complete && message.replay && message.prompt_region != ir::Region::stable_system &&
+              message.prompt_region != ir::Region::settled_history) {
+        // Retain the provider-private marker for the bound model review.
+        // This structural projection is not replay or submission authority.
+        continue;
+      } else if(it.key() != "committed_items" && it.key() != "pal_effort_update")
         return host_failure(FailureKind::unsupported, Extent::not_submitted, "message metadata");
     }
   }
