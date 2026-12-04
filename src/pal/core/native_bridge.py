@@ -10,6 +10,7 @@ import asyncio
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
+import logging
 from typing import Any, Callable, Mapping, Protocol, TYPE_CHECKING
 
 from pal.control.runtime_contracts import (
@@ -34,6 +35,9 @@ if TYPE_CHECKING:
 
 
 OwnerResult = OwnerEventBatch | OwnerDispatchResult | None
+
+
+_LOG = logging.getLogger(__name__)
 
 
 _OWNER_WORK_CONTEXT: ContextVar[tuple[object, str] | None] = ContextVar("native_owner_work", default=None)
@@ -423,7 +427,9 @@ class NativeResidentBridge:
                 try:
                     terminal = task.result()
                 except Exception as error:
-                    terminal = _fault("transport", "uncertain", exception_report(error))
+                    report = exception_report(error)
+                    _LOG.error("Native effect %s failed: %s", effect.operation, report)
+                    terminal = _fault("transport", "uncertain", report)
             if effect.cancel_requested:
                 try:
                     self.owner.abandon_generation(effect.owner)

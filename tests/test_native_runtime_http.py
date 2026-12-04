@@ -1456,3 +1456,57 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
             assert merged["metadata"]["interjection_sources"][1]["metadata"]["source_metadata"] == {"route": "测试"}
     finally:
         journal.close()
+
+
+def test_native_preflight_failure_delivers_terminal_and_next_turn_recovers(native_module, tmp_path, monkeypatch, caplog):
+    from pal.llm.runtime import LLMRuntime, LLMRequestPreparationError
+
+    async def run():
+        wizard = WizardService()
+        provisioned = wizard.provision_stub_runtime(tmp_path / "runtime")
+        RuntimeSettingRepository().set_active_llm_endpoint_id("stub-stub-model")
+        handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
+                                 database=provisioned.database, native_core=True)
+        endpoint = _MemoryEndpoint(endpoint=EndpointConfig(endpoint_id="memory_preflight_failure",
+                                   channel_kind="memory", binding_key="memory://preflight-failure"))
+        handle.channel_runtime.register_endpoint(endpoint)
+        app = PalRuntimeApp(handle)
+        original = LLMRuntime.preflight
+        calls = 0
+
+        async def fail_once(runtime, request):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise LLMRequestPreparationError("fixture preflight rejection")
+            return await original(runtime, request)
+
+        monkeypatch.setattr(LLMRuntime, "preflight", fail_once)
+        task = asyncio.create_task(app.run())
+        try:
+            async with asyncio.timeout(15):
+                while not handle.core.bridge.snapshot()["serving"] or not handle.core._started:
+                    await asyncio.sleep(.01)
+                endpoint.accept_raw({"text": "first"}, event_kind=EventKind.USER_MESSAGE,
+                                    reply_target={"session_id": "preflight"})
+                while not endpoint.sent_replies or handle.core.bridge.snapshot()["phase"] != "idle":
+                    await asyncio.sleep(.01)
+                assert len(endpoint.sent_replies) == 1
+                assert "generation was not submitted" in endpoint.sent_replies[0]
+                assert "fixture preflight rejection" in endpoint.sent_replies[0]
+                assert "fixture preflight rejection" in caplog.text
+                endpoint.accept_raw({"text": "second"}, event_kind=EventKind.USER_MESSAGE,
+                                    reply_target={"session_id": "preflight"})
+                while len(endpoint.sent_replies) < 2 or handle.core.bridge.snapshot()["phase"] != "idle":
+                    await asyncio.sleep(.01)
+                assert "fixture preflight rejection" not in endpoint.sent_replies[1]
+                assert calls >= 2
+        finally:
+            if not task.done():
+                task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    asyncio.run(run())

@@ -20,7 +20,7 @@ from pal.core.native_bridge import NativeInputFull, NativeLease
 from pal.core.turn_executor import PreparedLLMRound, RoundResourcePort
 from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, NativeToolPosition, ToolCallEffect
 from pal.foundation import EventEnvelope
-from pal.foundation.diagnostics import exception_report
+from pal.foundation.diagnostics import exception_reason, exception_report
 from pal.core.native_effect_values import read_accepted_output
 from pal.llm.ir import LLMMessageIR, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeToolCallSequence
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
@@ -278,9 +278,17 @@ class NativeRoundEffects:
             if self._native_position:
                 # The prompt consumes the number of already consumed attempts.
                 ctx.llm_round_index = fields[0] - 1
-            effect = LLMPreflightEffect(assembly_context=active.assembly,
-                max_output_tokens=self.executor.llm.current.resolve_output_budget(preferred_endpoint_id=ctx.preferred_llm_endpoint_id))
-            advice = await self.executor.execute_turn_effect_async(ctx, effect)
+            try:
+                effect = LLMPreflightEffect(assembly_context=active.assembly,
+                    max_output_tokens=self.executor.llm.current.resolve_output_budget(preferred_endpoint_id=ctx.preferred_llm_endpoint_id))
+                advice = await self.executor.execute_turn_effect_async(ctx, effect)
+            except Exception as error:
+                # Preflight did not submit generation. Return the existing
+                # terminal failure receipt so FF can deliver it before closing.
+                # Cancellation is not an Exception and retains its own path.
+                reason = exception_reason(error)
+                text = f"The LLM request could not be prepared; generation was not submitted.\n\n{reason}"
+                return _ok(advice="terminal_failure", text=self._store_text("reply", ctx.llm_round_index + 1, text))
             if ctx.budget_failure_feedback_text:
                 if self.transient:
                     return _ok(advice="needs_compaction", target_input_budget=0, reserved_output_tokens=0)
