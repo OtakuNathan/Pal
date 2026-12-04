@@ -559,6 +559,10 @@ if(PAL_NATIVE_BUILD_IR)
             target_include_directories(native_secret_file_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/security)
             target_link_libraries(native_secret_file_driver PRIVATE pal_native_ir pal_native_model_compile_mode OpenSSL::Crypto)
             add_test(NAME native_secret_file_test COMMAND native_secret_file_driver)
+            add_executable(native_subscription_access_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/subscription_access_driver.cpp)
+            target_include_directories(native_subscription_access_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/model/assembly/chatgpt)
+            target_link_libraries(native_subscription_access_driver PRIVATE pal_native_ir pal_native_model_compile_mode OpenSSL::Crypto)
         endif()
         if(PAL_NATIVE_JACQUARD_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             add_executable(native_turn_table_noexcept_driver ${PAL_NATIVE_IR_SOURCES}

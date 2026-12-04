@@ -482,3 +482,17 @@ Python/native storage and fence interoperability cases passed, including
 corruption refusal, legacy migration and both directions of a held lock.
 The native fixture passes CTest and Valgrind (0 bytes in use, 0 errors).
 Async ownership and the actual access policy remain separate obligations.
+
+Model-owned subscription access decision prerequisite: the subscription
+image's policy now has independent typed rules for profile/issuer/account
+identity, direct scope, reauthorization and usage pause, expiration and
+earliest-refresh admission, form encoding to the fixed issuer, exact
+rotating-token replacement, terminal-refresh invalidation and resume.
+It handles explicit offset-bearing ISO timestamps and numeric epochs,
+keeps unknown record fields, and refuses malformed or ambiguous credential
+records instead of guessing. Thirty-six native/portable synthetic policy
+cases passed in the exception-disabled build, including exact persisted
+record parity on successful rotation, all six terminal refresh codes,
+post-refresh short lifetime and removed scope. No production OAuth routing
+is claimed: the asynchronous transaction and wire operation still need
+to own these decisions.
