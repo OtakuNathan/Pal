@@ -5833,3 +5833,33 @@ in microseconds, Python tracemalloc peak in bytes:
 The resident binary instruction section grew from 3,504,120 to 3,517,688
 bytes; I-cache hardware counters and full process memory were not measured
 by this benchmark. Proof logs: /var/tmp/pal-prompt-surface.5n8RFJ.
+
+### Whole-resident RSS/PSS differential at 7886d28e
+
+The private resident benchmark (updated in f2dacb28 to sample both RSS
+and PSS and explicitly require the selected backend) drove a warmup and
+12 ordinary turns against the same persistent loopback SSE endpoint.
+The native extension was resolved from the exact no-exception build
+(`MODEL_SERVICE_ENABLED=1`); the portable process used `--python-core`.
+Both exited successfully and every settled L1 message and turn state
+matched. The native HTTP path did not emit Python httpx request records.
+An initial attempt without the extension on PYTHONPATH ran the portable
+composition twice; those numbers are excluded.
+
+| Whole-resident metric (KiB) | Python | Native |
+|---|---:|---:|
+| Warm idle RSS | 218,268 | 193,824 |
+| Settled RSS | 220,424 | 196,524 |
+| Sampled peak RSS | 220,424 | 196,524 |
+| Warm idle PSS | 194,058 | 165,622 |
+| Settled PSS | 196,044 | 168,146 |
+| Sampled peak PSS | 196,083 | 168,346 |
+
+Resident CPU across the measured load was 1.39 vs 0.45 seconds. This
+single paired run overlapped local CI and build activity, so wall-clock
+latency (median 263.67 vs 76.15 ms) is observational, not a controlled
+speedup claim. The sampled process figures include native and Python
+memory and shared-library mappings; sidecar processes are excluded.
+PSS depends on concurrent page sharing. These are measured fixture
+results, not a universal idle-memory claim. Proof:
+`/var/tmp/pal-text-context-digest.Q0VnK7/runtime-native-rss-pss.json`.
