@@ -1541,3 +1541,17 @@ The Python LLM HTTP compatibility codec transports the same explicitly
 typed generic request policy, with no provider-specific logic in HTTP.
 The outer wall-clock limit remains independent. The old tuple contract
 retains total mode and does not silently claim inactivity support.
+
+## Private presentation credit remains native over network activity
+
+The private resident presentation path selects
+`MODEL_FILTERED_PRESENTATION_POLL_ENABLED` before offering a poll.
+Incomplete SSE frames, heartbeat events and other lower headless
+Activity observations do not publish an empty Python receipt. The
+same native host Pulling phase and consumer credit retain their
+generation until a head, semantic update or joined terminal arrives.
+Each retry is a non-inline FF continuation, permitting cancellation
+and drain to interleave. The existing resource owner handles the
+physical inactivity deadline, so Python no longer needs a wake per
+network heartbeat for the private stream. The public/raw path remains
+unchanged, and the old image retains its explicit prior contract.

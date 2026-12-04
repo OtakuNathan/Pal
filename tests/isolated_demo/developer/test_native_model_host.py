@@ -1198,3 +1198,98 @@ def test_native_model_stream_uses_inactivity_not_total_timeout(native_module, st
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_filtered_presentation_retains_one_ticket_over_network_activity(native_module, cancelled):
+    import select
+    import time
+    from pal.llm.native_model_service import (
+        NativeModelHost, NativeEndpointConfig, NativeActivity, NativeComplete,
+        NativeCancelled, NativePollError, PollCode,
+    )
+    from tests.isolated_demo.developer.test_native_model_service import stream_frames
+
+    if native_module.__dict__.get("MODEL_FILTERED_PRESENTATION_POLL_ENABLED") != 1:
+        pytest.skip("filtered presentation poll required")
+    release = threading.Event()
+    first_heartbeat = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            frames = [b": heartbeat\n\n"] * 10 + stream_frames(False)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(sum(map(len, frames))))
+            self.end_headers()
+            try:
+                for frame in frames:
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    if frame.startswith(b":"):
+                        first_heartbeat.set()
+                        if release.wait(.12):
+                            return
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                      "openai_completion", "offline", ())
+        receipt = host.generate("endpoint", request(), "filtered", stream=True, timeout_ms=500, config=config, poll=True)
+        assert receipt.poll_fd is not None
+        number = receipt.stream_id
+
+        def take(ticket):
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                assert select.select([receipt.poll_fd], [], [], 3)[0]
+                value, error = host.take_presentation_poll(number, ticket, "filtered")
+                assert error is None
+                if value is not None:
+                    return value
+            pytest.fail("filtered poll did not join")
+
+        try:
+            ticket = host.begin_poll(number, presentation=True)
+            head = take(ticket)
+            assert isinstance(head, NativeActivity) and head.http_status == 200
+            assert host.take_presentation_poll(number, ticket, "filtered")[1].code is PollCode.STALE
+            ticket = host.begin_poll(number, presentation=True)
+            assert first_heartbeat.wait(1)
+            # The first comment has reached the network, but there is no
+            # semantic result; the same ticket remains outstanding.
+            assert not select.select([receipt.poll_fd], [], [], .22)[0]
+            with pytest.raises(NativePollError) as busy:
+                host.begin_poll(number, presentation=True)
+            assert busy.value.code is PollCode.BUSY
+            if cancelled:
+                host.cancel(number)
+                assert isinstance(take(ticket), NativeCancelled)
+            else:
+                for _ in range(20):
+                    value = take(ticket)
+                    assert not isinstance(value, NativeActivity)
+                    if isinstance(value, NativeComplete):
+                        assert value.response.message.text == "native 继续"
+                        break
+                    ticket = host.begin_poll(number, presentation=True)
+                else:
+                    pytest.fail("filtered semantic stream did not complete")
+            assert host.take_presentation_poll(number, ticket, "filtered")[1].code is PollCode.STALE
+        finally:
+            host.close_poll(number)
+            host.close_stream(number)
+    finally:
+        host.close()
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

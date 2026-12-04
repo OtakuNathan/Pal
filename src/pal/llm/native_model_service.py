@@ -535,6 +535,7 @@ class NativeModelBinding(Protocol):
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
     def begin_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
+    def begin_presentation_poll(self, number: int) -> tuple[tuple[int, int], int]: ...
     def take_poll(self, key: tuple[int, int]) -> tuple[tuple[int, int], Tagged | None]: ...
     def take_presentation_poll(self, key: tuple[int, int]) -> tuple[tuple[int, int], Tagged | None]: ...
     def close_poll(self, number: int) -> tuple[int, int]: ...
@@ -609,6 +610,7 @@ class NativeModelModule(Protocol):
     MODEL_BOUNDARY_PROFILE_ENABLED: int
     MODEL_BATCH_SERIES_ENABLED: int
     MODEL_PRESENTATION_POLL_ENABLED: int
+    MODEL_FILTERED_PRESENTATION_POLL_ENABLED: int
     MODEL_MOUNT_PIN_ENABLED: int
     MODEL_COMPACT_SUCCESSOR_ENABLED: int
     MODEL_COMPACT_REPLAY_OWNER_ENABLED: int
@@ -688,6 +690,10 @@ class NativeModelHost:
             self.presents_native_updates = binding_module.MODEL_PRESENTATION_POLL_ENABLED == 1
         except AttributeError:
             self.presents_native_updates = False  # Previous resident image.
+        try:
+            self.filters_presentation_activity = binding_module.MODEL_FILTERED_PRESENTATION_POLL_ENABLED == 1
+        except AttributeError:
+            self.filters_presentation_activity = False
         self._endpoint_plan_limit = max(1, capacity)
         try:
             self._prepare_model_mount = binding_module.prepare_model_mount if binding_module.MODEL_MOUNT_PIN_ENABLED == 1 else None
@@ -1490,8 +1496,12 @@ class NativeModelHost:
         code, system = value
         return None if code == PollCode.OK else NativePollError(PollCode(code), system)
 
-    def begin_poll(self, stream: int) -> int:
-        status, ticket = self._require().begin_poll(stream)
+    def begin_poll(self, stream: int, *, presentation: bool = False) -> int:
+        binding = self._require()
+        if presentation and self.filters_presentation_activity:
+            status, ticket = binding.begin_presentation_poll(stream)
+        else:
+            status, ticket = binding.begin_poll(stream)
         if error := self._poll_error(status):
             raise error
         if type(ticket) is not int or ticket <= 0:

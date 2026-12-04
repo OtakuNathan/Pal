@@ -434,7 +434,7 @@ class _Stream:
         # failure no lower pull exists to abandon.
         loop.add_reader(self.poll_fd, notify)
         try:
-            ticket = self.host.begin_poll(self.number)
+            ticket = self.host.begin_poll(self.number, presentation=self.presentation_id is not None)
             cancellation: asyncio.CancelledError | None = None
             cancel_error: BaseException | None = None
             while True:

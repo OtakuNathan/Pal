@@ -20,6 +20,10 @@ Refuse ==
 Complete ==
   /\ state="Pending" /\ dispatched /\ queued=0 /\ queued'=pending
   /\ last'="complete" /\ UNCHANGED <<state,event,nextTicket,pending,ready,delivered,dispatched>>
+DiscardActivity ==
+  /\ state="Pending" /\ dispatched /\ queued=0 /\ ~ready
+  /\ last'="activity"
+  /\ UNCHANGED <<state,event,nextTicket,pending,queued,ready,delivered,dispatched>>
 Wake ==
   /\ queued#0 /\ ~ready /\ ready'=TRUE /\ last'="wake"
   /\ UNCHANGED <<state,event,nextTicket,pending,queued,delivered,dispatched>>
@@ -43,7 +47,7 @@ Abandon ==
   /\ pending'=0 /\ queued'=0 /\ ready'=FALSE /\ dispatched'=FALSE /\ last'="abandon"
   /\ UNCHANGED <<nextTicket,delivered,producerJoined>>
 SafetyNext ==
-  /\ ((/\ (Admit \/ Dispatch \/ Refuse \/ Complete \/ Wake \/ Take \/ Close)
+  /\ ((/\ (Admit \/ Dispatch \/ Refuse \/ Complete \/ DiscardActivity \/ Wake \/ Take \/ Close)
         /\ UNCHANGED producerJoined) \/ ProducerJoin \/ Abandon)
   /\ priorPending'=pending /\ priorReady'=ready
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
@@ -56,4 +60,5 @@ DispatchOwned == dispatched => state="Pending"
 QueuedDispatched == queued#0 => dispatched
 TakeAfterWake == last="take" => priorReady
 AbandonAfterJoin == last="abandon" => producerJoined
+ActivityKeepsCredit == last="activity" => state="Pending" /\ pending=priorPending /\ queued=0 /\ ~ready
 ====

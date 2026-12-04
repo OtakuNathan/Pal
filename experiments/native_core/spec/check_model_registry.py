@@ -112,6 +112,10 @@ def main() -> int:
         check(host, host.stem)
         check(host_safety, host_safety.stem, extra_support=host)
         host_mutants = (
+            ("activity_releases_host_pull", r""" /\ state="Pulling" /\ last'="activity"
+  /\ UNCHANGED <<state,event,lower,generation,current,usedLower,usedGeneration,joined>> """.strip(),
+             r""" /\ state="Pulling" /\ last'="activity" /\ Next /\ event'="PullJoined"
+  /\ UNCHANGED <<lower,generation,current,usedLower,usedGeneration,joined>> """.strip(), "ActivityRetainsPull"),
             ("publish_without_provider", r"/\ lower' \in 1..2", r"/\ lower' \in 0..2", "ProviderPin"),
             ("pull_follows_replacement", r"/\ usedGeneration'=generation", r"/\ usedGeneration'=current", "ExactPull"),
             ("wrong_lower_join", r"/\ receipt=lower /\ joined'=receipt", r"/\ joined'=receipt", "ExactJoin"),
@@ -237,6 +241,10 @@ def main() -> int:
         check(poll, poll.stem)
         check(poll_safety, poll_safety.stem, extra_support=poll)
         poll_mutants = (
+            ("activity_publishes_credit", r""" /\ last'="activity"
+  /\ UNCHANGED <<state,event,nextTicket,pending,queued,ready,delivered,dispatched>> """.strip(),
+             r""" /\ last'="activity" /\ queued'=pending
+  /\ UNCHANGED <<state,event,nextTicket,pending,ready,delivered,dispatched>> """.strip(), "ActivityKeepsCredit"),
             ("abandon_before_producer_join", r""" /\ state="Pending" /\ producerJoined /\ Next /\ event'="Abandon" """.strip(),
              r""" /\ state="Pending" /\ Next /\ event'="Abandon" """.strip(), "AbandonAfterJoin"),
             ("complete_without_dispatch", r'/\ state="Pending" /\ dispatched /\ queued=0',

@@ -24,6 +24,9 @@ Pull ==
 PullJoined ==
   /\ state="Pulling" /\ Next /\ event'="PullJoined" /\ last'="pull_joined"
   /\ UNCHANGED <<lower,generation,current,usedLower,usedGeneration,joined>>
+DiscardActivity ==
+  /\ state="Pulling" /\ last'="activity"
+  /\ UNCHANGED <<state,event,lower,generation,current,usedLower,usedGeneration,joined>>
 BeginClose ==
   /\ state="Open" /\ Next /\ event'="BeginClose" /\ last'="close"
   /\ UNCHANGED <<lower,generation,current,usedLower,usedGeneration,joined>>
@@ -38,11 +41,12 @@ Join ==
   /\ lower'=0 /\ last'="join"
   /\ UNCHANGED <<generation,current,usedLower,usedGeneration>>
 SafetyNext ==
-  /\ (Publish \/ Refuse \/ Reload \/ Pull \/ PullJoined \/ BeginClose \/ CloseFailed \/ Join)
+  /\ (Publish \/ Refuse \/ Reload \/ Pull \/ PullJoined \/ DiscardActivity \/ BeginClose \/ CloseFailed \/ Join)
   /\ priorState'=state /\ priorLower'=lower /\ priorGeneration'=generation
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 ProviderPin == (state \in {"Open","Pulling","Closing"})=(lower#0)
 ExactPull == last="pull" => priorState="Open" /\ usedLower=priorLower /\ usedGeneration=priorGeneration
 ExactJoin == last="join" => priorState="Closing" /\ joined=priorLower /\ joined#0
 FailureRetains == last="close_failed" => lower=priorLower /\ generation=priorGeneration
+ActivityRetainsPull == last="activity" => state="Pulling" /\ lower=priorLower /\ generation=priorGeneration
 ====

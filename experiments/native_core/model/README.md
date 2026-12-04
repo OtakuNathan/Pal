@@ -980,3 +980,17 @@ Messages owns always-adaptive effort and manual-budget validation, and
 Interactions consumes its explicit store policy. These are payload
 guards and pure codec policy, not new state transitions. ABI 19 rejects
 pre-policy images and the host has soname 17.
+
+### Presentation credit filters nonsemantic network activity
+
+Private resident presentation admits a dedicated typed poll operation.
+A single consumer credit can traverse any number of lower headless
+Activity observations. The native host retains its exact generated
+Pulling phase and lower generation pin over these observations, and
+schedules the next lower pull through FF's non-inline admission.
+The response head, semantic update or joined terminal completes the
+credit exactly once; cancellation can interleave with every continuation.
+An FF continuation refusal is a typed uncertain transport failure, not
+a successful empty update. Raw/public polling retains its original
+Activity contract. Host soname 19 adds the private poll entrypoint;
+shape image ABI 20 is unchanged.
