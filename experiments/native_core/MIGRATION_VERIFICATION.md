@@ -5763,3 +5763,38 @@ Python encoder is made.
 | Messages | 3,290.74 / 3,970.45 | 75.92 / 85.89 | 1,110,168 | 561 |
 | Interactions | 3,202.67 / 4,271.64 | 58.55 / 110.55 | 1,110,187 | 607 |
 | Responses | 3,197.47 / 3,765.83 | 81.49 / 97.32 | 1,110,270 | 657 |
+
+## Native turn position and seal authority
+
+Source commit `80ec776d` adds the exact native round number, batch
+index/extent, monotonically joined tool sequence and seal resource to the
+live effect contracts. Actual direct C++ tests verify two accepted tool
+batches and a terminal answer, and reject a mismatched call ID without
+advancing or launching another invocation. The runtime and guard tests
+deliberately corrupt the Python counter view: the native position wins,
+including when the provider asks for compaction. The historical
+embedded demo selects its original JSON contract explicitly; its
+updated C++ edge translation units and direct fixture pass syntax
+compilation.
+
+Actual TLC for the guarded TurnProgram suite passed five safe
+configurations and fifteen expected mutants, including wrong ordinal,
+wrong sequence, omitted index advance and omitted sequence advance.
+The generated Jacquard phase and loop mode relations match. The exact
+business build passed 41 CTest targets and 78 focused live/HTTP cases.
+The installed CPython 3.12 wheel passed 184 tests. All local CI batches
+are green after the test-only correction `e845a5a3`: the original
+native core-a run exposed four interjection fixtures that did not
+forward the new keyword position, then all four targeted fixtures and
+both complete core-a batches were rerun from the corrected checkout.
+The other six batches were unchanged. The final totals are 9,476 native
+and 8,621 portable, 99 and 954 expected skips respectively, no failures.
+
+Unsuppressed standalone resident Memcheck freed all 495 allocations;
+five integrated HTTP and bridge cases reported no invalid accesses.
+Integrated exit residuals were 2,544 definitely lost and 1,384 possibly
+lost bytes, zero indirectly lost, from the previously observed
+extension/loader stacks. No full-process leak-free claim is made.
+The packaged resident ELF .text increased from 3,500,664 to
+3,504,120 bytes. No I-cache or latency benefit is claimed for the
+scalar authority change.
