@@ -956,3 +956,17 @@ previous chunk manifest and encodes the appended ranges. Failure and
 inspection leave the last successfully encoded state intact. The
 model host and IR library sonames are 15 and 17 respectively; dynamic
 images lacking this request contract are refused at registration.
+
+### Request-local instruction image ABI 18
+
+The endpoint mount supplies the boolean `instructions` authority for each
+shape. A nonempty request instruction without authority refuses before
+submission. The codec, not HTTP or the resident core, selects the
+wire placement. Chat Completion retains separately sealed head/body
+array lanes, Messages extends its system blocks, Interactions extends its
+system string, and Responses writes its dedicated field. The instruction
+is not stored in the derived L/R prefix cache. Warm instruction changes
+and withdrawal preserve sealed chronological wire chunks. Both
+contiguous and detached/active projections participate in the same shape
+contract; provider-side token cache invalidation is not claimed absent.
+The model host soname is 16 and IR soname remains 17.

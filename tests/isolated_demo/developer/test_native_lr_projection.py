@@ -63,7 +63,7 @@ def build():
     return Path(root).resolve()
 
 
-def exchange(build, shape, steps):
+def exchange(build, shape, steps, *, instructions=False):
     seen = []
     lock = threading.Lock()
 
@@ -92,7 +92,8 @@ def exchange(build, shape, steps):
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     try:
         result = subprocess.run([str(build / "native_model_projection_driver"), str(build / f"pal_model_{shape.value}.so"),
-                                 shape.value, f"http://127.0.0.1:{server.server_port}/v1"],
+                                 shape.value, f"http://127.0.0.1:{server.server_port}/v1",
+                                 *(["instructions"] if instructions else [])],
                                 input=json.dumps(steps, ensure_ascii=False), text=True, capture_output=True, timeout=40)
         assert result.returncode == 0, (result.stdout, result.stderr)
         return json.loads(result.stdout), seen
@@ -373,3 +374,73 @@ def test_active_right_sealed_ranges_reuse_left_and_append_wire_chunks(build, sha
     assert metrics[4]["reused"] > 300_000 and metrics[4]["sealed"] > 100_000
     assert metrics[5]["admissions"] == 0
     assert metrics[6]["reused"] > 400_000 and metrics[6]["sealed"] < 10_000
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_request_root_instruction_is_ephemeral_and_reuses_frozen_wire(build, shape):
+    base = tool_request()
+    left = (
+        text(MessageRole.SYSTEM, 'frozen "rules" 😀 ' * 20_000 + "  \n", "stable", region=PromptRegionIR.STABLE_SYSTEM),
+        text(MessageRole.USER, "large chronological body " * 25_000, "old-user"),
+        text(MessageRole.ASSISTANT, "last answer", "old-answer"),
+    )
+    active = (text(MessageRole.USER, "active history " * 30_000, "active", region=PromptRegionIR.ACTIVE_INPUT),)
+    tail = (text(MessageRole.USER, "new question", "tail"),)
+    one = 'finalization "one"\n继续\0'
+    two = "replacement instruction"
+    def req(messages, instruction=""):
+        return replace(base, messages=tuple(messages), request_instructions=instruction)
+    def projected(action, instruction, *, first=False):
+        step = entry(action, req(tail, instruction), segment=left if first else None,
+                     left_stamp=stamp(1) if first else None)
+        step["active_order"] = [0]
+        if first:
+            step["active_leaves"] = [[message_to_payload(m) for m in active]]
+        return step
+    steps = [entry("full", req(left + active + tail, one)),
+             projected("seal", one, first=True), projected("reuse", two),
+             projected("reuse", ""), projected("reuse", one)]
+    metrics, bodies = exchange(build, shape, steps, instructions=True)
+    assert [json.loads(body) for body in bodies] == [
+        expected(shape, req(left + active + tail, instruction)) for instruction in (one, one, two, "", one)]
+    assert bodies[0] == bodies[1] == bodies[4]
+    for row in metrics[2:]:
+        assert row["reused"] > 1_000_000
+        assert row["sealed"] < 10_000, row
+
+    # Missing policy authority refuses before any external request, including
+    # an offered frozen source; the next supported request still succeeds.
+    rejected = projected("seal", one, first=True)
+    rejected["expect_unsupported"] = True
+    good = projected("reuse", "")
+    rows, wire = exchange(build, shape, [rejected, good])
+    assert [row["admissions"] for row in rows] == [0, 1]
+    assert [json.loads(item) for item in wire] == [expected(shape, req(left + active + tail))]
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_request_root_instruction_empty_and_split_head_seams(build, shape):
+    base = tool_request()
+    instruction = "  directive \n"
+    multi_system = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("first"), TextPartIR("second")),
+                                message_id="multi")
+    cases = [
+        ((), ()),
+        ((text(MessageRole.SYSTEM, "   \n", "blank"),), ()),
+        ((text(MessageRole.SYSTEM, "head  \n", "head"),), (text(MessageRole.USER, "user", "u"),)),
+        ((text(MessageRole.SYSTEM, "head", "first"),),
+         (text(MessageRole.DEVELOPER, "more head  ", "more"), text(MessageRole.USER, "user", "u"))),
+        ((text(MessageRole.USER, "no root", "no-root"),), ()),
+        ((multi_system,), (text(MessageRole.USER, "user", "u"),)),
+    ]
+    steps, want = [], []
+    for i, (left, right) in enumerate(cases):
+        complete = replace(base, messages=left + right, request_instructions=instruction)
+        split = replace(complete, messages=right)
+        steps += [entry("full", complete), entry("seal", split, segment=left, left_stamp=stamp(i + 1)),
+                  entry("reuse", split)]
+        want += [expected(shape, complete)] * 3
+    _, bodies = exchange(build, shape, steps, instructions=True)
+    assert [json.loads(body) for body in bodies] == want
+    for i in range(0, len(bodies), 3):
+        assert bodies[i] == bodies[i+1] == bodies[i+2]

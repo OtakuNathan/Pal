@@ -25,8 +25,11 @@ from tests.isolated_demo.developer.test_native_model_service import request
     (shape, mode) for shape in (WireShape.OPENAI_RESPONSE, WireShape.ANTHROPIC_MESSAGES, WireShape.GEMINI_INTERACTIONS)
     for mode in ("full", "split")
 ])
-@pytest.mark.parametrize("compact_case", ["success", "bad_output", "provider_error"])
-def test_native_auxiliary_full_projection(shape, mode, compact_case):
+@pytest.mark.parametrize("compact_case,instruction", [
+    ("success", ""), ("bad_output", ""), ("provider_error", ""),
+    ("success", 'request-local "finish" 继续'),
+])
+def test_native_auxiliary_full_projection(shape, mode, compact_case, instruction):
     if shape != WireShape.OPENAI_RESPONSE and compact_case != "success":
         pytest.skip("compact is specific to Responses")
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
@@ -72,11 +75,14 @@ def test_native_auxiliary_full_projection(shape, mode, compact_case):
     base = request()
     req = replace(base, messages=tuple(replace(m, prompt_region=PromptRegionIR.STABLE_SYSTEM)
                   if i < 2 else m for i, m in enumerate(base.messages)),
-                  tools=(ToolDefinitionIR("read", "offline", {"type": "object"}),))
+                  tools=(ToolDefinitionIR("read", "offline", {"type": "object"}),),
+                  request_instructions=instruction)
     try:
         proc = subprocess.run(
             [str(driver), str(build / f"pal_model_{shape.value}.so"), shape.value,
-             f"http://127.0.0.1:{server.server_port}/v1", mode],
+             f"http://127.0.0.1:{server.server_port}/v1", mode,
+             *(["offline", json.dumps({"count_input": True, "instructions": True,
+                 **({"compact": True} if shape == WireShape.OPENAI_RESPONSE else {})})] if instruction else [])],
             input=json.dumps(request_to_payload(req), ensure_ascii=False), text=True,
             capture_output=True, timeout=15,
         )

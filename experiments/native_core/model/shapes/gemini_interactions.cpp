@@ -5,7 +5,8 @@
 namespace pal::native_v1::model::shapes {
 struct GeminiConverter {
   static constexpr char const* shape = "gemini_interactions";
-  static constexpr SemanticFeatures features{true, true};
+  static constexpr SemanticFeatures features{true, true, false, true};
+  static bool validate_model_option(std::string_view key, ir::Json const& value) { return key == "instructions" && value.is_boolean(); }
   struct ProjectionState {
     WireArray steps;
     WireString system;
@@ -76,6 +77,10 @@ struct GeminiConverter {
     // Preserve the existing codec's default store policy; this bounded
     // converter does full replay and does not claim parent-prefix authority.
     ir::Json body = {{"model", config.model_id}, {"input", std::move(state.steps.tail)}, {"generation_config", std::move(generation)}, {"store", true}};
+    if(!request.request_instructions.empty()) {
+      if(!root_instructions_enabled(config)) return unsupported_request("interaction request instructions policy");
+      state.system.append(request.request_instructions);
+    }
     if(!state.system.empty()) body["system_instruction"] = std::move(state.system.tail);
     if(!ir::tool_definitions(request.tools).empty()) {
       body["tools"] = ir::Json::array();

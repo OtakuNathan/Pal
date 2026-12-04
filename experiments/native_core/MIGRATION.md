@@ -1375,3 +1375,34 @@ request-local root instructions are still compatibility shape policies
 chosen before submission. This does not constitute a failed-native retry.
 The root-instruction encode and cache ownership remain a follow-up native
 model-shape task.
+
+## Request-local root instructions in native shape images
+
+All four built-in HTTP shapes now encode request-scoped instructions from
+the same semantic request, under the bound endpoint's explicit
+`instructions` policy. Completion appends to the last leading system
+message (or creates one before the chronological body); Messages appends a
+system text block; Interactions appends to its system instruction string;
+Responses retains its existing dedicated field. Count and compact retain
+their own operation-specific wire contracts. No instruction writes to
+canonical replay or mutates the sealed source.
+
+Completion's wire projection now owns leading system and chronological
+array lanes separately. A request-local seam can append to the pinned
+system string or block inventory, retaining trailing whitespace exactly.
+The array writer composes the head before the existing sealed body chunks
+without reserializing either immutable history or active ranges. An
+instruction update/removal only changes the request-specific seam and
+does not replace the successful prefix cache. Empty and contiguous
+requests retain the same portable wire behavior; a refused or unbound
+policy never submits HTTP. Messages and Interactions extend their
+existing independent system lanes. Provider cache effects are distinct
+from this local byte reuse: a provider may invalidate its root prefix.
+
+Image ABI 18 retains the exception-mode bit and host soname 16 rejects
+mixed pre-feature hosts. IR soname 17 is unchanged. The Python route
+compiler binds endpoint capability facts and selects earlier-image
+compatibility before submission; it does not read native history to
+assemble root instructions. Real Completion stagnation turns now produce
+both accepted native response pins, including the finalization answer,
+without routing the second generation through the compatibility codec.

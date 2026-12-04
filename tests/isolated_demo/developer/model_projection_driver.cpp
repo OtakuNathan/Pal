@@ -100,7 +100,8 @@ ir::LeftStamp stamp(ir::Json const& value) {
           value.at("generation").get<std::uint64_t>()};
 }
 int main(int argc, char** argv) {
-  check(argc == 4);
+  check(argc == 4 || argc == 5);
+  if(argc == 5) check(std::string_view(argv[4]) == "instructions");
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
   auto steps = ir_test::take(ir::parse_json(input));
   check(steps.is_array());
@@ -114,6 +115,7 @@ int main(int argc, char** argv) {
     m::Registry registry;
     auto config = m::EndpointConfig{"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()};
     if(config.shape.value != "openai_completion") config.model_options = {{"count_input", true}};
+    if(argc == 5) config.model_options["instructions"] = true;
     check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
     auto service = registry.bind("endpoint");
     // This uses the actual loaded shape, not a standalone serializer.

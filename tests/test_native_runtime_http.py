@@ -1125,9 +1125,8 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     assert len(observed) == 1 and observed[0][0] is not None
     assert reads == ["native-call"]
     if pinned_output:
-        if stagnation:
-            # Completion root instructions are selected as a portable shape
-            # policy before submission, not retried after a native failure.
+        if stagnation and not getattr(native_module, "MODEL_ROOT_INSTRUCTIONS_ENABLED", False):
+            # Earlier shape images select the portable policy before submit.
             assert receipts == [ReceiptKind.NATIVE_ACCEPTED, ReceiptKind.ANSWER]
             assert all(item == (False, (mid_text, "tool_calls")) for item in presentations)
         else:

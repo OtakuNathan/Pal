@@ -21,11 +21,19 @@ struct ItemSeam {
   bool nonblank = false;
   std::optional<http::UploadChunk> trailing;
 };
+// An independently sealed array lane can prepend a mutable wire head
+// without rewriting the already sealed chronological body.
+struct WireHead {
+  ir::Json tail;
+  std::vector<http::UploadChunk> prefix;
+  std::optional<ItemSeam> first_item;
+};
 struct WireSplice {
   std::string_view field; // static shape field
   SpliceKind kind;
   std::vector<http::UploadChunk> prefix;
   std::optional<ItemSeam> first_item;
+  std::optional<WireHead> head;
 };
 inline ShapeResult<http::UploadChunk> seal_bytes(WireStorage& storage, std::string bytes) {
   auto sealed = storage.seal(std::move(bytes));
@@ -117,22 +125,32 @@ public:
     }
     text("}");
   }
-  void array_value(ir::Json const& tail, std::vector<http::UploadChunk> const& prefix, ItemSeam const* seam = nullptr) {
-    if(failed_) return;
+  bool array_items(ir::Json const& tail, std::vector<http::UploadChunk> const& prefix, ItemSeam const* seam, bool preceding) {
+    if(failed_) return preceding;
     if(!tail.is_array()) {
       reject(invalid_shape_request("wire array splice type"));
-      return;
+      return preceding;
     }
     if(seam && tail.empty()) {
       reject(invalid_shape_request("missing wire seam item"));
-      return;
+      return preceding;
     }
-    text("[");
-    existing(prefix);
+    if(!prefix.empty()) {
+      if(preceding) text(",");
+      existing(prefix);
+      preceding = true;
+    }
     for(std::size_t i = 0; i < tail.size() && !failed_; ++i) {
-      if(!prefix.empty() || i) text(",");
+      if(preceding) text(",");
       item(tail[i], i == 0 ? seam : nullptr);
+      preceding = true;
     }
+    return preceding;
+  }
+  void array_value(ir::Json const& tail, std::vector<http::UploadChunk> const& prefix, ItemSeam const* seam = nullptr, WireHead const* head = nullptr) {
+    text("[");
+    bool preceding = head && array_items(head->tail, head->prefix, head->first_item ? &*head->first_item : nullptr, false);
+    array_items(tail, prefix, seam, preceding);
     text("]");
   }
   void root(ir::Json const& value, std::span<WireSplice const> splices) {
@@ -141,7 +159,7 @@ public:
       return;
     }
     for(auto const& splice : splices)
-      if((!splice.prefix.empty() || splice.first_item) && !value.contains(splice.field)) {
+      if((!splice.prefix.empty() || splice.first_item || splice.head) && !value.contains(splice.field)) {
         reject(invalid_shape_request("missing frozen wire field"));
         return;
       }
@@ -152,8 +170,9 @@ public:
       first = false;
       key(it.key());
       auto found = std::find_if(splices.begin(), splices.end(), [&](auto const& s) { return s.field == it.key(); });
-      if(found == splices.end() || (found->prefix.empty() && !found->first_item)) json(*it);
-      else if(found->kind == SpliceKind::array) array_value(*it, found->prefix, found->first_item ? &*found->first_item : nullptr);
+      if(found == splices.end() || (found->prefix.empty() && !found->first_item && !found->head)) json(*it);
+      else if(found->kind == SpliceKind::array)
+        array_value(*it, found->prefix, found->first_item ? &*found->first_item : nullptr, found->head ? &*found->head : nullptr);
       else string_value(*it, found->prefix);
     }
     text("}");
@@ -196,6 +215,7 @@ struct WireArray {
   ir::Json tail = ir::Json::array();
   std::optional<Seam> seam;
   bool empty() const noexcept { return !frozen_items && tail.empty(); }
+  bool sealed() const noexcept { return frozen_items || seam.has_value(); }
 
   // Mutate only an uncommitted candidate; the caller discards it on failure.
   ShapeStatus freeze(WireStorage& storage, bool keep_last = false, bool string_seam = false) {
@@ -257,7 +277,8 @@ struct WireArray {
     tail.push_back(std::move(last));
     return {};
   }
-  WireSplice take_splice(std::string_view field) && noexcept { return {field, SpliceKind::array, std::move(frozen), std::move(seam)}; }
+  WireSplice take_splice(std::string_view field) && noexcept { return {field, SpliceKind::array, std::move(frozen), std::move(seam), {}}; }
+  WireHead take_head() && noexcept { return {std::move(tail), std::move(frozen), std::move(seam)}; }
 };
 struct WireString {
   std::vector<http::UploadChunk> frozen;
@@ -277,7 +298,7 @@ struct WireString {
     tail.clear();
     return {};
   }
-  WireSplice take_splice(std::string_view field) && noexcept { return {field, SpliceKind::string, std::move(frozen), {}}; }
+  WireSplice take_splice(std::string_view field) && noexcept { return {field, SpliceKind::string, std::move(frozen), {}, {}}; }
 };
 inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const& root, std::span<WireSplice const> splices, WireStorage& storage) {
   WireWriter writer(storage);

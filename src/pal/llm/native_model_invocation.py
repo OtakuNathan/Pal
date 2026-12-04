@@ -204,7 +204,7 @@ class NativeProjectionBridge:
 _LOCAL_POLICY_FIELDS = frozenset({
     "replay_endpoint_aliases", "max_output_recovery", "max_output_recovery_attempts",
     "max_output_tokens_upper_limit", "prompt_cache", "allow_long_context_pricing",
-    "physical_context_window",
+    "physical_context_window", "request_instruction_mode",
 })
 
 _RESPONSE_POLICY_FIELDS = _LOCAL_POLICY_FIELDS | frozenset({
@@ -230,6 +230,14 @@ def _supports_native_policy(binding: LLMEndpoint) -> bool:
     return not (set(spec.capabilities_blob) - common)
 
 
+def _native_request_instructions(binding: LLMEndpoint, root_instructions: bool) -> bool:
+    from pal.llm.cache_capabilities import supports_request_instructions
+    context = binding.context
+    if context.wire_shape != WireShape.OPENAI_RESPONSE and not root_instructions:
+        return False
+    return supports_request_instructions(context.wire_shape, context.model_id, context.base_url, context.capabilities)
+
+
 class NativeRouteReason(StrEnum):
     DIRECT = "direct"
     ACCESS = "endpoint_access"
@@ -250,7 +258,7 @@ class NativeRouteAdmission:
     """
 
     @staticmethod
-    def select(binding: EndpointCodec, request: LLMRequestIR | None) -> NativeRouteReason:
+    def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -295,7 +303,8 @@ class NativeRouteAdmission:
         policy = request.policy
         if (set(request.metadata) - _LOCAL_REQUEST or policy.thinking_selection != "configured"
                 or policy.thinking_budget_tokens is not None or policy.tool_choice not in {"auto", "omit", "required", "none"}
-                or (not responses and (request.request_instructions or policy.reasoning_context is not None
+                or (request.request_instructions and not _native_request_instructions(binding, root_instructions))
+                or (not responses and (policy.reasoning_context is not None
                     or policy.thinking_level not in {None, ThinkingLevel.OFF}))):
             return NativeRouteReason.REQUEST
         from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
@@ -354,7 +363,7 @@ class NativeRouteAdmission:
 
 
 def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,
-           chain: bool, split: bool = False, retained: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
+           chain: bool, split: bool = False, retained: bool = False, root_instructions: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
     if not isinstance(binding, LLMEndpoint):
         raise _unsupported("unbound endpoint")
     spec = binding.spec
@@ -375,7 +384,7 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
                     or request.policy.reasoning_context is not None
                     or supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)))):
             raise _unsupported("native direct model policies")
-    if ((request.request_instructions and binding.context.wire_shape != WireShape.OPENAI_RESPONSE)
+    if ((request.request_instructions and not _native_request_instructions(binding, root_instructions))
             or set(request.metadata) - _LOCAL_REQUEST):
         raise _unsupported("request instruction or metadata")
     if retained and split and encoded is None:
@@ -595,6 +604,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             send_temperature=request_parameter_supported(context, "temperature", thinking_level=ThinkingLevel.OFF),
             sampling_policy=context.capabilities.get("sampling_policy") or "standard",
         )
+    elif host.supports_root_instructions:
+        options["instructions"] = _native_request_instructions(bound, True)
     config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
                                   scope, ((header, prefix + key),), options=options)
     return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings))
@@ -647,7 +658,7 @@ def iterate_native_auxiliary(
             or kind in (NativeAuxKind.COMPACT, NativeAuxKind.DESCRIBE_COMPACT)
             and binding.adapter.compaction_strategy != "openai_responses"):
         raise _unsupported("native auxiliary operation")
-    if ((request.request_instructions and binding.context.wire_shape != WireShape.OPENAI_RESPONSE)
+    if ((request.request_instructions and not _native_request_instructions(binding, host.supports_root_instructions))
             or set(request.metadata) - _LOCAL_REQUEST):
         raise _unsupported("native auxiliary request instruction or metadata")
     if kind is NativeAuxKind.COMPACT:
@@ -769,7 +780,8 @@ def iterate_native_model(
     if presentation and (not poll or not host.presents_native_updates):
         raise LLMTransportError("native presentation requires its admitted poll projection")
     bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
-                                           split=projection_bridge is not None, retained=generation_input is not None)
+                                           split=projection_bridge is not None, retained=generation_input is not None,
+                                           root_instructions=host.supports_root_instructions)
     if control is not None:
         control.raise_if_cancelled()
     spec = bound.spec

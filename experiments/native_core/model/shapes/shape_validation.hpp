@@ -58,6 +58,12 @@ inline Failure invalid_shape_response(std::string diagnostic) {
   value.ir_error = ir::ErrorKind::schema;
   return value;
 }
+// Root request instructions require an explicit bound endpoint policy;
+// a raw IR caller cannot turn them on through request data.
+inline bool root_instructions_enabled(EndpointConfig const& config) {
+  auto value = config.model_options.find("instructions");
+  return value != config.model_options.end() && value->is_boolean() && value->get<bool>();
+}
 // Shape features select the supported semantic request contract before I/O.
 // Unknown policies and parts fail closed rather than becoming weaker requests.
 struct SemanticFeatures {

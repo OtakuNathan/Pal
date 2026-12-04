@@ -4,7 +4,8 @@
 namespace pal::native_v1::model::shapes {
 struct CompletionConverter {
   static constexpr char const* shape = "openai_completion";
-  static constexpr SemanticFeatures features{true, true};
+  static constexpr SemanticFeatures features{true, true, false, true};
+  static bool validate_model_option(std::string_view key, ir::Json const& value) { return key == "instructions" && value.is_boolean(); }
 
   static ShapeResult<ir::Json> call_wire(ir::ToolCall const& call) {
     auto argument = argument_string(call.arguments);
@@ -12,15 +13,15 @@ struct CompletionConverter {
     return ir::Json{{"id", call.call_id}, {"type", "function"}, {"function", {{"name", call.name}, {"arguments", std::move(std::get<0>(argument))}}}};
   }
   struct ProjectionState {
-    WireArray messages;
+    WireArray head, messages;
     bool leading = true;
   };
   static ShapeStatus append_projection(EndpointConfig const&, ProjectionState& state, ir::MessageRange batch) {
-    auto& messages = state.messages.tail;
     auto& leading = state.leading;
     for(auto const& m : batch) {
       if(m.role == ir::Role::tool) {
         leading = false;
+        auto& messages = state.messages.tail;
         for(auto const& part : m.parts) {
           auto const& result = std::get<ir::ToolResult>(part);
           messages.push_back(
@@ -46,6 +47,8 @@ struct CompletionConverter {
         return unsupported_request("invalid completion role");
       }
       if(role != "system") leading = false;
+      auto& lane = leading ? state.head : state.messages;
+      auto& messages = lane.tail;
       if(m.replay) {
         auto const& payload = m.replay->payload;
         if(!payload.is_object() || payload.size() != 1) return unsupported_request("completion replay envelope");
@@ -84,7 +87,6 @@ struct CompletionConverter {
       } else if(!messages.empty() && messages.back()["role"] == role && role == "system" && content.is_string() && messages.back()["content"].is_string()) {
         auto& left = messages.back()["content"].get_ref<std::string&>();
         auto right = content.get<std::string>();
-        auto& lane = state.messages;
         bool frozen_seam = messages.size() == 1 && lane.seam && lane.seam->kind == SpliceKind::string;
         bool is_blank = blank(left) && (!frozen_seam || !lane.seam->nonblank);
         bool is_empty = left.empty() && (!frozen_seam || (lane.seam->frozen.empty() && !lane.seam->trailing));
@@ -104,15 +106,61 @@ struct CompletionConverter {
     return {};
   }
   static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
+    // Keep the last leading system item amendable; its existing content is
+    // still held as a sealed seam, independent from the rest of the messages.
+    if(auto error = state.head.freeze(storage, true, true)) return error;
     auto const& tail = state.messages.tail;
     bool seam = !tail.empty() && (tail.back().at("role") == "user" || tail.back().at("role") == "system");
     return state.messages.freeze(storage, seam, true);
   }
-  static auto projection_splices(ProjectionState&& state) { return std::array{std::move(state.messages).take_splice("messages")}; }
+  static auto projection_splices(ProjectionState&& state) {
+    auto splice = std::move(state.messages).take_splice("messages");
+    if(!state.head.empty()) splice.head.emplace(std::move(state.head).take_head());
+    return std::array{std::move(splice)};
+  }
+  static ShapeStatus append_instructions(EndpointConfig const& config, WireArray& head, std::string const& instructions) {
+    if(instructions.empty()) return {};
+    if(!root_instructions_enabled(config)) return unsupported_request("completion request instructions policy");
+    if(head.empty()) {
+      head.tail.push_back({{"role", "system"}, {"content", instructions}});
+      return {};
+    }
+    auto& content = head.tail.back().at("content");
+    if(content.is_array()) {
+      content.push_back({{"type", "text"}, {"text", instructions}});
+      return {};
+    }
+    if(!content.is_string()) return invalid_shape_request("completion instruction head content");
+    auto& text = content.get_ref<std::string&>();
+    // The portable root-instruction codec preserves trailing whitespace. A
+    // frozen string seam's trailing chunk must precede this request's suffix.
+    bool existing = !text.empty();
+    if(head.tail.size() == 1 && head.seam) {
+      auto& seam = *head.seam;
+      existing = existing || !seam.frozen.empty() || seam.trailing.has_value();
+      if(seam.trailing) {
+        if(!text.empty()) return invalid_shape_request("completion instruction seam order");
+        seam.frozen.push_back(std::move(*seam.trailing));
+        seam.trailing.reset();
+      }
+    }
+    if(existing) text += "\n\n";
+    text += instructions;
+    return {};
+  }
   static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& r, ProjectionState& state) {
     if(r.policy.thinking_budget_tokens) return unsupported_request("completion thinking budget");
     auto& messages = state.messages.tail;
-    if(state.messages.empty()) messages.push_back({{"role", "user"}, {"content", "Continue."}});
+    if(state.head.empty() && state.messages.empty()) messages.push_back({{"role", "user"}, {"content", "Continue."}});
+    if(auto error = append_instructions(config, state.head, r.request_instructions)) return std::move(*error);
+    // The contiguous codec has no pinned chunks; otherwise the independent
+    // head travels as a splice and the chronological body stays untouched.
+    if(!state.head.sealed() && !state.messages.sealed()) {
+      auto head = std::move(state.head.tail);
+      for(auto& message : messages) head.push_back(std::move(message));
+      messages = std::move(head);
+      state.head.tail = ir::Json::array();
+    }
     ir::Json body = {{"model", config.model_id}, {"messages", std::move(state.messages.tail)}, {"max_tokens", r.policy.max_output_tokens}};
     if(r.policy.temperature) body["temperature"] = *r.policy.temperature;
     if(r.policy.thinking_level && *r.policy.thinking_level != ir::Thinking::off) {

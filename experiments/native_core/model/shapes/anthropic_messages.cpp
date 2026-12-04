@@ -4,7 +4,8 @@
 namespace pal::native_v1::model::shapes {
 struct AnthropicConverter {
   static constexpr char const* shape = "anthropic_messages";
-  static constexpr SemanticFeatures features{true, true};
+  static constexpr SemanticFeatures features{true, true, false, true};
+  static bool validate_model_option(std::string_view key, ir::Json const& value) { return key == "instructions" && value.is_boolean(); }
 
   struct ProjectionState {
     WireArray messages, system;
@@ -67,6 +68,10 @@ struct AnthropicConverter {
     auto& messages = state.messages.tail;
     if(state.messages.empty()) messages.push_back({{"role", "user"}, {"content", "Continue."}});
     ir::Json body = {{"model", config.model_id}, {"messages", std::move(state.messages.tail)}, {"max_tokens", r.policy.max_output_tokens}};
+    if(!r.request_instructions.empty()) {
+      if(!root_instructions_enabled(config)) return unsupported_request("messages request instructions policy");
+      state.system.tail.push_back({{"type", "text"}, {"text", r.request_instructions}});
+    }
     if(!state.system.empty()) body["system"] = std::move(state.system.tail);
     auto const& policy = r.policy;
     bool thinking = policy.thinking_level && *policy.thinking_level != ir::Thinking::off;
