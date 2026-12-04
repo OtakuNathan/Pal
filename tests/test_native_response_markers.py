@@ -322,3 +322,60 @@ def test_marker_mount_policy_identity_follows_snapshot_not_scope(native_module):
         assert (generation is aux) is host.shares_marker_aux_mount
     finally:
         host.close()
+
+
+def test_replace_only_strategy_image_preserves_prior_stream(native_module):
+    """Real codec uses the independently loaded policy, including across drain."""
+    from pathlib import Path
+    from pal.llm.native_model_service import NativeEndpointConfig
+
+    if not (Path(native_module.__file__).parent / "pal_model_fixture_strategy.so").is_file():
+        pytest.skip("independent test policy image required")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append(self.rfile.read(int(self.headers["Content-Length"])))
+            body = b'{"error":{"message":"offline fixture"}}'
+            self.send_response(400)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    config = NativeEndpointConfig(
+        "marker", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+        "openai_response", "offline",
+        options={"cache_affinity": {"kind": "key", "profile": ""},
+                 "cache_marker_policy": {"mode": "explicit", "gateway": False, "lookup_limit": 4}},
+        direct=True,
+    )
+    request = LLMRequestIR(marker_messages(), (), GenerationPolicyIR(128), logical_scope_id="scope")
+    try:
+        original = host.generate("marker", request, "original", stream=False, timeout_ms=3000, config=config)
+        assert original.markers is not None and len(original.markers.points) == 4
+        replacement = host.generate(
+            "marker", request, "replacement", stream=False, timeout_ms=3000,
+            config=replace(config, common_strategy="fixture_strategy"),
+        )
+        assert replacement.markers is not None and len(replacement.markers.points) == 1
+        assert replacement.markers.points[0].message_id == original.markers.points[0].message_id
+        for receipt in (original, replacement):
+            for _ in range(20):
+                if isinstance(host.next(receipt.stream_id), NativeFailure):
+                    break
+            else:
+                pytest.fail("offline HTTP did not join")
+            host.close_stream(receipt.stream_id)
+        assert sorted(body.count(b'"prompt_cache_breakpoint"') for body in seen) == [1, 4]
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

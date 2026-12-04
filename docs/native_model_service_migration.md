@@ -80,3 +80,21 @@ Verified: CTest 43/43, 294 Python/native parity cases (1 opposite-mode image
 test skipped), and the new wrong-module/missing-module regression. Actual
 registry/host/compact/etc. TLC suite: 40 safe checks, 133 expected mutant
 counterexamples. The resident is not yet activated.
+
+Common strategy milestone (ABI 48): the model assembler now receives an
+immutable owner-lane Lease to the independently mounted strategy module.
+The registry pins shape, assembly and strategy images together. Responses
+and Chat Completion use the erased selection operation for S/T, explicit
+chase-tail and hybrid, including native compact; selection is no longer
+duplicated in the codecs. Codecs still collect the incremental candidate
+coordinates and own wire rendering and evidence. Both ABI exception and
+Lease-checking modes are validated. The remaining policy/model hooks are
+still migration work.
+
+Verified exception-disabled build, CTest 43/43, 292 focused native/Python
+parity cases (9 skips), independent real loopback strategy-image replacement
+with an older open stream (4 versus 1 wire breakpoints), 22 architecture
+contract checks, and the isolated three-image registry lifecycle under
+Valgrind (0 errors, 0 bytes in use at exit). The actual TLC rerun for this
+generation is in progress; this does not claim full end-to-end Valgrind or
+complete production activation.

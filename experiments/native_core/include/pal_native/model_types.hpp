@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/model_diagnostics.hpp"
+#include "pal_native/model_strategy.hpp"
 #include "pal_native/anthropic_cache_evidence.hpp"
 #include "pal_native/http.hpp"
 #include "pal_native/websocket.hpp"
@@ -104,8 +105,6 @@ struct Failure {
   ProviderResponseEvidence evidence{};
   DiagnosticFramesPin diagnostic_frames{};
 };
-enum class CacheMarkerMode : std::uint8_t { explicit_tail, hybrid };
-enum class CacheMarkerLane : std::uint8_t { content, output };
 enum class CacheMarkerRoot : std::uint8_t { input, messages };
 enum class CacheMarkerLabel : std::uint8_t { stable, anchor_fixed, tail_current, tail_previous };
 struct CacheMarkerPoint {
@@ -220,6 +219,7 @@ struct EndpointConfig {
   ir::ShapeId shape;
   std::vector<http::Header> headers;
   ir::Json model_options = ir::Json::object();
+  std::optional<StrategyAccess> strategy;
 };
 // Resident-owned transport services. Generations retain owning port pins, never
 // link their own network executor or acquire a second scheduling authority.

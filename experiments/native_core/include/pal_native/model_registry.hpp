@@ -87,7 +87,8 @@ public:
   Registry(Registry const&) = delete;
   Registry& operator=(Registry const&) = delete;
   [[nodiscard]] RegistryStatus publish(std::filesystem::path, EndpointConfig, IoPorts) noexcept;
-  [[nodiscard]] RegistryStatus publish_composed(std::filesystem::path assembly, std::filesystem::path shape, EndpointConfig, IoPorts) noexcept;
+  [[nodiscard]] RegistryStatus publish_composed(std::filesystem::path assembly, std::filesystem::path shape, std::filesystem::path strategy, EndpointConfig,
+                                                IoPorts) noexcept;
   [[nodiscard]] BoundService bind(std::string) const noexcept;
   // Detached settlement pins include replaced images still owning streams.
   [[nodiscard]] RegistryValue<std::vector<BoundService>> settlement_services() const noexcept;
@@ -97,7 +98,8 @@ public:
   [[nodiscard]] RegistryValue<std::size_t> retired_count() const noexcept;
 
 private:
-  [[nodiscard]] RegistryStatus publish_impl(std::filesystem::path assembly, std::filesystem::path shape, EndpointConfig, IoPorts) noexcept;
+  [[nodiscard]] RegistryStatus publish_impl(std::filesystem::path assembly, std::filesystem::path shape, std::filesystem::path strategy, EndpointConfig,
+                                            IoPorts) noexcept;
   struct State;
   std::unique_ptr<State> state_;
 };

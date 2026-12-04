@@ -151,7 +151,7 @@ struct CompletionConverter {
       if(option != config.model_options.end()) {
         auto policy = parse_marker_policy(*option);
         if(!policy || policy->limit > 4) return invalid_shape_request("invalid chat marker policy");
-        state.markers.emplace(*policy);
+        state.markers.emplace(*policy, *config.strategy);
       }
     }
     for(auto m : batch) {
@@ -265,7 +265,7 @@ struct CompletionConverter {
       auto option = config.model_options.find("cache_marker_policy");
       auto policy = option != config.model_options.end() ? parse_marker_policy(*option) : std::nullopt;
       if(!policy || policy->limit > 4) return invalid_shape_request("missing chat audit marker policy");
-      if(auto error = audit.begin(*policy)) return error;
+      if(auto error = audit.begin(*policy, *config.strategy)) return error;
       for(auto m : batch) {
         if(m.role == ir::Role::tool)
           if(auto error = audit.leave_head()) return error;

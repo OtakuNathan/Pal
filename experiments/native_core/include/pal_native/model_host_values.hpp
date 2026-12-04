@@ -244,7 +244,7 @@ struct MountInput {
   std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
   std::vector<http::Header> headers;
   bool direct = false;
-  std::string assembly_image;
+  std::string assembly_image, strategy_image;
   bool operator==(MountInput const&) const = default;
 };
 // A pin owns configuration values only, not endpoint publication or send authority.

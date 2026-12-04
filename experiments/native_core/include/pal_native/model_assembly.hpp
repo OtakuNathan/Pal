@@ -23,7 +23,7 @@ public:
 };
 class ModelAssembler {
 public:
-  virtual ServiceBinding bind(EndpointConfig, IoPorts, std::unique_ptr<ShapeFactory>) noexcept = 0;
+  virtual ServiceBinding bind(EndpointConfig, IoPorts, std::unique_ptr<ShapeFactory>, StrategyAccess) noexcept = 0;
   virtual ~ModelAssembler() = default;
 };
 

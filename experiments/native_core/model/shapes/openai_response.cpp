@@ -306,14 +306,14 @@ struct ResponsesConverter {
       auto option = config.model_options.find("compact_cache_marker_policy");
       if(!state.omit_updates || option == config.model_options.end() || !compact_marker_option(*option))
         return invalid_shape_request("invalid responses compact marker policy");
-      state.markers.emplace(MarkerPolicy{MarkerMode::explicit_tail, false, option->at("lookup_limit").get<std::size_t>()});
+      state.markers.emplace(MarkerPolicy{MarkerMode::explicit_tail, false, option->at("lookup_limit").get<std::size_t>()}, *config.strategy);
       if(auto error = state.markers->begin(false, false)) return error;
     } else if(!state.omit_updates && !state.raw_auxiliary() && !state.markers) {
       auto option = config.model_options.find("cache_marker_policy");
       if(option != config.model_options.end()) {
         auto policy = parse_marker_policy(*option);
         if(!policy) return invalid_shape_request("invalid responses marker policy");
-        state.markers.emplace(*policy);
+        state.markers.emplace(*policy, *config.strategy);
         if(auto error = state.markers->begin(enabled(config, "send_include", true))) return error;
         state.diagnostics.emplace();
         if(auto error = state.diagnostics->begin()) return error;
@@ -582,7 +582,7 @@ struct ResponsesConverter {
       return error;
     body["prompt_cache_options"] = {{"mode", "explicit"}, {"ttl", "30m"}};
     if(auto error = state.markers->apply(body.at("input"), state.input.frozen, state.input.frozen_items)) return error;
-    state.compact_wire_markers = state.markers->index().select().size();
+    state.compact_wire_markers = state.markers->index().select().paths.size();
     return {};
   }
   static http::Request compact_http(EndpointConfig const& config) {

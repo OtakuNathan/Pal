@@ -138,6 +138,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     static std::optional<ModelPolicy> bind_policy(EndpointConfig const& config) {
       auto const& options = config.model_options;
       if(!options.is_object()) return {};
+      if((options.contains("cache_marker_policy") || options.contains("compact_cache_marker_policy")) && !config.strategy) return {};
       ModelPolicy policy;
       for(auto it = options.begin(); it != options.end(); ++it) {
         if(it.key() == "count_input" && supports_count && it->is_boolean()) policy.count = it->get<bool>();

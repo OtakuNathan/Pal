@@ -182,7 +182,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::EndpointIds> {
 template <> struct py_backend::converter<::pal::native_v1::model::MountInput> {
   static optional<::pal::native_v1::model::MountInput> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 11)) return {};
+    if(!tuple(value, 12)) return {};
     std::array<std::string, 8> strings;
     for(Py_ssize_t i = 0; i < 8; ++i) {
       auto item = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, i));
@@ -192,7 +192,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::MountInput> {
     auto* headers = PyTuple_GET_ITEM(value, 8);
     auto* direct = PyTuple_GET_ITEM(value, 9);
     auto assembly = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 10));
-    if(!PyTuple_CheckExact(headers) || !PyBool_Check(direct) || !assembly) return {};
+    auto strategy = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 11));
+    if(!PyTuple_CheckExact(headers) || !PyBool_Check(direct) || !assembly || !strategy) return {};
     std::vector<::pal::native_v1::http::Header> parsed;
     parsed.reserve(PyTuple_GET_SIZE(headers));
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(headers); ++i) {
@@ -205,7 +206,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::MountInput> {
     }
     return m::MountInput{std::move(strings[0]), std::move(strings[1]), std::move(strings[2]), std::move(strings[3]),
                          std::move(strings[4]), std::move(strings[5]), std::move(strings[6]), std::move(strings[7]),
-                         std::move(parsed),     direct == Py_True,     std::move(*assembly)};
+                         std::move(parsed),     direct == Py_True,     std::move(*assembly),  std::move(*strategy)};
   }
 };
 namespace model_host_py_detail {

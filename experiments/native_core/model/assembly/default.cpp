@@ -4,8 +4,9 @@ namespace pal::native_v1::model {
 namespace {
 class DefaultAssembler final : public ModelAssembler {
 public:
-  ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape) noexcept override {
+  ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
     if(!shape || config.model_id.empty() || config.base_url.empty()) return {{RegistryCode::invalid_identity}};
+    config.strategy.emplace(std::move(strategy));
     return shape->bind(std::move(config), std::move(ports));
   }
 };

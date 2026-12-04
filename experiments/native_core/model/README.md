@@ -7,6 +7,25 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
+Current composed model ABI (48) mounts an explicit model assembly image,
+shape image and common-strategy image. Their C descriptors are validated
+before the detached candidate binds; exception and Lease-checking mode
+bits must match. The registry pins all three executable images in one
+generation. The model assembler receives a value-owned ShapeFactory and a
+read-only owner-lane StrategyAccess. The strategy image's stateless policy
+has image lifetime, not per-request ownership. The service and all retained
+projections release their read capabilities before any image unload.
+No direct shape retry follows a failed composed mount.
+
+The common-strategy image currently owns S/T + explicit chase-tail and
+hybrid anchor selection. Shape codecs retain bounded candidate coordinates,
+wire sites, digests and ownership evidence, and call the erased policy
+with typed facts. Both contiguous and frozen projection paths and native
+compact use this operation. An image-only replacement test selects a
+different set of markers while the previous generation still holds an
+open stream. This is a migration seam; other provider and orchestration
+policies are tracked in the cutover inventory.
+
 Model ABI 16 carries an immutable tool-surface pin in the prompt request.
 The execution-owned surface, budget boundary and prepared provider request
 can share one ordered set of definitions. Inline IR seals its definitions

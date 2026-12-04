@@ -238,7 +238,7 @@ class ChatMarkerProjection {
   }
 
 public:
-  explicit ChatMarkerProjection(MarkerPolicy policy) noexcept : index_(policy) {}
+  ChatMarkerProjection(MarkerPolicy policy, StrategyAccess strategy) noexcept : index_(policy, std::move(strategy)) {}
   MarkerIndex& index() noexcept { return index_; }
   MarkerPolicy policy() const noexcept { return index_.policy(); }
   ShapeStatus freeze(WireArray& head, WireArray& body, WireStorage& storage, bool body_seam) {
@@ -249,7 +249,7 @@ public:
     return {};
   }
   ShapeStatus finish_frozen(WireArray& head, WireArray& body, std::size_t original_head, WireStorage& storage) {
-    auto selected = index_.select();
+    auto selected = index_.select().paths;
     auto head_paths = original_head ? std::span<MarkerPath const>(selected) : std::span<MarkerPath const>{};
     if(auto error = head_.freeze(head, 0, false, head_paths, storage)) return error;
     if(auto error = body_.freeze(body, original_head, false, selected, storage)) return error;
@@ -263,7 +263,7 @@ public:
     return {};
   }
   ShapeStatus finish_contiguous(ir::Json& out, WireArray& head, WireArray& body, std::size_t original_head) {
-    auto selected = index_.select();
+    auto selected = index_.select().paths;
     std::size_t applied = 0;
     auto head_paths = original_head ? std::span<MarkerPath const>(selected) : std::span<MarkerPath const>{};
     if(auto error = append_contiguous(out, head, 0, head_paths, applied)) return error;

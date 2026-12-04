@@ -92,7 +92,10 @@ int main(int argc, char** argv) {
     auto io = std::make_shared<HostHttp>(loop);
     auto storage = std::make_shared<Storage>();
     m::Registry registry;
-    check(bool(registry.publish(argv[1], config, {io, nullptr, storage})));
+    auto images = std::filesystem::path(argv[1]).parent_path();
+    auto assembly = images / "pal_model_default_assembly.so";
+    auto strategy = images / "pal_model_common_strategies.so";
+    check(bool(registry.publish_composed(assembly, argv[1], strategy, config, {io, nullptr, storage})));
     auto service = registry.bind("endpoint");
     if(shape == "openai_response") {
       auto described = run(loop, service.prepare_aux({selected, m::AuxKind::describe_compact, m::CountMode::generation, 0, 3000, true}));

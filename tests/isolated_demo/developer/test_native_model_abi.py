@@ -43,6 +43,12 @@ def test_model_assembly_is_required_and_mismatch_preserves_current_binding(nativ
         with pytest.raises(NativeModelMountError) as missing:
             host.mount(replace(config, model_assembly="nonexistent_assembly"))
         assert missing.value.code == RegistryCode.INVALID_PATH
+        with pytest.raises(NativeModelMountError) as refused:
+            host.mount(replace(config, common_strategy="default_assembly"))
+        assert refused.value.code == RegistryCode.ENTRY_MISSING
+        with pytest.raises(NativeModelMountError) as missing:
+            host.mount(replace(config, common_strategy="nonexistent_strategy"))
+        assert missing.value.code == RegistryCode.INVALID_PATH
         # The previous valid binding has not been retired.
         host.mount(config)
         assert host.shutdown()

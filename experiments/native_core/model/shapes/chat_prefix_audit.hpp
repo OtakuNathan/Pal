@@ -249,9 +249,9 @@ class ChatPrefixAudit {
 public:
   explicit ChatPrefixAudit(std::string guidance = {}) : guidance_(std::move(guidance)) {}
   bool leading() const noexcept { return leading_; }
-  ShapeStatus begin(MarkerPolicy policy) {
+  ShapeStatus begin(MarkerPolicy policy, StrategyAccess strategy) {
     if(index_) return {};
-    index_.emplace(policy);
+    index_.emplace(policy, std::move(strategy));
     if(!rolling_.initialize()) return cache_digest_refused();
     if(auto error = diagnostics_.begin()) return error;
     return append(rolling_, "{\"messages\":[");
@@ -368,7 +368,8 @@ public:
     auto policy = index_->policy();
     CacheMarkerEvidence evidence{
         policy.mode, policy.gateway, policy.limit, body.at("prompt_cache_key").get<std::string>(), 0, context_estimate, false, {}, CacheMarkerRoot::messages};
-    auto selected = index_->select();
+    auto selection = index_->select();
+    auto selected = std::move(selection.paths);
     auto needed = selected;
     if(auto frontier = index_->frontier(); frontier && !std::binary_search(needed.begin(), needed.end(), *frontier)) {
       needed.push_back(*frontier);
@@ -386,8 +387,8 @@ public:
       if(!owner) return invalid_shape_request("chat audit boundary owner missing");
       auto fingerprint = digest.hex();
       if(auto* error = std::get_if<Failure>(&fingerprint)) return std::move(*error);
-      evidence.points.push_back({index_->label(path, selected.back()), path.lane, path.item + (prepended_ ? 1 : 0), path.block, owner->position,
-                                 owner->closed_anchor, owner->message_id, std::move(std::get<0>(fingerprint)), estimate, found->parent_type,
+      evidence.points.push_back({index_->label(path, selected.back(), selection.anchor), path.lane, path.item + (prepended_ ? 1 : 0), path.block,
+                                 owner->position, owner->closed_anchor, owner->message_id, std::move(std::get<0>(fingerprint)), estimate, found->parent_type,
                                  owner->continuity_only, CacheMarkerRoot::messages});
     }
     auto description = diagnostics_.finish(body, actual_rows_);

@@ -14,12 +14,6 @@ namespace pal::native_v1::model::shapes {
 // The portable policy's coordinates are ordered by input item, field name,
 // then block. They identify protocol blocks, never recursive user data.
 using MarkerLane = CacheMarkerLane;
-struct MarkerPath {
-  std::size_t item;
-  MarkerLane lane;
-  std::size_t block;
-  friend auto operator<=>(MarkerPath const&, MarkerPath const&) = default;
-};
 using MarkerMode = CacheMarkerMode;
 struct MarkerPolicy {
   MarkerMode mode;
@@ -57,6 +51,7 @@ struct MarkerOwner {
 };
 class MarkerIndex {
   MarkerPolicy policy_;
+  StrategyAccess strategy_;
   std::optional<MarkerPath> stable_, first_, active_, continuity_, frontier_;
   bool continuity_active_ = false, stopped_ = false;
   std::set<std::string, std::less<>> pending_;
@@ -85,7 +80,7 @@ class MarkerIndex {
   }
 
 public:
-  explicit MarkerIndex(MarkerPolicy policy) noexcept : policy_(policy) {}
+  MarkerIndex(MarkerPolicy policy, StrategyAccess strategy) noexcept : policy_(policy), strategy_(std::move(strategy)) {}
   [[nodiscard]] MarkerPolicy policy() const noexcept { return policy_; }
   [[nodiscard]] bool stopped() const noexcept { return stopped_; }
   // The compact window changes the candidate lineage. The codec separately
@@ -150,17 +145,14 @@ public:
     }
     prune_owners();
   }
-  [[nodiscard]] std::optional<MarkerPath> anchor() const noexcept {
-    return policy_.mode == MarkerMode::explicit_tail ? (continuity_ ? continuity_ : first_) : (continuity_active_ || !active_ ? continuity_ : active_);
-  }
   [[nodiscard]] std::optional<MarkerPath> frontier() const noexcept { return frontier_; }
   [[nodiscard]] MarkerOwner const* owner(MarkerPath path) const noexcept {
     auto found = std::find_if(owners_.begin(), owners_.end(), [&](auto const& value) { return value.path == path; });
     return found == owners_.end() ? nullptr : std::addressof(*found);
   }
-  [[nodiscard]] CacheMarkerLabel label(MarkerPath path, MarkerPath last) const noexcept {
+  [[nodiscard]] CacheMarkerLabel label(MarkerPath path, MarkerPath last, std::optional<MarkerPath> anchor) const noexcept {
     if(stable_ == path) return CacheMarkerLabel::stable;
-    if(anchor() == path) return CacheMarkerLabel::anchor_fixed;
+    if(anchor == path) return CacheMarkerLabel::anchor_fixed;
     return path == last ? CacheMarkerLabel::tail_current : CacheMarkerLabel::tail_previous;
   }
   [[nodiscard]] std::vector<MarkerPath> possible_paths() const {
@@ -175,18 +167,8 @@ public:
     order(values);
     return values;
   }
-  [[nodiscard]] std::vector<MarkerPath> select() const {
-    std::vector<MarkerPath> selected;
-    selected.reserve(policy_.limit);
-    append(selected, stable_);
-    append(selected, anchor());
-    order(selected);
-    auto fixed = selected.size();
-    if(policy_.mode == MarkerMode::explicit_tail)
-      for(auto it = recent_.rbegin(); it != recent_.rend() && selected.size() < policy_.limit; ++it)
-        if(!std::binary_search(selected.begin(), selected.begin() + fixed, *it)) selected.push_back(*it);
-    order(selected);
-    return selected;
+  [[nodiscard]] MarkerSelection select() const {
+    return strategy_->select_markers({policy_.mode, policy_.limit, stable_, first_, active_, continuity_, continuity_active_, recent_});
   }
 };
 
@@ -309,7 +291,7 @@ class MarkerProjection {
   }
 
 public:
-  explicit MarkerProjection(MarkerPolicy policy) noexcept : index_(policy) {}
+  MarkerProjection(MarkerPolicy policy, StrategyAccess strategy) noexcept : index_(policy, std::move(strategy)) {}
   [[nodiscard]] MarkerIndex& index() noexcept { return index_; }
   [[nodiscard]] MarkerIndex const& index() const noexcept { return index_; }
   ShapeStatus begin(bool include, bool track_digest = true) noexcept {
@@ -406,7 +388,8 @@ public:
       suffix.append(encoded, 1, encoded.size() - 2);
     }
     suffix += '}';
-    auto selected = index_.select();
+    auto selection = index_.select();
+    auto selected = std::move(selection.paths);
     auto needed = selected;
     if(auto frontier = index_.frontier(); frontier && !std::binary_search(needed.begin(), needed.end(), *frontier)) {
       needed.push_back(*frontier);
@@ -456,15 +439,16 @@ public:
       if(!owner) return invalid_shape_request("cache boundary owner missing");
       auto fingerprint = digest->hex();
       if(auto* error = std::get_if<Failure>(&fingerprint)) return std::move(*error);
-      result.points.push_back({index_.label(path, selected.back()), path.lane, path.item, path.block, owner->position, owner->closed_anchor, owner->message_id,
-                               std::move(std::get<0>(fingerprint)), estimate, std::move(parent_type), owner->continuity_only});
+      result.points.push_back({index_.label(path, selected.back(), selection.anchor), path.lane, path.item, path.block, owner->position, owner->closed_anchor,
+                               owner->message_id, std::move(std::get<0>(fingerprint)), estimate, std::move(parent_type), owner->continuity_only});
     }
     return result;
   }
   // Apply only to a request-local projection. The stable cached state keeps
   // the canonical unmarked backing pins and the bounded candidate index.
   ShapeStatus apply(ir::Json& tail, std::vector<http::UploadChunk>& chunks, std::size_t frozen) const {
-    auto selected = index_.select();
+    auto selection = index_.select();
+    auto selected = std::move(selection.paths);
     std::vector<MarkerPath> targets;
     std::vector<FrozenMarkerSite const*> sites;
     targets.reserve(selected.size());

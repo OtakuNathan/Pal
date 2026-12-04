@@ -154,6 +154,9 @@ int main(int argc, char** argv) {
     auto storage = std::make_shared<Storage>();
     auto http = std::make_shared<HostHttp>(loop, storage);
     m::Registry registry;
+    auto images = std::filesystem::path(argv[1]).parent_path();
+    auto assembly = images / "pal_model_default_assembly.so";
+    auto strategy = images / "pal_model_common_strategies.so";
     auto config = m::EndpointConfig{"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()};
     if(config.shape.value != "openai_completion") config.model_options = {{"count_input", true}};
     if(option == "instructions") config.model_options["instructions"] = true;
@@ -179,7 +182,7 @@ int main(int argc, char** argv) {
       if(gateway) config.model_options["cache_affinity"] = {{"kind", "session"}, {"profile", ""}};
       if(option.find("keepalive") != std::string_view::npos) config.model_options["anthropic_keepalive"] = true;
     }
-    check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
+    check(bool(registry.publish_composed(assembly, argv[1], strategy, config, {http, nullptr, storage})));
     auto service = registry.bind("endpoint");
     // This uses the actual loaded shape, not a standalone serializer.
     // Native-producer strings are admitted by typed IR construction but
@@ -349,12 +352,12 @@ int main(int argc, char** argv) {
       } else if(action == "full" || action == "detached") source = {};
       else if(action == "reload") {
         check(pending.empty());
-        check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
+        check(bool(registry.publish_composed(assembly, argv[1], strategy, config, {http, nullptr, storage})));
         service = registry.bind("endpoint");
         check(registry.collect_retired().value == 1);
       } else if(action == "no_storage") {
         check(pending.empty());
-        check(bool(registry.publish(argv[1], config, {http, nullptr, nullptr})));
+        check(bool(registry.publish_composed(assembly, argv[1], strategy, config, {http, nullptr, nullptr})));
         service = registry.bind("endpoint");
         check(registry.collect_retired().value == 1);
       } else check(action == "reuse" || action == "count_refused" || action == "count");

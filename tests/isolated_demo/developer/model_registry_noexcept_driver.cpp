@@ -32,9 +32,10 @@ template <class R> void refused(m::BoundInvocation<R> operation, std::errc expec
   check(done);
 }
 int main(int argc, char** argv) {
-  check(argc == 3);
+  check(argc == 4);
   auto file = std::filesystem::path(argv[1]);
   auto assembly = std::filesystem::path(argv[2]);
+  auto strategy = std::filesystem::path(argv[3]);
   m::EndpointConfig config{"test", "valid", "http://localhost", {"test_noexcept"}, {}, pal::native_v1::ir::Json::object()};
   m::Registry registry;
   check(registry.bind("test").status().code == m::RegistryCode::missing);
@@ -42,24 +43,26 @@ int main(int argc, char** argv) {
   auto wrong = config;
   wrong.shape.value = "wrong";
   check(registry.publish(file, wrong, {}).code == m::RegistryCode::abi_mismatch);
-  wrong = config;
+  wrong.shape.value = config.shape.value;
   wrong.model_id = "bad";
   check(registry.publish(file, wrong, {}).code == m::RegistryCode::bind_refused);
-  check(registry.publish_composed({}, file, config, {}).code == m::RegistryCode::invalid_path);
-  check(registry.publish_composed(file, file, config, {}).code == m::RegistryCode::entry_missing);
-  check(registry.publish_composed(assembly, file, wrong, {}).code == m::RegistryCode::bind_refused);
-  check(bool(registry.publish_composed(assembly, file, config, {})));
+  check(registry.publish_composed({}, file, strategy, config, {}).code == m::RegistryCode::invalid_path);
+  check(registry.publish_composed(file, file, strategy, config, {}).code == m::RegistryCode::entry_missing);
+  check(registry.publish_composed(assembly, file, strategy, wrong, {}).code == m::RegistryCode::bind_refused);
+  check(bool(registry.publish_composed(assembly, file, strategy, config, {})));
   auto old = registry.bind("test");
   check(bool(old));
   // An invalid model image cannot trigger direct shape creation or retire
   // the current generation.
-  check(registry.publish_composed(file, file, config, {}).code == m::RegistryCode::entry_missing);
+  check(registry.publish_composed(file, file, strategy, config, {}).code == m::RegistryCode::entry_missing);
+  check(registry.publish_composed(assembly, file, file, config, {}).code == m::RegistryCode::entry_missing);
+  check(registry.publish_composed(assembly, file, {}, config, {}).code == m::RegistryCode::invalid_path);
   check(registry.bind("test").same_generation(old));
   auto stale = old.generate({{}, "late", true, 100});
   auto opened = run(old.generate({{}, "first", true, 100}));
   check(std::holds_alternative<m::StreamOpened>(opened));
   auto stream = std::get<m::StreamOpened>(opened).id;
-  check(bool(registry.publish_composed(assembly, file, config, {})));
+  check(bool(registry.publish_composed(assembly, file, strategy, config, {})));
   check(registry.retired_count().value == 1 && registry.collect_retired().value == 0);
   {
     auto services = registry.settlement_services();
@@ -92,6 +95,9 @@ int main(int argc, char** argv) {
   auto model_library = ::dlopen(assembly.c_str(), RTLD_NOW | RTLD_NOLOAD);
   if(model_library) ::dlclose(model_library);
   check(model_library == nullptr);
+  auto strategy_library = ::dlopen(strategy.c_str(), RTLD_NOW | RTLD_NOLOAD);
+  if(strategy_library) ::dlclose(strategy_library);
+  check(strategy_library == nullptr);
 #endif
   std::cout << "native model registry typed failures, Lease authority, actual no-exception image retirement verified\n";
 }

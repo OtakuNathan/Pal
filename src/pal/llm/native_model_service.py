@@ -317,6 +317,7 @@ class NativeEndpointConfig:
     ca_bundle: str = ""
     direct: bool = False
     model_assembly: str = "default_assembly"
+    common_strategy: str = "common_strategies"
 
 
 MountPinValue = NewType("MountPinValue", object)
@@ -739,7 +740,7 @@ BudgetValue = (tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], Bud
                | tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object | None, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
 BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
-MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool, str]
+MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool, str, str]
 MountWireValue = MountValue | MountPinValue
 
 
@@ -1158,7 +1159,7 @@ class NativeModelHost:
         return (
             str(self._image(config.shape)), config.endpoint_id, config.model_id, config.base_url,
             config.shape, config.connection_scope, json.dumps(dict(config.options), allow_nan=False, separators=(",", ":")),
-            config.ca_bundle, config.headers, config.direct, str(self._image(config.model_assembly)),
+            config.ca_bundle, config.headers, config.direct, str(self._image(config.model_assembly)), str(self._image(config.common_strategy)),
         )
 
     def prepare_endpoint_plan(self, config: NativeEndpointConfig) -> NativeEndpointPlan:
