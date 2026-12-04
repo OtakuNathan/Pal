@@ -617,3 +617,16 @@ blocks. The separate interpreter-wide Valgrind run reported CPython
 allocation noise and is not claimed as a clean end-to-end run. No real
 credentials or external provider requests were used.
 
+Bunshin semantic RPC contract prerequisite: canonical request values now
+have a strict symmetric decoder distinct from the permissive historical
+record reader. Manager admission shares the existing assignment endpoint
+and output-budget authority with the old broker, but semantic operations
+carry no provider payload or extra body. Generation, count and compact
+have separate typed bounds; exact authenticated run/attempt determines
+the logical scope, and no worker-supplied cache/continuation/replay-binding
+selection crosses that authority boundary. Replay payloads are not
+authorized by this decoder alone. Native broker execution, exact replay
+receipt ownership, semantic worker client, auxiliary orchestration and
+production routing remain to be implemented. Verification: 29 semantic
+contract tests, 38 existing raw broker/role endpoint regressions, 22
+architecture checks, and mypy 102 files. No production router changed.

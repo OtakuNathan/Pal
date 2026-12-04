@@ -3,10 +3,11 @@ from __future__ import annotations
 from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.foundation.native_ir_pin import NativeIRPin
 
+import json
 from typing import Any, Iterable, Mapping
 
 from pal.llm.ir import (
-    InstructionScopeIR,
+    InstructionScopeIR, GenerationPolicyIR, ThinkingLevel,
     ArtifactRefPartIR,
     ImagePartIR,
     LLMFinishReason,
@@ -39,6 +40,46 @@ def request_to_payload(request: LLMRequestIR) -> dict[str, Any]:
     Not the provider wire format or a new durable checkpoint schema.
     """
     return request_envelope(request, request.messages, request.tools)
+
+
+def request_from_payload(payload: Mapping[str, Any]) -> LLMRequestIR:
+    """Decode the exact canonical semantic envelope at a process boundary.
+
+    Durable message readers tolerate old records; RPC admission must not.
+    No provider payload, native pin, extra field or coercion grants authority.
+    The caller separately binds endpoint access, replay and scope authority.
+    """
+    canonical = lambda value: json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    try:
+        policy = payload["policy"]
+        if not isinstance(policy, Mapping) or type(policy["max_output_tokens"]) is not int:
+            raise ValueError("invalid output budget")
+        messages = payload["messages"]
+        tools = payload["tools"]
+        if not isinstance(messages, list) or not isinstance(tools, list):
+            raise ValueError("invalid semantic inventory")
+        request = LLMRequestIR(
+            tuple(message_from_payload(message) for message in messages),
+            tuple(ToolDefinitionIR(tool["name"], tool["description"], tool["input_schema"]) for tool in tools),
+            GenerationPolicyIR(
+                policy["max_output_tokens"], temperature=policy["temperature"],
+                thinking_level=ThinkingLevel(policy["thinking_level"]) if policy["thinking_level"] is not None else None,
+                thinking_budget_tokens=policy["thinking_budget_tokens"], tool_choice=policy["tool_choice"],
+                thinking_selection=policy["thinking_selection"], reasoning_context=policy["reasoning_context"],
+            ),
+            model_hint=payload["model_hint"], logical_scope_id=payload["logical_scope_id"],
+            metadata=payload["metadata"], request_instructions=payload["request_instructions"],
+        )
+        if (type(request.model_hint) not in {str, type(None)} or type(request.request_instructions) is not str
+                or type(request.policy.tool_choice) is not str
+                or (request.policy.temperature is not None and type(request.policy.temperature) not in {float, int})
+                or any(type(tool.name) is not str or type(tool.description) is not str for tool in request.tools)
+                or canonical(request_to_payload(request)) != canonical(dict(payload))):
+            raise ValueError("noncanonical semantic request")
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        # No untrusted semantic contents in the diagnostic.
+        raise ValueError("invalid canonical semantic request") from None
+    return request
 
 
 def request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
