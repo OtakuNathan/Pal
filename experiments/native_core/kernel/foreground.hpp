@@ -6,8 +6,7 @@
 #else
 #include <task/task_wrapper.h>
 #endif
-#include <condition_variable>
-#include <mutex>
+#include <atomic>
 #include <thread>
 
 namespace pal::native_v1 {
@@ -23,40 +22,43 @@ class ForegroundLoop {
   using E = Phase::Event;
   using S = Phase::State;
   const std::thread::id owner_ = std::this_thread::get_id();
-  std::mutex mutex_;
-  std::condition_variable changed_;
+  // The producer claims the single handoff credit; only the foreground
+  // owner applies generated lifecycle transitions. The FF task itself
+  // moves through a release/acquire publication, never shared mutation.
+  std::atomic<bool> claimed_{false}, ready_{false}, returned_{false};
   Phase phase_;
   flux_foundry::task_wrapper_sbo task_;
+  void publish() noexcept {
+    ready_.store(true, std::memory_order_release);
+    ready_.notify_all();
+  }
 
 public:
   bool grant(flux_foundry::task_wrapper_sbo task) noexcept {
-    std::lock_guard lock(mutex_);
-    if(owner_ == std::this_thread::get_id() || !task || !phase_.dispatch<E::Grant>()) return false;
+    if(owner_ == std::this_thread::get_id() || !task || claimed_.exchange(true, std::memory_order_acq_rel)) return false;
     task_ = std::move(task);
-    changed_.notify_all();
+    publish();
     return true;
   }
   void withdraw() noexcept {
-    std::lock_guard lock(mutex_);
-    if(phase_.dispatch<E::Withdraw>()) changed_.notify_all();
+    if(!claimed_.exchange(true, std::memory_order_acq_rel)) publish();
   }
   bool drive() noexcept {
     if(owner_ != std::this_thread::get_id()) return false;
-    std::unique_lock lock(mutex_);
-    changed_.wait(lock, [this] { return phase_.state() != S::Waiting; });
+    // The process owner has no libuv executor before this one-shot
+    // rendezvous. This is a cold startup wait, not a running owner wait.
+    ready_.wait(false, std::memory_order_acquire);
     if(phase_.state() == S::Withdrawn) return true;
-    if(!phase_.dispatch<E::Take>()) return false;
+    if(phase_.state() != S::Waiting) return false;
+    if(!task_) return phase_.dispatch<E::Withdraw>();
+    if(!phase_.dispatch<E::Grant>() || !phase_.dispatch<E::Take>()) std::terminate();
     auto task = std::move(task_);
-    lock.unlock();
     task();
-    lock.lock();
     if(!phase_.dispatch<E::Return>()) std::terminate();
-    changed_.notify_all();
+    returned_.store(true, std::memory_order_release);
+    returned_.notify_all();
     return true;
   }
-  void join() noexcept {
-    std::unique_lock lock(mutex_);
-    changed_.wait(lock, [this] { return phase_.state() == S::Returned; });
-  }
+  void join() noexcept { returned_.wait(false, std::memory_order_acquire); }
 };
 }

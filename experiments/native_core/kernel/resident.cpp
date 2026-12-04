@@ -616,15 +616,19 @@ public:
       refused.unresolved.push_back({FaultKind::unavailable, Extent::not_applied, "resident cannot join its own owner loop"});
       return refused;
     }
-    std::lock_guard lock(join_mutex_); // one physical join capability
-    request_stop();
-    if(foreground_ && worker_started_) foreground_->join();
-    if(worker_) {
-      if(pthread_join(*worker_, nullptr) != 0) std::terminate();
-      worker_.reset();
-    }
-    receipt_route_->close();
-    retired_.store(true, std::memory_order_release); // no later callback may mutate a joined session
+    // Exactly one external caller consumes the physical join capability.
+    // Concurrent callers observe the published immutable final drain.
+    if(!join_claimed_.exchange(true, std::memory_order_acq_rel)) {
+      request_stop();
+      if(foreground_ && worker_started_) foreground_->join();
+      if(worker_) {
+        if(pthread_join(*worker_, nullptr) != 0) std::terminate();
+        worker_.reset();
+      }
+      receipt_route_->close();
+      retired_.store(true, std::memory_order_release);
+      retired_.notify_all();
+    } else retired_.wait(false, std::memory_order_acquire);
     if(final_drain_) return *final_drain_;
     return drain();
   }
@@ -769,7 +773,7 @@ private:
   std::shared_ptr<ReceiptRoute> receipt_route_;
   bool service_shutdown_ = false;
   inline static thread_local State const* active_owner_ = nullptr; // identity only
-  std::mutex join_mutex_;
+  std::atomic<bool> join_claimed_{false};
   std::shared_ptr<ForegroundLoop> foreground_;
   std::optional<pthread_t> worker_; // single externally consumed join capability
   std::latch startup_{1};

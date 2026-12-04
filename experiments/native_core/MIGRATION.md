@@ -919,6 +919,12 @@ executor on the process main thread. Python channel and business effects run
 on one dedicated asyncio thread. Embedded and temporary sessions retain their
 own worker. The foreground grant is single-use. A startup failure before
 the grant withdraws it, and the session joins only after the loop returns.
+The one-shot startup rendezvous moves an owning FF task through a single
+atomic admission credit. The foreground owner alone reduces the generated
+lifecycle. Concurrent external joiners consume one physical join capability
+and observe the same immutable drain after publication. Neither startup
+handoff nor join uses a business mutex or condition variable; the cold
+process-boundary wait remains explicit.
 
 The target is one bounded ingress mailbox per resident. Every channel submits
 the same owned envelope through its adapter. Producers receive an explicit

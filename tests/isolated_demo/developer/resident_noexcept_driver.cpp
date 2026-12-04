@@ -1,4 +1,5 @@
 #include "pal_native/resident.hpp"
+#include "foreground.hpp"
 #include <atomic>
 #include <array>
 #include <chrono>
@@ -265,6 +266,31 @@ int main() {
       owner.reset();
     });
     reaper.join();
+  }
+  // Race startup grant and withdrawal. Only the process owner drives
+  // the generated lifecycle; one owning FF task may win the credit.
+  for(unsigned i = 0; i < 128; ++i) {
+    ForegroundLoop foreground;
+    std::atomic<bool> start{false}, granted{false};
+    std::atomic<unsigned> driven{0};
+    std::thread producer([&] {
+      start.wait(false, std::memory_order_acquire);
+      granted.store(foreground.grant(flux_foundry::task_wrapper_sbo{[&]() noexcept { ++driven; }}), std::memory_order_release);
+    });
+    std::thread withdrawal([&] {
+      start.wait(false, std::memory_order_acquire);
+      foreground.withdraw();
+    });
+    start.store(true, std::memory_order_release);
+    start.notify_all();
+    check(foreground.drive());
+    producer.join();
+    withdrawal.join();
+    check(driven.load() == unsigned(granted.load()));
+    if(granted.load()) {
+      foreground.join();
+      check(!foreground.drive());
+    } else check(foreground.drive());
   }
   // Two external callers race for the same join permission; only one
   // pthread_join is allowed, and both see the immutable drain receipt.
