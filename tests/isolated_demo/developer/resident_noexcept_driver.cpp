@@ -94,7 +94,21 @@ void check_user_transfer_capacity() {
   check(offer(1, UserInput{"second", std::nullopt, "3"}) == AdmissionSubmission::queued);
   check(offer(2, UserInput{"third", std::nullopt, "4"}) == AdmissionSubmission::queued);
   check(receipts[0] == Enqueue::invalid && receipts[1] == Enqueue::invalid && receipts[2] == Enqueue::invalid);
+  std::atomic<Enqueue> timer_admitted{Enqueue::invalid};
+  std::atomic<bool> timer_cancelled{false};
+  std::atomic<unsigned> timer_terminal{0};
+  check(resident.schedule_timer_async(TimerOffer{1, 60000,
+                                                 [&](TimerReceipt value) noexcept {
+                                                   check(value.identity == 1 && value.disposition == TimerDisposition::cancelled);
+                                                   ++timer_terminal;
+                                                 }},
+                                      [&](TimerAdmissionReceipt receipt) noexcept { timer_admitted.store(receipt.outcome); }) == AdmissionSubmission::queued);
+  check(resident.cancel_timer_async(1, [&](TimerCancellationReceipt receipt) noexcept { timer_cancelled.store(receipt.accepted); }) ==
+        AdmissionSubmission::queued);
+  check(timer_admitted == Enqueue::invalid && !timer_cancelled && timer_terminal == 0);
   trace.resume = true;
+  wait([&] { return timer_terminal.load() == 1; });
+  check(timer_admitted == Enqueue::queued && timer_cancelled);
   wait([&] { return receipts[2] != Enqueue::invalid; });
   check(receipts[0] == Enqueue::duplicate && receipts[1] == Enqueue::queued && receipts[2] == Enqueue::full);
   wait([&] { return resident.snapshot().pending_users == 2; });
@@ -224,26 +238,39 @@ int main() {
   auto failure = failing.stop_and_join();
   check(!failure.clean && !failure.unresolved.empty());
   check(trace.stopped_count == 3);
-  // Keep the FF owner paused after an item, transfer all timer records
-  // first, then close. The registry must settle every accepted arm once,
-  // including commands that reduce only *after* their receipt.
+  // Keep the FF owner paused after an item. Owning submissions are
+  // accepted without waiting, but their timer identities are admitted only
+  // on owner reduction. After those exact receipts, close joins all timers.
   auto third = Resident::create({2, 16, 1}, port, trace);
   auto& staged = *std::get<std::unique_ptr<Resident>>(third);
   trace.hold = true;
   check(staged.post(SetServing{true}) == Enqueue::queued);
   wait([&] { return trace.entered.load(); });
   std::array<std::atomic<unsigned>, 16> receipts{};
+  std::atomic<unsigned> admissions{0}, cancels{0};
   for(std::uint64_t id = 1; id <= receipts.size(); ++id) {
-    check(staged.schedule_timer({id, 60000, [&, id](TimerReceipt receipt) noexcept {
-                                   if(receipt.identity != id || receipt.disposition != (id % 2 ? TimerDisposition::cancelled : TimerDisposition::shutdown))
-                                     return ReceiptDelivery::refused;
-                                   ++receipts[id - 1];
-                                   return ReceiptDelivery::delivered;
-                                 }}) == Enqueue::queued);
-    if(id % 2) check(staged.cancel_timer(id));
+    check(staged.schedule_timer_async({id, 60000,
+                                       [&, id](TimerReceipt receipt) noexcept {
+                                         if(receipt.identity != id ||
+                                            receipt.disposition != (id % 2 ? TimerDisposition::cancelled : TimerDisposition::shutdown))
+                                           return ReceiptDelivery::refused;
+                                         ++receipts[id - 1];
+                                         return ReceiptDelivery::delivered;
+                                       }},
+                                      [&](TimerAdmissionReceipt receipt) noexcept {
+                                        check(receipt.outcome == Enqueue::queued);
+                                        ++admissions;
+                                      }) == AdmissionSubmission::queued);
+    if(id % 2)
+      check(staged.cancel_timer_async(id, [&](TimerCancellationReceipt receipt) noexcept {
+        check(receipt.accepted);
+        ++cancels;
+      }) == AdmissionSubmission::queued);
   }
-  staged.request_stop();
+  check(admissions == 0 && cancels == 0);
   trace.resume = true;
+  wait([&] { return admissions == receipts.size() && cancels == receipts.size() / 2; });
+  staged.request_stop();
   check(staged.stop_and_join().clean);
   for(auto const& count : receipts) check(count == 1);
   check(trace.stopped_count == 4);

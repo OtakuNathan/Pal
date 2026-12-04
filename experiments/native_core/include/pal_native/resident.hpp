@@ -71,6 +71,12 @@ enum class AdmissionSubmission { queued, full, closed, invalid };
 struct UserAdmissionReceipt {
   Enqueue outcome;
 };
+struct TimerAdmissionReceipt {
+  Enqueue outcome;
+};
+struct TimerCancellationReceipt {
+  bool accepted;
+};
 
 // One-shot native deadline ownership. Identities are positive, strictly
 // increasing within a resident session. A queued offer reserves one receipt
@@ -346,6 +352,8 @@ public:
   // producers; only the FF owner arms/expires native deadlines.
   Enqueue schedule_timer(TimerOffer);
   bool cancel_timer(std::uint64_t identity);
+  AdmissionSubmission schedule_timer_async(TimerOffer, ReceiptSink<TimerAdmissionReceipt>);
+  AdmissionSubmission cancel_timer_async(std::uint64_t identity, ReceiptSink<TimerCancellationReceipt>);
   std::uint64_t admission_revision() const noexcept;
   ControlFacts control_facts() const noexcept;
   std::optional<Lease> active_owner() const;

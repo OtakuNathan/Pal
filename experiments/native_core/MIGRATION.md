@@ -938,6 +938,13 @@ channel dispatch and temporary resident await its typed mailbox receipt;
 older synchronous callers retain a blocking boundary adapter. Refusal
 does not advance the owner retry epoch, because it freed no user credit.
 The route stays registered until its exact admission result is known.
+Timer admission and cancellation now also have asynchronous C++ command
+and receipt contracts, with separate reserved queue capacity; only the
+resident owner changes the deadline identity table, cancellation flag or
+generated transfer phase. A schedule accepted by FF but not yet admitted
+has no physical timer receipt obligation. Legacy synchronous schedule and
+cancel methods remain explicit external adapters for the existing timer
+Facade. No mutex remains in the resident turn/deadline business reducer.
 
 
 Python-compatible interjection takes the eligible FIFO prefix at the existing
