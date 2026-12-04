@@ -46,6 +46,11 @@ public:
       auto at = config.model_options.find(field);
       if(at != config.model_options.end() && (!at->is_boolean() || at->get<bool>())) return {{RegistryCode::bind_refused}};
     }
+    if(auto transport = config.model_options.find("generation_transport"); transport != config.model_options.end()) {
+      if(*transport == "websocket") config.generation_transport = GenerationTransport::websocket;
+      else if(*transport != "http") return {{RegistryCode::bind_refused}};
+      config.model_options.erase(transport);
+    }
     static const SubscriptionWire policy;
     config.strategy.emplace(std::move(strategy));
     config.wire_policy.emplace(lease::access::make_ro(static_cast<ModelWirePolicy const&>(policy)));

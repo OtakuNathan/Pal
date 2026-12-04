@@ -298,6 +298,34 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=shape)
+        socket_phase = SPEC / "ModelSocketStreamPhase.tla"
+        socket_safety = SPEC / "ModelSocketStreamSafety.tla"
+        socket_emitter = work / socket_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="model_socket_stream_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", socket_emitter)
+        run(sys.executable, tool, "generate", "--emitter", socket_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Joined"}')
+        check(socket_phase, socket_phase.stem)
+        check(socket_safety, socket_safety.stem, extra_support=socket_phase)
+        socket_stream_mutants = (
+            ("socket_stage_before_receive_join", r""" /\ physical /\ Next /\ event'="Stage" """.strip(),
+             r""" /\ Next /\ event'="Stage" """.strip(), "PhysicalJoined"),
+            ("socket_join_before_cancel_receipt", r""" /\ (~pending \/ physical) /\ Next /\ event'="Join" """.strip(),
+             r""" /\ Next /\ event'="Join" """.strip(), "PhysicalJoined"),
+            ("socket_cancel_loses_credit", r"UNCHANGED <<pending,physical,sent,success,safeJoin>>",
+             r"pending'=FALSE /\ UNCHANGED <<physical,sent,success,safeJoin>>", "PendingExact"),
+            ("socket_success_without_terminal", "success'=terminal", "success'=TRUE", "SuccessExact"),
+        )
+        for name, before, after, invariant in socket_stream_mutants:
+            path = work / name
+            path.mkdir()
+            source = socket_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / socket_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=socket_phase)
         socket_owner = SPEC / "ModelSocketOwnerSafety.tla"
         check(socket_owner, socket_owner.stem)
         socket_mutants = (

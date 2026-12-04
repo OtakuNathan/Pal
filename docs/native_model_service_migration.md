@@ -357,3 +357,36 @@ repeat backpressure cancellation cases passed. The actual production
 Responses WebSocket model operation, connection-specific previous-id
 selection, and OAuth remain unported; the manifest is a transport
 mechanism, not evidence of direct subscription route availability.
+
+Native Responses socket generation milestone (ABI 57): the subscription
+assembly now selects a typed generation transport, and the same Responses
+shape builds the exact `response.create` chunk manifest from the existing
+frozen projection, preserving model-owned wire adaptations. An independent
+socket backend implements the common Portal method table; its constexpr FF
+awaitable opens, sends and receives on the resident model owner. No
+Python WebSocket worker, codec or stream parser is used for these isolated
+native operations. The lower transport only sees generic socket actions.
+The Jacquard `ModelSocketStreamPhase` relation models one lower credit,
+physical action join, cancellation and terminal drain. No successful
+history acceptance can precede complete semantic settlement. Actual
+socket send receipts report bytes and parent mode without a fabricated
+HTTP status; the transitional facade keeps these distinct from HTTP heads,
+including filtered presentation polling.
+
+Verification to date: 13 dedicated real loopback model socket tests,
+contiguous/frozen exact portable request parity, fragmented inbound JSON,
+text/tool replay, unknown namespace/incomplete failure, peer close,
+401 upgrade with not-submitted extent, cancellation before first pull
+and pending receive cancellation with presentation send receipt. Early
+acceptance fails, successful joined acceptance closes, failed terminal
+acceptance refuses. No external provider access. Initial phase closes each
+socket at its terminal; the connection-affine reuse/parent strategy and
+OAuth profile remain required before the three configured subscription
+routes can be admitted. The new guarded state model is registered for
+actual TLC including early-join/cancel-credit mutants.
+Exception-disabled final build and CTest 44/44 passed; 146 focused
+socket/model/architecture regressions with 1 opposite ABI skip, plus
+the expanded 13 direct acceptance/poll cases and mypy 102 files.
+Actual generated-relation conformance, socket stream topology and
+guard model are safe; all four deliberate physical-join, cancellation
+credit and premature-success mutants produce their intended counterexamples.

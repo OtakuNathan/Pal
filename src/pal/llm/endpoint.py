@@ -949,6 +949,10 @@ class ShapeEndpointInvoker:
             if 200 <= http_status < 300:
                 observe_submission()
 
+        def native_socket_send(wire_size: int, previous_parent: bool) -> None:
+            record_send(previous_parent, wire_size)
+            observe_submission()
+
         try:
             hook_context = ProviderResponseHookContext(
                 str(endpoint.endpoint_id), str(endpoint.provider), str(endpoint.model_id), shape, request,
@@ -961,6 +965,7 @@ class ShapeEndpointInvoker:
                     admission=self._native_admission, poll=poll_native,
                     projection_bridge=self.native_projection_bridge, generation_input=generation_input if native_direct else None,
                     presentation=presentation, on_evidence=evidence.observe_native, on_parent_head=native_head,
+                    on_socket_send=native_socket_send,
                     on_failure_frames=observe_native_failure,
                     anthropic_policy=plan.native_anthropic_policy,
                     on_settlement=joined_generation if plan.native_anthropic_policy is not None else None,

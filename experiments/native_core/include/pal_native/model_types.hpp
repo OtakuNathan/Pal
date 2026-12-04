@@ -312,6 +312,7 @@ struct Joined {
 };
 using CloseResult = std::variant<Joined, Failure>;
 using CacheRetireResult = std::variant<CacheTurnRetired, Failure>;
+enum class GenerationTransport : std::uint8_t { http, websocket };
 struct EndpointConfig {
   std::string endpoint_id, model_id, base_url;
   ir::ShapeId shape;
@@ -321,6 +322,7 @@ struct EndpointConfig {
   std::optional<ModelHookAccess> response_hooks{};
   std::optional<ContinuationAccess> continuation{};
   std::optional<ModelWireAccess> wire_policy{};
+  GenerationTransport generation_transport = GenerationTransport::http;
 };
 // Resident-owned transport services. Generations retain owning port pins, never
 // link their own network executor or acquire a second scheduling authority.

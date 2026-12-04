@@ -1886,7 +1886,8 @@ class NativeModelHost:
             if payload is None:
                 return NativeActivity()
             if len(payload) == 4:
-                if type(payload[0]) is not int or type(payload[2]) is not int or payload[2] <= 0 or type(payload[3]) is not bool:
+                if ((payload[0] is not None and type(payload[0]) is not int) or (payload[0] is None and payload[1] != ())
+                        or type(payload[2]) is not int or payload[2] <= 0 or type(payload[3]) is not bool):
                     raise LLMTransportError("invalid native wire send receipt")
                 return NativeActivity(payload[0], payload[1], wire_bytes=payload[2], previous_parent=payload[3])
             if len(payload) == 3:

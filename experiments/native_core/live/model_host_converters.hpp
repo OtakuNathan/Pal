@@ -1397,7 +1397,12 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
                 return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "mixed provider and HTTP activity evidence")));
               return tagged(0, history_py_detail::checked(Py_BuildValue("(ONN)", Py_None, PyTuple_New(0), text(ctx, provider_evidence(item.evidence).dump()))));
             }
-            if(!item.http_status) return tagged(0, Py_NewRef(Py_None));
+            if(!item.http_status) {
+              if(item.wire_send)
+                return tagged(0, history_py_detail::checked(Py_BuildValue("(ONNO)", Py_None, PyTuple_New(0), number(item.wire_send->bytes),
+                                                                          item.wire_send->previous_parent ? Py_True : Py_False)));
+              return tagged(0, Py_NewRef(Py_None));
+            }
             py_backend::object_ref headers(history_py_detail::checked(PyTuple_New(item.headers.size())), py_backend::ref_policy::owned);
             for(std::size_t i = 0; i < item.headers.size(); ++i)
               PyTuple_SET_ITEM(headers.get(), i, history_py_detail::checked(Py_BuildValue("(NN)", bytes(item.headers[i].name), bytes(item.headers[i].value))));

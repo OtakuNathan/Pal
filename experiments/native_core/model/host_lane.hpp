@@ -1000,7 +1000,8 @@ public:
   void presentation_step(HostNumber number, HostStreamAccess entry, std::shared_ptr<AsyncObservation> channel, PollTicket ticket) noexcept {
     auto operation = entry.service.next({entry.lower});
     invoke(std::move(operation), Extent::unknown, [this, number, channel = std::move(channel), ticket](Observation value) mutable noexcept {
-      if(auto* activity = std::get_if<Activity>(&value); activity && !activity->http_status && activity->headers.empty() && activity->evidence.empty()) {
+      if(auto* activity = std::get_if<Activity>(&value);
+         activity && !activity->http_status && activity->headers.empty() && activity->evidence.empty() && !activity->wire_send) {
         // A new FF task avoids reentrant module calls and lets cancellation
         // or drain run between heartbeat observations. The candidate task
         // holds the existing channel lifetime; on rejection the original

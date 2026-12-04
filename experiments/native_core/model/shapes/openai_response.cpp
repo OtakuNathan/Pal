@@ -4,6 +4,7 @@
 #include "wire_diagnostic_projection.hpp"
 #include "responses_decoder.hpp"
 #include "tool_wire.hpp"
+#include "socket_generation_backend.hpp"
 
 namespace pal::native_v1::model::shapes {
 struct ResponsesConverter {
@@ -553,6 +554,46 @@ struct ResponsesConverter {
     }
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
+  static ShapeResult<PreparedSocketGeneration> prepare_socket(EndpointConfig const& config, ir::Request const& request, std::uint32_t timeout_ms,
+                                                              ProjectionCache<ResponsesConverter>& cache, WireStorage& storage) {
+    auto url = trim_slash(config.base_url);
+    if(url.starts_with("https://")) url.replace(0, 5, "wss");
+    else if(url.starts_with("http://")) url.replace(0, 4, "ws");
+    else if(!url.starts_with("ws://") && !url.starts_with("wss://")) return invalid_shape_request("invalid WebSocket endpoint scheme");
+    auto authority = url.find("://") + 3;
+    auto path = url.find('/', authority);
+    auto host = url.substr(authority, path == std::string::npos ? std::string::npos : path - authority);
+    if(host.empty() || host.find('@') != std::string::npos || url.find_first_of("?#") != std::string::npos)
+      return invalid_shape_request("invalid WebSocket endpoint authority");
+    if(!url.ends_with("/responses")) url += "/responses";
+    auto finish = [&](ProjectionState& state, ir::Json& root) -> ShapeResult<PreparedSocketGeneration> {
+      GenerationEvidence evidence;
+      if(auto error = finalize_projection_generation(config, request, state, root, &evidence)) return std::move(*error);
+      for(auto field : {"stream", "background", "previous_response_id"}) root.erase(field);
+      root["type"] = "response.create";
+      auto splices = projection_splices(std::move(state));
+      auto manifest = assemble_wire(root, splices, storage);
+      if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
+      auto body = std::move(std::get<0>(manifest));
+      std::uint64_t size = 0;
+      for(auto const& chunk : body.chunks) {
+        if(!chunk || chunk.bytes().size() > std::numeric_limits<std::uint64_t>::max() - size) return invalid_shape_request("invalid socket wire extent");
+        size += chunk.bytes().size();
+      }
+      if(!size) return invalid_shape_request("empty socket wire");
+      ws::Connect connection{url, config.headers};
+      connection.timeout_ms = std::min<std::uint32_t>(timeout_ms, 10000);
+      return PreparedSocketGeneration{std::move(connection), ws::Send{{ws::MessageKind::text, {}}, timeout_ms, std::move(body)}, size, std::move(evidence)};
+    };
+    if(request.has_prefix())
+      return cache.template project<PreparedSocketGeneration>(
+          config, request, storage, [&](ir::MessageRange batch) { return validate_messages(config, batch, features); }, false, ProjectionUse::encode, finish);
+    auto state = projection_state(request, false, ProjectionPurpose::ordinary);
+    if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
+    auto root = projection_payload(config, request, state);
+    if(auto* error = std::get_if<Failure>(&root)) return std::move(*error);
+    return finish(state, std::get<0>(root));
+  }
   static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, GenerationEvidence& evidence) {
     auto body_result = compose_projection_with<ResponsesConverter>(config, request, false, [&](ProjectionState& state, ir::Json& body) {
       return finalize_projection_generation(config, request, state, body, &evidence);
@@ -736,7 +777,13 @@ struct ResponsesConverter {
 extern "C" __attribute__((visibility("default"))) pal::native_v1::model::ModuleV1 const* pal_model_module_v1() noexcept {
   using namespace pal::native_v1::model;
   using namespace pal::native_v1::model::shapes;
-  static const ModuleV1 descriptor{module_abi, sizeof(ModuleV1), ResponsesConverter::shape, create_service<ResponsesConverter>, destroy_service};
+  static const ModuleV1 descriptor{module_abi, sizeof(ModuleV1), ResponsesConverter::shape,
+                                   [](EndpointConfig const& config, IoPorts io) noexcept -> Service* {
+                                     if(config.generation_transport == GenerationTransport::websocket)
+                                       return create_socket_service<ResponsesConverter>(config, std::move(io));
+                                     return create_service<ResponsesConverter>(config, std::move(io));
+                                   },
+                                   destroy_service};
   return &descriptor;
 }
 

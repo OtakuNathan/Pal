@@ -1089,6 +1089,7 @@ def iterate_native_model(
     presentation: bool = False,
     on_evidence: Callable[[NativeProviderEvidence], None] | None = None,
     on_parent_head: Callable[[int, int, bool], None] | None = None,
+    on_socket_send: Callable[[int, bool], None] | None = None,
     retained_prefix: NativeRetainedPrefix | None = None,
     anthropic_policy: NativeAnthropicPolicy | None = None,
     on_settlement: Callable[[NativeGenerationSettlement], None] | None = None,
@@ -1214,6 +1215,14 @@ def iterate_native_model(
                         on_parent_head(value.http_status, wire_bytes, value.previous_parent)
                     else:
                         on_head(value.http_status, wire_bytes)
+                elif value.wire_bytes is not None:
+                    # A physically joined WebSocket send is submission
+                    # evidence, not a fictitious HTTP response status.
+                    accepted = True
+                    if control is not None:
+                        control.mark_provider_started()
+                    if on_socket_send is not None:
+                        on_socket_send(value.wire_bytes, value.previous_parent)
                 elif control is not None and accepted:
                     control.touch_network()
             elif isinstance(value, NativePresentationUpdate):

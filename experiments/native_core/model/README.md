@@ -1526,3 +1526,19 @@ submission. A bounded batch advances actual byte offsets, releasing a
 pin only after libcurl accepts its entire fragment. Unsealed, empty,
 over-budget, conflicting and invalid-text manifests are refused before
 send. Lower cancellation detaches the action and all remaining pins.
+
+### Native Responses socket generation (image ABI 57 / host SO 57)
+
+The subscription assembly chooses the typed generation transport while
+the Responses shape reuses its existing projection and selective stream
+decoder. The socket backend implements the same erased Portal service
+method table; it prepares an exact `response.create` chunk manifest
+from pinned L and active R. A constexpr FF socket awaitable drives
+open, send and each receive on the resident's model lane. The Jacquard
+`ModelSocketStreamPhase` relation tracks one lower action credit,
+cancellation settlement and semantic terminal drain. The new socket
+send receipt has an explicit byte count and no invented HTTP status,
+including under filtered native presentation polling. Early acceptance,
+binary provider messages, failed/incomplete terminals and unjoined
+cancellation are refused. This initial operation closes the socket at
+terminal; idle reuse, parent continuation and OAuth are still pending.
