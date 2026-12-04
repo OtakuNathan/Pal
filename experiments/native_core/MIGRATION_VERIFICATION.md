@@ -7332,3 +7332,8 @@ loss records match the known independently reproduced import baseline,
 with zero indirect loss and no invalid memory accesses. The process
 also reported 1,776 possible bytes (17 blocks); exit 99 remains visible.
 Proofs: `/var/tmp/pal-frame-tail.7NSyPP`. No live resident was restarted.
+
+All four full local CI batches passed on ABI 47 business revision
+`bf503a0f`: core-a 3,266 passed/1 skipped, core-b 3,089/12, bunshin-a
+1,852/33, bunshin-b 1,704/143 (9,911 passed, 189 skipped, zero failures).
+Proof: `/var/tmp/pal-local-ci47.ArVLYA`; joined scratch was removed.
