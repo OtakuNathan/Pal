@@ -357,10 +357,10 @@ class Book {
     auto old = std::min_element(values.begin(), values.end(), [](auto const& a, auto const& b) { return a.second.ordinal < b.second.ordinal; });
     values.erase(old);
   }
-  ir::Result<ir::RequestRef> assemble_surface(Surface surface, ir::ToolBatch tools, std::vector<replay::CompactMessageSlot> slots) {
+  ir::Result<ir::RequestRef> assemble_surface(Surface surface, ir::ToolBatch tools, std::vector<replay::MessageSlot> slots) {
     ir::MessageBatch messages;
     if(surface.suffix.empty()) {
-      if(!slots.empty()) return schema("compact slots without authored suffix");
+      if(!slots.empty()) return schema("message slots without authored suffix");
       if(!empty_suffix_) {
         auto empty = ir::NativeValues::seal_messages({});
         if(auto* error = std::get_if<ir::Error>(&empty)) return *error;
@@ -371,8 +371,7 @@ class Book {
       auto parsed = ir::parse_json(surface.suffix);
       if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
       auto suffix = std::move(std::get<0>(parsed));
-      if(auto error = replay::attach_compact_messages(suffix, std::move(slots))) return *error;
-      auto decoded = ir::decode_messages(std::move(suffix));
+      auto decoded = replay::decode_message_slots(std::move(suffix), std::move(slots));
       if(auto* error = std::get_if<ir::Error>(&decoded)) return *error;
       messages = std::move(std::get<0>(decoded));
     }
@@ -391,14 +390,12 @@ class Book {
     } else if(input.surface) {
       if(!input.right.empty() || input.resolved_policy) return schema("conflicting typed and legacy request surface");
       value.frozen_tools = bool(input.frozen_tools);
-      auto assembled = assemble_surface(std::move(*input.surface), std::move(input.frozen_tools), std::move(input.compact_slots));
+      auto assembled = assemble_surface(std::move(*input.surface), std::move(input.frozen_tools), std::move(input.message_slots));
       if(auto* error = std::get_if<ir::Error>(&assembled)) return *error;
       value.request = std::move(std::get<0>(assembled));
     } else {
-      auto parsed = replay::parse_request_envelope(input.right, std::move(input.compact_slots));
-      if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
       value.frozen_tools = bool(input.frozen_tools);
-      auto right = ir::decode_request_with_policy(std::move(std::get<0>(parsed)), {}, std::move(input.frozen_tools), {}, input.resolved_policy);
+      auto right = replay::decode_request_envelope(input.right, std::move(input.message_slots), {}, std::move(input.frozen_tools), {}, input.resolved_policy);
       if(auto* error = std::get_if<ir::Error>(&right)) return *error;
       value.request = std::move(std::get<0>(right));
     }

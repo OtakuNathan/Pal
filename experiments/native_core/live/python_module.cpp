@@ -562,6 +562,20 @@ PyObject* response_replay_contains(PyObject*, PyObject* args) {
 #endif
   return Py_BuildValue("(isO)", 1, "invalid native replay key query", Py_None);
 }
+PyObject* response_part_facts(PyObject*, PyObject* value) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  namespace ir = ::pal::native_v1::ir;
+  if(auto pin = response_pin(value)) {
+    bool image = false, reasoning = false;
+    for(auto const& part : pin->message.parts) {
+      image |= std::holds_alternative<ir::Image>(part);
+      reasoning |= std::holds_alternative<ir::Reasoning>(part);
+    }
+    return Py_BuildValue("(is(OO))", 0, "", image ? Py_True : Py_False, reasoning ? Py_True : Py_False);
+  }
+#endif
+  return Py_BuildValue("(isO)", 1, "invalid native response part query", Py_None);
+}
 PyObject* response_has_image(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
   namespace ir = ::pal::native_v1::ir;
@@ -692,6 +706,7 @@ PyMethodDef module_methods[] = {{"make_foreground", make_foreground, METH_NOARGS
                                 {"read_response_text", read_response_text, METH_VARARGS, nullptr},
                                 {"read_response_parts", read_response_parts, METH_O, nullptr},
                                 {"response_has_image", response_has_image, METH_O, nullptr},
+                                {"response_part_facts", response_part_facts, METH_O, nullptr},
                                 {"read_response_tool_value", read_response_tool_call<true>, METH_VARARGS, nullptr},
                                 {"read_response_tool_call", read_response_tool_call<false>, METH_VARARGS, nullptr},
                                 {nullptr, nullptr, 0, nullptr}};
@@ -811,6 +826,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_COMPLETION_PROVIDER_EVIDENCE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SLOTS_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_PINNED_MESSAGE_SLOTS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_SUCCESSOR_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COMPACT_REPLAY_OWNER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_ECONOMIC_WIRE_ENABLED", model_enabled) != 0 ||

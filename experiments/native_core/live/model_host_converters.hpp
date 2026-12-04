@@ -277,12 +277,12 @@ template <> struct py_backend::converter<pal_live::CompactMarkerResult> {
 namespace model_host_py_detail {
 struct InlineEnvelope {
   std::string bytes;
-  std::vector<m::replay::CompactMessageSlot> slots;
+  std::vector<m::replay::MessageSlot> slots;
   std::optional<ir::ResolvedPolicy> policy;
 };
-inline optional<std::vector<m::replay::CompactMessageSlot>> read_compact_slots(py_backend::context_t& ctx, PyObject* entries) {
+inline optional<std::vector<m::replay::MessageSlot>> read_message_slots(py_backend::context_t& ctx, PyObject* entries) {
   if(!PyTuple_CheckExact(entries)) return {};
-  std::vector<m::replay::CompactMessageSlot> slots;
+  std::vector<m::replay::MessageSlot> slots;
   slots.reserve(PyTuple_GET_SIZE(entries));
   for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
     auto* row = PyTuple_GET_ITEM(entries, i);
@@ -291,21 +291,36 @@ inline optional<std::vector<m::replay::CompactMessageSlot>> read_compact_slots(p
     auto id = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 1));
     if(!position || *position > std::numeric_limits<std::size_t>::max() || !id || id->empty()) return {};
     auto* pins = PyTuple_GET_ITEM(row, 2);
-    std::optional<ir::Json> prefix;
-    m::replay::CompactMarkerPin marker;
-    if(tuple(pins, 2)) {
-      auto* secondary = PyTuple_GET_ITEM(pins, 1);
-      if(auto sealed = py_backend::converter<m::replay::CompactMarkerPin>::from(ctx, secondary)) marker = std::move(*sealed);
-      else {
-        auto view = py_backend::converter<pal_live::CompactPrefixView>::from(ctx, secondary);
-        if(!view) return {};
-        prefix.emplace(*view->value);
-      }
-      pins = PyTuple_GET_ITEM(pins, 0);
+    m::replay::MessageBodyPins body;
+    auto read_response = [&](PyObject* value, ir::ResponseRef& out) {
+      if(value == Py_None) return true;
+      auto pin = py_backend::converter<ir::ResponseRef>::from(ctx, value);
+      if(!pin || !*pin) return false;
+      out = std::move(*pin);
+      return true;
+    };
+    if(tuple(pins, 3)) {
+      if(!read_response(PyTuple_GET_ITEM(pins, 0), body.parts) || !read_response(PyTuple_GET_ITEM(pins, 1), body.replay)) return {};
+      pins = PyTuple_GET_ITEM(pins, 2);
     }
-    auto output = py_backend::converter<m::replay::CompactOutputPin>::from(ctx, pins);
-    if(!output) return {};
-    slots.push_back({static_cast<std::size_t>(*position), std::move(*id), std::move(*output), std::move(prefix), std::move(marker)});
+    if(pins != Py_None) {
+      if(body.replay) return {};
+      if(tuple(pins, 2)) {
+        auto* secondary = PyTuple_GET_ITEM(pins, 1);
+        if(auto sealed = py_backend::converter<m::replay::CompactMarkerPin>::from(ctx, secondary)) body.marker = std::move(*sealed);
+        else {
+          auto view = py_backend::converter<pal_live::CompactPrefixView>::from(ctx, secondary);
+          if(!view) return {};
+          body.prefix = std::move(view->value);
+        }
+        pins = PyTuple_GET_ITEM(pins, 0);
+      }
+      auto output = py_backend::converter<m::replay::CompactOutputPin>::from(ctx, pins);
+      if(!output || !output->value) return {};
+      body.output = std::move(*output);
+    }
+    if(!body.parts && !body.replay && !body.output.value) return {};
+    slots.push_back({static_cast<std::size_t>(*position), std::move(*id), std::move(body)});
   }
   return slots;
 }
@@ -326,7 +341,7 @@ inline optional<InlineEnvelope> inline_envelope(py_backend::context_t& ctx, PyOb
   if(!bytes) return {};
   InlineEnvelope result{std::move(*bytes), {}, policy};
   if(!entries) return result;
-  auto slots = read_compact_slots(ctx, entries);
+  auto slots = read_message_slots(ctx, entries);
   if(!slots) return {};
   result.slots = std::move(*slots);
   return result;
@@ -378,9 +393,10 @@ template <> struct py_backend::converter<::pal::native_v1::model::LeftUpdate> {
     if(!tuple(value, 3)) return {};
     auto base = converter<m::LeftAccess>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto* append = PyTuple_GET_ITEM(value, 1);
-    auto segment = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
-    if(!base || !PyBool_Check(append) || !segment) return {};
-    return m::LeftUpdate{std::move(*base), append == Py_True ? m::LeftChange::append : m::LeftChange::replace, std::move(*segment)};
+    auto segment = inline_envelope(ctx, PyTuple_GET_ITEM(value, 2));
+    if(!base || !PyBool_Check(append) || !segment || segment->policy) return {};
+    return m::LeftUpdate{std::move(*base), append == Py_True ? m::LeftChange::append : m::LeftChange::replace, std::move(segment->bytes),
+                         std::move(segment->slots)};
   }
 };
 // Keep the old tuple of batch pins as an explicit compatibility value.
@@ -500,12 +516,12 @@ template <> struct py_backend::converter<::pal::native_v1::model::replay::GuardR
 namespace model_host_py_detail {
 struct BudgetSurfaceWire {
   m::budget::Surface surface;
-  std::vector<m::replay::CompactMessageSlot> slots;
+  std::vector<m::replay::MessageSlot> slots;
 };
 inline optional<BudgetSurfaceWire> read_budget_surface(py_backend::context_t& ctx, PyObject* value) {
   if(!tuple(value, 8)) return {};
   auto suffix = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
-  auto slots = read_compact_slots(ctx, PyTuple_GET_ITEM(value, 1));
+  auto slots = read_message_slots(ctx, PyTuple_GET_ITEM(value, 1));
   auto* resolved = read_resolved_policy(PyTuple_GET_ITEM(value, 2));
   auto* temperature = PyTuple_GET_ITEM(value, 3);
   auto tool_choice = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 4));

@@ -36,12 +36,9 @@ inline Failure request_failure(ir::Error error) {
   return result;
 }
 inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value, ir::MessageBatch right = {}, ir::ToolBatch tools = {},
-                                                                 ir::FrozenInput input = {}, std::vector<replay::CompactMessageSlot> slots = {},
+                                                                 ir::FrozenInput input = {}, std::vector<replay::MessageSlot> slots = {},
                                                                  std::optional<ir::ResolvedPolicy> policy = {}, ir::ActiveInput active = {}) {
-  auto parsed = replay::parse_request_envelope(value, std::move(slots));
-  if(auto* error = std::get_if<ir::Error>(&parsed)) return request_failure(*error);
-  auto decoded =
-      ir::decode_request_with_policy(std::move(std::get<ir::Json>(parsed)), std::move(right), std::move(tools), std::move(input), policy, 0, std::move(active));
+  auto decoded = replay::decode_request_envelope(value, std::move(slots), std::move(right), std::move(tools), std::move(input), policy, std::move(active));
   if(auto* error = std::get_if<ir::Error>(&decoded)) return request_failure(*error);
   return std::get<ir::RequestRef>(std::move(decoded));
 }
@@ -529,7 +526,7 @@ public:
     if(!admission && admission.code != RegistryCode::missing) return {LeftCode::stale, "native model registry not accepting left"};
     auto parsed = ir::parse_json(input.segment);
     if(auto* error = std::get_if<ir::Error>(&parsed)) return {error->kind == ir::ErrorKind::limit ? LeftCode::limit : LeftCode::syntax, error->diagnostic};
-    auto messages = ir::decode_messages(std::move(std::get<ir::Json>(parsed)));
+    auto messages = replay::decode_message_slots(std::move(std::get<ir::Json>(parsed)), std::move(input.message_slots));
     if(auto* error = std::get_if<ir::Error>(&messages)) return {error->kind == ir::ErrorKind::limit ? LeftCode::limit : LeftCode::schema, error->diagnostic};
     return lefts_.write([base = std::move(input.base), change = input.change, segment = std::move(std::get<ir::MessageBatch>(messages))](
                             LeftTable& table) mutable { return table.update(std::move(base), change, std::move(segment)); });
@@ -562,7 +559,7 @@ public:
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.forget(std::move(input)); });
   }
   std::variant<ir::RequestRef, Failure> decode_projection(std::string encoded, std::optional<LeftAccess> left_access, ir::MessageBatch right,
-                                                          ir::ToolBatch tools, ir::FrozenInput input, std::vector<replay::CompactMessageSlot> slots,
+                                                          ir::ToolBatch tools, ir::FrozenInput input, std::vector<replay::MessageSlot> slots,
                                                           std::optional<ir::ResolvedPolicy> policy, ir::ActiveInput active = {}) {
     if(input && left_access) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "conflicting frozen prefixes");
     auto decoded = decode_host_request(std::move(encoded), std::move(right), std::move(tools), std::move(input), std::move(slots), policy, std::move(active));
@@ -620,7 +617,7 @@ public:
     }
     auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
                             : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
-                                                std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.compact_slots),
+                                                std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.message_slots),
                                                 input.input.resolved_policy, std::move(input.input.active_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostGenerateResult(std::move(*error)));
@@ -886,7 +883,7 @@ public:
     bool split = bool(input.left) || bool(input.input.frozen_input) || bool(input.input.active_input) || (retained && retained->has_prefix());
     auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
                             : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
-                                                std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.compact_slots),
+                                                std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.message_slots),
                                                 input.input.resolved_policy, std::move(input.input.active_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(HostAuxResult(std::move(*error)));
@@ -1123,7 +1120,7 @@ public:
       return;
     }
     auto decoded = decode_host_request(std::move(input.request), std::move(input.right_batch), std::move(input.frozen_tools), std::move(input.frozen_input),
-                                       std::move(input.compact_slots), input.resolved_policy, std::move(input.active_input));
+                                       std::move(input.message_slots), input.resolved_policy, std::move(input.active_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(CountResult(std::move(*error)));
       return;
@@ -1139,7 +1136,7 @@ public:
       return;
     }
     auto decoded = decode_host_request(std::move(input.input.request), std::move(input.input.right_batch), std::move(input.input.frozen_tools),
-                                       std::move(input.input.frozen_input), std::move(input.input.compact_slots), input.input.resolved_policy,
+                                       std::move(input.input.frozen_input), std::move(input.input.message_slots), input.input.resolved_policy,
                                        std::move(input.input.active_input));
     if(auto* error = std::get_if<Failure>(&decoded)) {
       done(CompactResult(std::move(*error)));

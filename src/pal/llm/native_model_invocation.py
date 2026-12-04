@@ -19,9 +19,10 @@ from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
     ContentPartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
-    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeCompactBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt, NativePreviewMetadata, NativePresentationUpdate,
+    LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativeTerminalParts, NativePreviewParts, NativePreviewReceipt, NativePreviewMetadata, NativePresentationUpdate,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
+from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
@@ -91,12 +92,37 @@ def _sanitize_right(messages: tuple[LLMMessageIR, ...] | NativeRightMessages, *,
 class _LeftFingerprint:
     source: weakref.ReferenceType[LLMMessageIR]
     digest: bytes
+    native_identity: tuple[int | None, ...] = ()
 
     @classmethod
-    def of(cls, message: LLMMessageIR) -> "_LeftFingerprint":
-        canonical = json.dumps(message_to_payload(message), ensure_ascii=False, allow_nan=False,
+    def of(cls, message: LLMMessageIR, *, pinned: bool = False) -> "_LeftFingerprint":
+        # The old effective-IR compatibility route can hold independent
+        # response pins. Fingerprint only authored fields and exact owner
+        # identity; the source's weak reference prevents address reuse from
+        # becoming a false proof. Native table recipes never need this path.
+        try:
+            selected = native_message_shell(message) if pinned else None
+        except NativeMessageEnvelopeError as exc:
+            raise _unsupported(str(exc)) from exc
+        authored = selected.message if selected is not None else message
+        def identity(value: object | None) -> tuple[int | None, ...]:
+            if isinstance(value, tuple):
+                return tuple(item for child in value for item in identity(child))
+            return (id(value) if value is not None else None,)
+        owners = identity(selected.pins) if selected is not None else ()
+        canonical = json.dumps(message_to_payload(authored), ensure_ascii=False, allow_nan=False,
                                sort_keys=True, separators=(",", ":")).encode()
-        return cls(weakref.ref(message), hashlib.sha256(canonical).digest())
+        return cls(weakref.ref(message), hashlib.sha256(canonical).digest(), owners)
+
+    def matches(self, other: "_LeftFingerprint") -> bool:
+        if self.digest != other.digest or self.native_identity != other.native_identity:
+            return False
+        if not self.native_identity:
+            return True
+        # Holding both source values locally proves the capsule identities
+        # are still live. A dead alias must conservatively republish L.
+        first, second = self.source(), other.source()
+        return first is not None and second is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +213,7 @@ class NativeProjectionBridge:
         return end, None
 
     def prepare(self, endpoint: str, request: LLMRequestIR) -> tuple[LLMRequestIR, NativeLeftToken | None]:
-        if self.direct and isinstance(request.messages, NativeRightMessages) and isinstance(request.messages.batch, NativeCompactBatch):
+        if self.direct and isinstance(request.messages, NativeRightMessages):
             return replace(request, messages=_sanitize_right(request.messages, marker_evidence=self.host.supports_marker_evidence), native_history_projection=None), None
         end, recipe = self._left_layout(request)
         right = recipe.right_messages() if recipe is not None else tuple(request.messages[end:])
@@ -223,11 +249,11 @@ class NativeProjectionBridge:
         left = request.messages[:end]
         old = previous.source if previous is not None and previous.source is not None else ()
         fingerprints = tuple(
-            old[i] if i < len(old) and old[i].source() is message else _LeftFingerprint.of(message)
+            old[i] if i < len(old) and old[i].source() is message else _LeftFingerprint.of(message, pinned=self.host.supports_pinned_message_slots)
             for i, message in enumerate(left)
         )
         prefix = (previous is None or previous.source is not None) and len(fingerprints) >= len(old) and all(
-            a.digest == b.digest for a, b in zip(old, fingerprints)
+            a.matches(b) for a, b in zip(old, fingerprints)
         )
         if previous is not None and prefix and len(old) == len(fingerprints):
             token = previous.token
@@ -372,6 +398,11 @@ class NativeRouteAdmission:
                 # An opaque incompatibility is reported by the replay guard;
                 # nonopaque history may need the legacy semantic projection.
                 return False
+            if isinstance(message.parts, NativeTerminalParts):
+                facts = message.parts.receipt.pin.response_part_facts()
+                if facts is not None:
+                    image, reasoning = facts
+                    return not image and (not reasoning or replay is not None)
             return all(isinstance(part, (TextPartIR, ToolCallIR, ToolResultIR))
                        or (isinstance(part, ReasoningPartIR) and replay is not None) for part in message.parts)
 

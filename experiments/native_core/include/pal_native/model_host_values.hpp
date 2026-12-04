@@ -31,6 +31,7 @@ struct LeftUpdate {
   LeftAccess base;
   LeftChange change = LeftChange::replace;
   std::string segment;
+  std::vector<replay::MessageSlot> message_slots{};
 };
 struct LeftSync {
   LeftAccess base;
@@ -107,7 +108,7 @@ struct Input {
   ir::MessageBatch right_batch{};
   ir::ToolBatch frozen_tools{};
   ir::FrozenInput frozen_input{};
-  std::vector<replay::CompactMessageSlot> compact_slots{};
+  std::vector<replay::MessageSlot> message_slots{};
   std::optional<ir::ResolvedPolicy> resolved_policy{};
   std::optional<Surface> surface{};
   ir::ActiveInput active_input{};
@@ -307,7 +308,7 @@ struct HostRequest {
   ir::MessageBatch right_batch{};
   ir::ToolBatch frozen_tools{};
   ir::FrozenInput frozen_input{};
-  std::vector<replay::CompactMessageSlot> compact_slots{};
+  std::vector<replay::MessageSlot> message_slots{};
   std::optional<ir::ResolvedPolicy> resolved_policy{};
   ir::ActiveInput active_input{};
 };

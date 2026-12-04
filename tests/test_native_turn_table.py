@@ -2756,9 +2756,10 @@ def test_warm_range_composes_native_response_and_replay_without_python_body_read
     from pal.memory.turn_ir import L1TurnState
     if not getattr(native_module, "HISTORY_PINNED_RANGE_ENABLED", False):
         pytest.skip("native pinned history ranges required")
+    seen = []
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            self.rfile.read(int(self.headers['Content-Length']))
+            seen.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
             value = {"id": "provider-response", "model": "offline", "status": "completed",
                 "output": [{"type": "message", "id": "answer", "role": "assistant", "status": "completed",
                     "content": [{"type": "output_text", "text": "kept native " * 1000}]}],
@@ -2808,11 +2809,81 @@ def test_warm_range_composes_native_response_and_replay_without_python_body_read
             replace(message, parts=(TextPartIR("authored part"),)),
             replace(message, metadata={"conversation_timestamp": "private", "continuity_part_index": 0}))
         native_results = []
+        ordinary_results = []
         def forbidden(*_):
             pytest.fail("native history composition read a compatibility body")
         with monkeypatch.context() as patch:
             patch.setattr(NativeTerminalParts, "_materialize", forbidden)
             patch.setattr(NativeReplayPayload, "_materialize", forbidden)
+            if getattr(native_module, "MODEL_PINNED_MESSAGE_SLOTS_ENABLED", False):
+                from pal.llm.native_model_invocation import NativeProjectionBridge, NativeRouteAdmission, NativeRouteReason, _measured_layout
+                from pal.llm.native_model_service import NativeBudgetLimits, NativeBudgetError
+                from pal.llm.endpoint_spec import LLMEndpointSpec
+                from pal.llm.runtime import EndpointResolver, LLMRuntime
+                from pal.llm.transport import DirectEndpointTransport
+                from tests.test_model_switch import endpoint
+                from tests.test_llm_runtime_ir import _Invoker, _Settings
+                ep = endpoint("endpoint", "offline", provider="test", transport="http", wire_shape="openai_response",
+                    base_url=config.base_url, capabilities_blob={}, supports_response_continuation=False)
+                binding = DirectEndpointTransport(credential_resolver=lambda _: "offline").bind(ep)
+                runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), _Settings(), endpoint_invoker=_Invoker())
+                active_record = store.begin("active", user_message=question)
+                active = store.native_active_projection(active_record)
+                assert active is not None
+                pinned_right = NativeRightMessages(active.batch, (message, tail), forbidden)
+                stable_surface = (replace(question, prompt_region=PromptRegionIR.SETTLED_HISTORY),
+                    replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY), tail)
+                with closing(NativeModelHost(native_module)) as model_host:
+                    model_host.mount(config)
+                    for surface in ((question, message, tail), pinned_right, stable_surface):
+                        source_request = replace(request, messages=surface, model_hint="offline")
+                        policy = runtime._compile_native_generation_policy(LLMEndpointSpec.from_value(ep), source_request.policy,
+                            source_request, model_host.compile_policy, check_replay=False)
+                        source_request = replace(source_request, policy=policy)
+                        assert NativeRouteAdmission.select(binding, source_request, shape_policy=True) is NativeRouteReason.DIRECT
+                        raw = model_host._budget_value("endpoint", "scope", "", source_request)
+                        typed = model_host._budget_value("endpoint", "scope", "", source_request, typed_surface=True)
+                        assert len(typed[5]) == 8 and typed[5][1]
+                        assert model_host._require().measure_budget(raw) == model_host._require().measure_budget(typed)
+                        # A forged position is rejected before any provider call.
+                        bad_slots = ((999, message.message_id, typed[5][1][0][2]),)
+                        bad = (*typed[:5], (typed[5][0], bad_slots, *typed[5][2:]), *typed[6:])
+                        with pytest.raises(NativeBudgetError):
+                            model_host._budget_receipt(model_host._require().measure_budget(bad))
+                        bridge = NativeProjectionBridge(model_host, direct=True)
+                        wire_req, left = bridge.prepare("endpoint", source_request)
+                        if surface is stable_surface:
+                            assert left is not None and left.count == 2
+                            alias = replace(source_request, messages=(stable_surface[0], replace(stable_surface[1]), tail))
+                            assert bridge.prepare("endpoint", alias)[1] == left
+                        else:
+                            assert left is None
+                        direct = model_host.generate("endpoint", wire_req, "ordinary", stream=False, timeout_ms=3000, config=config, left=left)
+                        try:
+                            for _ in range(20):
+                                result = model_host.next(direct.stream_id)
+                                assert not isinstance(result, NativeFailure), result
+                                if isinstance(result, NativeComplete): break
+                            assert isinstance(result, NativeComplete)
+                        finally:
+                            model_host.close_stream(direct.stream_id)
+                        ordinary_results.append((source_request, seen[-1]))
+                        budget = model_host.measure_budget("endpoint", "scope", "", source_request,
+                            limits=NativeBudgetLimits(100000, 0, 100, 0, 90000, 90000, False, True, False), retain_generate=True)
+                        assert budget.generation_input is not None
+                        left, layout = _measured_layout("endpoint", source_request, bridge)
+                        retained = model_host.generate("endpoint", source_request, "retained", stream=False, timeout_ms=3000,
+                            config=config, generation_input=budget.generation_input, left=left, layout=layout)
+                        try:
+                            for _ in range(20):
+                                result = model_host.next(retained.stream_id)
+                                assert not isinstance(result, NativeFailure), result
+                                if isinstance(result, NativeComplete): break
+                            assert isinstance(result, NativeComplete)
+                        finally:
+                            model_host.close_stream(retained.stream_id)
+                        ordinary_results.append((source_request, seen[-1]))
+                assert not pinned_right.materialized
             for anchor_message in variants:
                 anchor = replace(request, messages=(anchor_message,))
                 from pal.llm.ir import request_has_image_input
@@ -2862,6 +2933,12 @@ def test_warm_range_composes_native_response_and_replay_without_python_body_read
             refused = native_module.compose_history_ranges(((shell[0], json.dumps(raw), shell[2]),))
             assert refused[0] != 0 and refused[3] is None and refused[4] is None
         from pal.llm.native_model_invocation import _sanitize_message
+        from pal.llm.ir import WireShape
+        from tests.isolated_demo.developer.test_native_lr_projection import expected
+        for wire_req, actual in ordinary_results:
+            oracle_messages = ((question, *wire_req.messages.tail) if isinstance(wire_req.messages, NativeRightMessages)
+                               else tuple(wire_req.messages))
+            assert actual == expected(WireShape.OPENAI_RESPONSE, replace(wire_req, messages=oracle_messages))
         for anchor_message, out in zip(variants, native_results, strict=True):
             for pin, expected_message in ((out.messages.batch.raw_handle, anchor_message),
                                           (out.messages.batch.handle, _sanitize_message(anchor_message, marker_evidence=True))):

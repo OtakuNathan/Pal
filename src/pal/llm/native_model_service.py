@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, NewTy
 
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 from pal.llm.compaction import native_origin
+from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput, NativeUsagePrefix
@@ -723,9 +724,9 @@ def read_native_preview_commits(pin: NativeIRPin) -> tuple[Mapping[str, Any], ..
 
 NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeKeepaliveCompleted
 
-CompactSlot = tuple[int, str, object]
-InlineEnvelope = str | tuple[str, tuple[CompactSlot, ...]] | tuple[str, tuple[CompactSlot, ...], object]
-BudgetSurfaceWire = tuple[str, tuple[CompactSlot, ...], object, float | None, str, str | None, str, str]
+MessageSlot = tuple[int, str, object]
+InlineEnvelope = str | tuple[str, tuple[MessageSlot, ...]] | tuple[str, tuple[MessageSlot, ...], object]
+BudgetSurfaceWire = tuple[str, tuple[MessageSlot, ...], object, float | None, str, str | None, str, str]
 BudgetEnvelope = InlineEnvelope | BudgetSurfaceWire
 RequestValue = tuple[str, InlineEnvelope, int] | tuple[str, InlineEnvelope, int, object] | tuple[str, InlineEnvelope, int, object | None, object]
 Tagged = tuple[int, Any]
@@ -774,7 +775,7 @@ class NativeModelBinding(Protocol):
     def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, CacheScopeWireValue]) -> Tagged: ...
     def open_retained_count(self, value: OpeningValue) -> Tagged: ...
     def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
-    def prepare_left(self, value: tuple[tuple[str, str, int], bool, str]) -> tuple[int, str, int, int]: ...
+    def prepare_left(self, value: tuple[tuple[str, str, int], bool, str | tuple[str, tuple[MessageSlot, ...]]]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
     def plan_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
@@ -875,6 +876,7 @@ class NativeModelModule(Protocol):
     MODEL_SOURCE_PRICE_ENABLED: int
     MODEL_AUX_INPUT_ENABLED: int
     MODEL_COMPACT_SLOTS_ENABLED: int
+    MODEL_PINNED_MESSAGE_SLOTS_ENABLED: int
     MODEL_GENERATE_INPUT_ENABLED: int
     MODEL_USAGE_PREFIX_ENABLED: int
     MODEL_COUNT_INPUT_ENABLED: int
@@ -1102,6 +1104,10 @@ class NativeModelHost:
         except AttributeError:
             self._compact_slots = False
         try:
+            self.supports_pinned_message_slots = binding_module.MODEL_PINNED_MESSAGE_SLOTS_ENABLED == 1
+        except AttributeError:
+            self.supports_pinned_message_slots = False
+        try:
             self._read_compact_prefix = binding_module.read_compact_prefix
             self._select_compact_prefix = binding_module.select_compact_prefix
         except AttributeError:
@@ -1272,9 +1278,20 @@ class NativeModelHost:
             return endpoint, payload, timeout_ms, right
         return endpoint, payload, timeout_ms
 
-    @staticmethod
-    def _inline_messages(messages: Iterable[LLMMessageIR], slots: list[CompactSlot]) -> Iterator[LLMMessageIR]:
+    def _inline_messages(self, messages: Iterable[LLMMessageIR], slots: list[MessageSlot]) -> Iterator[LLMMessageIR]:
         for index, message in enumerate(messages):
+            if self.supports_pinned_message_slots:
+                try:
+                    shell = native_message_shell(message)
+                except NativeMessageEnvelopeError as exc:
+                    raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED, str(exc))) from exc
+                if shell is not None:
+                    parts, replay_pin, compact = shell.pins
+                    # Keep the exact existing compact-only slot contract.
+                    pins = compact if parts is None and replay_pin is None else shell.pins
+                    slots.append((index, message.message_id, pins))
+                    yield shell.message
+                    continue
             replay = message.replay
             if replay is not None and isinstance(replay.payload, NativeCompactPayload):
                 marker, pins = replay.payload.seed_fields(prefix_pins=True)
@@ -1297,7 +1314,7 @@ class NativeModelHost:
         if isinstance(messages, NativeRightMessages):
             right = messages.batch.handle
             messages = messages.tail
-        slots: list[CompactSlot] = []
+        slots: list[MessageSlot] = []
         suffix = ""
         if messages:
             authored = self._inline_messages(messages, slots) if self._compact_slots else messages
@@ -1316,7 +1333,7 @@ class NativeModelHost:
         if isinstance(messages, NativeRightMessages):
             right = messages.batch.handle
             messages = messages.tail
-        slots: list[CompactSlot] = []
+        slots: list[MessageSlot] = []
 
         policy_pin = request.policy.native_policy_pin if self.retains_policy else None
         envelope = request_envelope(request, self._inline_messages(messages, slots) if self._compact_slots else messages,
@@ -1334,9 +1351,15 @@ class NativeModelHost:
         if base is not None and (base.endpoint, base.scope) != (endpoint, scope):
             raise NativeLeftError(LeftCode.INVALID, "left token belongs to another scope")
         access = endpoint, scope, base.token if base is not None else 0
-        payload = json.dumps([message_to_payload(message) for message in segment],
-                             ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        code, diagnostic, token, count = self._require().prepare_left((access, append, payload))
+        slots: list[MessageSlot] = []
+        authored = self._inline_messages(segment, slots) if self.supports_pinned_message_slots else segment
+        try:
+            payload = json.dumps([message_to_payload(message) for message in authored],
+                                 ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except NativeModelError as exc:
+            raise NativeLeftError(LeftCode.SCHEMA, exc.failure.diagnostic) from exc
+        encoded = (payload, tuple(slots)) if slots else payload
+        code, diagnostic, token, count = self._require().prepare_left((access, append, encoded))
         if code != LeftCode.OK:
             raise NativeLeftError(LeftCode(code), diagnostic)
         if token <= 0 or count <= 0:

@@ -268,37 +268,9 @@ struct HistoryRanges {
   std::vector<std::variant<HistoryRange, AuthoredHistoryRange, PinnedHistoryMessage>> values;
 };
 inline ir::Result<ir::MessageBatch> decode_pinned_history_message(ir::Json shell, PinnedHistoryMessage const& pins) {
-  auto decoded = ir::decode_message(std::move(shell));
+  auto decoded = model::replay::decode_pinned_message(std::move(shell), {pins.parts, pins.replay, pins.compact, pins.prefix, pins.marker});
   if(auto* error = std::get_if<ir::Error>(&decoded)) return *error;
   auto message = std::get<ir::Message>(std::move(decoded));
-  auto matches = [&](ir::ResponseRef const& owner) {
-    return owner && owner->message.message_id == message.message_id && owner->message.role == message.role && owner->message.state == message.state &&
-           message.state == ir::State::complete;
-  };
-  if(pins.parts) {
-    if(!matches(pins.parts) || !message.parts.empty()) return ir::Error{ir::ErrorKind::schema, "invalid pinned history parts shell"};
-    message.parts = pins.parts->message.parts;
-  }
-  if(pins.replay) {
-    if(pins.compact.value || !matches(pins.replay) || !message.replay || !pins.replay->message.replay)
-      return ir::Error{ir::ErrorKind::schema, "invalid pinned history replay shell"};
-    auto const& original = *pins.replay->message.replay;
-    auto const& replay = *message.replay;
-    if(replay.shape.value != original.shape.value || replay.endpoint_id != original.endpoint_id || replay.model_id != original.model_id ||
-       !replay.payload.empty() || bool(replay.source_payload) != bool(original.source_payload) || (replay.source_payload && !replay.source_payload->empty()))
-      return ir::Error{ir::ErrorKind::schema, "pinned history replay binding changed"};
-    message.replay = original;
-  }
-  if(pins.compact.value) {
-    if(!message.replay || message.replay->shape.value != "openai_response" || message.replay->source_payload)
-      return ir::Error{ir::ErrorKind::schema, "invalid pinned history compact shell"};
-    auto& replay = *message.replay;
-    std::optional<ir::Json> prefix;
-    if(pins.prefix) prefix = *pins.prefix;
-    if(auto error =
-           model::replay::attach_compact_payload(replay.payload, *pins.compact.value, std::move(prefix), pins.marker, replay.endpoint_id, replay.model_id))
-      return *error;
-  }
   std::vector<ir::Message> values;
   values.push_back(std::move(message));
   return ir::NativeValues::seal_messages(std::move(values));

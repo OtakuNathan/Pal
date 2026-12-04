@@ -15,7 +15,8 @@ from functools import partial
 from typing import Any, Mapping, Callable, NamedTuple, Protocol, TypeVar, cast
 from weakref import WeakValueDictionary, ref
 
-from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts, NativeHistorySeries, NativeHistoryRange, NativeRangeInput, NativeRangeComposer, NativeTerminalParts, NativeReplayPayload, NativePreviewParts
+from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts, NativeHistorySeries, NativeHistoryRange, NativeRangeInput, NativeRangeComposer
+from pal.llm.native_message_envelope import MessageBodyPins, NativeMessageEnvelopeError, native_message_shell
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, left_message_digest
 from pal.memory.turn_storage import apply_tool_success_hint, ConversationKeys, portable_conversation_membership, ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
@@ -140,7 +141,7 @@ ProjectCompactInput = Callable[[object, str, bool], CompactInputWire]
 InsertCompactSeed = Callable[[object, str], CompactInputWire]
 InsertPinnedCompactSeed = Callable[[object, str, object], CompactInputWire]
 ReadCompactInput = Callable[[object], tuple[int, str, str]]
-PinnedHistoryWire = tuple[str, str, tuple[object | None, object | None, object | None]]
+PinnedHistoryWire = tuple[str, str, MessageBodyPins]
 HistoryRangeWire = tuple[object, object, int, int, str | None] | tuple[str, str] | PinnedHistoryWire
 HistoryRangesWire = tuple[HistoryRangeWire, ...]
 ComposeHistoryRanges = Callable[[HistoryRangesWire], CompactInputWire]
@@ -465,34 +466,18 @@ def _compact_messages(result: CompactInputWire, read: ReadCompactInput,
 
 def _pinned_history_wire(raw: LLMMessageIR, wire: LLMMessageIR) -> PinnedHistoryWire | None:
     """Only serialize the externally authored shell of a native-owned message."""
-    if isinstance(raw.parts, NativePreviewParts):
-        raise L1TurnProtocolError("in-progress native preview cannot be a warm history range")
-    response = raw.native_response_pin
-    parts = raw.parts.receipt.pin if isinstance(raw.parts, NativeTerminalParts) else response
-    replay = raw.replay
-    replay_pin = None
-    compact = None
-    shell_replay = replay
-    if replay is not None and isinstance(replay.payload, NativeReplayPayload):
-        replay_pin = replay.payload.receipt.pin
-        shell_replay = replace(replay, payload={}, source_payload={} if replay.source_payload is not None else None)
-    elif replay is not None and isinstance(replay.payload, NativeCompactPayload):
-        marker, compact = replay.payload.seed_fields(prefix_pins=True)
-        shell_replay = replace(replay, payload={"_pal_compaction": marker})
-    elif replay is not None and response is not None:
-        replay_pin = response
-        shell_replay = replace(replay, payload={}, source_payload={} if replay.source_payload is not None else None)
-    if parts is None and replay_pin is None and compact is None:
+    try:
+        selected = native_message_shell(raw)
+    except NativeMessageEnvelopeError as exc:
+        raise L1TurnProtocolError(str(exc)) from exc
+    if selected is None:
         return None
     if raw.parts is not wire.parts or raw.replay is not wire.replay:
         raise L1TurnProtocolError("pinned raw/wire history changed semantic ownership")
-    if any(pin is not None and pin.kind is not NativeIRPinKind.RESPONSE for pin in (parts, replay_pin)):
-        raise L1TurnProtocolError("pinned warm history requires response authority")
-    def shell(message: LLMMessageIR) -> str:
-        value = replace(message, parts=() if parts is not None else message.parts, replay=shell_replay)
-        return json.dumps(message_to_payload(value), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    return (shell(wire), shell(raw), (parts.handle if parts is not None else None,
-            replay_pin.handle if replay_pin is not None else None, compact))
+    def encode(message: LLMMessageIR) -> str:
+        return json.dumps(message_to_payload(message), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return (encode(replace(wire, parts=selected.message.parts, replay=selected.message.replay)),
+            encode(selected.message), selected.pins)
 
 
 class _NativeRangeComposer:

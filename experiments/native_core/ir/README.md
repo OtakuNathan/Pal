@@ -179,3 +179,10 @@ A standard metadata-only wire projection shares the sealed message
 batch; raw and wire do not independently copy that payload. Separate
 response-to-message sealing is still a native copy, not a zero-copy
 claim about the original response owner.
+
+The shared native message-slot decoder now admits independent response
+parts/replay owners directly into inline model IR, including ordinary
+budget, retained generation and effective-left compatibility publication.
+It decodes only the authored JSON shell and attaches the semantic values
+natively. Old compact output slots and native history range shells use
+the same validation. No new state machine is introduced.

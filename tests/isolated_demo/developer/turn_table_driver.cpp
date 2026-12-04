@@ -947,6 +947,18 @@ void pinned_history_range_contract() {
   check(r[0].metadata.lookup("conversation_timestamp") && !w[0].metadata.lookup("conversation_timestamp"));
   check(r[0].prompt_region == ir::Region::active_history && same_range_message(r[0], w[0]));
   check(std::get<ir::Text>(w[0].parts[0]).text.size() == 1024 * 1024 && w[0].replay->payload == owner->message.replay->payload);
+  namespace replay = pal::native_v1::model::replay;
+  auto slots = std::vector<replay::MessageSlot>{{0, "response", {owner, owner}}};
+  auto batch = replay::decode_message_slots(ir::Json::array({wire}), slots);
+  check(std::holds_alternative<ir::MessageBatch>(batch));
+  auto pinned = std::get<ir::MessageBatch>(std::move(batch));
+  check(pinned->size() == 1 && same_range_message(ir::MessageView((*pinned)[0]), w[0]));
+  auto invalid_slots = slots;
+  invalid_slots.push_back(slots[0]);
+  check(std::holds_alternative<ir::Error>(replay::decode_message_slots(ir::Json::array({wire}), std::move(invalid_slots))));
+  invalid_slots = slots;
+  invalid_slots[0].message_id = "wrong-response";
+  check(std::holds_alternative<ir::Error>(replay::decode_message_slots(ir::Json::array({wire}), std::move(invalid_slots))));
   raw["message_id"] = "wrong-response";
   auto refused = compose_history_ranges({{PinnedHistoryMessage{wire.dump(), raw.dump(), owner, owner}}});
   check(!refused.outcome && !refused.raw && !refused.wire);

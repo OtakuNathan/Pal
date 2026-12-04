@@ -7176,3 +7176,30 @@ mypy passed 102 selected files, with no newly introduced strict errors in
 the four touched Python modules. Proofs: `/var/tmp/pal-pinned-ranges.U8ylmk`.
 The final adjacent runtime/provider/keepalive/tool regression passed all
 220 cases. No running user resident was restarted and nothing was pushed.
+
+## Native ordinary message slots (ABI 46)
+
+Actual loopback native Responses terminal parts/replay values are reused
+in ordinary model generation, typed and legacy budget surfaces, and retained
+generation. The test prohibits their Python body readers and verifies exact
+portable request wire for plain inline messages, an independently owned
+active right pin with an inline response, and a compatibility settled L
+containing an independently pinned response. That L token is reused by an
+exact live alias of the response; forged slot positions and identities refuse
+before submission. Warm range admission and the actual live L1 coverage
+path continue to match. The compact proposal suite exercises the existing
+compact-only slots, ordered slot validation and native marker contracts.
+
+The first adjacent provider/compact regression passed 403 cases with eight
+optional skips. After the final effective-L slot connection, the focused
+model-host/auxiliary/history/architecture regression passed 325 cases with
+eight skips. All 43 CTests passed; domain mypy passed 102 files and focused
+strict comparison introduced zero errors. The no-exceptions native driver
+exercises raw/wire address sharing, a 2 MiB detached response through the
+common slot decoder, and duplicate/wrong slot refusals. Unsuppressed
+Memcheck freed all 623 allocations with zero errors or loss. The actual
+loopback pinned model/warm case passed integrated Memcheck with the same
+independently reproduced 240-byte Pydantic import loss (exit 99), zero
+indirect loss and no invalid memory accesses.
+
+Proofs: `/var/tmp/pal-model-pinned-slots.gKemlO`.

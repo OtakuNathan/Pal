@@ -2022,3 +2022,31 @@ to reject unresolved artifacts: the native message seal already checks
 that artifacts are user-only. Warm image admission uses a bounded native
 boolean query for a response pin (older images retain the compatibility
 reader). The native preview delta vocabulary cannot contain image parts.
+
+### Native message slots in ordinary model requests (ABI 46)
+
+The authored shell adapter is now shared by History and the model host.
+Existing compact-only slot contracts remain accepted; a message slot can
+also retain an exact terminal parts owner and an independent replay owner.
+Portal transfers those owning values with the small authored envelope.
+The FF-owned model lane decodes shells once, admits pinned semantic fields
+straight into native IR, and seals the ordered suffix. It does not serialize
+a native response back to JSON and parse it again. Existing native active or
+frozen inputs remain separate owner pins; retained budget/count/generation
+layout is unchanged. Compact output and sealed marker/prefix owners use the
+same native decoder, with only the native copies required by current IR
+batch sealing.
+
+A standalone `NativeRightMessages` request now stays a right pin through
+direct projection, without scanning the body to discover a compatibility
+left. The older effective-message L path also accepts slotted native values;
+it fingerprints the authored shell and live opaque owner identity rather
+than materializing semantic bodies. Weak source identity remains the
+compatibility cache proof; a dead source or a different owner conservatively
+republishes L. Native table-backed L remains the preferred exact batch recipe.
+The contract and generated left transition relation are unchanged.
+
+Direct admission uses native image/reasoning facts for a terminal parts pin.
+ABI 46 / host soname 45 fences the revised host slot DTOs and model images;
+the IR soname is unchanged because the existing public IR signature is
+preserved. Older images negotiate before using the new slot vocabulary.
