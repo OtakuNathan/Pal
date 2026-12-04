@@ -28,7 +28,7 @@ from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
 from pal.llm.native_model_service import (
-    BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
+    AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
@@ -291,12 +291,30 @@ _RESPONSE_POLICY_FIELDS = _LOCAL_POLICY_FIELDS | frozenset({
 })
 
 
+def native_subscription_account(binding: EndpointCodec) -> str | None:
+    """Cold image selection; the model image validates and owns actual authorization."""
+    from pal.llm.chatgpt import API_URL, PROFILE
+    spec = binding.spec
+    if (spec.auth_kind != "oauth" or spec.transport != "websocket"
+            or binding.context.wire_shape is not WireShape.OPENAI_RESPONSE
+            or spec.base_url.rstrip("/") != API_URL or spec.capabilities_blob.get("access_profile") != PROFILE):
+        return None
+    service, separator, account = spec.credential_ref.partition(":")
+    return account if separator and service == "pal.chatgpt" and account.strip() == account and account else None
+
+
+def native_subscription_available(host: NativeModelHost) -> bool:
+    return host.supports_subscription_access and host.secret_store_configured
+
+
 def _native_model_assembly(binding: EndpointCodec) -> str | None:
     hooks = binding.response_hooks
     # A manifest-backed native hook is an explicit equivalence declaration.
     # An endpoint override is never silently substituted by a built-in image.
     if hooks.endpoint is not None:
         return None
+    if native_subscription_account(binding) is not None and hooks.provider is None:
+        return "chatgpt_assembly"
     if hooks.native_assembly and binding.context.wire_shape in hooks.native_shapes:
         return hooks.native_assembly
     # Cold image selection only; the resident and HTTP transport do not
@@ -312,7 +330,10 @@ def _supports_native_policy(binding: LLMEndpoint, *, shape_policy: bool = False)
     if (binding.response_hooks.provider or binding.response_hooks.endpoint) and not (shape_policy and _native_model_assembly(binding)):
         return False
     if binding.context.wire_shape == WireShape.OPENAI_RESPONSE:
-        return not (set(spec.request_capabilities) - _RESPONSE_POLICY_FIELDS)
+        allowed = _RESPONSE_POLICY_FIELDS
+        if shape_policy and native_subscription_account(binding) is not None:
+            allowed = allowed | {"access_profile"}
+        return not (set(spec.request_capabilities) - allowed)
     if not shape_policy and binding.context.capabilities.get("sampling_policy") is not None:
         return False
     common = _LOCAL_POLICY_FIELDS
@@ -354,12 +375,15 @@ class NativeRouteAdmission:
     def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False,
                shape_policy: bool = False, anthropic_scope: bool = False, automatic_cache: bool = False,
                response_markers: bool = False, completion_markers: bool = False, anthropic_economics: bool = False,
-               gemini_evidence: bool = False, generation_context: bool = False) -> NativeRouteReason:
+               gemini_evidence: bool = False, generation_context: bool = False,
+               subscription_access: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
-        if spec.transport != "http" or spec.auth_kind != "api_key_ref" or binding.auth.force_stream or (
-                spec.supports_response_continuation and not (shape_policy and _native_model_assembly(binding) == "gemini_assembly")):
+        subscription = (subscription_access and shape_policy and native_subscription_account(binding) is not None
+                        and _native_model_assembly(binding) == "chatgpt_assembly")
+        if not subscription and (spec.transport != "http" or spec.auth_kind != "api_key_ref" or binding.auth.force_stream or (
+                spec.supports_response_continuation and not (shape_policy and _native_model_assembly(binding) == "gemini_assembly"))):
             return NativeRouteReason.ACCESS
         if not _supports_native_policy(binding, shape_policy=shape_policy):
             return NativeRouteReason.EXTENSION
@@ -482,11 +506,15 @@ class NativeRouteAdmission:
 
 def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None, *, stream: bool,
            chain: bool, split: bool = False, retained: bool = False, root_instructions: bool = False,
-           shape_policy: bool = False, anthropic_scope: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
+           shape_policy: bool = False, anthropic_scope: bool = False,
+           subscription_access: bool = False) -> tuple[LLMEndpoint, LLMRequestIR, dict[str, Any] | None]:
     if not isinstance(binding, LLMEndpoint):
         raise _unsupported("unbound endpoint")
     spec = binding.spec
-    if spec.transport != "http" or spec.auth_kind != "api_key_ref" or chain:
+    subscription = (subscription_access and shape_policy and native_subscription_account(binding) is not None
+                    and _native_model_assembly(binding) == "chatgpt_assembly")
+    if chain or (subscription and (encoded is not None or not stream or not split)) or (
+            not subscription and (spec.transport != "http" or spec.auth_kind != "api_key_ref")):
         raise _unsupported("endpoint access or continuation policy")
     if not _supports_native_policy(binding, shape_policy=shape_policy):
         raise _unsupported("endpoint-specific policy")
@@ -498,8 +526,8 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
         responses = binding.context.wire_shape == WireShape.OPENAI_RESPONSE
         scoped_route = supports_turn_scoped_instructions(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
         effort_route = supports_effort_updates(binding.context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
-        if (not split or binding.auth.force_stream
-                or (spec.supports_response_continuation and not (shape_policy and _native_model_assembly(binding) == "gemini_assembly"))
+        if (not split or (binding.auth.force_stream and not subscription)
+                or (spec.supports_response_continuation and not (subscription or (shape_policy and _native_model_assembly(binding) == "gemini_assembly")))
                 or (request.policy.thinking_budget_tokens is not None and not (shape_policy and binding.context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
                 or (scoped_route and not anthropic_scope)
                 or (not responses and ((not shape_policy and request.policy.thinking_level not in {None, ThinkingLevel.OFF})
@@ -683,6 +711,15 @@ def materialize_presentation(update: NativePresentationUpdate) -> LLMResponseIR:
 
 def _failure(value: NativeFailure) -> BaseException:
     native = NativeModelError(value)
+    if value.access is not None:
+        from pal.llm.chatgpt import PROFILE, ChatGPTError
+        access = value.access
+        if access.profile == PROFILE:
+            paused = None if access.pause is AccessPauseReceipt.NOT_REQUIRED else access.pause is AccessPauseReceipt.PERSISTED
+            error = ChatGPTError(access.code, status=access.status, param=access.parameter,
+                                 request_id=access.request_id, diagnostic=value.diagnostic, pause_persisted=paused)
+            error.__cause__ = native
+            return error
     if value.http_status is not None:
         payload = value.provider_detail if isinstance(value.provider_detail, Mapping) else {}
         error = LLMHTTPTransportError(payload, status=value.http_status)
@@ -776,8 +813,16 @@ def invoke_native_anthropic_keepalive(
 
 def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR, *, auxiliary: bool = False,
                    anthropic_policy: NativeAnthropicPolicy | None = None) -> EndpointConfiguration:
-    key = bound.auth.resolve()
     spec = bound.spec
+    account = native_subscription_account(bound)
+    if account is not None:
+        if auxiliary or not native_subscription_available(host) or _native_model_assembly(bound) != "chatgpt_assembly":
+            raise _unsupported("native subscription access binding")
+        # Only a stable profile identity is cached. The model image resolves
+        # and rotates actual tokens inside its transactional native owner.
+        key = "subscription:" + account
+    else:
+        key = bound.auth.resolve()
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
     bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
     from pal.llm.cache_policy import NativeCacheAffinity, native_cache_affinity, native_response_marker_policy, native_completion_marker_policy, request_cache_context
@@ -822,6 +867,9 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))
     ).hexdigest()
     options: dict[str, Any] = {}
+    if account is not None:
+        options.update(access_account=account, generation_transport="websocket",
+                       continuation_mode=bound.context.capabilities.get("continuation_mode", "auto"))
     if bind_affinity and bound.context.wire_shape != WireShape.GEMINI_INTERACTIONS:
         options["cache_affinity"] = {"kind": affinity.kind.value, "profile": affinity.profile}
     if anthropic_policy is not None:
@@ -909,11 +957,23 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         )
     if host.supports_shape_policy and spec.capabilities_blob.get("sampling_policy") is not None:
         options["sampling_policy"] = _sampling_option(spec.capabilities_blob["sampling_policy"])
-    config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url, spec.wire_shape,
-                                  scope, ((header, prefix + key),), options=options,
+    config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, spec.base_url.rstrip("/") if account is not None else spec.base_url, spec.wire_shape,
+                                  scope, () if account is not None else ((header, prefix + key),), options=options,
                                   model_assembly=_native_model_assembly(bound) or "default_assembly")
     return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings), affinity_identity)
             if host.retains_mount_plan else config)
+
+
+def resume_native_subscription(host: NativeModelHost, binding: LLMEndpoint) -> None:
+    account = native_subscription_account(binding)
+    if account is None or not native_subscription_available(host):
+        raise _unsupported("native subscription resume binding")
+    config = host.cached_access_plan(binding.spec.endpoint_id, binding.lineage_generation, "subscription:" + account)
+    if config is None:
+        from pal.llm.ir import GenerationPolicyIR
+        config = _native_config(host, binding, LLMRequestIR((), (), GenerationPolicyIR(1)))
+    host.mount(config)
+    host.resume_access(binding.spec.endpoint_id)
 
 
 def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProjectionBridge | None) -> tuple[NativeLeftToken | None, NativeInputLayout]:
@@ -1090,6 +1150,7 @@ def iterate_native_model(
     on_evidence: Callable[[NativeProviderEvidence], None] | None = None,
     on_parent_head: Callable[[int, int, bool], None] | None = None,
     on_socket_send: Callable[[int, bool], None] | None = None,
+    on_socket_frame: Callable[[], None] | None = None,
     retained_prefix: NativeRetainedPrefix | None = None,
     anthropic_policy: NativeAnthropicPolicy | None = None,
     on_settlement: Callable[[NativeGenerationSettlement], None] | None = None,
@@ -1110,7 +1171,8 @@ def iterate_native_model(
     bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
                                            split=projection_bridge is not None or retained_prefix is not None, retained=generation_input is not None,
                                            root_instructions=host.supports_root_instructions, shape_policy=host.supports_shape_policy,
-                                           anthropic_scope=host.supports_anthropic_scope)
+                                           anthropic_scope=host.supports_anthropic_scope,
+                                           subscription_access=native_subscription_available(host))
     if control is not None:
         control.raise_if_cancelled()
     spec = bound.spec
@@ -1137,11 +1199,16 @@ def iterate_native_model(
         context = NativeGenerationContext.from_request(request) if spec.supports_response_continuation else None
         if context == NativeGenerationContext():
             context = None
-        receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
-                                expected_wire=proof, config=_native_config(host, bound, request, anthropic_policy=anthropic_policy), poll=poll, left=left,
-                                generation_input=generation_input, layout=layout, context=context,
-                                cache_scope=NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
-                                        str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None else None)
+        try:
+            receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
+                                    expected_wire=proof, config=_native_config(host, bound, request, anthropic_policy=anthropic_policy), poll=poll, left=left,
+                                    generation_input=generation_input, layout=layout, context=context,
+                                    cache_scope=NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
+                                            str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None else None)
+        except NativeModelError as exc:
+            if exc.failure.access is not None:
+                raise _failure(exc.failure) from exc
+            raise
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
                                            right_count, source, receipt.markers, left, receipt.wire_description, receipt.anthropic))
@@ -1223,6 +1290,11 @@ def iterate_native_model(
                         control.mark_provider_started()
                     if on_socket_send is not None:
                         on_socket_send(value.wire_bytes, value.previous_parent)
+                elif value.first_socket_frame:
+                    if on_socket_frame is not None:
+                        on_socket_frame()
+                    if control is not None:
+                        control.touch_network()
                 elif control is not None and accepted:
                     control.touch_network()
             elif isinstance(value, NativePresentationUpdate):

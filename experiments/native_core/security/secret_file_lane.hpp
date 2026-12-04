@@ -307,6 +307,18 @@ public:
           return portal::async_submission::accept();
         }));
   }
+  StoreStatus abandon_unsubmitted(SecretNumber id) noexcept override {
+    if(phase_.state() != State::Held || !id.value || id.value != held_.value) return StoreFailure{StoreCode::invalid};
+    {
+      auto writer = lease::access::make_rw(*state_);
+      writer.write([](SecretFileState& value) { value.abandon(); });
+    }
+    // Release the authority before a queued acquisition can start.
+    held_ = {};
+    advance<Event::Abandon>();
+    pump();
+    return {};
+  }
   bool quiescent() const noexcept { return phase_.state() == State::Idle && pending_.empty(); }
 };
 }

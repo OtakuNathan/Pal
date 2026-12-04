@@ -33,6 +33,9 @@ using SecretReply = std::variant<SecretAcquired, SecretCommitted, SecretReleased
 // intent and is responsible for exact release/commit after every acquire.
 struct SecretIo {
   virtual portal::invocation<SecretReply> exchange(SecretCommand) = 0;
+  // Only a refused, unsubmitted finishing invocation may use this exact
+  // local release. It never cancels a physical file operation or commits.
+  virtual StoreStatus abandon_unsubmitted(SecretNumber) noexcept = 0;
   virtual ~SecretIo() = default;
 };
 }

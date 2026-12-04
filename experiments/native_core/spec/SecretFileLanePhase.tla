@@ -5,7 +5,7 @@
 VARIABLES state, event
 
 States == {"Idle", "Reading", "Waiting", "Held", "Finishing", "Closed"}
-Events == {"Acquire", "Opened", "ReadFailed", "ReadBusy", "Retry", "WaitFailed", "Finish", "Finished", "Close"}
+Events == {"Acquire", "Opened", "ReadFailed", "ReadBusy", "Retry", "WaitFailed", "Abandon", "Finish", "Finished", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Idle" /\ event = "NONE"
@@ -17,6 +17,7 @@ Next ==
   \/ /\ state = "Reading" /\ state' = "Waiting" /\ event' = "ReadBusy"
   \/ /\ state = "Waiting" /\ state' = "Reading" /\ event' = "Retry"
   \/ /\ state = "Waiting" /\ state' = "Idle" /\ event' = "WaitFailed"
+  \/ /\ state = "Held" /\ state' = "Idle" /\ event' = "Abandon"
   \/ /\ state = "Held" /\ state' = "Finishing" /\ event' = "Finish"
   \/ /\ state = "Finishing" /\ state' = "Idle" /\ event' = "Finished"
   \/ /\ state = "Idle" /\ state' = "Closed" /\ event' = "Close"

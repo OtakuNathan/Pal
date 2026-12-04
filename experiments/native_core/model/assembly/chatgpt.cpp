@@ -1,5 +1,6 @@
 #include "pal_native/model_assembly.hpp"
 #include "../strategy/parent_book.hpp"
+#include "chatgpt/access_service.hpp"
 
 namespace pal::native_v1::model {
 namespace {
@@ -73,10 +74,20 @@ public:
       static const ResponseParentFactory parents;
       config.continuation.emplace(lease::access::make_ro(static_cast<ContinuationFactory const&>(parents)));
     }
+    std::shared_ptr<subscription::SubscriptionAccess> access;
+    if(auto account = config.model_options.find("access_account"); account != config.model_options.end()) {
+      if(!account->is_string() || account->get_ref<std::string const&>().empty() || !io.secrets || !io.http ||
+         config.generation_transport != GenerationTransport::websocket || config.base_url != subscription::api_url || !config.headers.empty())
+        return {{RegistryCode::bind_refused}};
+      access = std::make_shared<subscription::SubscriptionAccess>(io.secrets, io.http, account->get<std::string>());
+      config.model_options.erase(account);
+    }
     static const SubscriptionWire policy;
     config.strategy.emplace(std::move(strategy));
     config.wire_policy.emplace(lease::access::make_ro(static_cast<ModelWirePolicy const&>(policy)));
-    return shape->bind(std::move(config), std::move(io));
+    auto bound = shape->bind(std::move(config), std::move(io));
+    if(!bound || !access) return bound;
+    return {{}, OwnedService(new subscription::AccessService(std::move(bound.value), std::move(access)), ServiceDestroy{subscription::destroy_access_service})};
   }
 };
 ModelAssembler* create() noexcept { return new SubscriptionAssembler; }

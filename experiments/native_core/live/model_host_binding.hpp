@@ -230,6 +230,10 @@ public:
     Unlock unlock;
     return lane_->drop_keepalive(std::move(value));
   }
+  auto resume_access(std::string value) noexcept {
+    Unlock unlock;
+    return lane_->resume_access(std::move(value));
+  }
   auto activate_endpoint(std::string value) noexcept {
     Unlock unlock;
     return lane_->activate_endpoint(std::move(value));

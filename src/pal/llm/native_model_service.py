@@ -263,6 +263,23 @@ class SubmissionExtent(IntEnum):
     SUBMITTED = 2
 
 
+class AccessPauseReceipt(IntEnum):
+    NOT_REQUIRED = 0
+    PERSISTED = 1
+    FAILED = 2
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAccessEvidence:
+    profile: str
+    code: str
+    parameter: str
+    request_id: str
+    status: int | None
+    retryable: bool
+    pause: AccessPauseReceipt
+
+
 @dataclass(frozen=True, slots=True)
 class NativeFailure:
     kind: FailureKind
@@ -273,6 +290,7 @@ class NativeFailure:
     ir_error: int | None = None
     evidence: NativeProviderEvidence | None = None
     diagnostic_frames: NativeDiagnosticFrames | None = field(default=None, repr=False, compare=False)
+    access: NativeAccessEvidence | None = None
 
 
 class NativeModelError(LLMTransportError):
@@ -677,6 +695,7 @@ class NativeActivity:
     evidence: NativeProviderEvidence | None = None
     wire_bytes: int | None = None
     previous_parent: bool = False
+    first_socket_frame: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -829,6 +848,7 @@ class NativeModelBinding(Protocol):
     def prepare_keepalive(self, value: tuple[int, str, int, bool]) -> Tagged: ...
     def drop_keepalive(self, token: int) -> Tagged: ...
     def configure_secrets(self, value: tuple[str, str, str]) -> Tagged: ...
+    def resume_access(self, endpoint: str) -> Tagged: ...
     def activate_endpoint(self, endpoint: str) -> Tagged: ...
     def retire_cache_turn(self, turn: str) -> Tagged: ...
     def count(self, value: RequestValue) -> Tagged: ...
@@ -928,6 +948,7 @@ class NativeModelModule(Protocol):
     MODEL_GENERATION_CONTEXT_ENABLED: int
     MODEL_TRANSPORT_RETIREMENT_ENABLED: int
     MODEL_SECRET_STORE_ENABLED: int
+    MODEL_SUBSCRIPTION_ACCESS_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED: int
     MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED: int
     MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED: int
@@ -945,11 +966,15 @@ class NativeModelModule(Protocol):
 
 
 def _failure(value: tuple[Any, ...]) -> NativeFailure:
-    if len(value) not in (6, 7):
+    if len(value) not in (6, 7, 8):
         raise LLMTransportError("invalid native failure receipt")
     kind, extent, diagnostic, status, detail, ir_error = value[:6]
-    evidence = NativeProviderEvidence.read(json.loads(value[6])) if len(value) == 7 else None
-    return NativeFailure(FailureKind(kind), SubmissionExtent(extent), diagnostic, status, json.loads(detail), ir_error, evidence)
+    evidence = NativeProviderEvidence.read(json.loads(value[6])) if len(value) >= 7 and value[6] is not None else None
+    access = None
+    if len(value) == 8:
+        profile, code, parameter, request_id, access_status, retryable, pause = value[7]
+        access = NativeAccessEvidence(profile, code, parameter, request_id, access_status, retryable, AccessPauseReceipt(pause))
+    return NativeFailure(FailureKind(kind), SubmissionExtent(extent), diagnostic, status, json.loads(detail), ir_error, evidence, access=access)
 
 
 def _tagged(value: Tagged) -> Any:
@@ -1028,6 +1053,10 @@ class NativeModelHost:
             self.supports_gemini_provider_evidence = binding_module.MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_gemini_provider_evidence = False
+        try:
+            self.supports_subscription_access = binding_module.MODEL_SUBSCRIPTION_ACCESS_ENABLED == 1
+        except AttributeError:
+            self.supports_subscription_access = False
         try:
             self.supports_secret_store = binding_module.MODEL_SECRET_STORE_ENABLED == 1
         except AttributeError:
@@ -1246,6 +1275,13 @@ class NativeModelHost:
         if (cached is not None and cached.generation is generation and cached.credential == credential
                 and self._exact_plan_bindings(bindings) and cached.bindings == bindings
                 and cached.cache_affinity == cache_affinity):
+            return cached.plan
+        return None
+
+    def cached_access_plan(self, endpoint: str, generation: object, identity: str) -> NativeEndpointPlan | None:
+        """Cold model-access control only; no request admission authority."""
+        cached = self._endpoint_plans.get(endpoint)
+        if cached is not None and cached.generation is generation and cached.credential == identity:
             return cached.plan
         return None
 
@@ -1908,6 +1944,10 @@ class NativeModelHost:
         if kind == 0:
             if payload is None:
                 return NativeActivity()
+            if len(payload) == 1:
+                if payload[0] is not True:
+                    raise LLMTransportError("invalid native socket frame receipt")
+                return NativeActivity(first_socket_frame=True)
             if len(payload) == 4:
                 if ((payload[0] is not None and type(payload[0]) is not int) or (payload[0] is None and payload[1] != ())
                         or type(payload[2]) is not int or payload[2] <= 0 or type(payload[3]) is not bool):
@@ -2084,6 +2124,11 @@ class NativeModelHost:
         if not self.supports_anthropic_keepalive_host:
             raise LLMTransportError("native keepalive host unavailable")
         _tagged(self._require().drop_keepalive(token))
+
+    def resume_access(self, endpoint: str) -> None:
+        if not self.supports_subscription_access:
+            raise LLMTransportError("native model access unavailable")
+        _tagged(self._require().resume_access(endpoint))
 
     def activate_endpoint(self, endpoint: str) -> None:
         if not self.supports_transport_retirement:

@@ -29,6 +29,11 @@ WaitFailed == /\ physical /\ Next /\ event'="WaitFailed"
               /\ pending'=FALSE /\ physical'=FALSE
               /\ exact'=(exact /\ physical)
               /\ UNCHANGED <<held,command>>
+Abandon == /\ Next /\ event'="Abandon"
+           /\ \E request \in Ids:
+                /\ request=held
+                /\ exact'=(exact /\ request=held)
+           /\ held'=0 /\ UNCHANGED <<pending,physical,command>>
 Finish == /\ Next /\ event'="Finish"
           /\ \E request \in Ids:
                /\ request=held
@@ -40,7 +45,7 @@ Finished == /\ physical /\ Next /\ event'="Finished"
             /\ exact'=(exact /\ physical /\ command=held)
             /\ UNCHANGED command
 Close == /\ Next /\ event'="Close" /\ UNCHANGED <<pending,physical,held,command,exact>>
-SafetyNext == Acquire \/ Physical \/ Opened \/ ReadFailed \/ ReadBusy \/ Retry \/ WaitFailed \/ Finish \/ Finished \/ Close
+SafetyNext == Acquire \/ Physical \/ Opened \/ ReadFailed \/ ReadBusy \/ Retry \/ WaitFailed \/ Abandon \/ Finish \/ Finished \/ Close
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 PendingExact == pending = (state \in {"Reading","Waiting","Finishing"})
 HeldExact == (held#0) = (state \in {"Held","Finishing"})

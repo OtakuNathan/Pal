@@ -294,6 +294,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       return std::optional<anthropic_cache::SettlementEvidence>{};
     }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
+      if(cmd.authorization) return complete<GenerateResult>(done, unsupported_request("dynamic authorization is not bound for this HTTP backend"));
       if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
       if(config.wire_policy && (*config.wire_policy)->requires_completed_event() && !cmd.streaming)
         return complete<GenerateResult>(done, unsupported_request("model requires a completed streaming event"));
@@ -619,6 +620,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       s.pending.clear();
       s.pending_index = 0;
       return complete<CancelResult>(done, CancelSignalled{});
+    }
+    template <class Done> portal::async_submission execute(ResumeAccess, Done done) {
+      return complete<CloseResult>(done, unsupported_request("model access resume unavailable"));
     }
     template <class Done> portal::async_submission execute(DeactivateTransport, Done done) { return complete<CloseResult>(done, Joined{}); }
     template <class Done> portal::async_submission execute(RetireCacheTurn cmd, Done done) {

@@ -314,7 +314,12 @@ def main() -> int:
              r""" /\ Next /\ event'="ReadBusy" """.strip(), "PhysicalJoined"),
             ("secret_retry_before_delay_join", r""" /\ physical /\ Next /\ event'="Retry" """.strip(),
              r""" /\ Next /\ event'="Retry" """.strip(), "PhysicalJoined"),
-            ("secret_finish_wrong_identity", r"/\ request=held", r"/\ TRUE", "CommandExact"),
+            ("secret_abandon_wrong_identity", r""" /\ request=held
+                /\ exact'=""".strip(), r""" /\ TRUE
+                /\ exact'=""".strip(), "PhysicalJoined"),
+            ("secret_finish_wrong_identity", r""" /\ request=held
+               /\ command'=request""".strip(), r""" /\ TRUE
+               /\ command'=request""".strip(), "CommandExact"),
             ("secret_finish_before_join", r""" /\ physical /\ Next /\ event'="Finished" """.strip(),
              r""" /\ Next /\ event'="Finished" """.strip(), "PhysicalJoined"),
             ("secret_finish_keeps_fence", r"""held'=0 /\ pending'=FALSE /\ physical'=FALSE
@@ -331,6 +336,62 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=secret_phase)
+        access_phase = SPEC / "SubscriptionAccessPhase.tla"
+        access_safety = SPEC / "SubscriptionAccessSafety.tla"
+        access_emitter = work / access_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL / 'assembly/chatgpt'}",
+            '-DSM_DEF="subscription_access_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", access_emitter)
+        run(sys.executable, tool, "generate", "--emitter", access_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Joined"}')
+        check(access_phase, access_phase.stem)
+        check(access_safety, access_safety.stem, extra_support=access_phase)
+        access_mutants = (
+            ("access_acquire_before_join", r""" /\ physical /\ Next /\ event'="Acquired" """.strip(),
+             r""" /\ Next /\ event'="Acquired" """.strip(), "PhysicalJoined"),
+            ("access_refresh_before_join", r""" /\ physical /\ Next /\ event'="RefreshJoined" """.strip(),
+             r""" /\ Next /\ event'="RefreshJoined" """.strip(), "PhysicalJoined"),
+            ("access_settle_before_join", r""" /\ physical /\ Next /\ event'="Settled" """.strip(),
+             r""" /\ Next /\ event'="Settled" """.strip(), "PhysicalJoined"),
+            ("access_refresh_twice", r"/\ intent=\"authorize\" /\ held /\ ~refreshed".replace(r'\"','"'),
+             r"/\ intent=\"authorize\" /\ held".replace(r'\"','"'), "RefreshOnce"),
+            ("access_release_without_commit", r""" /\ held /\ ~commitDue /\ Next /\ event'="Release" """.strip(),
+             r""" /\ held /\ Next /\ event'="Release" """.strip(), "ReleaseExact"),
+            ("access_grant_without_commit", r"""durable'=(state="Committing" /\ success)""",
+             "durable'=FALSE", "CommitBeforeGrant"),
+            ("access_grant_before_release", "UNCHANGED <<intent,refreshed,refreshCount,durable,authorized>>",
+             r"authorized'=grant' /\ UNCHANGED <<intent,refreshed,refreshCount,durable>>", "NoEarlyGrant"),
+        )
+        for name, before, after, invariant in access_mutants:
+            path = work / name
+            path.mkdir()
+            source = access_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / access_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=access_phase)
+        quota_settlement = SPEC / "SubscriptionQuotaSettlementSafety.tla"
+        check(quota_settlement, quota_settlement.stem)
+        quota_mutants = (
+            ("quota_failure_before_pause_join", r"/\ pending /\ joined /\ published'=TRUE",
+             r"/\ pending /\ published'=TRUE", "PublishAfterJoin"),
+            ("quota_false_durable_pause", r"claimed'=persisted", r"claimed'=TRUE", "PauseExact"),
+            ("quota_close_before_settlement", r"/\ ~closed /\ ~pending /\ closed'=TRUE",
+             r"/\ ~closed /\ closed'=TRUE", "CloseAfterSettlement"),
+            ("quota_cancel_drops_credit", r"UNCHANGED <<seen,pending,joined,persisted,published,claimed,closed>>",
+             r"pending'=FALSE /\ UNCHANGED <<seen,joined,persisted,published,claimed,closed>>", "PendingExact"),
+        )
+        for name,before,after,invariant in quota_mutants:
+            path=work/name
+            path.mkdir()
+            source=quota_settlement.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module=path/quota_settlement.name
+            module.write_text(source.replace(before,after,1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module,name,invariant=invariant)
         socket_phase = SPEC / "ModelSocketStreamPhase.tla"
         socket_safety = SPEC / "ModelSocketStreamSafety.tla"
         socket_emitter = work / socket_phase.stem

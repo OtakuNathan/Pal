@@ -7,6 +7,7 @@
 #include "pal_native/http.hpp"
 #include "pal_native/websocket.hpp"
 #include "pal_native/secret_values.hpp"
+#include "pal_native/model_access_values.hpp"
 
 namespace pal::native_v1::model {
 // Stable semantic service vocabulary. Shapes and model rules never extend
@@ -37,6 +38,7 @@ struct Generate {
   std::optional<ir::Json> expected_wire{};
   std::optional<GenerationCacheScope> cache_scope{};
   GenerationContext context{};
+  std::optional<AccessAuthorization> authorization{}; // model image only
 };
 struct Next {
   StreamId id;
@@ -52,6 +54,7 @@ struct Close {
 };
 // Cold transport retirement preserves accepted semantic/projection state.
 struct DeactivateTransport {};
+struct ResumeAccess {};
 // Turn close is an owner-lifecycle action, not a provider operation.
 struct RetireCacheTurn {
   std::string turn;
@@ -116,6 +119,7 @@ struct Failure {
   std::optional<ir::ErrorKind> ir_error = {};
   ProviderResponseEvidence evidence{};
   DiagnosticFramesPin diagnostic_frames{};
+  std::optional<AccessFailureEvidence> access{};
 };
 enum class CacheMarkerRoot : std::uint8_t { input, messages };
 enum class CacheMarkerLabel : std::uint8_t { stable, anchor_fixed, tail_current, tail_previous };
@@ -164,6 +168,7 @@ struct Activity {
   std::vector<http::Header> headers{};
   ProviderResponseEvidence evidence{};
   std::optional<WireSendReceipt> wire_send{};
+  bool first_socket_frame = false; // actual lower payload receipt, not an HTTP head
 };
 struct TextDelta {
   std::string text;

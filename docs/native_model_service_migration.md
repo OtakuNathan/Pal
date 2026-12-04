@@ -523,3 +523,48 @@ so the three access routes remain gated. Exception-disabled build,
 CTest 47/47, 203 focused native/portable/storage/architecture tests and
 mypy 102 files passed; the native-derived key was cross-checked on a
 private Python-authored legacy envelope.
+
+Native model-owned subscription access (ABI 62): the ChatGPT model
+assembly decorates its independently loaded Responses service with the
+erased access operation. On generation it acquires the exact profile
+transaction, proves expiry/scope/issuer/subject/account, and uses the
+generic HTTP port for a bounded issuer refresh if necessary. Rotating
+tokens are committed before authorization is returned; terminal refresh
+invalidates the record, transient failures never clear it, and concurrent
+requests share the file fence so a rotating token is not refreshed twice.
+The shape sees only typed headers and an opaque credential binding, never
+OAuth rules. The connection epoch is fenced on credential rotation as
+well as timeout/model retirement. No Python credential resolution occurs
+for these model bindings.
+
+A provider quota failure owns one pending durable pause operation; its
+terminal receipt cannot outrun that settlement. Failed pause persistence
+has an explicit failed receipt rather than a false paused claim. Resume is
+the model service's typed control operation. Structured access evidence
+preserves code, status, parameter, request ID and retryability, without
+returning raw refresh response bodies. The HTTP transport still knows no
+provider schema. A physical first WebSocket frame produces a separate
+activity receipt (not an invented HTTP head).
+
+All 22 currently enabled endpoint rows pass cold native direct admission
+in a read-only actual-config check, without credential lookup. The three
+subscription model IDs (gpt-6-luna, gpt-6.2-astra, gpt-6.2-sol) passed
+exact-host private TLS loopback tests with Python authorization, codec,
+transport and continuation paths prohibited. The production invoker
+exercises actual encrypted record rotation, WebSocket reuse, credential
+epoch replacement, terminal quota pause, paused refusal, resume, failed
+pause persistence and portable-equivalent wire. The real async runtime
+retained-generation path also passed. The TLS fixture exclusively connects
+to its local listeners and uses synthetic credentials/certificates; no
+external inference or OAuth request was submitted.
+
+Actual complete model registry verification: 55 safe checks, 181 expected
+mutant counterexamples. Exception-disabled build and CTest 47/47,
+mypy 102 source files. Broad regression had 465 passes and one expected
+opposite ABI skip; its single test assertion targeted a metric on the
+wrong receipt type and was corrected, with the final 21 dedicated access,
+runtime and TLS cases passing. Unsuppressed Valgrind on concurrent refresh
+and transaction settlement: 0 bytes in use, 0 errors. This is the native
+provider-access milestone, not the final cutover: Python-level generation,
+preflight, compaction and cache coordination, the Bunshin raw-wire broker,
+and the full end-to-end acceptance inventory remain open.

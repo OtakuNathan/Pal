@@ -7,7 +7,7 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
-Current composed model ABI (51) mounts an explicit model assembly image,
+Current composed model ABI (62) mounts an explicit model assembly image,
 shape image and common-strategy image. Their C descriptors are validated
 before the detached candidate binds; exception and Lease-checking mode
 bits must match. The registry pins all three executable images in one
@@ -1603,3 +1603,22 @@ documented in `../security/README.md`. Mounted images receive the erased
 SecretIo capability alongside HTTP, WebSocket and immutable wire storage.
 The host does not know account profile semantics. Actual access strategy
 binding is a model-image responsibility.
+
+### Model-owned subscription access (image ABI 62 / host SO 62)
+
+The model assembler can now wrap the erased Responses service in an
+independent access decorator. The typed access authorization is attached
+to Generate before the shape operation; the socket converter appends
+those generic headers and compares the opaque connection-binding
+identity with the active timeout epoch. No resident provider selection
+or raw token is involved in the retry/evidence interface. A credential
+refresh joins and durably commits before inference can be authorized.
+
+Provider-specific error classification and usage pause are owned by the
+model image. A quota failure retains its pending settlement credit until
+the secret-store receipt joins; Close cannot bypass this credit and
+Cancel cannot falsely report durable pause. ResumeAccess is a common
+erased control operation; unsupported model services refuse it. The
+failure receipt carries typed access evidence, including pause
+persistence status. An actual first WebSocket payload has a separate
+activity receipt, preserving timing without fabricating HTTP status.

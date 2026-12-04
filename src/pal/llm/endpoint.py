@@ -34,7 +34,7 @@ from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
+from pal.llm.native_model_invocation import native_subscription_account, native_subscription_available, resume_native_subscription, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -128,7 +128,8 @@ class ShapeEndpointInvoker:
                                                completion_markers=allow_marker_generation and self._native_completion_marker_generation(self.native_model_host),
                                                anthropic_economics=allow_marker_generation and self._native_anthropic_generation(self.native_model_host),
                                                gemini_evidence=self.native_model_host.supports_gemini_provider_evidence,
-                                               generation_context=self.native_model_host.supports_generation_context) is NativeRouteReason.DIRECT
+                                               generation_context=self.native_model_host.supports_generation_context,
+                                               subscription_access=self.native_direct_projection and native_subscription_available(self.native_model_host)) is NativeRouteReason.DIRECT
 
     def _native_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics
@@ -171,11 +172,20 @@ class ShapeEndpointInvoker:
                 self.clear_keepalive()
                 if self.native_model_host is not None:
                     self.native_model_host.clear_endpoint_plans()
+                    if self.native_model_host.supports_transport_retirement:
+                        self.native_model_host.activate_endpoint("")
             return refreshed
 
     def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
-        if isinstance(self.transport, DirectEndpointTransport):
-            self.transport.resume_subscription(endpoint)
+        with self._binding_lock:
+            host = self.native_model_host
+            if host is not None and self.native_direct_projection and native_subscription_available(host):
+                binding = self._binding(endpoint)
+                if isinstance(binding, LLMEndpoint) and native_subscription_account(binding) is not None:
+                    resume_native_subscription(host, binding)
+                    return
+            if isinstance(self.transport, DirectEndpointTransport):
+                self.transport.resume_subscription(endpoint)
 
     def activate_endpoint(self, endpoint_id: str) -> None:
         if self.native_model_host is not None and self.native_model_host.supports_transport_retirement:
@@ -721,7 +731,8 @@ class ShapeEndpointInvoker:
                                                    completion_markers=self._native_completion_marker_generation(native_host),
                                                    anthropic_economics=self._native_anthropic_generation(native_host),
                                                    gemini_evidence=native_host.supports_gemini_provider_evidence,
-                                                   generation_context=native_host.supports_generation_context)
+                                                   generation_context=native_host.supports_generation_context,
+                                                   subscription_access=self.native_direct_projection and native_subscription_available(native_host))
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
@@ -955,6 +966,11 @@ class ShapeEndpointInvoker:
             record_send(previous_parent, wire_size)
             observe_submission()
 
+        def native_socket_frame() -> None:
+            nonlocal first_frame_seconds
+            if first_frame_seconds is None:
+                first_frame_seconds = time.monotonic() - started_at
+
         try:
             hook_context = ProviderResponseHookContext(
                 str(endpoint.endpoint_id), str(endpoint.provider), str(endpoint.model_id), shape, request,
@@ -967,7 +983,7 @@ class ShapeEndpointInvoker:
                     admission=self._native_admission, poll=poll_native,
                     projection_bridge=self.native_projection_bridge, generation_input=generation_input if native_direct else None,
                     presentation=presentation, on_evidence=evidence.observe_native, on_parent_head=native_head,
-                    on_socket_send=native_socket_send,
+                    on_socket_send=native_socket_send, on_socket_frame=native_socket_frame,
                     on_failure_frames=observe_native_failure,
                     anthropic_policy=plan.native_anthropic_policy,
                     on_settlement=joined_generation if plan.native_anthropic_policy is not None else None,

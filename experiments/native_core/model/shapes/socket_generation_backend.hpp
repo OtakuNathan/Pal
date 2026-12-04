@@ -27,6 +27,7 @@ struct PreparedSocketGeneration {
   std::uint64_t wire_bytes;
   GenerationEvidence evidence{};
   std::optional<SocketParentAttempt> parent{};
+  std::string access_binding;
 };
 struct ModelSocketStreamMachine final : jacquard::ModelSocketStreamPhase::Machine<ModelSocketStreamMachine> {
   struct Rules {
@@ -57,10 +58,11 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     std::uint64_t wire_bytes, active_wire_bytes = 0;
     std::optional<SocketParentAttempt> parent;
     std::string sent_parent_id;
-    bool seen_frame = false, parent_verified = false;
+    bool seen_frame = false, parent_verified = false, first_frame_seen = false;
     std::unique_ptr<SocketIo> socket;
     Clock::time_point socket_created{};
     std::uint64_t socket_epoch = 0;
+    std::string access_binding;
     std::string last_provider_id;
     typename Converter::StreamDecoder decoder;
     std::uint32_t timeout_ms;
@@ -72,7 +74,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     std::optional<BoundedDiagnosticFrames> diagnostic;
     Stream(PreparedSocketGeneration value, std::string message_id)
         : connection(std::move(value.connection)), request(std::move(value.request)), wire_bytes(value.wire_bytes), parent(std::move(value.parent)),
-          decoder(std::move(message_id)), timeout_ms(request->timeout_ms) {}
+          access_binding(std::move(value.access_binding)), decoder(std::move(message_id)), timeout_ms(request->timeout_ms) {}
     Stream(Stream const&) = delete;
     Stream& operator=(Stream const&) = delete;
     template <Event E> void advance() noexcept {
@@ -123,6 +125,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     std::uint64_t next_id = 1;
     std::optional<Carrier> idle;
     std::optional<std::uint32_t> active_timeout;
+    std::string active_access_binding;
     std::uint64_t socket_epoch = 0;
     std::optional<SocketReusePolicy> reuse;
     std::unique_ptr<ContinuationPolicy> parents;
@@ -132,10 +135,11 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     bool acquire_epoch(Stream& stream) noexcept {
       if(!reuse) return true;
       if(stream.socket_epoch) return true;
-      if(!active_timeout || *active_timeout != stream.timeout_ms) {
+      if(!active_timeout || *active_timeout != stream.timeout_ms || active_access_binding != stream.access_binding) {
         if(socket_epoch == std::numeric_limits<std::uint64_t>::max()) return false;
         ++socket_epoch;
         active_timeout = stream.timeout_ms;
+        active_access_binding = stream.access_binding;
         idle.reset();
       }
       stream.socket_epoch = socket_epoch;
@@ -280,6 +284,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       }
       if(phase == State::Receiving) {
         if(auto* message = std::get_if<ws::Message>(&value)) {
+          bool first_frame = !std::exchange(s.first_frame_seen, true);
           if(message->kind != ws::MessageKind::text) {
             (void)terminal_failure(s, failure(FailureKind::protocol, Extent::submitted, "nontext provider WebSocket message"), std::move(done));
             return;
@@ -296,7 +301,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
               lease::access::make_rw(*parents).write([id = std::move(s.sent_parent_id)](auto& policy) mutable { policy.retire(std::move(id)); });
               s.sent_parent_id.clear();
               s.template advance<Event::Retry>();
-              (void)complete<Observation>(done, Activity{});
+              (void)complete<Observation>(done, Activity{{}, {}, {}, {}, first_frame});
               return;
             }
           }
@@ -312,6 +317,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
           s.retain(std::move(frame.data));
           s.pending.clear();
           s.pending_index = 0;
+          if(first_frame) s.pending.emplace_back(Activity{{}, {}, {}, {}, true});
           auto append = [&](Observation observation) {
             if(s.terminal) shape_stream_invariant();
             if(semantic_terminal(observation)) s.terminal.emplace(std::move(observation));
@@ -338,6 +344,16 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       auto prepared = Converter::prepare_socket(config, *cmd.request, cmd.timeout_ms, projection, *storage, std::move(policy), std::move(cmd.context));
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto value = std::move(std::get<0>(prepared));
+      if(cmd.authorization) {
+        if(cmd.authorization->binding.empty() || cmd.authorization->headers.empty())
+          return complete<GenerateResult>(done, invalid_shape_request("invalid erased model authorization"));
+        for(auto& header : cmd.authorization->headers) {
+          if(std::ranges::any_of(value.connection.headers, [&header](http::Header const& existing) { return existing.name == header.name; }))
+            return complete<GenerateResult>(done, invalid_shape_request("conflicting erased model authorization"));
+          value.connection.headers.push_back(std::move(header));
+        }
+        value.access_binding = std::move(cmd.authorization->binding);
+      }
       auto bytes = value.wire_bytes;
       auto evidence = std::move(value.evidence);
       auto id = next_id;
@@ -451,10 +467,14 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       return complete<GenerateResult>(done, unsupported_request("socket keepalive operation"));
     }
     template <class Done> portal::async_submission execute(DropKeepalive, Done done) { return complete<CloseResult>(done, Joined{}); }
+    template <class Done> portal::async_submission execute(ResumeAccess, Done done) {
+      return complete<CloseResult>(done, unsupported_request("model access resume unavailable"));
+    }
     template <class Done> portal::async_submission execute(DeactivateTransport, Done done) {
       // A cleared binding cannot return an old active carrier to idle.
       // Its next acquisition advances the epoch before publishing a new carrier.
       active_timeout.reset();
+      active_access_binding.clear();
       idle.reset();
       return complete<CloseResult>(done, Joined{});
     }

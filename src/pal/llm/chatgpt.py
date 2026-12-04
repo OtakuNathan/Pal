@@ -54,11 +54,13 @@ def is_chatgpt(value: Any) -> bool:
 class ChatGPTError(RuntimeError):
     """Structured failure retaining redacted provider diagnostics."""
 
-    def __init__(self, code: str, *, status: int | None = None, param: str = "", request_id: str = "", diagnostic: str = ""):
+    def __init__(self, code: str, *, status: int | None = None, param: str = "", request_id: str = "", diagnostic: str = "",
+                 pause_persisted: bool | None = None):
         self.code = str(code or "unknown_error")
         self.status = status
         self.param = str(param or "")
         self.request_id = str(request_id or "")
+        self.pause_persisted = pause_persisted
         try:
             payload = json.loads(diagnostic)
         except (ValueError, RecursionError):
@@ -83,6 +85,10 @@ class ChatGPTError(RuntimeError):
     @property
     def user_message(self) -> str:
         if self.code == QUOTA_CODE:
+            if self.pause_persisted is False:
+                return ("The ChatGPT subscription or Pal app usage limit has been reached. "
+                        "Pausing subscription requests could not be persisted. Use /model <endpoint_id> "
+                        "to select another endpoint before continuing. Manage usage: " + USAGE_URL)
             return (
                 "The ChatGPT subscription or Pal app usage limit has been reached. "
                 "Subscription requests are paused. Use /model <endpoint_id> to select another endpoint. "
@@ -103,13 +109,15 @@ class ChatGPTError(RuntimeError):
 
     def to_dict(self) -> dict[str, Any]:
         return {"code": self.code, "status": self.status, "param": self.param, "request_id": self.request_id,
-                **({"diagnostic": self.diagnostic} if self.diagnostic else {})}
+                **({"diagnostic": self.diagnostic} if self.diagnostic else {}),
+                **({"pause_persisted": self.pause_persisted} if self.pause_persisted is not None else {})}
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> ChatGPTError:
         return cls(str(value.get("code") or "unknown_error"), status=value.get("status"),
                    param=str(value.get("param") or ""), request_id=str(value.get("request_id") or ""),
-                   diagnostic=str(value.get("diagnostic") or ""))
+                   diagnostic=str(value.get("diagnostic") or ""),
+                   pause_persisted=value.get("pause_persisted") if type(value.get("pause_persisted")) is bool else None)
 
 
 def response_error(payload: Mapping[str, Any], *, status: int | None = None, request_id: str = "") -> ChatGPTError:

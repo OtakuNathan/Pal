@@ -133,6 +133,16 @@ inline ir::Json provider_evidence(m::ProviderResponseEvidence const& value) {
 inline PyObject* failure(py_backend::context_t& ctx, m::Failure const& value) {
   auto* http = value.http_status ? number(*value.http_status) : Py_NewRef(Py_None);
   auto* ir_kind = value.ir_error ? number(static_cast<unsigned>(*value.ir_error)) : Py_NewRef(Py_None);
+  if(value.access) {
+    auto const& access = *value.access;
+    auto* status = access.status ? number(*access.status) : Py_NewRef(Py_None);
+    auto* typed =
+        history_py_detail::checked(Py_BuildValue("(NNNNNOi)", text(ctx, access.profile), text(ctx, access.code), text(ctx, access.parameter),
+                                                 text(ctx, access.request_id), status, access.retryable ? Py_True : Py_False, static_cast<int>(access.pause)));
+    auto* evidence = value.evidence.empty() ? Py_NewRef(Py_None) : text(ctx, provider_evidence(value.evidence).dump());
+    return history_py_detail::checked(Py_BuildValue("(iiNNNNNN)", static_cast<int>(value.kind), static_cast<int>(value.extent), text(ctx, value.diagnostic),
+                                                    http, text(ctx, value.provider_detail.dump()), ir_kind, evidence, typed));
+  }
   if(!value.evidence.empty())
     return history_py_detail::checked(Py_BuildValue("(iiNNNNN)", static_cast<int>(value.kind), static_cast<int>(value.extent), text(ctx, value.diagnostic),
                                                     http, text(ctx, value.provider_detail.dump()), ir_kind,
@@ -1392,6 +1402,11 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
         [&](auto& item) -> PyObject* {
           using T = std::decay_t<decltype(item)>;
           if constexpr(std::is_same_v<T, m::Activity>) {
+            if(item.first_socket_frame) {
+              if(item.http_status || !item.headers.empty() || !item.evidence.empty() || item.wire_send)
+                return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "mixed socket frame receipt")));
+              return tagged(0, history_py_detail::checked(Py_BuildValue("(O)", Py_True)));
+            }
             if(!item.evidence.empty()) {
               if(item.http_status || !item.headers.empty())
                 return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "mixed provider and HTTP activity evidence")));
