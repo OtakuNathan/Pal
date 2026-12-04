@@ -191,7 +191,9 @@ using AuxPrepareResult = std::variant<StreamOpened, Counted, Failure, Compaction
 using Observation = std::variant<Activity, TextDelta, ReasoningDelta, ToolDelta, ItemCommitted, Completed, Cancelled, Failure, Counted, CompactionProposal>;
 struct CancelSignalled {};
 using CancelResult = std::variant<CancelSignalled, Failure>;
-struct Joined {};
+struct Joined {
+  std::optional<anthropic_cache::SettlementEvidence> anthropic{};
+};
 using CloseResult = std::variant<Joined, Failure>;
 using CacheRetireResult = std::variant<CacheTurnRetired, Failure>;
 struct EndpointConfig {

@@ -32,7 +32,7 @@ from pal.shared.json_values import thaw_json
 
 if TYPE_CHECKING:
     from pal.llm.native_model_service import NativeCacheMarkerEvidence, NativeWireDescription
-    from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicTrack
+    from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicTrack, NativeAnthropicLedgerObservation, NativeAnthropicTrackObservation, NativeAnthropicSettlement
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +230,9 @@ class _ScopeStats:
     frontier_epoch: str = ""
     next_plan_sequence: int = 0
     last_native_bound_sequence: int = 0
+    # Read-only reporting receipt; never used as a planning input.
+    native_anthropic_observation: NativeAnthropicLedgerObservation | None = None
+    native_anthropic_observation_status: str = "unavailable"
     last_decision: str = ""
     last_access_at: float = field(default_factory=time.monotonic)
     # Request-level provider evidence, deliberately NOT attributed to a track:
@@ -872,7 +875,11 @@ class PromptCacheCoordinator:
             stats.last_decision = plan.decision
             # Native sequence is its own owner ticket. The Python sequence
             # remains only an observer identity (including route changes).
-            plan = self._remember(plan, request=request, context=context, retain=plan.plan_sequence > stats.last_native_bound_sequence)
+            latest = plan.plan_sequence > stats.last_native_bound_sequence
+            if latest:
+                stats.native_anthropic_observation = evidence.observation
+                stats.native_anthropic_observation_status = "prepared" if evidence.observation is not None else "unavailable"
+            plan = self._remember(plan, request=request, context=context, retain=latest)
             stats.last_native_bound_sequence = max(stats.last_native_bound_sequence, plan.plan_sequence)
             self.record_attempt(plan, status="prepared", request_id=request_id, **diagnostics)
         return plan
@@ -882,6 +889,19 @@ class PromptCacheCoordinator:
             stats = self._stats.get(plan.scope_key)
             return bool(plan.native_anthropic is not None and plan.admission.observed and stats is not None
                         and stats.identity is plan.scope_identity and plan.turn_id not in self._closed_turns)
+
+    def bind_native_anthropic_settlement(self, plan: PromptCachePlan, settlement: NativeAnthropicSettlement) -> None:
+        if plan.native_anthropic is None or not settlement.matches(plan.native_anthropic):
+            raise CacheProfileError("native Anthropic settlement belongs to a different attempt")
+        with self._lock:
+            stats = self._stats.get(plan.scope_key)
+            if (stats is not None and stats.identity is plan.scope_identity
+                    and plan.plan_sequence == stats.last_native_bound_sequence
+                    and plan.turn_id not in self._closed_turns):
+                # No economic arithmetic or mutation of the portable track
+                # states. A stale receipt cannot replace a newer observation.
+                stats.native_anthropic_observation = settlement.observation
+                stats.native_anthropic_observation_status = settlement.kind.name.lower()
 
     def prepare_attempt(self, request: LLMRequestIR, context: ShapeContext,
                         raw_encoded: EncodedRequest, request_id: str, *,
@@ -936,6 +956,8 @@ class PromptCacheCoordinator:
             stats.last_turn_id = turn_id
             stats.wire_description = description
             stats.native_wire_description = None
+            stats.native_anthropic_observation = None
+            stats.native_anthropic_observation_status = "unavailable"
             stats.last_request_at = now
             stats.last_access_at = now
             if plan.prepared_encoded is not None:
@@ -1283,6 +1305,26 @@ class PromptCacheCoordinator:
                 if plan is not None
                 else None
             )
+            native_report: dict[str, Any] = {}
+            known_tracks = True
+            if plan is not None and plan.native_anthropic is not None:
+                economic = plan.native_anthropic
+                ledger = (last_stats.native_anthropic_observation if last_stats is not None
+                          and last_stats.last_native_bound_sequence == plan.plan_sequence else None)
+                known_tracks = ledger is not None
+                anchor_state = _native_track_snapshot(plan.anchor, ledger.anchor if ledger else None)
+                frontier_state = _native_track_snapshot(plan.frontier, ledger.frontier if ledger else None)
+                ledger_status = (last_stats.native_anthropic_observation_status
+                                 if last_stats is not None and last_stats.last_native_bound_sequence == plan.plan_sequence
+                                 else "unavailable")
+                native_report = {"native_economic_observation": {
+                    "state": ledger_status, "turn_closed": plan.turn_id in self._closed_turns,
+                    "incarnation": economic.incarnation, "sequence": economic.sequence,
+                    "last_success": ledger.last_success if ledger else None,
+                }}
+            else:
+                anchor_state = _track_snapshot(plan.anchor if plan else None, last_stats.anchor if last_stats else None)
+                frontier_state = _track_snapshot(plan.frontier if plan else None, last_stats.frontier if last_stats else None)
             return {
                 "tail": None,
                 "dialect": plan.dialect.value if plan is not None else "none",
@@ -1296,35 +1338,18 @@ class PromptCacheCoordinator:
                 ),
                 "confirmed_checkpoint": False,
                 "confirmed_prefix_tokens": 0,
-                "submitted_checkpoint": bool(
-                    last_stats
-                    and (
-                        last_stats.anchor.submitted_message_id
-                        or last_stats.frontier.submitted_message_id
-                    )
-                ),
+                "submitted_checkpoint": (bool(anchor_state["submitted"] or frontier_state["submitted"])
+                                         if known_tracks else None),
                 "candidate_checkpoint": bool(
                     plan and plan.candidate_message_id
                 ),
-                "submitted_prefix_tokens": (
-                    max(
-                        last_stats.anchor.submitted_prefix_tokens,
-                        last_stats.frontier.submitted_prefix_tokens,
-                    )
-                    if last_stats
-                    else 0
-                ),
+                "submitted_prefix_tokens": (max(anchor_state["submitted_prefix_tokens"], frontier_state["submitted_prefix_tokens"])
+                                            if known_tracks else None),
                 "candidate_delta_tokens": (
                     plan.reprocessed_delta_tokens if plan is not None else 0
                 ),
-                "accumulated_reprocessed_tokens": (
-                    max(
-                        last_stats.anchor.accumulated_reprocessed_tokens,
-                        last_stats.frontier.accumulated_reprocessed_tokens,
-                    )
-                    if last_stats
-                    else 0
-                ),
+                "accumulated_reprocessed_tokens": (max(anchor_state["accumulated_reprocessed_tokens"], frontier_state["accumulated_reprocessed_tokens"])
+                                                   if known_tracks else None),
                 "projected_reprocessed_tokens": (
                     plan.projected_reprocessed_tokens if plan is not None else 0
                 ),
@@ -1359,14 +1384,9 @@ class PromptCacheCoordinator:
                     "stall_rounds": last_stats.stall_rounds if last_stats else 0,
                     "stall_reason": last_stats.stall_reason if last_stats else "no_requests",
                 },
-                "anchor": _track_snapshot(
-                    plan.anchor if plan is not None else None,
-                    last_stats.anchor if last_stats else None,
-                ),
-                "frontier": _track_snapshot(
-                    plan.frontier if plan is not None else None,
-                    last_stats.frontier if last_stats else None,
-                ),
+                "anchor": anchor_state,
+                "frontier": frontier_state,
+                **native_report,
             }
 
     def renew_keepalive(self, epoch: str, scope_key: str, *, plan_sequence: int, started_at: float) -> None:
@@ -1904,6 +1924,17 @@ def _track_snapshot(
         ),
         "estimated_net_tokens": plan.estimated_net_tokens if plan else 0.0,
     }
+
+
+def _native_track_snapshot(plan: PromptCacheTrackPlan, observation: NativeAnthropicTrackObservation | None) -> dict[str, Any]:
+    result = _track_snapshot(plan, None)
+    result.update(
+        submitted_at=observation.submitted_at if observation else None,
+        submitted=observation.submitted if observation else None,
+        submitted_prefix_tokens=observation.submitted_prefix_tokens if observation else None,
+        accumulated_reprocessed_tokens=observation.accumulated_reprocessed_tokens if observation else None,
+    )
+    return result
 
 
 def _supports_explicit_breakpoints(dialect: PromptCacheDialect) -> bool:

@@ -1829,3 +1829,28 @@ are the authoritative economic reporting snapshot and the exact
 native keepalive carrier/compact proof. Keepalive is independent of a
 closed turn's planning Book; it must not reopen the retired economic
 scope or rematerialize a previous request.
+
+## Anthropic authoritative economic observations
+
+ABI 40 attaches a fixed-size ledger observation to prepared native
+Anthropic evidence and to the exact accepted-close receipt. It contains
+the two tracks' submitted state, token counts, accumulated credit and
+native clock/sequence coordinates; there is no span or prompt payload.
+An accepted-close receipt distinguishes a current credited ticket from
+a superseded/evicted stale ticket. The stale receipt retains its
+original identity but carries no observation of the newer scope.
+Ordinary close still discards.
+
+The endpoint observer binds only the latest exact receipt for a scope.
+Its existing reporting snapshot projects the native values directly
+without mutating its compatibility track ledger; rejected attempts
+retain the prepare-time observation, and stale completions do not
+replace the winner. The snapshot is historical as of its tagged
+prepare/acceptance, not a live scope query. The observer marks a known
+closed turn separately and reports unavailable native facts as null
+instead of fabricating zeros. The clock witness is translated by age
+at the edge rather than assuming that C++ and Python monotonic clocks
+share an epoch. No new provider operation or hot-path RPC is needed.
+
+The remaining explicit Anthropic default-route gate is the independent
+native keepalive carrier and exact compaction-prefix proof.

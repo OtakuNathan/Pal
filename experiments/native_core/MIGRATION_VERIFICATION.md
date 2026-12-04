@@ -6801,3 +6801,51 @@ Proofs: `/var/tmp/pal-cache-retire.5SvgaB`.
 The authoritative observation snapshot and independent native
 keepalive/compact proof are still required before default activation.
 No push or live restart.
+
+## Anthropic authoritative prepare/settlement observation
+
+The full exception-disabled ABI 40 build passed. The actual endpoint
+differential matrix now compares the submitted checkpoint, prefix
+coordinates, accumulated credit, candidate/delta/projection economics,
+and both reporting tracks after every attempt (direct/gateway,
+contiguous/retained, synchronous/poll, thresholds zero and 4096).
+The higher threshold exercises positive accumulated credit, not just
+marker promotion. Rejection, provider failure, observer failure,
+abandonment, accepted repeated/grown requests, changed profile and
+turn close all preserve the portable economic reporting behavior.
+Every case forbids Python planning, encode, track-success folding
+and retained history materialization. The portable tracks in the
+native observer remain empty.
+
+An actual superseded joined stream returns its original ticket with
+a typed stale disposition and no ledger facts. The production endpoint
+overlap test leaves one response physically joined at the yield,
+accepts a newer response, and then resumes the older iterator.
+The winner's observation remains exactly unchanged, and the older
+attempt's diagnostic explicitly records stale settlement. Malformed
+observation clock/credit/identity receipts are refused. The standalone
+Book also verifies exact prepare/accept observation and stale/retired
+lookup refusal.
+
+The broad regression passed 303 tests with eight intentional
+non-Responses Compact skips, including the incompatible older
+same-mode image test. After the final stale-diagnostic and reporting
+field refinements, the focused observation/prompt policy/architecture
+checks passed 36 tests; all 43 CTests passed. Domain contract mypy
+passed in 102 files and the new receipt module's standalone type
+check passed. The extra ad-hoc mypy invocation over the four larger
+compatibility modules is not a green gate (86 diagnostics outside
+the new observation expressions after fixing the newly introduced
+optional-plan narrowing).
+
+The full native registry TLC run verified 38 safe configurations
+and detected 124 expected mutants. No generated topology changed.
+Standalone Book Memcheck freed all blocks, zero errors. Both final
+integrated native observation/retirement cases passed under normal
+allocator Memcheck; strict exit 99 contains the previously reproduced
+240 definite Pydantic-import bytes, zero indirect loss and no
+reported invalid accesses. Proofs:
+`/var/tmp/pal-anthropic-observation.7hqMDv`.
+
+The independent native keepalive/compact-prefix carrier and default
+route verification remain outstanding. No push or live restart.

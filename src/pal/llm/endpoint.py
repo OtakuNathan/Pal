@@ -1008,11 +1008,22 @@ class ShapeEndpointInvoker:
                 )
                 first_settlement = self.attempt_sink(attempt) if self.attempt_sink is not None else True
                 if native_settlement is not None:
-                    native_settlement.finish(status == "success" and first_settlement is not False
-                        and self.prompt_cache.native_anthropic_accepts(plan)
-                        and not (stream_control and stream_control.cancelled))
-                elif plan.native_anthropic_policy is not None and status == "success":
-                    raise LLMTransportError("native Anthropic success omitted acceptance authority")
+                    accepted = (status == "success" and first_settlement is not False
+                                and self.prompt_cache.native_anthropic_accepts(plan)
+                                and not (stream_control and stream_control.cancelled))
+                    settlement = native_settlement.finish(accepted)
+                    if settlement is not None:
+                        self.prompt_cache.bind_native_anthropic_settlement(plan, settlement)
+                        diag["native_economic_settlement"] = settlement.kind.name.lower()
+                    elif accepted and native_host is not None and native_host.supports_anthropic_ledger_observation:
+                        raise LLMTransportError("native Anthropic settlement observation missing")
+                    else:
+                        diag["native_economic_settlement"] = "unavailable" if accepted else "discarded"
+                elif plan.native_anthropic_policy is not None:
+                    if status == "success":
+                        raise LLMTransportError("native Anthropic success omitted acceptance authority")
+                    if plan.native_anthropic is not None:
+                        diag["native_economic_settlement"] = "discarded"
                 if first_settlement is False:
                     self.prompt_cache.discard_accounted_attempt(plan, request_id)
                 else:
@@ -1037,9 +1048,9 @@ class ShapeEndpointInvoker:
                                     heartbeat = codec.prepare_keepalive(encoded, context) if encoded is not None else None
                                     if (encoded is None and prepared_receipt is not None and plan.native_markers is not None and
                                             native_host is not None and native_host.supports_provider_evidence):
-                                        candidate = NativeKeepaliveMaterial(request, plan.native_markers, prepared_receipt.left)
-                                        if candidate.supported(context):
-                                            material = candidate
+                                        material_candidate = NativeKeepaliveMaterial(request, plan.native_markers, prepared_receipt.left)
+                                        if material_candidate.supported(context):
+                                            material = material_candidate
                                     if heartbeat is not None or material is not None:
                                         self.keepalive.capture(epoch=plan.reminder.observation_id, endpoint_id=binding.spec.endpoint_id,
                                             binding=endpoint_spec_fingerprint(binding.spec), scope_key=plan.scope_key,

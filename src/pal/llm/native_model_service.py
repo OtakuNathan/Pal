@@ -23,7 +23,7 @@ from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerat
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
-from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence
+from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicSettlement
 from pal.shared.tool_protocol import ToolCallIR
 
 
@@ -874,6 +874,7 @@ class NativeModelModule(Protocol):
     MODEL_ANTHROPIC_ACCEPTANCE_ENABLED: int
     MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED: int
+    MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED: int
     MODEL_AUTOMATIC_CACHE_ENABLED: int
     MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED: int
     MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED: int
@@ -950,6 +951,10 @@ class NativeModelHost:
             self.supports_anthropic_scope_retirement = binding_module.MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED == 1
         except AttributeError:
             self.supports_anthropic_scope_retirement = False
+        try:
+            self.supports_anthropic_ledger_observation = binding_module.MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED == 1
+        except AttributeError:
+            self.supports_anthropic_ledger_observation = False
         try:
             self.supports_anthropic_provider_evidence = binding_module.MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
@@ -1537,8 +1542,7 @@ class NativeModelHost:
                     error.add_note(f"native stream cleanup failed: {cleanup}")
             raise
 
-    @staticmethod
-    def _stream_receipt(value: tuple[Any, ...], poll: bool) -> NativeStreamReceipt:
+    def _stream_receipt(self, value: tuple[Any, ...], poll: bool) -> NativeStreamReceipt:
         if len(value) not in (3, 4, 5, 6):
             raise LLMTransportError("invalid native model stream receipt")
         number, wire_bytes, fd = value[:3]
@@ -1547,6 +1551,8 @@ class NativeModelHost:
             if value[3] is not None or value[4] is None:
                 raise LLMTransportError("invalid native Anthropic stream receipt")
             anthropic = NativeAnthropicEvidence.read(value[5])
+            if self.supports_anthropic_ledger_observation and anthropic.observation is None:
+                raise LLMTransportError("native Anthropic prepared ledger observation missing")
         markers = NativeCacheMarkerEvidence.read(value[3]) if len(value) in (4, 5) else None
         try:
             description = NativeWireDescription(NativeIRPin(NativeIRPinKind.WIRE_DESCRIPTION, value[4])) if len(value) >= 5 else None
@@ -1917,9 +1923,10 @@ class NativeModelHost:
     def close_stream(self, stream: int) -> None:
         _tagged(self._require().close_stream(stream))
 
-    def accept_stream(self, stream: int) -> None:
+    def accept_stream(self, stream: int) -> NativeAnthropicSettlement | None:
         """Close a physically joined stateful generation with explicit acceptance."""
-        _tagged(self._require().accept_stream(stream))
+        value = _tagged(self._require().accept_stream(stream))
+        return NativeAnthropicSettlement.read(value) if value is not None else None
 
     def retire_cache_turn(self, turn: str) -> int:
         if not self.supports_anthropic_scope_retirement or not turn:

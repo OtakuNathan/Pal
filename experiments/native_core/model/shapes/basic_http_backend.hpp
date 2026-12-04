@@ -200,10 +200,10 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       return false;
     }
-    ShapeStatus accept_policy(PolicyAttempt& attempt) {
-      if constexpr(requires { Converter::settle_attempt(generation_policy_owner, attempt, true); })
-        return Converter::settle_attempt(generation_policy_owner, attempt, true);
-      return {};
+    ShapeResult<std::optional<anthropic_cache::SettlementEvidence>> accept_policy(PolicyAttempt& attempt) {
+      if constexpr(requires { Converter::accept_attempt(generation_policy_owner, attempt); })
+        return Converter::accept_attempt(generation_policy_owner, attempt);
+      return std::optional<anthropic_cache::SettlementEvidence>{};
     }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
       if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
@@ -465,14 +465,17 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       auto& s = it->second;
       if(s.phase.state() == ShapeStreamMachine::State::Joined) {
+        Joined receipt;
         if(cmd.disposition == GenerationDisposition::accept) {
-          if(auto error = accept_policy(s.policy_attempt)) {
+          auto accepted = accept_policy(s.policy_attempt);
+          if(auto* error = std::get_if<Failure>(&accepted)) {
             error->extent = Extent::submitted;
             return complete<CloseResult>(done, std::move(*error));
           }
+          receipt.anthropic = std::move(std::get<0>(accepted));
         } else discard_policy(s.policy_attempt);
         streams.erase(it);
-        return complete<CloseResult>(done, Joined{});
+        return complete<CloseResult>(done, std::move(receipt));
       }
       if(cmd.disposition == GenerationDisposition::accept)
         return complete<CloseResult>(done, failure(FailureKind::invalid_request, Extent::unknown, "generation acceptance requires physical join"));

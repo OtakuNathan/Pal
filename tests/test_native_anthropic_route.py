@@ -20,10 +20,11 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_prompt_cache_policy import _request, _active_tool_request, _extend_active_tool_request
 
 
+@pytest.mark.parametrize("threshold", [0, 4096])
 @pytest.mark.parametrize("poll", [False, True])
 @pytest.mark.parametrize("retained", [False, True])
 @pytest.mark.parametrize("gateway", [False, True])
-def test_native_economic_route_accepted_attempts(native_module, monkeypatch, gateway, retained, poll):
+def test_native_economic_route_accepted_attempts(native_module, monkeypatch, gateway, retained, poll, threshold):
     host = NativeModelHost(native_module)
     if not (host.supports_anthropic_acceptance and host.supports_anthropic_wire_diagnostics):
         host.close()
@@ -67,7 +68,7 @@ def test_native_economic_route_accepted_attempts(native_module, monkeypatch, gat
                       base_url="https://openrouter.ai/api/v1" if gateway else "https://api.anthropic.com/v1",
                       capabilities_blob={"prompt_cache": {"mode": "explicit", "minimum_tokens": 1024}},
                       supports_response_continuation=False, supports_streaming=False)
-        coordinator = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
+        coordinator = PromptCacheCoordinator(rolling_net_threshold_tokens=threshold)
         invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
             native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True),
             native_model_auto=False, attempt_sink=sink, prompt_cache=coordinator)
@@ -86,8 +87,9 @@ def test_native_economic_route_accepted_attempts(native_module, monkeypatch, gat
             # binding changes; the new Book starts without prior credit.
             sequence.append(("success", replace(extended, metadata={**extended.metadata,
                 "cache_policy_selection": {"mode": "explicit", "minimum_tokens": 1024, "generation": "2"}})))
-        oracle, codec = PromptCacheCoordinator(rolling_net_threshold_tokens=0), AnthropicMessagesCodec()
-        expected, diagnostics, plans = [], [], []
+        oracle, codec = PromptCacheCoordinator(rolling_net_threshold_tokens=threshold), AnthropicMessagesCodec()
+        expected, diagnostics, plans, snapshots, credit_sequences = [], [], [], [], []
+        last_credit = {}
         for index, (outcome, req) in enumerate(sequence):
             from pal.llm.cache_policy import request_cache_context
             selected_context = request_cache_context(ctx, req.metadata)
@@ -101,6 +103,9 @@ def test_native_economic_route_accepted_attempts(native_module, monkeypatch, gat
             if outcome == "success":
                 oracle.record_success(plan, LLMUsageIR(reported=True),
                     applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids)
+                last_credit[plan.scope_key] = plan.plan_sequence
+            snapshots.append(oracle.snapshot())
+            credit_sequences.append(last_credit.get(plan.scope_key, 0))
 
         def forbidden(*args, **kwargs):
             pytest.fail("native economics may not replan or encode the prompt in Python")
@@ -154,7 +159,25 @@ def test_native_economic_route_accepted_attempts(native_module, monkeypatch, gat
             else:
                 assert invoke(req).message.text == "ok"
             assert seen[-1] == want
-            facts = coordinator.snapshot()["recent_attempts"][-1]
+            snapshot = coordinator.snapshot()
+            facts = snapshot["recent_attempts"][-1]
+            if host.supports_anthropic_ledger_observation:
+                expected_snapshot = snapshots[index]
+                for key in ("submitted_checkpoint", "submitted_prefix_tokens", "candidate_checkpoint",
+                            "candidate_delta_tokens", "accumulated_reprocessed_tokens", "projected_reprocessed_tokens", "estimated_net_tokens"):
+                    assert snapshot[key] == expected_snapshot[key], (index, key)
+                for track in ("anchor", "frontier"):
+                    actual_track, expected_track = snapshot[track], expected_snapshot[track]
+                    assert {k:v for k,v in actual_track.items() if k != "submitted_at"} == {
+                        k:v for k,v in expected_track.items() if k != "submitted_at"}
+                    assert bool(actual_track["submitted_at"]) == bool(expected_track["submitted_at"])
+                ledger = snapshot["native_economic_observation"]
+                assert ledger["state"] == ("credited" if action == "success" else "prepared")
+                assert ledger["last_success"] == credit_sequences[index]
+                assert not ledger["turn_closed"]
+                stats = coordinator._stats[plans[index].scope_key]
+                assert not stats.anchor.submitted_message_id and not stats.frontier.submitted_message_id
+                assert not stats.anchor.accumulated_reprocessed_tokens and not stats.frontier.accumulated_reprocessed_tokens
             assert facts["plan_decision"] == plans[index].decision
             assert facts["estimated_prefix_tokens"] == plans[index].estimated_prefix_tokens
             for key in ("components", "parameters_hash", "change_reason", "prefix_preserved",
@@ -175,11 +198,43 @@ def test_native_economic_route_accepted_attempts(native_module, monkeypatch, gat
                 assert _native_config(host, invoker._binding(ep), req, anthropic_policy=policy) is mount
                 assert "cache_control" not in json.dumps(seen[-1])
         assert len(attempts) == len(sequence)
+        if host.supports_anthropic_ledger_observation:
+            if threshold:
+                assert any(item["accumulated_reprocessed_tokens"] > 0 for item in snapshots)
+            # Leave an accepted physical response at the endpoint yield,
+            # then complete a newer attempt in the very same book. Resuming
+            # the old generator may close it but must not overwrite the
+            # winner's immutable observation.
+            from pal.llm.ir import MessageState
+            latest = sequence[-1][1]
+            older = invoker._iterate(ep, latest, stream=False, timeout_seconds=4)
+            try:
+                for update in older:
+                    if update.response.message.state is MessageState.COMPLETE:
+                        older_id = update.response.attempt_ids[0]
+                        break
+                else:
+                    pytest.fail("missing physical join")
+                assert invoker.invoke(ep, latest, stream=False, timeout_seconds=4)[0].message.text == "ok"
+                winner = coordinator.snapshot()
+                assert winner["native_economic_observation"]["state"] == "credited"
+                list(older)
+                after = coordinator.snapshot()
+                old_attempt = next(item for item in after["recent_attempts"] if item["attempt_id"] == older_id)
+                assert old_attempt["native_economic_settlement"] == "stale"
+                for key in ("native_economic_observation", "anchor", "frontier",
+                            "submitted_prefix_tokens", "accumulated_reprocessed_tokens"):
+                    assert after[key] == winner[key]
+            finally:
+                older.close()
+            assert len(attempts) == len(sequence) + 2
         if host.supports_anthropic_scope_retirement:
             from pal.llm.runtime import EndpointResolver, LLMRuntime
             from tests.test_model_switch import Settings
             runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("fixture"), endpoint_invoker=invoker)
             runtime.end_prompt_cache_turn("turn")
+            if host.supports_anthropic_ledger_observation:
+                assert coordinator.snapshot()["native_economic_observation"]["turn_closed"]
             assert host.retire_cache_turn("turn") == 0
             before = len(seen)
             with pytest.raises(LLMTransportError):
@@ -246,13 +301,26 @@ def test_retire_turn_fences_replaced_images_and_preserves_other_scopes(native_mo
         else:
             pytest.fail("native cache generation did not join")
         if accept:
-            host.accept_stream(result.stream_id)
+            settlement = host.accept_stream(result.stream_id)
+            if host.supports_anthropic_ledger_observation:
+                assert settlement is not None and settlement.matches(result.anthropic)
+                assert settlement.kind.name == "CREDITED" and settlement.observation is not None
+                assert settlement.observation.last_success == result.anthropic.sequence
             pending.remove(result.stream_id)
         assert result.anthropic is not None
         return result
 
     try:
         old, new, other = config("a", "1"), config("a", "2"), config("b", "1")
+        if host.supports_anthropic_ledger_observation:
+            superseded = generate(old, "superseded", accept=False)
+            winner = generate(old, "superseded")
+            assert winner.anthropic.sequence == superseded.anthropic.sequence + 1
+            settlement = host.accept_stream(superseded.stream_id)
+            assert settlement is not None and settlement.matches(superseded.anthropic)
+            assert settlement.kind.name == "STALE" and settlement.observation is None
+            pending.remove(superseded.stream_id)
+            assert host.retire_cache_turn("superseded") == 1
         first = generate(old, "closing", accept=False)
         other_old_scope = generate(old, "closing", "two")
         assert other_old_scope.anthropic.sequence == 1

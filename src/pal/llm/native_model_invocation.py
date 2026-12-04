@@ -24,6 +24,7 @@ from pal.llm.ir import (
 )
 from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.cache_policy import NativeAnthropicPolicy
+from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
@@ -514,14 +515,15 @@ class _Stream:
     def cancel(self) -> None:
         self.host.cancel(self.number)
 
-    def accept(self) -> None:
+    def accept(self) -> NativeAnthropicSettlement | None:
         if self.closed:
             raise LLMProviderStartedError("native generation already closed")
         if self.poll_fd is not None:
             self.host.close_poll(self.number)
             self.poll_fd = None
-        self.host.accept_stream(self.number)
+        result = self.host.accept_stream(self.number)
         self.closed = True
+        return result
 
     def close(self) -> FdCloseOutcome:
         if self.closed:
@@ -544,13 +546,12 @@ class NativeGenerationSettlement:
     capability: FdCapability[_Stream]
     settled: bool = False
 
-    def finish(self, accepted: bool) -> None:
+    def finish(self, accepted: bool) -> NativeAnthropicSettlement | None:
         if self.settled:
             raise LLMProviderStartedError("native generation acceptance already settled")
         self.settled = True
         try:
-            if accepted:
-                self.capability.call_sync(lambda stream: stream.accept())
+            return self.capability.call_sync(lambda stream: stream.accept()) if accepted else None
         finally:
             outcome = self.capability.release_sync(reuse=False)
             if outcome is not None and not outcome.is_detached:

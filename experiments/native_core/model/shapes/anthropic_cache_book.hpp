@@ -357,6 +357,17 @@ public:
     }
     return count;
   }
+  [[nodiscard]] std::optional<LedgerObservation> observe(Ticket const& ticket, std::uint64_t now) const noexcept {
+    auto found = scopes_.find(ticket.scope);
+    if(found == scopes_.end() || found->second.incarnation != ticket.incarnation || found->second.sequence != ticket.sequence || now < found->second.touched)
+      return {};
+    auto const& value = found->second;
+    auto track = [](TrackState const& state) {
+      return TrackObservation{bool(state.submitted), tokens(state.submitted),  state.accumulated,
+                              state.submitted_at,    state.submitted_sequence, state.last_recorded_sequence};
+    };
+    return LedgerObservation{now, value.last_success, track(value.data.anchor), track(value.data.frontier)};
+  }
   [[nodiscard]] std::optional<Snapshot> snapshot(ScopeKey const& key) const {
     auto it = scopes_.find(key);
     if(it == scopes_.end()) return {};

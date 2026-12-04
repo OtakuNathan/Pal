@@ -357,39 +357,36 @@ struct AnthropicConverter {
   static ShapeStatus admit_attempt(GenerationState& state, GenerationAttempt& attempt) noexcept {
     if(!attempt.ticket) return {};
     auto admitted = state.book.admit(*attempt.ticket);
-    if(admitted == anthropic_cache::Settlement::stale) {
-      attempt.ticket.reset();
-      return {};
-    }
+    if(admitted == anthropic_cache::Settlement::stale) return {};
     if(admitted != anthropic_cache::Settlement::accepted) return invalid_shape_request("Anthropic marker admission phase");
     return {};
   }
   static ShapeStatus join_attempt(GenerationState& state, GenerationAttempt& attempt) noexcept {
     if(!attempt.ticket) return {};
     auto joined = state.book.join(*attempt.ticket);
-    if(joined == anthropic_cache::Settlement::stale) {
-      attempt.ticket.reset();
-      return {};
-    }
+    if(joined == anthropic_cache::Settlement::stale) return {};
     if(joined != anthropic_cache::Settlement::accepted) {
       discard_attempt(state, attempt);
       return invalid_shape_request("Anthropic marker physical join phase");
     }
     return {};
   }
-  static ShapeStatus settle_attempt(GenerationState& state, GenerationAttempt& attempt, bool success) {
-    if(!attempt.ticket) return {};
-    if(!success) {
-      discard_attempt(state, attempt);
-      return {};
-    }
-    auto result = state.book.succeed(*attempt.ticket, std::span(attempt.applied.data(), attempt.count), cache_now());
+  static ShapeResult<std::optional<anthropic_cache::SettlementEvidence>> accept_attempt(GenerationState& state, GenerationAttempt& attempt) {
+    if(!attempt.ticket) return std::optional<anthropic_cache::SettlementEvidence>{};
+    auto now = cache_now();
+    auto result = state.book.succeed(*attempt.ticket, std::span(attempt.applied.data(), attempt.count), now);
     if(auto* error = std::get_if<Failure>(&result)) return std::move(*error);
-    if(std::get<0>(result) != anthropic_cache::Settlement::accepted && std::get<0>(result) != anthropic_cache::Settlement::stale) {
+    auto kind = std::get<0>(result);
+    if(kind != anthropic_cache::Settlement::accepted && kind != anthropic_cache::Settlement::stale)
       return invalid_shape_request("Anthropic marker settlement receipt");
-    }
+    auto observation = kind == anthropic_cache::Settlement::accepted ? state.book.observe(*attempt.ticket, now) : std::nullopt;
+    if(kind == anthropic_cache::Settlement::accepted && !observation) return invalid_shape_request("Anthropic accepted economic observation unavailable");
+    auto receipt = anthropic_cache::SettlementEvidence{std::move(*attempt.ticket),
+                                                       kind == anthropic_cache::Settlement::accepted ? anthropic_cache::SettlementKind::credited
+                                                                                                     : anthropic_cache::SettlementKind::stale,
+                                                       std::move(observation)};
     attempt.ticket.reset();
-    return {};
+    return std::optional<anthropic_cache::SettlementEvidence>(std::move(receipt));
   }
   static ShapeResult<ir::WireDescriptionRef> describe_raw(EndpointConfig const& config, ir::Request const& request, std::shared_ptr<WireStorage> const& storage,
                                                           GenerationState& owner) {
@@ -440,7 +437,10 @@ struct AnthropicConverter {
       if(auto error = state.economic->system.apply(state.system, anthropic_cache::Root::system, paths, storage.get())) return std::move(*error);
       auto context = index.context_tokens();
       if(auto* error = std::get_if<Failure>(&context)) return std::move(*error);
-      evidence.anthropic.emplace(anthropic_cache::Evidence{std::move(value), attempt.applied, attempt.count, std::get<0>(context), index.probes()});
+      auto observation = owner.book.observe(value.ticket, cache_now());
+      if(!observation) return invalid_shape_request("Anthropic prepared economic observation unavailable");
+      evidence.anthropic.emplace(
+          anthropic_cache::Evidence{std::move(value), attempt.applied, attempt.count, std::get<0>(context), index.probes(), *observation});
       body["messages"] = std::move(state.messages.tail);
       if(body.contains("system")) body["system"] = std::move(state.system.tail);
       if(auto error = finalize_generation(config, request, body)) return std::move(*error);

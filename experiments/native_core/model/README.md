@@ -1304,3 +1304,12 @@ continuation is a typed error rather than a successful partial result.
 `AnthropicTurnRetirementSafety` composes two generated Book machines
 to verify the closed-turn admission/acceptance fence and completion
 of retirement for captured images.
+
+### Native economic observation
+
+ABI 40 publishes the bounded Book observation at preparation, and a
+typed settlement receipt on the exact accepted close. A credited
+receipt contains the post-commit track state; a stale receipt has the
+original ticket and no observation of another scope. The read-only
+Book lookup checks incarnation and sequence. No additional lifecycle
+state machine or independent economic decision path is introduced.

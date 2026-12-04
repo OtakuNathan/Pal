@@ -139,6 +139,9 @@ int main(int argc, char** argv) {
     auto second = book.prepare({"s", "t"}, "t", options, index, 2);
     check(std::holds_alternative<ac::Plan>(second));
     auto latest = std::get<0>(second).ticket;
+    auto prepared_observation = book.observe(latest, 2);
+    check(prepared_observation && prepared_observation->last_success == 0 && !prepared_observation->anchor.submitted);
+    check(!book.observe(ticket, 2) && !book.observe(latest, 1));
     std::vector<std::string> applied{"stable", "anchor"};
     check(std::get<0>(book.succeed(ticket, applied, 3)) == ac::Settlement::stale);
     check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::wrong_phase);
@@ -148,8 +151,13 @@ int main(int argc, char** argv) {
     check(!book.snapshot({"s", "t"})->data.anchor.submitted);
     check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::accepted);
     check(book.snapshot({"s", "t"})->data.anchor.submitted->message_id == "anchor");
+    auto accepted_observation = book.observe(latest, 3);
+    check(accepted_observation && accepted_observation->last_success == latest.sequence && accepted_observation->anchor.submitted &&
+          accepted_observation->anchor.submitted_tokens == 5000 && accepted_observation->anchor.accumulated == 0 &&
+          accepted_observation->anchor.submitted_at_ms == 3 && accepted_observation->anchor.submitted_sequence == latest.sequence);
     check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::stale);
     check(book.retire({"s", "t"}));
+    check(!book.observe(latest, 4));
     auto reused = std::get<0>(book.prepare({"s", "t"}, "t", options, index, 4)).ticket;
     check(reused.incarnation != latest.incarnation && reused.sequence == 1);
     check(book.admit(latest) == ac::Settlement::stale);

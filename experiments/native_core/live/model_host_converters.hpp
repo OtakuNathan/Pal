@@ -997,6 +997,19 @@ inline PyObject* economic_track(py_backend::context_t& ctx, ac::TrackPlan const&
                                                   value.target ? economic_span(ctx, *value.target) : Py_NewRef(Py_None), value.candidate ? Py_True : Py_False,
                                                   number(value.base), number(value.delta), number(value.projected), value.net));
 }
+inline PyObject* economic_track_observation(ac::TrackObservation const& value) {
+  return history_py_detail::checked(Py_BuildValue("(ONNNNN)", value.submitted ? Py_True : Py_False, number(value.submitted_tokens), number(value.accumulated),
+                                                  number(value.submitted_at_ms), number(value.submitted_sequence), number(value.last_recorded_sequence)));
+}
+inline PyObject* economic_observation(ac::LedgerObservation const& value) {
+  return history_py_detail::checked(Py_BuildValue("(NNNN)", number(value.observed_at_ms), number(value.last_success), economic_track_observation(value.anchor),
+                                                  economic_track_observation(value.frontier)));
+}
+inline PyObject* economic_settlement(py_backend::context_t& ctx, ac::SettlementEvidence const& value) {
+  return history_py_detail::checked(Py_BuildValue("(NNNNiN)", text(ctx, value.ticket.scope.logical_scope), text(ctx, value.ticket.scope.turn),
+                                                  number(value.ticket.incarnation), number(value.ticket.sequence), static_cast<int>(value.kind),
+                                                  value.observation ? economic_observation(*value.observation) : Py_NewRef(Py_None)));
+}
 inline PyObject* economic_evidence(py_backend::context_t& ctx, ac::Evidence const& value) {
   auto const& plan = value.plan;
   auto points = history_py_detail::checked(PyTuple_New(static_cast<Py_ssize_t>(plan.points.size())));
@@ -1009,10 +1022,10 @@ inline PyObject* economic_evidence(py_backend::context_t& ctx, ac::Evidence cons
   for(std::size_t n = 0; n < value.applied_count; ++n) PyTuple_SET_ITEM(applied, static_cast<Py_ssize_t>(n), text(ctx, value.applied[n]));
   auto probes =
       history_py_detail::checked(Py_BuildValue("(NNN)", number(value.lookup_probes[0]), number(value.lookup_probes[1]), number(value.lookup_probes[2])));
-  return history_py_detail::checked(Py_BuildValue("(NNNNNNNNNNN)", text(ctx, plan.ticket.scope.logical_scope), text(ctx, plan.ticket.scope.turn),
+  return history_py_detail::checked(Py_BuildValue("(NNNNNNNNNNNN)", text(ctx, plan.ticket.scope.logical_scope), text(ctx, plan.ticket.scope.turn),
                                                   number(plan.ticket.incarnation), number(plan.ticket.sequence), economic_track(ctx, plan.anchor),
                                                   economic_track(ctx, plan.frontier), points, number(plan.estimated_prefix_tokens),
-                                                  number(value.estimated_context_tokens), applied, probes));
+                                                  number(value.estimated_context_tokens), applied, probes, economic_observation(value.observation)));
 }
 }
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateResult> {
@@ -1468,7 +1481,11 @@ template <> struct py_backend::converter<::pal::native_v1::model::CancelResult> 
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::CancelResult const& value) { return model_host_py_detail::acknowledgement(ctx, value); }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::CloseResult> {
-  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CloseResult const& value) { return model_host_py_detail::acknowledgement(ctx, value); }
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CloseResult const& value) {
+    using namespace model_host_py_detail;
+    if(auto* joined = std::get_if<m::Joined>(&value); joined && joined->anthropic) return tagged(0, economic_settlement(ctx, *joined->anthropic));
+    return acknowledgement(ctx, value);
+  }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::RetireCacheTurn> {
   static optional<::pal::native_v1::model::RetireCacheTurn> from(context_t& ctx, PyObject* value) {

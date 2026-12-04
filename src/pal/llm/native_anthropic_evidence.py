@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 import math
 import re
+import time
 from typing import Any, TypeVar
 
 from pal.llm.transport_contracts import LLMTransportError
@@ -182,6 +183,83 @@ class NativeAnthropicPoint:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeAnthropicTrackObservation:
+    submitted: bool
+    submitted_prefix_tokens: int
+    accumulated_reprocessed_tokens: int
+    submitted_at: float
+    submitted_sequence: int
+    last_recorded_sequence: int
+
+    @classmethod
+    def read(cls, value: Any, *, observed_ms: int, received_at: float, sequence: int) -> NativeAnthropicTrackObservation:
+        submitted, tokens, accumulated, at_ms, submitted_sequence, recorded = _row(value, 6)
+        if (type(submitted) is not bool or not all(_uint(n) for n in (tokens, accumulated, at_ms, submitted_sequence, recorded))
+                or at_ms > observed_ms or not 0 <= submitted_sequence <= recorded <= sequence
+                or submitted != bool(tokens) or submitted != bool(submitted_sequence)
+                or not submitted and at_ms):
+            raise ValueError("economic track observation")
+        # C++ steady_clock and Python monotonic need not share an epoch.
+        # Translate the receipt's elapsed age once, at the boundary.
+        submitted_at = received_at - (observed_ms - at_ms) / 1000 if submitted else 0.0
+        return cls(submitted, tokens, accumulated, submitted_at, submitted_sequence, recorded)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAnthropicLedgerObservation:
+    last_success: int
+    anchor: NativeAnthropicTrackObservation
+    frontier: NativeAnthropicTrackObservation
+
+    @classmethod
+    def read(cls, value: Any, *, sequence: int) -> NativeAnthropicLedgerObservation:
+        observed_ms, last_success, anchor, frontier = _row(value, 4)
+        if not _uint(observed_ms) or not _uint(last_success) or last_success > sequence:
+            raise ValueError("economic observation header")
+        params = {"observed_ms": observed_ms, "received_at": time.monotonic(), "sequence": sequence}
+        a = NativeAnthropicTrackObservation.read(anchor, **params)
+        f = NativeAnthropicTrackObservation.read(frontier, **params)
+        if max(a.last_recorded_sequence, f.last_recorded_sequence) > last_success:
+            raise ValueError("economic observation credit sequence")
+        return cls(last_success, a, f)
+
+
+class AnthropicSettlementKind(IntEnum):
+    CREDITED = 0
+    STALE = 1
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAnthropicSettlement:
+    logical_scope: str
+    turn: str
+    incarnation: int
+    sequence: int
+    kind: AnthropicSettlementKind
+    observation: NativeAnthropicLedgerObservation | None
+
+    @classmethod
+    def read(cls, value: Any) -> NativeAnthropicSettlement:
+        try:
+            scope, turn, incarnation, sequence, kind, observation = _row(value, 6)
+            if (not isinstance(scope, str) or not scope or not isinstance(turn, str)
+                    or not _uint(incarnation) or not incarnation or not _uint(sequence) or not sequence):
+                raise ValueError("economic settlement identity")
+            kind = _enum(AnthropicSettlementKind, kind)
+            ledger = NativeAnthropicLedgerObservation.read(observation, sequence=sequence) if observation is not None else None
+            if (kind is AnthropicSettlementKind.CREDITED and (ledger is None or ledger.last_success != sequence)
+                    or kind is AnthropicSettlementKind.STALE and ledger is not None):
+                raise ValueError("economic settlement observation")
+            return cls(scope, turn, incarnation, sequence, kind, ledger)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise LLMTransportError("invalid native Anthropic settlement evidence") from exc
+
+    def matches(self, evidence: NativeAnthropicEvidence) -> bool:
+        return (self.logical_scope, self.turn, self.incarnation, self.sequence) == (
+            evidence.logical_scope, evidence.turn, evidence.incarnation, evidence.sequence)
+
+
+@dataclass(frozen=True, slots=True)
 class NativeAnthropicEvidence:
     logical_scope: str
     turn: str
@@ -194,11 +272,14 @@ class NativeAnthropicEvidence:
     estimated_context_tokens: int
     applied: tuple[str, ...]
     lookup_probes: tuple[int, int, int]
+    observation: NativeAnthropicLedgerObservation | None = None
 
     @classmethod
     def read(cls, value: Any) -> NativeAnthropicEvidence:
         try:
-            scope, turn, incarnation, sequence, anchor, frontier, points, prefix, context, applied, probes = _row(value, 11)
+            if type(value) is not tuple or len(value) not in (11, 12):
+                raise ValueError("economic receipt extent")
+            scope, turn, incarnation, sequence, anchor, frontier, points, prefix, context, applied, probes = value[:11]
             if (not isinstance(scope, str) or not scope or not isinstance(turn, str)
                     or not all(_uint(n) for n in (incarnation, sequence, prefix, context))
                     or not incarnation or not sequence or type(points) is not tuple or len(points) > 4
@@ -216,7 +297,12 @@ class NativeAnthropicEvidence:
             if (anchor.track is not AnthropicTrack.ANCHOR or frontier.track is not AnthropicTrack.FRONTIER
                     or len(identities) != len(points) or not set(applied) <= eligible):
                 raise ValueError("economic evidence binding")
-            return cls(scope, turn, incarnation, sequence, anchor, frontier, points, prefix, context, applied, probes)
+            ledger = NativeAnthropicLedgerObservation.read(value[11], sequence=sequence) if len(value) == 12 else None
+            if ledger is not None and (ledger.last_success >= sequence or
+                    ledger.anchor.submitted_prefix_tokens != (anchor.submitted.prefix_tokens if anchor.submitted else 0) or
+                    ledger.frontier.submitted_prefix_tokens != (frontier.submitted.prefix_tokens if frontier.submitted else 0)):
+                raise ValueError("economic prepared observation binding")
+            return cls(scope, turn, incarnation, sequence, anchor, frontier, points, prefix, context, applied, probes, ledger)
         except (TypeError, ValueError, OverflowError) as exc:
             raise LLMTransportError("invalid native Anthropic economic evidence") from exc
 

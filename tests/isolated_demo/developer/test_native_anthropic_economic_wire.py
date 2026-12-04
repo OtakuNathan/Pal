@@ -666,3 +666,31 @@ def test_economic_typed_receipt_rejects_malformed_scope_and_paths():
                 field(6, ((0, 0, (*span[:4], (0, 0, 4), *span[5:])),)), field(10, (False, 0, 3))):
         with pytest.raises(LLMTransportError, match="invalid native Anthropic economic evidence"):
             NativeAnthropicEvidence.read(bad)
+
+
+def test_economic_observation_and_settlement_reject_malformed_clock_credit_and_ticket():
+    from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicSettlement
+    from pal.llm.transport_contracts import LLMTransportError
+    empty = (False, 0, 0, 0, 0, 0)
+    committed = (True, 100, 0, 1000, 1, 1)
+    pending = (0, 0, 0, None, None, None, False, 0, 0, 0, 0.)
+    frontier = (1, 1, 0, None, None, None, False, 0, 0, 0, 0.)
+    base = ("scope", "turn", 1, 1, pending, frontier, (), 100, 100, (), (0, 0, 3))
+    ledger = (1001, 0, empty, empty)
+    opened = NativeAnthropicEvidence.read((*base, ledger))
+    assert opened.observation is not None and opened.observation.last_success == 0
+    receipt = ("scope", "turn", 1, 1, 0, (1001, 1, committed, empty))
+    accepted = NativeAnthropicSettlement.read(receipt)
+    assert accepted.matches(opened) and accepted.observation.anchor.submitted_prefix_tokens == 100
+    assert NativeAnthropicSettlement.read(("scope", "turn", 1, 1, 1, None)).matches(opened)
+    assert not NativeAnthropicSettlement.read(("scope", "turn", 2, 1, 1, None)).matches(opened)
+    for wrong in ((1001, 1, empty, empty), (1001, 0, committed, empty),
+                  (1001, 0, (False, 1, 0, 0, 0, 0), empty)):
+        with pytest.raises(LLMTransportError, match="economic evidence"):
+            NativeAnthropicEvidence.read((*base, wrong))
+    for wrong in ((*receipt[:4], 1, receipt[5]), (*receipt[:4], 0, None),
+                  (*receipt[:5], (999, 1, committed, empty)),
+                  (*receipt[:5], (1001, 0, committed, empty)),
+                  (*receipt[:5], (1001, 1, (True, 100, 0, 1000, 2, 1), empty))):
+        with pytest.raises(LLMTransportError, match="settlement evidence"):
+            NativeAnthropicSettlement.read(wrong)

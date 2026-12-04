@@ -92,6 +92,22 @@ struct Plan {
   Points points;
   std::uint64_t estimated_prefix_tokens = 0;
 };
+// Bounded, immutable observation of the sole economic owner. No span
+// payload or mutable TrackState crosses the reporting boundary.
+struct TrackObservation {
+  bool submitted = false;
+  std::uint64_t submitted_tokens = 0, accumulated = 0, submitted_at_ms = 0, submitted_sequence = 0, last_recorded_sequence = 0;
+};
+struct LedgerObservation {
+  std::uint64_t observed_at_ms = 0, last_success = 0;
+  TrackObservation anchor, frontier;
+};
+enum class SettlementKind : std::uint8_t { credited, stale };
+struct SettlementEvidence {
+  Ticket ticket;
+  SettlementKind kind;
+  std::optional<LedgerObservation> observation;
+};
 // Request-local evidence from the exact shape-authored raw prefix and
 // the physical marked upload. A receipt does not grant L1 acceptance.
 struct Evidence {
@@ -100,5 +116,6 @@ struct Evidence {
   std::size_t applied_count = 0;
   std::uint64_t estimated_context_tokens = 0;
   std::array<std::size_t, 3> lookup_probes{};
+  LedgerObservation observation;
 };
 }
