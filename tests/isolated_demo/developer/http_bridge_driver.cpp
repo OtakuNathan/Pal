@@ -1,4 +1,5 @@
 #include "http_bridge.hpp"
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <thread>
@@ -46,7 +47,18 @@ int main(int argc, char** argv) {
     check(resident.stop_and_join().clean);
     waiter.join();
     check(observed && std::holds_alternative<h::Cancelled>(*observed));
-    check(std::holds_alternative<h::Cancelled>(bridge.next(std::get<h::RequestId>(staged))));
+    const auto staged_id = std::get<h::RequestId>(staged);
+    // Once the resident loop is gone only the immutable terminal handoff
+    // survives. Concurrent readers must claim the same receipt exactly once.
+    std::array<std::optional<h::Observation>, 2> terminal;
+    std::thread first([&] { terminal[0].emplace(bridge.next(staged_id)); });
+    std::thread second([&] { terminal[1].emplace(bridge.next(staged_id)); });
+    first.join();
+    second.join();
+    check(terminal[0] && terminal[1]);
+    check(std::holds_alternative<h::Cancelled>(*terminal[0]) != std::holds_alternative<h::Cancelled>(*terminal[1]));
+    check(std::holds_alternative<h::Failure>(*terminal[0]) != std::holds_alternative<h::Failure>(*terminal[1]));
+    check(bridge.close_request(staged_id));
     check(!bridge.open_pool());
   } else if(mode == "close_waiter") {
     std::optional<h::Observation> observed;

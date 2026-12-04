@@ -395,6 +395,7 @@ endif()
 # Independent, provider-blind transport target. Explicit shared library
 # overrides allow isolated builds without installing system development files.
 if(PAL_NATIVE_BUILD_HTTP)
+    pal_native_require(PAL_NATIVE_FF_INCLUDE_DIR "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
     pal_native_require(PAL_NATIVE_JACQUARD_INCLUDE_DIR "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")
     if(PAL_NATIVE_CURL_INCLUDE_DIR AND PAL_NATIVE_CURL_LIBRARY)
         add_library(pal_native_curl UNKNOWN IMPORTED)
@@ -414,7 +415,7 @@ if(PAL_NATIVE_BUILD_HTTP)
         target_compile_options(pal_native_http PRIVATE -fno-gnu-unique)
     endif()
     target_include_directories(pal_native_http PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
-        PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/transport)
+        PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/transport)
     target_link_libraries(pal_native_http PUBLIC pal_native_curl ${PAL_NATIVE_LIBUV_LIBRARY})
 endif()
 

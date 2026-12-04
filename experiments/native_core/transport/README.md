@@ -251,13 +251,25 @@ concurrent close and verify that its capacity can be reused.
 ### Native HTTP compatibility ownership
 
 The actual lower HTTP and compatibility bridge translation units also compile
-with exceptions disabled. The bridge shares the generated
-`TransportBridgePhase` wake lifecycle with WebSocket and retains its own
-wake anchor through libuv's physical close. Its Exchange is held independently
-by the registry, waiting caller, and outstanding lower ReceiverPin; the
-Exchange only keeps a weak bridge lifetime, so it cannot cycle its owner.
-Cross-thread state is accessed solely under the bridge mutex; a lifetime pin
-is not a Lease read/write permission.
+with exceptions disabled. HTTP now admits owning command values through a
+bounded FF executor on the existing resident libuv loop. Its registry, pool,
+exchange and generated lifecycle reductions are owner-only; neither a
+business mutex nor a condition variable is used. Lower receiver callbacks
+remain nonblocking on that same loop, and an owner-only libuv wake defers
+the next reduction off the lower callback stack. The synchronous compatibility
+caller retains only its exact blocking receipt, not an Exchange. The
+registry and outstanding lower ReceiverPin retain the Exchange lifetime;
+the Exchange holds a weak bridge lifetime, so it cannot cycle the owner.
+
+The bridge retains its generated `TransportBridgePhase` wake lifecycle.
+Shutdown waits asynchronously for every borrowed lower receipt to settle,
+completes outstanding blocking callers, and release-publishes a frozen
+terminal index before closing ingress and the wake. Once the resident loop
+has stopped, a compatibility caller may still claim an issued terminal
+observation exactly once through an atomic transport credit; it cannot
+mutate the former owner maps. The cold startup and synchronous compatibility
+waiting boundaries remain explicitly blocking, not native owner waits.
+WebSocket remains on its original compatibility implementation.
 
 The generated Exchange phase distinguishes local staging from actual lower
 submission and settlement. The Pull phase tracks caller and lower observation
